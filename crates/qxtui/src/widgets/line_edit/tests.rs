@@ -189,3 +189,11 @@ fn a_wide_character_over_a_selection_is_one_undo_step() {
     assert_eq!(field.text(), "abc");
     assert_eq!((field.cursor(), field.selection()), (cursor, None));
 }
+
+#[test]
+fn any_width_scrolls_without_overflow() {
+    let mut field = LineEdit::new("abcdef");
+    assert_eq!(field.scroll_to_cursor(2), 5);
+    assert_eq!(field.scroll_to_cursor(i32::MAX), 5);
+    assert_eq!(field.scroll_to_cursor(i32::MIN), 6);
+}

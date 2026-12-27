@@ -323,10 +323,11 @@ impl LineEdit {
     /// Scrolls one line so that the cursor's cell is in view, and says where the text shown
     /// starts: never inside a wide character.
     pub fn scroll_to_cursor(&mut self, width: i32) -> usize {
+        let width = width.max(1);
         let column = self.columns(0..self.cursor);
         if column < self.scroll {
             self.scroll = column;
-        } else if column >= self.scroll + width {
+        } else if column >= self.scroll.saturating_add(width) {
             self.scroll = column - width + 1;
         }
         let mut first = self.index_at_column(0..self.text.len(), self.scroll);
