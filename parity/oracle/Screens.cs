@@ -1,3 +1,4 @@
+using QxTui.Terminal;
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -84,7 +85,7 @@ internal static class Screens
             App.WidgetError = (w, e) => Say($"widget error {Id(w)} {e.Message}");
             App.KeyPreview = k =>
             {
-                Say($"preview {Control.Told(k)}");
+                Say($"preview {Control.Told(k)} {Held()}");
                 return k.Char == 'q';
             };
             App.OnKey = k =>
@@ -92,7 +93,7 @@ internal static class Screens
                 Say($"app key {Control.Told(k)}");
                 return true;
             };
-            App.OnKeyRelease = k => Say($"app release {Control.Told(k)}");
+            App.OnKeyRelease = k => Say($"app release {Control.Told(k)} {Held()}");
             App.OnPaste = text =>
             {
                 Say($"paste {text}");
@@ -110,6 +111,19 @@ internal static class Screens
         }
 
         private App App => _desk.App;
+
+        private string Held()
+        {
+            var k = App.Keys;
+            bool[] bits =
+            [
+                k.Shift, k.Ctrl, k.Alt, k.AnyDown, k.IsDown(Key.Enter), k.IsDown(Key.Tab), k.IsDown(Key.BackTab),
+                k.IsDown(Key.Space), k.IsDown(Key.Up), k.IsDown(Key.Shift), k.IsDown(Key.Char), k.IsDown(' '),
+                k.IsDown('a'), k.IsDown('A'), k.IsDown('b'), k.IsDown('é'), k.IsDown('É'), k.IsDown('1'),
+                k.IsDown('q'),
+            ];
+            return $"held {k.Count} {string.Concat(bits.Select(b => b ? '1' : '0'))}";
+        }
 
         private void Say(string what) => _log.Append(what).Append('\n');
 
@@ -247,11 +261,14 @@ internal static class Screens
                 {
                     bool keep = l.Bool();
                     int code = l.Int();
-                    var program = new System.Diagnostics.ProcessStartInfo("/bin/sh", ["-c", $"exit {code}"]);
+                    var program = new System.Diagnostics.ProcessStartInfo("/bin/sh", ["-c", code < 0 ? $"kill {code} $$" : $"exit {code}"]);
                     Say($"external {App.RunExternal(program, keep)}");
                     break;
                 }
                 case "reattach": App.Reattach(); break;
+                case "releases": App.KeyReleases = l.Bool(); break;
+                case "kitty": App.KittyKeyboard = l.Bool(); break;
+                case "held": Say($"{Held()} available {(App.KeyReleasesAvailable ? 1 : 0)}"); break;
                 case "flags":
                 {
                     var control = (Control)_widgets[l.Int()];

@@ -146,28 +146,12 @@ impl StreamTerminal {
         StreamHandle(self.shared.clone())
     }
 
-    fn send(&self, bytes: &[u8]) {
-        // never fails: a failure closes the terminal instead
-        let _ = self.writer().write_all(bytes);
-    }
-}
-
-impl Terminal for StreamTerminal {
-    fn size(&self) -> Size {
-        self.shared.told().size
-    }
-
-    fn enter(&mut self) -> io::Result<()> {
-        self.send(sequences::ENTER);
-        Ok(())
-    }
-
-    fn exit(&mut self, keep_screen: bool) -> io::Result<()> {
-        let bytes = if keep_screen { sequences::EXIT_MODES } else { sequences::EXIT };
+    /// Writes `bytes`, or closes the terminal when the far end does not take them in time.
+    fn send_or_leave(&self, bytes: &'static [u8]) -> io::Result<()> {
         // a write to a stream cannot be given up on, only left behind on a thread of its own
         let mut writer = self.writer();
         let (done, written) = mpsc::channel();
-        std::thread::Builder::new().name("qxtui-leave".into()).spawn(move || {
+        std::thread::Builder::new().name("qxtui-send".into()).spawn(move || {
             let _ = writer.write_all(bytes);
             drop(writer);
             let _ = done.send(());
@@ -178,6 +162,21 @@ impl Terminal for StreamTerminal {
             return Err(io::ErrorKind::TimedOut.into());
         }
         Ok(())
+    }
+}
+
+impl Terminal for StreamTerminal {
+    fn size(&self) -> Size {
+        self.shared.told().size
+    }
+
+    fn enter(&mut self) -> io::Result<()> {
+        self.send_or_leave(sequences::ENTER)
+    }
+
+    fn exit(&mut self, keep_screen: bool) -> io::Result<()> {
+        let bytes = if keep_screen { sequences::EXIT_MODES } else { sequences::EXIT };
+        self.send_or_leave(bytes)
     }
 
     fn direct_writer(&self) -> Option<Box<dyn Write + Send>> {
@@ -572,5 +571,25 @@ mod tests {
         }
         drop(let_go);
         frame.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn entering_a_far_end_that_reads_nothing_ends_and_closes() {
+        let (ours, _far) = UnixStream::pair().unwrap();
+        let (let_go, held) = mpsc::channel();
+        let size = Size { w: 20, h: 5 };
+        let mut terminal = StreamTerminal::new(ours.into(), Stuck(held), size).unwrap();
+        let handle = terminal.handle();
+        let calls = counting(&handle);
+        let (done, entered) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = terminal.enter();
+            let _ = done.send(result);
+        });
+        let result = entered.recv_timeout(Duration::from_secs(5)).expect("never entered");
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(handle.output_closed());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        drop(let_go);
     }
 }

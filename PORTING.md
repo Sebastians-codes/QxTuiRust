@@ -38,8 +38,8 @@ is designed before this starts.
 |---|---|---|---|
 | Core/{App, Widget}: the tree, messages, layout, painting | core/{ui,widget} | ui | wip: overlays to come |
 | Widgets/{Container, Label} | widgets/{container,label} | ui | done |
-| The whole screen, driven by a script (`parity/oracle/Screens.cs`) | core/ui | screen | wip: cells, bytes, resize, keys, mouse, paste, timers, messages, jobs, external programs, reattach; the input script hands no terminal on until B2b |
-| Core/KeyboardState (`app.Keys`): held keys, and their releases when the terminal is handed on | core/ui | screen | to come (B2b) |
+| The whole screen, driven by a script (`parity/oracle/Screens.cs`) | core/ui | screen | wip: cells, bytes, resize, keys, mouse, paste, timers, messages, jobs, external programs, reattach, held keys |
+| Core/KeyboardState (`app.Keys`): held keys, and their releases when the terminal is handed on | core/{keyboard,ui} | screen | done; `TerminalFocused`, `TerminalFocusChanged` to come |
 
 ## 3. Widgets (after 2)
 

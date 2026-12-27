@@ -104,6 +104,29 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   write says nothing about the output. Parity writes no empty text.
   Test: `writing_nothing_says_nothing_about_the_output` (`terminal/stream.rs`). Agreed by the
   overseer.
+- **Entering a far end that reads nothing** (`Terminal/StreamTerminal.cs:234`). The C# writes
+  `Enter` on the calling thread, so a reattach to such an end hangs the frame loop. The port
+  gives it as long as leaving has, then closes the terminal. Test:
+  `entering_a_far_end_that_reads_nothing_ends_and_closes` (`terminal/stream.rs`). Agreed by the
+  overseer.
+- **Focus lost right behind a press** (`Core/App.cs:2516`). The C# lets go of the held keys
+  before it applies the batch's keys, so one pressed just before the focus left, and read with
+  it, stays held for good. The port keeps the loss's place among the keys: those before it are
+  let go, those after it stay. The screen parity sends a focus loss only ahead of a batch's
+  keys. Test: `focus_lost_lets_go_of_the_keys_before_it_and_keeps_those_after`
+  (`core/ui/tests/held.rs`).
+- **Releases confirmed by a terminal that is gone** (`Core/App.cs`, `Reattach`;
+  `Terminal/KeyParser.cs`, `ForgetProbes`). The C# goes on holding
+  `KeyReleasesAvailable`, so on a terminal that reports none a typed key stays held for good.
+  The port forgets the answer on reattach, and on connecting another terminal, where it also
+  lets go of the keys; the query sent brings it back. The screen parity has the new terminal
+  answer at once. Test: `another_terminal_has_to_confirm_releases_again`
+  (`core/ui/tests/held.rs`).
+- **Releases told after the call** (`Core/App.cs`, `ReleaseAllKeys`). `Reattach`,
+  `RunExternal` and `KeyReleases = false` call the release handlers inside the call. The port
+  cannot, with the app borrowed: they are called once the handler that made the call has
+  returned, still before the next key. `key_releases_available` is already false in them after
+  releases are turned off or a reattach. The screen parity delivers them around those calls.
 
 
 ## Cells and painting
