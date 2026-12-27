@@ -37,6 +37,9 @@ is designed before this starts.
 
 First those xidian and Edi use, then the rest.
 
+Plasma brings its allocation case with it: a steady frame makes none (`PlasmaTests.cs:175`), in
+`crates/qxtui/tests/alloc.rs`.
+
 ## Left out for now
 
 Inline mode (InlineTerminal, InlineSequences, IInlineHost), Windows (WindowsTerminal,
