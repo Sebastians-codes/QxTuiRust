@@ -331,9 +331,9 @@ impl<T: Copy> Scheduler<T> {
                                 }
                                 continue;
                             }
-                            Repeat::Loop => t -= t.floor(),
+                            Repeat::Loop => t -= whole(t),
                             Repeat::Reverse => {
-                                let cycle = t.floor();
+                                let cycle = whole(t);
                                 let part = t - cycle;
                                 t = if cycle as i64 % 2 == 0 { part } else { 1.0 - part };
                             }
@@ -347,6 +347,13 @@ impl<T: Copy> Scheduler<T> {
         }
         writes
     }
+}
+
+/// `floor` for a number not below zero, inline: without SSE4.1 it is a call, and every
+/// repeating animation makes it on every frame.
+fn whole(t: f64) -> f64 {
+    // from 2^52 on every number is whole
+    if t < (1u64 << 52) as f64 { t as i64 as f64 } else { t }
 }
 
 /// Saturating: a time past the end of the counter is the end.

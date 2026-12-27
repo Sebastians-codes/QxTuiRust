@@ -372,3 +372,18 @@ fn a_finishing_animation_cancelled_by_its_own_last_write_is_counted_once() {
     assert_eq!(s.tick(|_, _, _| ()), 1);
     assert!(!s.has_continuous());
 }
+
+#[test]
+fn whole_is_floor_for_every_number_not_below_zero() {
+    let edge = (1u64 << 52) as f64;
+    let mut all = vec![0.0, 0.5, 1.0, 1.5, edge - 0.5, edge, edge + 1.0, 1e300, f64::INFINITY];
+    let mut bits = 1u64;
+    for _ in 0..100_000 {
+        bits = bits.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        all.push(f64::from_bits(bits >> 1));
+        all.push((bits % 10_000_000) as f64 / 997.0);
+    }
+    for t in all.into_iter().filter(|t| !t.is_nan()) {
+        assert_eq!(super::whole(t).to_bits(), t.floor().to_bits(), "{t}");
+    }
+}
