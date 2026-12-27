@@ -292,6 +292,64 @@ fn animations_step_as_in_csharp() {
     }
 }
 
+/// Thousands running at once.
+fn crowd(rng: &mut Rng) -> Script {
+    let mut script = Script::new("anim");
+    // now and then all of one curve
+    let one = rng.one_in(4).then(|| rng.below(7));
+    let count = rng.range(2040, 2600);
+    let mut handles = 0;
+    let start = |script: &mut Script, rng: &mut Rng, handles: &mut i32| {
+        let (tag, from, to) = (rng.below(3000), number(rng), number(rng));
+        let repeat = if rng.one_in(2) { rng.range(1, 3) } else { 0 };
+        let curve = one.unwrap_or_else(|| rng.below(7));
+        let duration = span(rng).max(1);
+        let delay = if rng.one_in(4) { span(rng) } else { 0 };
+        script.push(format!("anim {tag} {from} {to} {duration} {curve} {repeat} {delay}"));
+        *handles += 1;
+    };
+    for _ in 0..count {
+        start(&mut script, rng, &mut handles);
+    }
+    for _ in 0..rng.range(2, 6) {
+        for _ in 0..rng.below(30) {
+            match rng.below(5) {
+                0 => script.push(format!("cancel {}", rng.below(handles))),
+                1 => {
+                    script.push(format!("on-cancel {} {}", rng.below(3000), rng.below(handles)));
+                }
+                2 => {
+                    let (tag, next) = (rng.below(3000), rng.below(3000));
+                    let (from, to) = (number(rng), number(rng));
+                    let t = some_transition(rng);
+                    script.push(format!("on-anim {tag} {next} {from} {to} {t}"));
+                }
+                3 => {
+                    script.push(format!("every {} {}", rng.below(3000), span(rng).max(1)));
+                    handles += 1;
+                }
+                _ => start(&mut script, rng, &mut handles),
+            }
+        }
+        // some with nothing started in between: what the last removed must be seen to
+        for _ in 0..3 {
+            script.push(format!("adv {}", span(rng) / i64::from(rng.range(1, 8))));
+            script.push("tick");
+            script.push("state");
+        }
+    }
+    script
+}
+
+#[test]
+fn a_crowd_of_animations_steps_as_in_csharp() {
+    let mut oracle = Oracle::start();
+    let mut rng = Rng::new(8);
+    for _ in 0..40 {
+        assert_same(&mut oracle, &crowd(&mut rng), port);
+    }
+}
+
 #[test]
 fn curves_are_the_csharp_curves() {
     let mut rng = Rng::new(5);

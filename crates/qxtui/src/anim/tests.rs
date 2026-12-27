@@ -390,3 +390,59 @@ fn whole_is_floor_for_every_number_not_below_zero() {
         assert_eq!(super::whole(t).to_bits(), t.floor().to_bits(), "{t}");
     }
 }
+
+#[test]
+fn a_tick_from_a_write_leaves_the_outer_tick_at_its_own_time() {
+    // thousands of two curves
+    let mut s = scheduler();
+    for i in 0..3000 {
+        let easing = if i % 2 == 0 { Easing::Linear } else { Easing::InQuad };
+        let transition = Transition { duration: secs(10.0), easing, ..Transition::default() };
+        s.animate(0.0, 100.0, transition, i);
+    }
+    s.clock.advance(secs(5.0));
+    let mut seen = vec![0.0; 3000];
+    let mut again = true;
+    s.tick(|s, i, step| {
+        if let Step::Value(v) = step {
+            seen[i] = v;
+        }
+        if std::mem::take(&mut again) {
+            s.clock.advance(secs(1.0));
+            s.tick(|_, _, _| {});
+        }
+    });
+    assert!((0..3000).all(|i| seen[i] == if i % 2 == 0 { 50.0 } else { 25.0 }));
+}
+
+#[test]
+fn a_tick_from_a_write_that_takes_entries_out_ends_the_outer_one() {
+    // a few, and thousands; half of them end first
+    for count in [10, 3000] {
+        // the inner tick finds what the outer one is still to look at gone, and, when the
+        // outer one is at the end of an animation, that very one too
+        for first in [0.5, 2.0] {
+            let mut s = scheduler();
+            for i in 0..count {
+                let duration = secs(if i % 2 == 1 { 1.0 } else { 9.0 });
+                let easing = if i % 4 < 2 { Easing::Linear } else { Easing::InQuad };
+                s.animate(0.0, 1.0, Transition { duration, easing, ..Transition::default() }, i);
+            }
+            s.clock.advance(secs(first));
+            let mut again = true;
+            let writes = s.tick(|s, _, _| {
+                if std::mem::take(&mut again) {
+                    s.clock.advance(secs(2.0));
+                    s.tick(|_, _, _| {});
+                }
+            });
+            assert_eq!(writes, 1);
+            assert_eq!(s.active_count(), count / 2);
+            assert!(s.has_continuous());
+            // the ones that stay run on, and end in their time
+            s.clock.advance(secs(10.0));
+            assert_eq!(s.tick(|_, _, _| {}), count / 2);
+            assert!(!s.has_continuous());
+        }
+    }
+}
