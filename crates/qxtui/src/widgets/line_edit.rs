@@ -137,9 +137,20 @@ impl LineEdit {
 
     /// Replaces the whole text as an edit of the user's, one that undo takes back: a
     /// completion accepted.
-    pub fn replace_all(&mut self, text: &str) {
+    pub fn replace_all(&mut self, text: &str) -> Edit {
         self.remember(false);
         self.set_text(text);
+        self.changed()
+    }
+
+    /// Takes the selection out, for the clipboard; [`Edit::Ignored`] when there is nothing to
+    /// copy.
+    pub fn cut(&mut self) -> Edit {
+        let Some(text) = self.selected_text().map(str::to_owned) else {
+            return Edit::Ignored;
+        };
+        self.put("", false);
+        Edit::Cut(text)
     }
 
     /// Puts `text` in at the cursor as a paste does, in place of the selection: line ends
@@ -254,11 +265,7 @@ impl LineEdit {
         if is('\x16', 'v') {
             Edit::Paste
         } else if is('\x18', 'x') {
-            let Some(text) = self.selected_text().map(str::to_owned) else {
-                return Edit::Ignored;
-            };
-            self.put("", false);
-            Edit::Cut(text)
+            self.cut()
         } else if is('\x1a', 'z') {
             self.undo()
         } else if is('\x19', 'y') {
