@@ -166,6 +166,12 @@ impl Cell {
     pub(super) const SIMPLE_MASK: u32 = CHAR | PLACE | PAD;
     pub(super) const SIMPLE_LIMIT: u32 = 0x1100;
 
+    /// The character as a number, for a glance at it; no character's for an image cell or a
+    /// wide character's right half.
+    pub(super) const fn code(&self) -> u32 {
+        self.glyph & (CHAR | PLACE | PAD)
+    }
+
     /// Whether the character may lie past U+FFFF (an emoji, mostly); an image's cell may
     /// answer yes too.
     pub(super) const fn may_be_past_bmp(&self) -> bool {

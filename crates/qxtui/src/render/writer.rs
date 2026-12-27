@@ -54,14 +54,18 @@ impl<'a> Sink<'a> {
         self.out.len() + self.at
     }
 
-    #[cold]
-    #[inline(never)]
-    fn empty(&mut self) {
-        self.out.extend_from_slice(&self.block[..self.at]);
+    /// Runs `work` on a sink of its own, which stays in registers as long as nothing there takes
+    /// its address: for the loops that write most, and for calls out of them.
+    #[inline(always)]
+    pub(super) fn apart<R>(&mut self, work: impl FnOnce(&mut Sink<'_>) -> R) -> R {
+        let mut own = Sink { out: self.out, block: self.block, at: self.at };
+        let answer = work(&mut own);
+        self.at = own.at;
+        answer
     }
 
     pub(super) fn flush(&mut self) {
-        self.empty();
+        append(self.out, &self.block[..self.at]);
         self.at = 0;
     }
 
@@ -127,6 +131,13 @@ impl<'a> Sink<'a> {
         let len = sequence.len;
         self.at += len;
     }
+}
+
+/// Takes the parts of a sink, not the sink: see [`Sink::apart`].
+#[cold]
+#[inline(never)]
+fn append(out: &mut Vec<u8>, block: &[u8]) {
+    out.extend_from_slice(block);
 }
 
 struct Sequence<'a> {
@@ -237,6 +248,7 @@ pub(super) fn color(out: &mut Sink<'_>, kind: &[u8; 2], c: Color) {
 }
 
 /// One 24-bit colour and nothing else new: text changing colour along a line.
+#[inline(always)]
 pub(super) fn rgb_alone(out: &mut Sink<'_>, kind: &[u8; 2], c: Color) {
     out.sequence(|s| {
         s.text(b"\x1b[");
@@ -259,14 +271,19 @@ pub(super) fn rgb_both(out: &mut Sink<'_>, fg: Color, bg: Color) {
     });
 }
 
-#[inline]
+#[inline(always)]
 pub(super) fn char(out: &mut Sink<'_>, c: char) {
-    if c.is_ascii() {
-        return out.push(c as u8);
+    code(out, u32::from(c));
+}
+
+/// A character by its number.
+#[inline(always)]
+pub(super) fn code(out: &mut Sink<'_>, code: u32) {
+    if code < 0x80 {
+        return out.push(code as u8);
     }
     // the bytes are put together in a register: read back from a buffer they were just
     // written to, one by one, they stall the loop
-    let code = u32::from(c);
     let tail = |shift: u32| 0x80 | ((code >> shift) & 0x3F);
     let (bytes, n) = if code < 0x800 {
         (0xC0 | (code >> 6) | tail(0) << 8, 2)

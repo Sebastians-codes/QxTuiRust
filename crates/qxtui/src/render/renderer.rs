@@ -735,7 +735,16 @@ impl Frame<'_> {
             let (content_end, erase_bg) = self.blank_tail(row, right);
             // the column right after the last image cell written in this row
             let mut place_run_end = -1;
+            let prev_shown = skip_unchanged.then_some(&*prev);
+            let line = Line { row, prev: prev_shown, y, to: right.min(content_end), right };
             while x < right {
+                // a repeat is looked for from each cell, so with REP they go one at a time
+                if !self.use_rep {
+                    x = self.usual_cells(out, pen, line, x);
+                    if x >= right {
+                        break;
+                    }
+                }
                 let i = x as usize;
                 let mut cell = row[i];
                 // a right half is stepped over with its character, so one met here has lost it,
@@ -759,18 +768,7 @@ impl Frame<'_> {
 
                 if skip_unchanged && plain(&cell) && cell.equals(&prev[i]) && settled(row, prev, i)
                 {
-                    // the cells after it need no `settled`: their left neighbour is unchanged
-                    let mut end = i + 1;
-                    let limit = right as usize;
-                    loop {
-                        end += scan::unchanged_simple_run(&row[end..limit], &prev[end..limit]);
-                        // the few plain cells that aren't simple, one at a time
-                        if end >= limit || !row[end].equals(&prev[end]) || !plain(&row[end]) {
-                            break;
-                        }
-                        end += 1;
-                    }
-                    let end = end as i32;
+                    let end = unchanged_run(row, prev, i, right as usize) as i32;
                     if end >= right {
                         break;
                     }
@@ -785,21 +783,7 @@ impl Frame<'_> {
                     self.move_to(out, pen, x, y);
                 }
 
-                // a blank shows only its background: the foreground and weight stay as the
-                // terminal has them, so solid cells don't force a colour change. (Not so for
-                // a full block: terminals may draw it a pixel short of the cell, and the
-                // background shows in the gap.)
-                let blank = cell.is_blank();
-                let (fg, style) = match pen.ink {
-                    Some(ink) if blank => (
-                        ink.fg,
-                        Style::from_bits(
-                            ink.style.bits() & KEEP_ON_BLANK.bits()
-                                | cell.style().without(KEEP_ON_BLANK).bits(),
-                        ),
-                    ),
-                    _ => (cell.fg, cell.style()),
-                };
+                let (fg, style) = pen.ink.map_or((cell.fg, cell.style()), |ink| look(&cell, ink));
                 let ink = set_ink(out, &mut pen.ink, fg, cell.bg, style);
                 // the underline's colour only where a line is drawn, so an underlined word
                 // costs one change, not two
@@ -869,16 +853,16 @@ impl Frame<'_> {
                     }
                 }
                 x += 1 + i32::from(next_is_pad);
-                // a repeat is looked for from each cell, so with REP they go one at a time
-                if ch.is_ascii()
+                if next_is_pad
                     && !self.use_rep
-                    && pen.x == Some(x)
-                    && let Some(ink) = &pen.ink
+                    && !self.relative_rows
+                    && let Pen { ink: Some(ink), x: Some(at), .. } = pen
                 {
-                    let (from, to) = (x as usize, right.min(content_end) as usize);
-                    let unchanged = skip_unchanged.then(|| &prev[from..to.max(from)]);
-                    x += characters(out, ink, &row[from..to.max(from)], unchanged) as i32;
-                    pen.x = (x < bw).then_some(x);
+                    x += wide_cells(out, ink, line, x) as i32;
+                    *at = x;
+                    if x >= right {
+                        pen.x = None;
+                    }
                 }
             }
             let sent = rect.x as usize..rect.right() as usize;
@@ -890,6 +874,92 @@ impl Frame<'_> {
                 old.copy_from_slice(new);
             }
         }
+    }
+
+    /// Sends the cells from column `x` on for as long as they are the usual ones: changed or not,
+    /// in any look, but one column wide. Answers where it stopped. Nearly every cell of a frame
+    /// is one, and the loop that knows them all has far more to ask.
+    #[inline(never)]
+    fn usual_cells(self, out: &mut Sink<'_>, pen: &mut Pen, line: Line<'_>, x: i32) -> i32 {
+        let Line { row, prev, y, to, right } = line;
+        let Some(mut ink) = pen.ink else { return x };
+        let (to, right) = (to as usize, right as usize);
+        let row = &row[..right];
+        let prev = prev.map(|prev| &prev[..right]);
+        let mut x = x as usize;
+        out.apart(|out| {
+            while x < to {
+                let cell = &row[x];
+                if !is_usual(cell) {
+                    break;
+                }
+                if let Some(prev) = prev
+                    && cell.equals(&prev[x])
+                    && plain(cell)
+                {
+                    let near = if cell.fg.is_rgb() || cell.bg.is_rgb() { 1 } else { MIN_SKIP };
+                    let near = near as usize;
+                    // mostly a letter or two that happen to be the same
+                    if near == 1
+                        || x + near > right
+                        || scan::equal_run(&row[x..x + near], &prev[x..x + near]) == near
+                    {
+                        let end = unchanged_run(row, prev, x, right);
+                        if end >= right {
+                            x = right;
+                            break;
+                        }
+                        if end - x >= near {
+                            x = end;
+                            continue;
+                        }
+                    }
+                }
+                if pen.y != Some(y) || pen.x != Some(x as i32) {
+                    match pen.x {
+                        Some(at) if pen.y == Some(y) && x as i32 > at => {
+                            writer::csi_count(out, x as i32 - at, b'C');
+                        }
+                        _ => out.apart(|out| self.move_to(out, pen, x as i32, y)),
+                    }
+                    pen.y = Some(y);
+                }
+                let (fg, style) = look(cell, ink);
+                change_ink(out, &mut ink, fg, cell.bg, style);
+                let lined = style.has(UNDERLINES);
+                if lined && cell.underline != ink.underline {
+                    out.apart(|out| underline_color(out, cell.underline));
+                    ink.underline = cell.underline;
+                }
+                writer::code(out, cell.code());
+                x += 1;
+                // most that follow need nothing or other colours
+                while x < to
+                    && let cell = &row[x]
+                    && prev.is_none_or(|prev| !cell.equals(&prev[x]))
+                {
+                    if cell.is_printable_in(style)
+                        && cell.fg == ink.fg
+                        && cell.bg == ink.bg
+                        && (!lined || cell.underline == ink.underline)
+                    {
+                        out.push(cell.ascii());
+                    } else if cell.style() == style && !lined && is_usual(cell) {
+                        let fg = if cell.is_blank() { ink.fg } else { cell.fg };
+                        change_ink(out, &mut ink, fg, cell.bg, style);
+                        writer::code(out, cell.code());
+                    } else {
+                        break;
+                    }
+                    x += 1;
+                }
+                pen.x = Some(x as i32);
+            }
+        });
+        pen.ink = Some(ink);
+        // past the last column the cursor stays on it, or wraps late: unknown
+        pen.x = pen.x.filter(|&x| x < self.width);
+        x as i32
     }
 
     /// Where a row's trailing blanks start that are erased (`ESC[K`) instead of written, and
@@ -936,26 +1006,80 @@ impl Frame<'_> {
     }
 }
 
-/// Sends the characters of the cells from the front that need nothing else: printable ASCII
-/// that the pen is already right for, and changed since `prev`, where that is given. Answers
-/// how many. Text is mostly such runs, and the loop around them has far more to ask.
-fn characters(out: &mut Sink<'_>, pen: &Ink, row: &[Cell], prev: Option<&[Cell]>) -> usize {
-    let lined = pen.style.has(UNDERLINES);
-    let fits = |cell: &Cell| {
-        cell.fg == pen.fg
-            && cell.bg == pen.bg
-            && (!lined || cell.underline == pen.underline)
-            && cell.is_printable_in(pen.style)
-    };
-    let mut n = 0;
-    while let Some(cell) = row.get(n) {
-        if !fits(cell) || prev.is_some_and(|prev| cell.equals(&prev[n])) {
-            break;
-        }
-        out.push(cell.ascii());
-        n += 1;
+/// The part of a row that a rect covers.
+#[derive(Clone, Copy)]
+struct Line<'a> {
+    row: &'a [Cell],
+    /// What the row showed, where cells that are as they were are jumped over.
+    prev: Option<&'a [Cell]>,
+    y: i32,
+    /// The column where the row's erased tail starts, or its part of the rect ends.
+    to: i32,
+    /// The column where its part of the rect ends.
+    right: i32,
+}
+
+/// Sends the wide characters from column `x` on that need no more than other colours. Answers
+/// how many columns.
+#[inline(never)]
+fn wide_cells(out: &mut Sink<'_>, pen: &mut Ink, line: Line<'_>, x: i32) -> usize {
+    let Line { row, y, to, right, .. } = line;
+    let style = pen.style;
+    if style.has(UNDERLINES) || x >= to {
+        return 0;
     }
+    let row = &row[x as usize..to as usize];
+    let mut n = 0;
+    out.apart(|out| {
+        while let Some([cell, half]) = row.get(n..n + 2)
+            && half.is_pad()
+            && cell.style() == style
+            && is_wide(cell)
+        {
+            change_ink(out, pen, cell.fg, cell.bg, style);
+            writer::char(out, cell.ch());
+            n += 2;
+            // a terminal may give it another width, so the next column is said outright
+            let next = x + n as i32;
+            if next < right {
+                writer::cup(out, y + 1, next + 1);
+            }
+        }
+    });
     n
+}
+
+/// Where the cells from `x` on that are as they were, and may be jumped over, end. The first is
+/// known to be one; those after it need no [`settled`], as their left neighbour is unchanged.
+fn unchanged_run(row: &[Cell], prev: &[Cell], x: usize, right: usize) -> usize {
+    let mut end = x + 1;
+    loop {
+        end += scan::unchanged_simple_run(&row[end..right], &prev[end..right]);
+        // the few plain cells that aren't simple, one at a time
+        if end >= right || !row[end].equals(&prev[end]) || !plain(&row[end]) {
+            return end;
+        }
+        end += 1;
+    }
+}
+
+/// The text colour and style that `cell` needs. A blank shows only its background: the
+/// foreground and weight stay as the terminal has them, so solid cells don't force a colour
+/// change. (Not so for a full block: terminals may draw it a pixel short of the cell, and the
+/// background shows in the gap.)
+#[inline(always)]
+fn look(cell: &Cell, pen: Ink) -> (Color, Style) {
+    if !cell.is_blank() {
+        return (cell.fg, cell.style());
+    }
+    let kept = pen.style.bits() & KEEP_ON_BLANK.bits();
+    (pen.fg, Style::from_bits(kept | cell.style().without(KEEP_ON_BLANK).bits()))
+}
+
+/// A character that every terminal draws one column wide.
+#[inline(always)]
+fn is_usual(c: &Cell) -> bool {
+    matches!(c.code(), ..0x1100 | 0x1160..0x2100 | 0x2500..0x25A0 | 0x2800..0x2900)
 }
 
 /// A plain blank in the default background: nothing to see.
@@ -993,19 +1117,22 @@ fn plain(c: &Cell) -> bool {
 }
 
 fn plain_past_latin(c: &Cell) -> bool {
-    !c.is_pad()
-        && (c.place().is_some()
-            || matches!(c.ch(), '\u{2500}'..='\u{259F}' | '\u{2800}'..='\u{28FF}'))
+    !c.is_pad() && (c.place().is_some() || is_drawing(c.ch()))
+}
+
+/// Box drawing, blocks and braille, which every frame is made of and every terminal draws one
+/// column wide.
+fn is_drawing(c: char) -> bool {
+    matches!(c, '\u{2500}'..='\u{259F}' | '\u{2800}'..='\u{28FF}')
 }
 
 /// Whether a terminal might give this character another width than we did: emoji, anything
-/// wide, and the symbol blocks terminals and Unicode versions disagree on. Not box drawing,
-/// blocks or braille, which every frame is made of and every terminal draws one column wide.
+/// wide, and the symbol blocks terminals and Unicode versions disagree on.
 fn measures_oddly(c: char, next_is_pad: bool) -> bool {
     next_is_pad
         || c > '\u{FFFF}'
         || matches!(c, '\u{2100}'..='\u{2BFF}' | '\u{FE00}'..='\u{FE0F}' | '\u{3000}'..)
-            && !matches!(c, '\u{2500}'..='\u{259F}' | '\u{2800}'..='\u{28FF}')
+            && !is_drawing(c)
 }
 
 /// Brings the pen to these colours and styles, sending only what changes (a moving picture
@@ -1018,27 +1145,31 @@ fn set_ink<'a>(
     bg: Color,
     style: Style,
 ) -> &'a mut Ink {
-    // changed where it lies: handed back by value, it is stored in words and read back in
-    // pairs, and the processor waits for that on every cell of a moving picture
     match held {
         Some(ink) => {
-            if (fg, bg, style) != (ink.fg, ink.bg, ink.style) {
-                if style == ink.style && fg != ink.fg && bg != ink.bg && fg.is_rgb() && bg.is_rgb()
-                {
-                    writer::rgb_both(out, fg, bg);
-                } else if style == ink.style && bg == ink.bg && fg.is_rgb() {
-                    writer::rgb_alone(out, b"38", fg);
-                } else {
-                    changed_sgr(out, *ink, fg, bg, style);
-                }
-                (ink.fg, ink.bg, ink.style) = (fg, bg, style);
-            }
+            change_ink(out, ink, fg, bg, style);
             ink
         }
         None => {
             full_sgr(out, fg, bg, style);
             held.insert(Ink { fg, bg, style, underline: Color::DEFAULT })
         }
+    }
+}
+
+#[inline(always)]
+fn change_ink(out: &mut Sink<'_>, ink: &mut Ink, fg: Color, bg: Color, style: Style) {
+    // changed where it lies: handed back by value, it is stored in words and read back in
+    // pairs, and the processor waits for that on every cell of a moving picture
+    if (fg, bg, style) != (ink.fg, ink.bg, ink.style) {
+        if style == ink.style && fg != ink.fg && bg != ink.bg && fg.is_rgb() && bg.is_rgb() {
+            writer::rgb_both(out, fg, bg);
+        } else if style == ink.style && bg == ink.bg && fg.is_rgb() {
+            writer::rgb_alone(out, b"38", fg);
+        } else {
+            out.apart(|out| changed_sgr(out, *ink, fg, bg, style));
+        }
+        (ink.fg, ink.bg, ink.style) = (fg, bg, style);
     }
 }
 
