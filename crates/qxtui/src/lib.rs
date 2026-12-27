@@ -7,6 +7,7 @@ pub mod layout;
 pub mod render;
 pub mod signal;
 pub mod terminal;
+pub mod text;
 
 pub use color::Color;
 pub use geom::{Point, Rect, Size};
