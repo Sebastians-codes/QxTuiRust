@@ -436,7 +436,7 @@ wrong until their last command, 1080p, six frames each ("wrong": five or six of 
 | AMD → AMD, graphics queue | all right: the card works through one queue in order | all right |
 | AMD → NVIDIA | wrong | all right |
 | NVIDIA → NVIDIA | wrong | wrong: the driver always says "done" |
-| NVIDIA → AMD | not run | wrong, for the same reason |
+| NVIDIA → AMD | wrong | wrong, for the same reason |
 
 So the window polls each buffer before it uses it. That costs 2 to 7 µs when it is done and catches
 the mistake of an AMD program. A program that draws *after* `Ready` does the same to itself, and
@@ -447,8 +447,8 @@ graphics queue busy for 400 ms, the window waited as long to draw its shared buf
 draw only a texture of its own that nobody shares (401 ms); `poll` changed nothing about that. With
 the same work in the card's compute queue the window drew in about 1 ms all the while. So it isn't
 the buffer that holds the window up, and any program with such frames freezes hyq today. On NVIDIA
-it doesn't happen (1.2 ms). Whether a queue of higher priority would help the window on AMD is in
-§11.
+it doesn't happen (1.2 to 2.2 ms). Whether a queue of higher priority would help the window on AMD
+is in §11.
 
 ## 7. Stage three, perhaps: changed cells
 
