@@ -24,7 +24,7 @@ internal static class BenchRender
         return scenes;
     }
 
-    private sealed class Screen(int w, int h)
+    internal sealed class Screen(int w, int h)
     {
         public readonly CellBuffer Back = new(w, h);
         public readonly Renderer Renderer = new(w, h);

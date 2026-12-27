@@ -2,6 +2,7 @@
 //! what they wrote: a scene only counts when the hashes agree.
 
 mod render;
+mod text;
 
 /// A scene's frames, borrowing from the scene rather than copying them out.
 pub trait Scene {
@@ -10,7 +11,9 @@ pub trait Scene {
 
 /// Every scene by name, built when asked for.
 pub fn scenes() -> Vec<(String, Build)> {
-    render::scenes()
+    let mut scenes = render::scenes();
+    scenes.extend(text::scenes());
+    scenes
 }
 
 pub type Build = Box<dyn Fn() -> Box<dyn Scene>>;
