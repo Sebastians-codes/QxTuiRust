@@ -1,21 +1,23 @@
 //! Just enough JSON to read a theme file: strict, but for comments and trailing commas.
 
+use std::borrow::Cow;
+
 /// How deep arrays and objects may nest.
 const MAX_DEPTH: u32 = 64;
 
 /// A value and the text it was read from.
 pub(super) struct Json<'a> {
     pub raw: &'a str,
-    pub value: Value,
+    pub value: Value<'a>,
     items: Vec<Json<'a>>,
-    keys: Vec<String>,
+    keys: Vec<Cow<'a, str>>,
 }
 
-pub(super) enum Value {
+pub(super) enum Value<'a> {
     Null,
     Bool(bool),
     Number,
-    String(String),
+    String(Cow<'a, str>),
     Array,
     Object,
 }
@@ -28,7 +30,7 @@ impl<'a> Json<'a> {
 
     /// The members of an object, in the order written, repeats and all.
     pub fn members(&self) -> impl Iterator<Item = (&str, &Json<'a>)> {
-        self.keys.iter().map(String::as_str).zip(&self.items)
+        self.keys.iter().map(|k| &**k).zip(&self.items)
     }
 
     /// The last member of this name.
@@ -208,21 +210,28 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// A string, from its opening quote. Half a surrogate pair reads as U+FFFD.
-    fn string(&mut self) -> Result<String, String> {
+    /// A string, from its opening quote. Half a surrogate pair reads as U+FFFD. One without
+    /// an escape is the text's own and is not copied.
+    fn string(&mut self) -> Result<Cow<'a, str>, String> {
         self.at += 1;
         let mut out = String::new();
         loop {
-            let rest = &self.text[self.at..];
+            let text = self.text;
+            let rest = &text[self.at..];
             let plain = rest
                 .bytes()
                 .position(|b| matches!(b, b'"' | b'\\' | ..b' '))
                 .ok_or_else(|| self.wrong("a string without an end"))?;
-            out.push_str(&rest[..plain]);
             self.at += plain;
             if self.take(b'"') {
-                return Ok(out);
+                // nothing yet means no escape so far: every one adds a character
+                if out.is_empty() {
+                    return Ok(Cow::Borrowed(&rest[..plain]));
+                }
+                out.push_str(&rest[..plain]);
+                return Ok(Cow::Owned(out));
             }
+            out.push_str(&rest[..plain]);
             if !self.take(b'\\') {
                 return Err(self.wrong("a control character in a string"));
             }
