@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use crate::anim::Clock;
+use crate::anim::{Clock, Scheduler};
 use crate::core::canvas::Canvas;
 use crate::core::theme::{Theme, ThemeRole};
 use crate::core::widget::{Cx, Erased, Node, Place, View, Widget};
@@ -14,11 +14,20 @@ use crate::layout::{Content, Layout, NodeId, Style};
 use crate::render::{Cell, CellBuffer, RenderResult, Renderer, Style as CellStyle};
 use crate::{Rect, Size};
 
+mod time;
+mod work;
+
+use time::{Due, Timer};
+pub use work::Sender;
+
 /// The application: its state, and the one place its messages arrive.
 pub trait App: Sized + 'static {
     type Msg: 'static;
 
     fn update(&mut self, ui: &mut Ui<Self>, msg: Self::Msg);
+
+    /// A job panicked, or no thread could be had for it: `what` it said.
+    fn fault(&mut self, _ui: &mut Ui<Self>, _what: String) {}
 }
 
 /// How long the terminal has to hold still after a resize before the screen is sent once more:
@@ -203,7 +212,13 @@ pub struct Ui<A: App> {
     /// Counts whatever may have overwritten painted cells behind their widgets' backs.
     epoch: u64,
     pass: u64,
-    clock: Clock,
+    /// Every transition and timer, and the clock the frames are timed by.
+    timers: Scheduler<Due>,
+    /// Stands in for `timers` while they tick, and is `None` then.
+    spare: Option<Scheduler<Due>>,
+    /// The app's timers and everything that fires once; [`Due::Listed`] names a place here.
+    listed: Vec<Option<Timer<A>>>,
+    work: work::Work<A>,
     settle_at: Option<Duration>,
 
     // kept for their capacity
@@ -300,7 +315,10 @@ impl<A: App> Ui<A> {
             renderer: Renderer::new(width, height),
             epoch: 0,
             pass: 0,
-            clock: Clock::default(),
+            timers: Scheduler::new(Clock::default()),
+            spare: Some(Scheduler::new(Clock::default())),
+            listed: Vec::new(),
+            work: work::Work::default(),
             settle_at: None,
             stack: Vec::new(),
             moved: Vec::new(),
@@ -487,6 +505,8 @@ impl<A: App> Ui<A> {
                 self.free.push(index);
             }
         }
+        self.forget_timers();
+        self.work.forget(&self.store);
     }
 
     fn unlink(&mut self, index: usize) {
@@ -755,11 +775,11 @@ impl<A: App> Ui<A> {
 
     /// The clock frames are timed by: a test sets a virtual one.
     pub fn set_clock(&mut self, clock: Clock) {
-        self.clock = clock;
+        self.timers.clock = clock;
     }
 
     pub fn clock_mut(&mut self) -> &mut Clock {
-        &mut self.clock
+        &mut self.timers.clock
     }
 
     // ---- what widgets say --------------------------------------------------------------
@@ -865,9 +885,7 @@ impl<A: App> Ui<A> {
             slot.get_or_insert(connect);
         }
         if let Some(message) = message {
-            self.running += 1;
-            app.update(self, message);
-            self.running -= 1;
+            self.update(app, message);
         }
     }
 
@@ -877,19 +895,21 @@ impl<A: App> Ui<A> {
     /// nothing when nothing changed.
     pub fn frame(&mut self, app: &mut A, out: &mut Vec<u8>) -> RenderResult {
         self.settle(app);
+        self.deliver_posted(app);
         if std::mem::take(&mut self.resized) {
             // every cell starts over: keeping what overlaps would keep what widgets on their
             // way had painted over each other
             self.base.resize(self.size.w, self.size.h, false);
             self.renderer.resize(self.size.w, self.size.h);
-            self.settle_at = Some(self.clock.now() + RESIZE_SETTLE);
+            self.settle_at = Some(self.timers.clock.now() + RESIZE_SETTLE);
             self.invalidate_all();
             self.needs_layout = true;
         }
-        let settled = self.settle_at.is_some_and(|at| self.clock.now() >= at);
+        let settled = self.settle_at.is_some_and(|at| self.timers.clock.now() >= at);
         if settled {
             self.settle_at = None;
         }
+        self.tick_timers(app);
         if self.tree_changed {
             self.rebuild_order();
         }
@@ -912,7 +932,7 @@ impl<A: App> Ui<A> {
     }
 
     fn check_watches(&mut self, app: &A) {
-        let now = self.clock.now();
+        let now = self.timers.clock.now();
         let mut kept = 0;
         for at in 0..self.watchers.len() {
             let index = self.watchers[at];
@@ -981,7 +1001,7 @@ impl<A: App> Ui<A> {
             return;
         }
         let root = self.store.slots[self.root as usize].node;
-        let now = self.clock.now();
+        let now = self.timers.clock.now();
         let mut content =
             Measure { store: &mut self.store, node_slots: &self.node_slots, app, now };
         self.layout.compute(root, self.size.w, self.size.h, &mut content);
@@ -1052,7 +1072,7 @@ impl<A: App> Ui<A> {
         let mut any = false;
         let mut from = 0;
         // one reading for the pass: it costs about as much as painting a label
-        let now = self.clock.now();
+        let now = self.timers.clock.now();
         while let Some(at) = next_bit(&self.dirty, from) {
             from = at + 1;
             self.dirty[at / 64] &= !(1 << (at % 64));

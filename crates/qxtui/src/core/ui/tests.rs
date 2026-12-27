@@ -23,6 +23,10 @@ impl App for Mine {
     fn update(&mut self, _ui: &mut Ui<Self>, msg: String) {
         self.log.borrow_mut().push(format!("update {msg}"));
     }
+
+    fn fault(&mut self, _ui: &mut Ui<Self>, what: String) {
+        self.log.borrow_mut().push(format!("fault {what}"));
+    }
 }
 
 /// Fills its rect with a letter and writes down what happens to it.
@@ -80,6 +84,24 @@ impl Widget<Mine> for Probe {
             _ => return false,
         }
         true
+    }
+
+    fn tick(&mut self, cx: &mut Cx<'_, Mine, String>, key: u32, cycle: i64) {
+        self.note(&format!("tick {key} {cycle} at"));
+        // key 9 takes its widget away
+        if key == 9 {
+            let me = cx.ui.me();
+            cx.ui.remove(me);
+        }
+    }
+
+    fn animate(&mut self, _cx: &mut Cx<'_, Mine, String>, key: u32, value: f32) {
+        self.note(&format!("value {key} {value} of"));
+    }
+
+    fn received(&mut self, _cx: &mut Cx<'_, Mine, String>, what: Box<dyn Any + Send>) {
+        let what = what.downcast::<&str>().map_or("?", |s| *s);
+        self.note(&format!("{what} received by"));
     }
 
     fn mounted(&mut self, cx: &mut Cx<'_, Mine, String>) {
@@ -609,3 +631,6 @@ fn a_screen_of_no_cells_is_one_cell() {
     b.frame();
     assert_eq!(b.row(0), "a");
 }
+
+#[cfg(test)]
+mod loop_work;

@@ -21,6 +21,11 @@ impl Cancel {
     pub fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }
+
+    /// No clone of it is left anywhere else: nobody will look at it again.
+    pub(crate) fn is_let_go(&self) -> bool {
+        Arc::strong_count(&self.0) == 1
+    }
 }
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -34,11 +39,6 @@ pub struct Jobs<T> {
 impl<T: Send + 'static> Jobs<T> {
     pub fn new(answers: Post<T>) -> Self {
         Self { answers, held: None }
-    }
-
-    /// From now on jobs wait for [`run_held`](Self::run_held).
-    pub fn hold(&mut self) {
-        self.held.get_or_insert_default();
     }
 
     /// Runs what `work` answers in the background. A panic in it is answered as `fault`
@@ -68,6 +68,13 @@ impl<T: Send + 'static> Jobs<T> {
                 }
             }
         }
+    }
+}
+
+impl<T> Jobs<T> {
+    /// From now on jobs wait for [`run_held`](Self::run_held).
+    pub fn hold(&mut self) {
+        self.held.get_or_insert_default();
     }
 
     /// Runs the held jobs, oldest first.

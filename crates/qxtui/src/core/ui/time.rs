@@ -1,0 +1,167 @@
+//! Timers and transitions: the widgets' and the app's, all on the one scheduler.
+
+use std::time::Duration;
+
+use super::{App, Ui, WidgetId};
+use crate::anim::{AnimId, Step, Transition};
+use crate::core::widget::Tree;
+
+/// What a step of the scheduler is for.
+#[derive(Clone, Copy)]
+pub(super) enum Due {
+    Tick(WidgetId, u32),
+    Animation(WidgetId, u32),
+    /// A place in [`Ui::listed`].
+    Listed(u32),
+}
+
+pub(super) struct Timer<A: App> {
+    id: AnimId,
+    once: bool,
+    to: To<A>,
+}
+
+enum To<A: App> {
+    Widget(WidgetId, u32),
+    App(Box<dyn FnMut() -> A::Msg>),
+}
+
+impl<A: App> Ui<A> {
+    /// Hands `update` what `message` makes, every `interval`.
+    pub fn every(
+        &mut self,
+        interval: Duration,
+        message: impl FnMut() -> A::Msg + 'static,
+    ) -> AnimId {
+        self.list(interval, false, To::App(Box::new(message)))
+    }
+
+    /// Hands `update` what `message` makes, once, `delay` from now.
+    pub fn after(&mut self, delay: Duration, message: impl FnMut() -> A::Msg + 'static) -> AnimId {
+        self.list(delay, true, To::App(Box::new(message)))
+    }
+
+    /// Stops a timer or a transition; nothing for one that has ended.
+    pub fn cancel(&mut self, id: AnimId) {
+        self.timers.cancel(id);
+        for place in &mut self.listed {
+            if place.as_ref().is_some_and(|t| t.id == id) {
+                *place = None;
+            }
+        }
+    }
+
+    /// When the next timer is due, on the `Ui`'s clock.
+    pub fn next_deadline(&self) -> Option<Duration> {
+        self.timers.next_deadline()
+    }
+
+    /// Whether a transition runs, so that every frame has something to do.
+    pub fn animating(&self) -> bool {
+        self.timers.has_continuous()
+    }
+
+    fn list(&mut self, interval: Duration, once: bool, to: To<A>) -> AnimId {
+        let place = self.listed.iter().position(Option::is_none).unwrap_or(self.listed.len());
+        let id = self.timers.every(interval, Due::Listed(place as u32));
+        let timer = Some(Timer { id, once, to });
+        match self.listed.get_mut(place) {
+            Some(free) => *free = timer,
+            None => self.listed.push(timer),
+        }
+        id
+    }
+
+    /// Ends what belongs to widgets that are gone.
+    pub(super) fn forget_timers(&mut self) {
+        let (store, listed) = (&self.store, &mut self.listed);
+        let gone = |id: WidgetId| store.find(id).is_none();
+        self.timers.cancel_if(|due| match due {
+            Due::Tick(id, _) | Due::Animation(id, _) => gone(id),
+            Due::Listed(place) => {
+                let place = &mut listed[place as usize];
+                let ends = matches!(place, Some(Timer { to: To::Widget(id, _), .. }) if gone(*id));
+                if ends {
+                    *place = None;
+                }
+                ends
+            }
+        });
+    }
+
+    /// Steps what is due. What it calls may start and stop timers and transitions.
+    pub(super) fn tick_timers(&mut self, app: &mut A) {
+        let Some(spare) = self.spare.take() else { return };
+        let mut running = std::mem::replace(&mut self.timers, spare);
+        running.tick(|running, due, step| {
+            // for the call the scheduler is where a widget looks for it
+            std::mem::swap(running, &mut self.timers);
+            self.fire(app, due, step);
+            std::mem::swap(running, &mut self.timers);
+        });
+        self.spare = Some(std::mem::replace(&mut self.timers, running));
+    }
+
+    fn fire(&mut self, app: &mut A, due: Due, step: Step) {
+        match (due, step) {
+            (Due::Tick(id, key), Step::Cycle(cycle)) => self.fire_tick(app, id, key, cycle),
+            (Due::Animation(id, key), Step::Value(value)) => {
+                if self.store.find(id).is_some() {
+                    self.invalidate(id);
+                    self.call(id, |w, ui| w.animate(app, ui, id, key, value));
+                }
+            }
+            (Due::Listed(place), Step::Cycle(cycle)) => {
+                let Some(timer) = self.listed[place as usize].take() else { return };
+                let (id, once) = (timer.id, timer.once);
+                if once {
+                    self.timers.cancel(id);
+                }
+                match timer.to {
+                    To::Widget(widget, key) => self.fire_tick(app, widget, key, cycle),
+                    To::App(mut message) => {
+                        let msg = message();
+                        // back before `update`, which may cancel it
+                        if !once {
+                            self.listed[place as usize] =
+                                Some(Timer { id, once, to: To::App(message) });
+                        }
+                        self.update(app, msg);
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.settle(app);
+    }
+
+    fn fire_tick(&mut self, app: &mut A, id: WidgetId, key: u32, cycle: i64) {
+        if self.store.find(id).is_none() {
+            return;
+        }
+        self.invalidate(id);
+        self.call(id, |w, ui| w.tick(app, ui, id, key, cycle));
+    }
+}
+
+impl<A: App, E: 'static> Tree<'_, A, E> {
+    /// Calls [`Widget::tick`](crate::core::widget::Widget::tick) with `key` every `interval`,
+    /// until cancelled or the widget is removed.
+    pub fn every(&mut self, key: u32, interval: Duration) -> AnimId {
+        let due = Due::Tick(self.me(), key);
+        self.timers.every(interval, due)
+    }
+
+    /// The same once, `delay` from now.
+    pub fn after(&mut self, key: u32, delay: Duration) -> AnimId {
+        let me = self.me();
+        self.list(delay, true, To::Widget(me, key))
+    }
+
+    /// Takes a value from `from` to `to`, handing each step to
+    /// [`Widget::animate`](crate::core::widget::Widget::animate) with `key`.
+    pub fn animate(&mut self, key: u32, from: f32, to: f32, transition: Transition) -> AnimId {
+        let due = Due::Animation(self.me(), key);
+        self.timers.animate(from, to, transition, due)
+    }
+}

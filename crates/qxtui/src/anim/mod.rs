@@ -264,6 +264,21 @@ impl<T: Copy> Scheduler<T> {
         }
     }
 
+    /// [`Scheduler::cancel`] for all whose tag `gone` says so of, in one pass.
+    pub fn cancel_if(&mut self, mut gone: impl FnMut(T) -> bool) {
+        for r in self.running.iter_mut().filter(|r| !r.cancelled) {
+            if gone(r.tag) {
+                r.cancelled = true;
+                self.cancelled += 1;
+                if matches!(r.kind, Kind::Transition { .. }) {
+                    self.transitions -= 1;
+                } else {
+                    self.deadline.set(None);
+                }
+            }
+        }
+    }
+
     /// True once it has finished or was cancelled.
     pub fn is_completed(&self, id: AnimId) -> bool {
         !self.running.iter().any(|r| r.id == id && !r.cancelled)
