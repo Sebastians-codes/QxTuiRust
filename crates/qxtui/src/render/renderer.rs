@@ -14,6 +14,9 @@ mod tests;
 
 /// More changed runs than this: the whole screen is one rect (merging is quadratic).
 const MAX_DIRTY_RUNS: usize = 256;
+/// From this many cells a frame that changed little is copied back cell by cell: it no
+/// longer fits the caches.
+const SPARSE_CELLS: usize = 1 << 15;
 /// The fewest trailing blanks worth an erase (`ESC[K`) instead of writing them.
 const MIN_ERASE: i32 = 4;
 /// Moving the cursor forward costs about 5 bytes: only runs of unchanged palette cells this
@@ -383,15 +386,20 @@ impl Renderer {
         }
 
         let damage_rects = if full_repaint { 1 } else { self.damage.len() };
-        if scanned_all {
-            self.prev.copy_from_slice(back.cells());
-        } else {
-            let w = width as usize;
-            let rows = back.cells().chunks_exact(w).zip(self.prev.chunks_exact_mut(w));
-            for ((new, old), &dirty) in rows.zip(back.row_dirty()) {
-                if dirty {
-                    old.copy_from_slice(new);
-                }
+        let w = width as usize;
+        // a big frame that came out as few bytes changed little, and writing over all of
+        // `prev` would send megabytes back to memory
+        let cells = back.cells().len();
+        let sparse = cells >= SPARSE_CELLS && out.len() - start < cells / 4;
+        let rows = back.cells().chunks_exact(w).zip(self.prev.chunks_exact_mut(w));
+        for ((new, old), &dirty) in rows.zip(back.row_dirty()) {
+            if !dirty && !scanned_all {
+                continue;
+            }
+            if sparse {
+                copy_changed(new, old);
+            } else {
+                old.copy_from_slice(new);
             }
         }
         back.clear_dirty();
@@ -466,6 +474,17 @@ impl Renderer {
             region.copy_within(..kept, by);
             region[..by].fill(Cell::EMPTY);
         }
+    }
+}
+
+/// Makes `old` equal to `new`, writing only near the cells that differ.
+fn copy_changed(new: &[Cell], old: &mut [Cell]) {
+    let mut x = 0;
+    while x < new.len() {
+        x += scan::equal_run(&new[x..], &old[x..]);
+        let end = new.len().min(x + 4);
+        old[x..end].copy_from_slice(&new[x..end]);
+        x = end;
     }
 }
 

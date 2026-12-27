@@ -1104,3 +1104,23 @@ fn an_emoji_changed_beside_anothers_right_half_is_sent_again() {
         assert_eq!(screen.get(0, 0).ch, emoji);
     }
 }
+
+#[test]
+fn a_big_frame_with_little_changed_is_remembered_whole() {
+    let (w, h) = (600, 60);
+    let mut back = CellBuffer::new(w, h);
+    let mut renderer = Renderer::new(w, h);
+    let mut out = Vec::new();
+    renderer.render(&mut back, &mut out, false);
+    for frame in 0..50 {
+        // runs at both ends of a row, long and short, and more of them than damage holds
+        for n in 0..300 {
+            let (x, y) = ((n * 37 + frame * 11) % w, (n * 13 + frame) % h);
+            back.write_text(x, y, &"x".repeat(1 + (n % 7) as usize), TextStyle::default());
+            back.write_text(w - 1 - n % 3, y, "y", TextStyle::default());
+        }
+        renderer.render(&mut back, &mut out, false);
+        assert!(back.cells() == &renderer.prev[..], "frame {frame}");
+        back.clear();
+    }
+}
