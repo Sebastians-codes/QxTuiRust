@@ -10,7 +10,7 @@ use crate::anim::Clock;
 use crate::core::canvas::Canvas;
 use crate::core::theme::{Theme, ThemeRole};
 use crate::core::widget::{Cx, Erased, Flags, Node, Place, View, Widget};
-use crate::layout::{Content, Layout, NodeId, Style};
+use crate::layout::{Content, Layout, NodeId, Style, take_out};
 use crate::render::{Cell, CellBuffer, RenderResult, Renderer, Style as CellStyle};
 use crate::terminal::{KeyEvent, MouseEvent};
 use crate::{Rect, Size};
@@ -612,9 +612,7 @@ impl<A: App> Ui<A> {
         let parent = self.store.slots[index].parent;
         if parent != NONE {
             let children = &mut self.store.slots[parent as usize].children;
-            if let Some(at) = children.iter().position(|&c| c == index as u32) {
-                children.remove(at);
-            }
+            take_out(children, index as u32);
             self.store.slots[index].parent = NONE;
             self.layout.detach(self.store.slots[index].node);
         }
