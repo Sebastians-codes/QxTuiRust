@@ -16,6 +16,8 @@ var modules = new Dictionary<string, Action<Script, Reply>>
     ["width"] = Basics.Width,
     ["keys"] = Keys.Run,
     ["caps"] = Caps.Run,
+    ["layout"] = Layouts.Run,
+    ["anim"] = Anims.Run,
 };
 
 if (args.Length > 0 && args[0] == "bench") return Bench.Run(args[1..]);

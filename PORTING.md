@@ -12,14 +12,17 @@ C# paths are under `parity/.ref/src/QxTui` after `make oracle`; tests under
 | Render/Cell | render/cell | through render | done |
 | Render/CellBuffer, RenderClip, UnicodeWidth, Text, TextWrap, Box | render/{buffer,width,text,wrap,frame} | width, buffer, text | — |
 | Render/Renderer, SpanWriter, DamageRect, KittyPlaceholder, Caret | render/{renderer,writer,damage,image,caret} | render | — |
-| Layout/LayoutNode, Placement, Dsl | layout | layout | — |
-| Animation/*, Reactive/Signal, Core/SmoothedSampler | anim, signal | anim | — |
+| Layout/LayoutNode, Placement, Dsl | layout | layout | done |
+| Animation/*, Reactive/Signal, Core/SmoothedSampler | anim, signal | anim | done |
 | Terminal/KeyParser, MouseEvent, CprSniffer | terminal/{keys,mouse,cpr} | keys, caps | done |
 | Terminal/TerminalCaps, TerminalSequences | terminal/{caps,sequences} | caps | done |
 | Render/Syntax, SyntaxLines | text/syntax | syntax | — |
 | Render/Markdown, LineDiff, Core/Fuzzy | text/{markdown,diff,fuzzy} | text tools | — |
 | Core/Theme, ThemeFile | core/theme | theme | — |
 | Render/KeyHints, StatusLine, HalfBlockSurface, Sparkline, Bar, RingHistory | render/… | painters | — |
+
+Of Layout/Dsl nothing is carried over: a `Style` literal does what its setters do, and its
+`Compose` helpers build widgets, so they come with those.
 
 ## 2. The app (after 1's renderer, layout and keys)
 
