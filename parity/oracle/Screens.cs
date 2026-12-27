@@ -261,7 +261,7 @@ internal static class Screens
                 {
                     bool keep = l.Bool();
                     int code = l.Int();
-                    var program = new System.Diagnostics.ProcessStartInfo("/bin/sh", ["-c", $"exit {code}"]);
+                    var program = new System.Diagnostics.ProcessStartInfo("/bin/sh", ["-c", code < 0 ? $"kill {code} $$" : $"exit {code}"]);
                     Say($"external {App.RunExternal(program, keep)}");
                     break;
                 }

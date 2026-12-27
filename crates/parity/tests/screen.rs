@@ -419,7 +419,9 @@ fn run(app: &mut Texts, ui: &mut Ui<Texts>, l: &mut Line) {
         "external" => {
             let (keep, code) = (l.bool(), l.int());
             let mut program = Command::new("/bin/sh");
-            program.args(["-c", &format!("exit {code}")]);
+            // below zero: the signal that ends it
+            let end = if code < 0 { format!("kill {code} $$") } else { format!("exit {code}") };
+            program.args(["-c", &end]);
             deliver(app, ui);
             let code = ui.run_external(&mut program, keep).expect("it ran");
             deliver(app, ui);
@@ -674,7 +676,11 @@ impl Gen {
             }
             // each starts a program, so they are few
             9 if self.rng.one_in(8) => {
-                format!("external {} {}", u8::from(self.rng.one_in(2)), self.rng.below(3))
+                format!(
+                    "external {} {}",
+                    u8::from(self.rng.one_in(2)),
+                    self.rng.pick(&[0, 1, 2, -9])
+                )
             }
             10 if self.rng.one_in(2) => "reattach".into(),
             11 | 12 => {

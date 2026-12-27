@@ -1,7 +1,8 @@
 //! The frame loop over a terminal, and handing the terminal to another program and back.
 
 use std::io;
-use std::process::Command;
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
 use super::{App, Ui};
@@ -250,8 +251,8 @@ impl<A: App> Ui<A> {
     }
 
     /// Hands the terminal to `command`, waits for it and takes the terminal back. Answers
-    /// its exit code, `None` when it did not run or was ended by a signal. With
-    /// `keep_screen` the last frame stays up while it starts.
+    /// its exit code, 128 and the signal's number for one a signal ended, `None` when it did
+    /// not start. With `keep_screen` the last frame stays up while it starts.
     pub fn run_external(&mut self, command: &mut Command, keep_screen: bool) -> Option<i32> {
         if let Some(run) = &mut self.runner {
             return run(command);
@@ -267,7 +268,8 @@ impl<A: App> Ui<A> {
             host.terminal.resume();
         }
         self.enter_again();
-        status.ok().and_then(|status| status.code())
+        let code = |status: ExitStatus| status.code().or(status.signal().map(|n| 128 + n));
+        status.ok().and_then(code)
     }
 
     /// The terminal was swapped or came back, as a detached session's does: every mode is
