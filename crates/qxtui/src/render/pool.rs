@@ -132,45 +132,89 @@ impl Drop for Pool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::RecvTimeoutError;
+    use std::time::Duration;
 
     fn counts(pool: &mut Pool, parts: usize) -> Vec<usize> {
         let calls: Vec<AtomicUsize> = (0..parts).map(|_| AtomicUsize::new(0)).collect();
         pool.run(parts, &|part| {
             // the later parts finish last, so a run that returned early would show
-            std::thread::sleep(std::time::Duration::from_micros(part as u64 * 20));
+            std::thread::sleep(Duration::from_micros(part as u64 * 20));
             calls[part].fetch_add(1, Ordering::Relaxed);
         });
         calls.into_iter().map(AtomicUsize::into_inner).collect()
     }
 
+    /// A lost wake-up is a test that never ends: after a minute the whole process is stopped
+    /// instead, so that it fails and nothing is left running.
+    fn within_a_minute(test: impl FnOnce() + Send + 'static) {
+        let (ended, end) = std::sync::mpsc::channel();
+        let run = std::thread::spawn(move || {
+            test();
+            let _ = ended.send(());
+        });
+        if end.recv_timeout(Duration::from_secs(60)) == Err(RecvTimeoutError::Timeout) {
+            // past the harness, which would take the message with it
+            let _ = writeln!(std::io::stderr(), "the pool hangs");
+            std::process::abort();
+        }
+        if let Err(panicked) = run.join() {
+            panic::resume_unwind(panicked);
+        }
+    }
+
+    #[test]
+    fn no_wake_up_is_lost_over_many_rounds() {
+        within_a_minute(|| {
+            for pool_number in 0..50 {
+                // a new pool each time: its workers are still starting when the first job is
+                // given, and it is dropped while they may not have gone back to sleep
+                let mut pool = Pool::default();
+                for round in 0..400 {
+                    let parts = 1 + (round * 7 + pool_number) % 9;
+                    let ran = AtomicUsize::new(0);
+                    pool.run(parts, &|part| {
+                        ran.fetch_add(1 << part, Ordering::Relaxed);
+                    });
+                    assert_eq!(ran.into_inner(), (1 << parts) - 1, "round {round}");
+                }
+            }
+        });
+    }
+
     #[test]
     fn each_part_runs_once_however_the_number_of_parts_changes() {
-        let mut pool = Pool::default();
-        for round in 0..200 {
-            let parts = 1 + (round * 7) % 12;
-            assert_eq!(counts(&mut pool, parts), vec![1; parts], "round {round}");
-        }
-        assert_eq!(pool.workers.len(), 11);
+        within_a_minute(|| {
+            let mut pool = Pool::default();
+            for round in 0..200 {
+                let parts = 1 + (round * 7) % 12;
+                assert_eq!(counts(&mut pool, parts), vec![1; parts], "round {round}");
+            }
+            assert_eq!(pool.workers.len(), 11);
+        });
     }
 
     #[test]
     fn a_panic_on_any_thread_reaches_the_caller_after_the_others_are_done() {
-        let mut pool = Pool::default();
-        for bad in [0, 2] {
-            let done = AtomicUsize::new(0);
-            let result = panic::catch_unwind(AssertUnwindSafe(|| {
-                pool.run(4, &|part| {
-                    if part == bad {
-                        panic!("part {part}");
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                    done.fetch_add(1, Ordering::Relaxed);
-                });
-            }));
-            assert!(result.is_err());
-            assert_eq!(done.load(Ordering::Relaxed), 3);
-            assert_eq!(counts(&mut pool, 4), [1; 4]);
-        }
+        within_a_minute(|| {
+            let mut pool = Pool::default();
+            for bad in [0, 2] {
+                let done = AtomicUsize::new(0);
+                let result = panic::catch_unwind(AssertUnwindSafe(|| {
+                    pool.run(4, &|part| {
+                        if part == bad {
+                            panic!("part {part}");
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                        done.fetch_add(1, Ordering::Relaxed);
+                    });
+                }));
+                assert!(result.is_err());
+                assert_eq!(done.load(Ordering::Relaxed), 3);
+                assert_eq!(counts(&mut pool, 4), [1; 4]);
+            }
+        });
     }
 }
