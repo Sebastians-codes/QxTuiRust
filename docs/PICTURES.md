@@ -572,8 +572,68 @@ frames in milliseconds:
 | AMD, 4K | 6.6 / 7.0 | 6.6 / 6.8 | **4.4 / 4.5** |
 
 So hyq keeps one texture for each picture and fills it from staging buffers of its own that stay
-mapped. It holds for the usual frame. **On NVIDIA the slowest twentieth at 1080p takes about 6.5 ms
-in every one of the three**, twice the target, and why is not known; at 240 a second it is 3.3.
+mapped. In this trial that met the target for half of the frames on NVIDIA; in hyq itself it doesn't
+(§9.1).
+
+### 9.1 Stage one as measured
+
+hyq and QxTui as built, alone on the machine, 6 seconds a run, a window of 2560x1440 on a screen of
+60 Hz, a second pane that answers keys all the while. Times are half / 95 % / longest of the frames,
+in milliseconds. **Bold misses the target.** "Own clock" is a program that draws 60 a second whether
+or not the window is ready; "with `Next`" one that waits to be asked.
+
+| | Target | NVIDIA | AMD |
+|---|---|---|---|
+| 1080p: frame done to upload submitted, own clock | 3 | **5.9 / 6.2 / 6.2** | 0.6 / 0.7 / 1.1 |
+| 1080p: the same with `Next` | 3 | **5.9 / 5.9 / 13.0** | 0.6 / 1.0 / 7.1 |
+| 4K: the same, own clock | 14 | 8.6 / 14.0 / 26.4 | 10.2 / 12.7 / 13.9 |
+| 4K: the same with `Next` | 14 | 11.7 / 11.8 / 24.2 | 2.2 / 2.4 / 6.2 |
+| 960x540: the same, own clock | | 1.5 / 1.8 / 2.0 | 1.3 / 5.1 / 8.5 |
+| Upload submitted to drawn, 1080p with `Next` | 3 | **10.0 / 13.5 / 16.0** | **15.1 / 15.4 / 16.0** |
+| The same at 4K | 3 | **4.1 / 8.1 / 12.3** | **11.0 / 11.2 / 11.7** |
+| 1080p shown a second, made at 60 and at 240 | the screen's 60 | 59.8, 59.7 | 59.7, 59.7 |
+| 4K shown a second | 60 | 59.0 | 59.3 |
+| Server's CPU, 1080p at 60, beyond a window without pictures | 0 | 0 | 0 |
+| Window's CPU, 1080p at 60 (49 and 43 without pictures) | 150 ms/s | **389 ms/s** | 75 ms/s |
+| Window's CPU, 4K at 60 | | 566 ms/s | 201 ms/s |
+| Window's UI thread per frame, beyond a window without pictures | 0.5 | 0 | 0 |
+| Another pane's longest wait, over all runs (0.5 when idle) | 1 | 0.5 to 0.8, **1.1** once | 0.4 to 0.5 |
+| A tenth changed, 1080p: copy and upload | a tenth | 0.6, whole 5.9 | 0.1, whole 0.6 |
+| A tenth changed, 4K: copy and upload | a tenth | 2.4, whole 6.2 to 11.7 | 0.5, whole 2.5 |
+
+Beside it the same video in the same hyq by files, kitty's way (server's and window's CPU, frames
+shown a second, another pane's 95 % / longest):
+
+| | NVIDIA | AMD |
+|---|---|---|
+| 960x540 | 148 + 187 ms/s, 60.0, 0.3 / 2.0 | 154 + 99 ms/s, 59.9, 0.3 / 1.9 |
+| 1080p | 444 + 685 ms/s, 59.8, 4.3 / 8.7 | 361 + 406 ms/s, 59.8, 0.8 / 5.8 |
+| 4K | 1246 + 1289 ms/s, 49.0, 38 / 50 | 1247 + 1394 ms/s, 49.1, 41 / 47 |
+
+What it says:
+
+- Other panes hardly feel it any more: on AMD their longest wait is that of a window without
+  pictures, on NVIDIA up to twice that, at 4K too (kitty's way: 9 and 50 ms). The server does
+  nothing for a frame.
+- **On NVIDIA the copy into the staging buffer misses its target at 1080p**, and nearly all of the
+  window's CPU is that copy. It takes 5.9 ms for 8 MB, and at 4K 6 to 12 for 33 MB; a rare frame at
+  4K takes 24 to 26, past that target too. By its speed the buffer lies in the card's own memory:
+  wgpu asks for that for what the processor writes, and gets it when the card lets the processor
+  reach all of it. So the copy goes at the speed of the bus, and with this little to do the driver
+  keeps the bus slow: 2.5 GT/s in 70 of 80 readings while the video played, never above 5, on a link
+  that can do 16. The usual times at 4K fit a faster bus, the rare slow ones the slowest. Staging
+  buffers in main memory would spare the processor this, but the card would then fetch the pixels in
+  the queue the window draws with. Which is better is for a measurement to say.
+- **`Next` doesn't shorten the wait for a repaint yet.** It is said when a frame was drawn, so the
+  program draws at once and its frame then waits for the rest of the refresh. Said later, as late as
+  the frame can still make it, the wait would shrink to what is left over.
+- With its own clock a program that is out of step with the screen waits for its turn as well: the
+  window copies one frame of a picture for each repaint, so at 4K on AMD a frame lies up to 10 ms
+  before a copy of 2.5.
+
+Both misses look like work on hyq's side only, with the messages as they are. The picture is the
+same by both ways: screenshots of a still through Zemes and through kitty's protocol differ in no
+pixel, on either card.
 
 ## 10. Building it
 
