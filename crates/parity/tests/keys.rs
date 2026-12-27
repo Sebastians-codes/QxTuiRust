@@ -278,7 +278,14 @@ fn fragment(rng: &mut Rng, out: &mut Vec<u8>) {
             }
             s + "u"
         }
-        10 => format!("\x1b[27;{};{}~", mods(rng), code(rng)),
+        10 => {
+            // one field too few or too many as well: only three make a key
+            let mut s = format!("\x1b[27;{}", mods(rng));
+            for _ in 0..*rng.pick(&[1, 1, 1, 1, 0, 2, 2, 3]) {
+                _ = write!(s, ";{}", code(rng));
+            }
+            s + "~"
+        }
         11 => {
             let btn = match rng.below(4) {
                 0 => num(rng),
