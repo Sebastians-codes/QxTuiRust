@@ -71,16 +71,53 @@ fn is_wide_bmp_emoji(cp: u32) -> bool {
 
 /// Symbols inside the emoji blocks that are text style by default (🖼 🖥 🗑 🌡 🕹 …):
 /// terminals draw them one column wide, and counting two shifts the rest of the line.
+const TEXT_STYLE: [(u32, u32); 24] = [
+    (0x1F321, 0x1F32C),
+    (0x1F336, 0x1F336),
+    (0x1F37D, 0x1F37D),
+    (0x1F394, 0x1F39F),
+    (0x1F3CB, 0x1F3CE),
+    (0x1F3D4, 0x1F3DF),
+    (0x1F3F1, 0x1F3F3),
+    (0x1F3F5, 0x1F3F7),
+    (0x1F43F, 0x1F43F),
+    (0x1F441, 0x1F441),
+    (0x1F4FD, 0x1F4FE),
+    (0x1F53E, 0x1F54A),
+    (0x1F54F, 0x1F54F),
+    (0x1F568, 0x1F579),
+    (0x1F57B, 0x1F594),
+    (0x1F597, 0x1F5A3),
+    (0x1F5A5, 0x1F5FA),
+    (0x1F6C6, 0x1F6CB),
+    (0x1F6CD, 0x1F6CF),
+    (0x1F6D3, 0x1F6D4),
+    (0x1F6D8, 0x1F6DB),
+    (0x1F6E0, 0x1F6EA),
+    (0x1F6ED, 0x1F6F3),
+    (0x1F6FD, 0x1F6FF),
+];
+
+/// [`TEXT_STYLE`] as a bit for each of U+1F300 to U+1F6FF, as nearly every emoji asks.
+const TEXT_STYLE_BITS: [u64; 16] = {
+    let mut bits = [0; 16];
+    let mut range = 0;
+    while range < TEXT_STYLE.len() {
+        let (mut at, to) = TEXT_STYLE[range];
+        while at <= to {
+            let bit = (at - 0x1F300) as usize;
+            bits[bit / 64] |= 1 << (bit % 64);
+            at += 1;
+        }
+        range += 1;
+    }
+    bits
+};
+
+/// `cp` is in U+1F300 to U+1F6FF.
 fn is_text_style_symbol(cp: u32) -> bool {
-    matches!(
-        cp,
-        0x1F321..=0x1F32C | 0x1F336 | 0x1F37D | 0x1F394..=0x1F39F | 0x1F3CB..=0x1F3CE
-        | 0x1F3D4..=0x1F3DF | 0x1F3F1..=0x1F3F3 | 0x1F3F5..=0x1F3F7 | 0x1F43F | 0x1F441
-        | 0x1F4FD..=0x1F4FE | 0x1F53E..=0x1F54A | 0x1F54F | 0x1F568..=0x1F579
-        | 0x1F57B..=0x1F594 | 0x1F597..=0x1F5A3 | 0x1F5A5..=0x1F5FA | 0x1F6C6..=0x1F6CB
-        | 0x1F6CD..=0x1F6CF | 0x1F6D3..=0x1F6D4 | 0x1F6D8..=0x1F6DB | 0x1F6E0..=0x1F6EA
-        | 0x1F6ED..=0x1F6F3 | 0x1F6FD..=0x1F6FF
-    )
+    let bit = (cp - 0x1F300) as usize;
+    TEXT_STYLE_BITS[bit / 64] & 1 << (bit % 64) != 0
 }
 
 fn is_zero_width(cp: u32) -> bool {
@@ -147,6 +184,14 @@ mod tests {
             ("", 0),
         ] {
             assert_eq!(of_text(text), columns, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_bits_are_the_text_style_ranges() {
+        for cp in 0x1F300..0x1F700 {
+            let listed = TEXT_STYLE.iter().any(|&(from, to)| (from..=to).contains(&cp));
+            assert_eq!(is_text_style_symbol(cp), listed, "U+{cp:04X}");
         }
     }
 
