@@ -1,6 +1,6 @@
 # The second wave: the app and the widgets
 
-A design to approve. No code of it is written. xidian and Edi will be written against it.
+Approved. xidian and Edi will be written against it.
 
 ## Read this page
 
@@ -36,21 +36,28 @@ impl App for Xidian {
   in the middle of it. It is still before the next key and before the frame is drawn.
 - There are no reference cycles, no `Rc<RefCell<…>>` and no lifetimes in your types.
 
-**What only you can answer.**
+**Settled.**
 
-1. **Must the Rust xidian run on Windows?** It does today, and the port leaves Windows out.
-   *Recommended:* if you still use it there, yes, as one task after the widgets and before
-   xidian moves. The design keeps the terminal behind a trait, so it costs nothing to decide
-   late.
-2. **How should Edi's plugins load?** Today they are .NET assemblies loaded at run time that
-   hand back widgets. Rust has no stable way to do that. The choices: compiled in (rebuild to
-   add one), a separate process that talks a protocol (can't hand over widgets; it would
-   describe panels instead), or WebAssembly (much work). *Recommended:* compile the bundled
-   ones in, and decide the protocol for outside plugins with the Edi rewrite. Nothing below
-   depends on the answer.
+1. **Windows** comes later, as one task after the widgets and before xidian moves. Until then the
+   terminal stays behind a trait.
+2. **Edi's plugins**: the bundled ones are compiled in. The protocol for outside ones is decided
+   with the Edi rewrite.
 3. **Widgets neither app uses** (23 of them, about 4 300 lines of C#: list view, table, text
-   view, scroll view, markdown view, code view and smaller ones): port them now or after both
-   apps run? *Recommended:* after. A demo proves the design with widgets your apps do use.
+   view, scroll view, markdown view, code view and smaller ones) are ported after both apps run.
+
+## The speed goal
+
+Using the framework must be a lot faster than in C#, not only the parts below it.
+
+- Whole frames are **as fast as possible**. There is no number to stop at. A scene slower than the
+  C# (built native) fails.
+- Each scene is tuned until its profile is flat and two ideas in a row give under 3%. A scene
+  still above half the C#'s time when handed in comes with its profile and what was tried.
+- Data layouts are chosen for speed from the start, each backed by a measurement.
+- A steady frame allocates nothing, and a frame with nothing to do costs next to nothing.
+- The scenes come with A1 and grow with each task, for a deep and a wide tree: a steady frame,
+  one label changed, everything changed, a resize, adding and removing 1,000 widgets.
+- A review also looks for time left lying around, not only for mistakes.
 
 ## The design and its one real alternative
 
@@ -167,6 +174,13 @@ widget about to be painted, right before its `paint` and in paint order, with la
 it sees what `Render` would. `paint` stays read-only; `Canvas` takes the scroll hint. What
 `prepare` says is delivered after the frame, and a change it makes to the tree shows in the
 next one. `before_frame` is the C#'s `BeforeFrame`: before layout, overlays only.
+
+`cx.ui.repaint()` of itself inside `prepare` does nothing: the widget is painted right after,
+and that paint answers the request, as `Invalidate` inside the C#'s `Render` is lost when
+`Render` returns. So an app whose `prepare` asks every time still goes idle. A widget that wants
+another frame asks for it by what changes: a timer, an animation, work or `watch`. Repainting
+*another* widget from `prepare` is seen: in this frame if that one is painted later, else in the
+next. Two widgets that ask for each other every time never go idle, as in the C#.
 
 Pictures need no subscriptions. `View` and `Cx` have `graphics()`: whether the terminal can
 draw them (it answers a moment after the start), the cell's size in pixels, and a count of how
@@ -693,7 +707,7 @@ Each task has its code, the C# tests of what it ports, and its whole-screen pari
 - **C3** A demo with a tree, a field and a modal; whole-frame benchmark scenes; a new
   steady-frame allocation test in `crates/qxtui/tests/alloc.rs`. The C# has none for a whole
   frame (its own measure painting alone), so its figure has to be measured too.
-- You try the demo. What it shows wrong in this design is changed before the widgets.
+- The user tries the demo. What it shows wrong in this design is changed before the widgets.
 
 **4. The rest of what the apps need**
 
@@ -708,10 +722,10 @@ Then the apps; then the widgets they don't use.
 ## Left out
 
 - Inline mode (`InlineTerminal`, `IInlineHost`) and hot reload.
-- Windows, unless question 1 says otherwise.
+- Windows, until after the widgets.
 - `Composite`: a widget adds children in `mounted` and hears them in `child`.
 - Events as such, `Func` hooks into a parent, and a widget's `App` reference.
-- The widgets neither app uses, until both run (question 3).
+- The widgets neither app uses, until both run.
 
 ## C# bugs to fix on the way
 

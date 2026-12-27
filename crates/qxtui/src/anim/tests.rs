@@ -294,6 +294,9 @@ fn a_timer_without_an_interval_never_fires() {
     s.clock.advance(millis(1));
     assert!(tick(&mut s).is_empty());
     assert_eq!(s.next_deadline(), None);
+    // a clock at its very end reaches even the wake of never
+    s.clock.advance(Duration::MAX);
+    assert!(tick(&mut s).is_empty());
 }
 
 #[test]

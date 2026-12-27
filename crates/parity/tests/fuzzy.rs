@@ -147,3 +147,25 @@ fn long_texts_score_as_in_csharp() {
     }
     check(&script);
 }
+
+/// Few letters, so that each stands in many places and the alignments tie and cross.
+#[test]
+fn many_alignments_of_a_term_score_as_in_csharp() {
+    const FEW: &[&str] = &["a", "a", "b", "b", "A", "B", "c", "/", "_", " ", "1", "å", "😀"];
+    let mut rng = Rng::new(9);
+    let mut script = Script::new("fuzzy");
+    for _ in 0..20_000 {
+        let most = if rng.one_in(2) { 11 } else { FEW.len() };
+        let text: String = (0..rng.below(60)).map(|_| *rng.pick(&FEW[..most])).collect();
+        let query: String = (0..rng.range(1, 8)).map(|_| *rng.pick(&FEW[..most])).collect();
+        if halves_shared(&text, &query) {
+            continue;
+        }
+        script.push(format!(
+            "score {MAX_POSITIONS} {} {}",
+            Script::quote(&text),
+            Script::quote(&query)
+        ));
+    }
+    check(&script);
+}

@@ -266,3 +266,13 @@ fn control_colours_follow_the_state() {
     let chip = t.control(WidgetState::NONE, ThemeRole::Accent, ThemeRole::PanelBg);
     assert_eq!(chip.bg, t.panel_bg);
 }
+
+#[test]
+fn a_capital_past_ascii_is_lowered_in_a_name() {
+    let r = read(r##"{ "colors": { "syntax.É": "#010203", "text": "@syntax.é" } }"##);
+    assert_eq!(r.problems, [""; 0]);
+    let t = r.theme.unwrap();
+    assert_eq!(t.custom.get("syntax.é"), Some(&hex(0x010203)));
+    assert!(!t.custom.contains_key("syntax.É"));
+    assert_eq!(t.text, hex(0x010203));
+}

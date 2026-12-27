@@ -42,7 +42,13 @@ fn boundary(s: &str, i: usize) -> bool {
 pub(super) fn comment_markers(s: &str, mut found: impl FnMut(Range<usize>)) {
     const WORDS: [&str; 7] = ["TODO", "FIXME", "HACK", "XXX", "BUG", "NOTE", "WARNING"];
     let mut i = 0;
-    while i < s.len() {
+    // every word is three capitals or more, so one that starts at `i` or in the two places after
+    // has a capital at `i + 2`: most text is passed three bytes at a time
+    while let Some(third) = s.as_bytes().get(i + 2) {
+        if !third.is_ascii_uppercase() {
+            i += 3;
+            continue;
+        }
         let rest = &s.as_bytes()[i..];
         if matches!(rest[0], b'T' | b'F' | b'H' | b'X' | b'B' | b'N' | b'W')
             && let Some(w) = WORDS.iter().find(|w| rest.starts_with(w.as_bytes()))

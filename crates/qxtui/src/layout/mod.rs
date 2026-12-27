@@ -191,6 +191,14 @@ pub struct NodeId {
     generation: u32,
 }
 
+impl NodeId {
+    /// Small and dense among the nodes of one [`Layout`], for tables beside it; a removed
+    /// node's is given out again.
+    pub(crate) fn index(self) -> usize {
+        self.index as usize
+    }
+}
+
 #[derive(Debug, Default)]
 struct Node {
     style: Style,
@@ -247,7 +255,11 @@ impl Layout {
     /// Takes a node out of its parent; it and its subtree stay.
     pub fn detach(&mut self, id: NodeId) {
         if let Some(parent) = self.node_mut(id).parent.take() {
-            self.node_mut(parent).children.retain(|&c| c != id);
+            let children = &mut self.node_mut(parent).children;
+            // a node is under its parent once
+            if let Some(at) = children.iter().position(|&c| c == id) {
+                children.remove(at);
+            }
         }
     }
 
@@ -464,7 +476,7 @@ impl Layout {
         let grow_sum = self.hypothetical_sizes(at, row, main_room, cross_room, content);
         let gaps = i32::max(0, live - 1);
         let total_gap = style.gap.saturating_mul(gaps);
-        self.flex(at, main_room, total_gap, grow_sum);
+        self.flex(at, row, main_room, total_gap, grow_sum);
 
         // hard limits, then one correction pass for what the limited ones gave up
         let mut used = self.limit(at, base, row, total_gap);
@@ -613,12 +625,12 @@ impl Layout {
 
     /// Hands free space to the growing children, or takes what is too much from the
     /// shrinking ones.
-    fn flex(&mut self, at: usize, main_room: i32, total_gap: i32, grow_sum: f32) {
+    fn flex(&mut self, at: usize, row: bool, main_room: i32, total_gap: i32, grow_sum: f32) {
         let n = self.nodes[at].children.len();
         let base = self.sizes.len() - n;
         let free = main_room.saturating_sub(self.used(base, total_gap));
         if free > 0 && grow_sum > 0.0 {
-            self.grow(at, free, grow_sum, |s, _| s.grows());
+            self.grow(at, free, grow_sum, row, false);
         } else if free < 0 {
             let mut shrink_sum = 0.0;
             for (s, &mut size) in
@@ -654,7 +666,7 @@ impl Layout {
                 }
             }
             if grow_sum > 0.0 {
-                self.grow(at, free, grow_sum, |s, size| s.grows() && !s.at_max(size, row));
+                self.grow(at, free, grow_sum, row, true);
                 return true;
             }
             false
@@ -675,7 +687,9 @@ impl Layout {
 
     /// Shares `free` cells by grow weight among the children `open` lets in; the cells the
     /// rounding left go one each to the earliest of them.
-    fn grow(&mut self, at: usize, free: i32, grow_sum: f32, open: impl Fn(&Style, i32) -> bool) {
+    /// With `limited` a child at its maximum takes no more.
+    fn grow(&mut self, at: usize, free: i32, grow_sum: f32, row: bool, limited: bool) {
+        let open = |s: &Style, size: i32| s.grows() && !(limited && s.at_max(size, row));
         let n = self.nodes[at].children.len();
         let base = self.sizes.len() - n;
         let mut rest = free;
@@ -686,6 +700,10 @@ impl Layout {
                 *size = size.saturating_add(share);
                 rest = rest.saturating_sub(share);
             }
+        }
+        // more than one round of cells: the whole rounds at once, however many they are
+        if rest > n as i32 {
+            rest -= self.rounds(at, rest, row, limited);
         }
         let mut i = 0;
         let mut passed_over = 0;
@@ -703,6 +721,44 @@ impl Layout {
             }
             i = (i + 1) % n;
         }
+    }
+
+    /// Gives every open child the cells that as many whole rounds of one each as `rest` pays
+    /// for would, and answers how many those were.
+    fn rounds(&mut self, at: usize, rest: i32, row: bool, limited: bool) -> i32 {
+        let base = self.sizes.len() - self.nodes[at].children.len();
+        let kids = &self.nodes[at].children;
+        // how many cells a child takes before it is closed
+        let room = |s: &Style, size: i32| {
+            let max = if row { s.max_width } else { s.max_height };
+            match max.filter(|_| limited) {
+                _ if !s.grows() => 0,
+                Some(max) => (i64::from(max) - i64::from(size)).max(0),
+                None => i64::MAX,
+            }
+        };
+        let taken = |sizes: &mut [i32], rounds: i64| {
+            Self::sized(&self.nodes, kids, sizes)
+                .map(|(s, size)| room(s, *size).min(rounds))
+                .sum::<i64>()
+        };
+        let rest = i64::from(rest);
+        let (mut rounds, mut above) = (0, rest);
+        while rounds < above {
+            let middle = above - (above - rounds) / 2;
+            if taken(&mut self.sizes[base..], middle) <= rest {
+                rounds = middle;
+            } else {
+                above = middle - 1;
+            }
+        }
+        let mut given = 0;
+        for (s, size) in Self::sized(&self.nodes, kids, &mut self.sizes[base..]) {
+            let cells = room(s, *size).min(rounds);
+            *size = size.saturating_add(cells as i32);
+            given += cells;
+        }
+        given as i32
     }
 
     /// Takes `deficit` cells from the children `open` lets in, by shrink weight times size.
