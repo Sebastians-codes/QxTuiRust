@@ -16,11 +16,23 @@ pub struct Hunk {
     pub new_count: usize,
 }
 
-/// The longest trace kept for the next diff: one of a few thousand edits is let go.
-const KEPT_TRACE: usize = 1 << 20;
+/// The most words of the search's trail kept for the next diff: enough for [`MAX_COST`], a
+/// longer one is let go.
+const KEPT_WORDS: usize = 1 << 17;
+
+/// What a search works in.
+#[derive(Default)]
+struct Search {
+    /// How far the latest round got on each of its diagonals.
+    reach: Vec<i32>,
+    /// One bit for each diagonal of each round: whether it went on from the one above it.
+    trail: Vec<u64>,
+    /// The edits of the way found, the last first.
+    edits: Vec<Move>,
+}
 
 thread_local! {
-    static TRACE: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
+    static SEARCH: RefCell<Search> = RefCell::default();
 }
 
 /// The hunks that turn `old` into `new`, in order. Give lines as numbers (hashes, say), so
@@ -41,10 +53,10 @@ pub fn diff<T: PartialEq>(old: &[T], new: &[T], max_cost: usize) -> Vec<Hunk> {
     if a.is_empty() || b.is_empty() {
         return vec![whole];
     }
-    let moves = TRACE.with_borrow_mut(|trace| {
-        let moves = moves(a, b, max_cost, trace);
-        if trace.capacity() > KEPT_TRACE {
-            *trace = Vec::new();
+    let moves = SEARCH.with_borrow_mut(|search| {
+        let moves = moves(a, b, max_cost, search);
+        if search.trail.capacity() > KEPT_WORDS {
+            *search = Search::default();
         }
         moves
     });
@@ -101,81 +113,89 @@ enum Move {
     Insert,
 }
 
-/// Where round `d` of the search begins in its trace: the rounds before it hold one reach for
-/// each of their diagonals, 1 + 2 + … + d.
-fn round(d: usize) -> usize {
-    d * (d + 1) / 2
+/// The words of the trail before round `d`'s: a round has d+1 bits, in whole words.
+fn words_before(d: usize) -> usize {
+    let (full, rest) = (d / 64, d % 64);
+    32 * full * full.wrapping_sub(1) + 64 * full + rest * (full + 1)
 }
 
-/// Myers' greedy forward search: the moves from `a` to `b`, `None` past `max_cost` edits. The
-/// trace keeps each round's reach, so memory is O(cost²), bounded by `max_cost`.
+/// Myers' greedy forward search: the moves from `a` to `b`, `None` past `max_cost` edits. Only
+/// which way each round turned is kept: following those from the start finds the same places.
+/// That is a bit for every diagonal of every round, so memory is O(cost²) bits.
 fn moves<T: PartialEq>(
     a: &[T],
     b: &[T],
     max_cost: usize,
-    trace: &mut Vec<i32>,
+    search: &mut Search,
 ) -> Option<Vec<Move>> {
-    // i32 keeps the trace at half the memory: no text comes near 2^31 lines
+    // i32 keeps the reach small: no text comes near 2^31 lines
     let (n, m) = (a.len() as i32, b.len() as i32);
     let most = (a.len() + b.len()).min(max_cost);
+    let Search { reach, trail, edits } = search;
+    reach.clear();
+    trail.clear();
+    let mut found = None;
     // round d reaches on the diagonals -d, -d+2, …, d, each from the two beside it in the
     // round before, which lies just ahead of it
-    trace.clear();
-    let mut found = None;
     'search: for d in 0..=most {
-        trace.resize(round(d + 1), 0);
-        let (done, new) = trace.split_at_mut(round(d));
-        let before = &done[done.len() - d..];
-        let mut below = -1;
-        for (i, slot) in new.iter_mut().enumerate() {
-            let k = 2 * i as i32 - d as i32;
-            let above = before.get(i).copied();
-            let mut x = match above {
-                Some(above) if i == 0 || below < above => above,
-                _ => below + 1,
-            };
-            below = above.unwrap_or(below);
-            let mut y = x - k;
-            // the slice ends are the loop's ends: one test each, not a bounds check as well
-            while let (Some(p), Some(q)) = (a.get(x as usize), b.get(y as usize))
-                && p == q
-            {
-                (x, y) = (x + 1, y + 1);
+        // the last diagonal is new, with nothing above it: a reach that loses to any other
+        reach.push(if d == 0 { 0 } else { -1 });
+        // and the first has nothing below it
+        let mut below = i32::MIN;
+        let mut k = -(d as i32);
+        // a round's bits fill words of their own
+        for diagonals in reach.chunks_mut(64) {
+            let mut word = 0;
+            for (bit, slot) in diagonals.iter_mut().enumerate() {
+                let above = *slot;
+                word |= u64::from(below < above) << bit;
+                let mut x = above.max(below.wrapping_add(1));
+                below = above;
+                let mut y = x - k;
+                // the slice ends are the loop's ends: one test each, not a bounds check as well
+                while let (Some(p), Some(q)) = (a.get(x as usize), b.get(y as usize))
+                    && p == q
+                {
+                    (x, y) = (x + 1, y + 1);
+                }
+                *slot = x;
+                if x >= n && y >= m {
+                    trail.push(word);
+                    found = Some(d);
+                    break 'search;
+                }
+                k += 2;
             }
-            *slot = x;
-            if x >= n && y >= m {
-                found = Some(d);
-                break 'search;
-            }
+            trail.push(word);
         }
     }
     let found = found?;
 
-    // walk back from the end through the rounds
-    let mut moves = Vec::with_capacity((n + m) as usize);
-    let (mut x, mut y) = (n, m);
-    for d in (0..=found).rev() {
-        let k = x - y;
-        let (prev_x, prev_k) = if d == 0 {
-            (0, 0)
-        } else {
-            let (d, before) = (d as i32, &trace[round(d - 1)..round(d)]);
-            let reach = |k: i32| before[((k + d - 1) / 2) as usize];
-            let prev_k =
-                if k == -d || (k != d && reach(k - 1) < reach(k + 1)) { k + 1 } else { k - 1 };
-            (reach(prev_k), prev_k)
-        };
-        let prev_y = prev_x - prev_k;
-        while x > prev_x && y > prev_y {
-            moves.push(Move::Same);
-            (x, y) = (x - 1, y - 1);
-        }
-        if d > 0 {
-            moves.push(if x == prev_x { Move::Insert } else { Move::Delete });
-            (x, y) = (prev_x, prev_y);
+    // back from the end through the turns
+    edits.clear();
+    let mut k = n - m;
+    for d in (1..=found).rev() {
+        let i = (k + d as i32) as usize / 2;
+        let from_above = trail[words_before(d) + i / 64] >> (i % 64) & 1 == 1;
+        edits.push(if from_above { Move::Insert } else { Move::Delete });
+        k += if from_above { 1 } else { -1 };
+    }
+
+    // and forth again: after each turn, as far as the lines are alike
+    let mut moves = Vec::with_capacity(a.len() + b.len());
+    let (mut x, mut y) = (0, 0);
+    let mut edits = edits.iter().rev();
+    loop {
+        let same = common_start(&a[x..], &b[y..]);
+        moves.resize(moves.len() + same, Move::Same);
+        (x, y) = (x + same, y + same);
+        let Some(&edit) = edits.next() else { break };
+        moves.push(edit);
+        match edit {
+            Move::Insert => y += 1,
+            _ => x += 1,
         }
     }
-    moves.reverse();
     Some(moves)
 }
 
