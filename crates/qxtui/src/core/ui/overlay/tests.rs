@@ -6,7 +6,9 @@ use super::*;
 use crate::anim::Clock;
 use crate::core::canvas::Canvas;
 use crate::core::{ContextMenu, Cx, Flags, MenuItem, Styled, View, Widget};
+use crate::render::TextStyle;
 use crate::terminal::{Key, KeyEvent, KeyParser, MouseEvent, MouseKind};
+use crate::testing::TerminalScreen;
 use crate::widgets::{Backdrop, Container, Modal, ModalEvent};
 use crate::{Color, Point, Rect};
 
@@ -264,6 +266,24 @@ fn a_dimming_modal_dims_the_screen_and_closing_gives_it_back() {
     rig.frame();
     assert_eq!(rig.bg(15, 0), Color::DEFAULT);
     assert_eq!(rig.ch(15, 0), 'T');
+}
+
+#[test]
+fn closing_the_last_overlay_sends_what_the_writer_had_not_taken() {
+    let (mut rig, _) = Rig::new(30, 8);
+    let mut terminal = TerminalScreen::new(30, 8);
+    terminal.feed(&rig.out);
+    let modal = rig.open(moved("t", 0).backdrop(Backdrop::None));
+    rig.frame();
+    terminal.feed(&rig.out);
+    let row = (0..8).rev().find(|&y| rig.row(y).starts_with("TTTT")).expect("a free row");
+    // a frame put together that the writer never got
+    rig.ui.base.write_text(0, row, "late", TextStyle::default());
+    rig.ui.compose_layers(false);
+    rig.ui.close(modal);
+    rig.frame();
+    terminal.feed(&rig.out);
+    assert_eq!(terminal.mismatch(rig.ui.screen()), None);
 }
 
 #[test]

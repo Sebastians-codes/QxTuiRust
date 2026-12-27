@@ -70,10 +70,10 @@ struct Layer {
     opened: Option<Duration>,
     /// How far open it is, 1 when fully.
     reveal: f32,
-    /// The box of the last frame, and where its body was put.
     /// A frame has found its box. Until then its rect is nothing, or the one it had when
     /// it was last on screen.
     arranged: bool,
+    /// The box of the last frame, and where its body was put.
     boxed: Option<Rect>,
     body: Option<Rect>,
     /// Its widgets in the paint order.
@@ -645,6 +645,14 @@ impl<A: App> Ui<A> {
                     }
                 }
                 overlays.rows.clear();
+                // rows the writer has not had yet are marked on the composed cells, not here
+                if let Some(back) = &mut overlays.back {
+                    for (y, _) in back.row_dirty().iter().enumerate().filter(|(_, unsent)| **unsent)
+                    {
+                        base.mark_row(y as i32);
+                    }
+                    back.clear_dirty();
+                }
             }
             return;
         }
