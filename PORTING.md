@@ -36,9 +36,9 @@ is designed before this starts.
 
 | C# | Rust | parity | state |
 |---|---|---|---|
-| Core/{App, Widget}: the tree, messages, layout, painting | core/{ui,widget} | ui | wip: input, timers, overlays to come |
+| Core/{App, Widget}: the tree, messages, layout, painting | core/{ui,widget} | ui | wip: timers, overlays to come |
 | Widgets/{Container, Label} | widgets/{container,label} | ui | done |
-| The whole screen, driven by a script (`parity/oracle/Screens.cs`) | core/ui | screen | wip: cells, bytes, resize, ticks; timers, messages, jobs, keys and mouse to come |
+| The whole screen, driven by a script (`parity/oracle/Screens.cs`) | core/ui | screen | wip: cells, bytes, resize, ticks, keys, mouse, paste; timers, messages and jobs to come |
 
 ## 3. Widgets (after 2)
 
