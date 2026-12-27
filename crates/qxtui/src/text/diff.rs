@@ -29,9 +29,9 @@ thread_local! {
 /// pair too different to diff within `max_cost` edits comes back as one hunk over the
 /// differing middle: still right, only coarser.
 pub fn diff<T: PartialEq>(old: &[T], new: &[T], max_cost: usize) -> Vec<Hunk> {
-    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let prefix = common_start(old, new);
     let (a, b) = (&old[prefix..], &new[prefix..]);
-    let suffix = a.iter().rev().zip(b.iter().rev()).take_while(|(a, b)| a == b).count();
+    let suffix = common_end(a, b);
     let (a, b) = (&a[..a.len() - suffix], &b[..b.len() - suffix]);
     let whole =
         Hunk { old_start: prefix, old_count: a.len(), new_start: prefix, new_count: b.len() };
@@ -76,6 +76,21 @@ pub fn diff<T: PartialEq>(old: &[T], new: &[T], max_cost: usize) -> Vec<Hunk> {
         });
     }
     hunks
+}
+
+/// How many lines the two begin with alike. Whole blocks go first: the standard library
+/// compares slices of plain numbers as memory.
+fn common_start<T: PartialEq>(a: &[T], b: &[T]) -> usize {
+    let same = 32 * a.chunks_exact(32).zip(b.chunks_exact(32)).take_while(|(a, b)| a == b).count();
+    same + a[same..].iter().zip(&b[same..]).take_while(|(a, b)| a == b).count()
+}
+
+/// [`common_start`] from the other end.
+fn common_end<T: PartialEq>(a: &[T], b: &[T]) -> usize {
+    let blocks = a.rchunks_exact(32).zip(b.rchunks_exact(32));
+    let same = 32 * blocks.take_while(|(a, b)| a == b).count();
+    let (a, b) = (&a[..a.len() - same], &b[..b.len() - same]);
+    same + a.iter().rev().zip(b.iter().rev()).take_while(|(a, b)| a == b).count()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -217,6 +232,18 @@ mod tests {
             assert_eq!(apply(&a, &b, &hunks), b, "{a:?}");
             let edits: usize = hunks.iter().map(|h| h.old_count + h.new_count).sum();
             assert_eq!(edits, least(&a, &b), "{a:?} {b:?}");
+        }
+    }
+
+    #[test]
+    fn the_common_ends_are_found_across_their_blocks() {
+        let old: Vec<u32> = (0..200).collect();
+        for at in 0..old.len() {
+            let mut new = old.clone();
+            new[at] = 1000;
+            assert_eq!(diff(&old, &new, MAX_COST), [hunk(at, 1, at, 1)]);
+            new.remove(at);
+            assert_eq!(diff(&old, &new, MAX_COST), [hunk(at, 1, at, 0)]);
         }
     }
 
