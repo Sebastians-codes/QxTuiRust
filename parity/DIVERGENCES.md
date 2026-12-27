@@ -176,3 +176,24 @@ reads `Low` only after a high surrogate (parity/oracle/Buffer.cs).
   emoji only beside its other half. The parity scripts leave out texts holding a character that
   shares a half with one of the query's. Pinned by
   `an_emoji_is_not_found_in_the_halves_of_two_others`.
+
+## Highlighting
+
+- **Nothing in an interpolation hole or a script passes its end (C# bugs).**
+  `Render/Syntax.cs:1516` (`FinishBlock`) and `VariableEnd` take no end: a `/*` in a hole or
+  in a `<script>` closed on the same line, or a `${` or `$(` whose closer comes later, runs
+  past it, giving tokens that lie over each other. The port stops them at the end. Pinned by
+  `nothing_in_a_hole_or_a_script_passes_its_end` (`text/syntax/reading_tests.rs`).
+- **A character past U+FFFF is never cut in half (C# bugs).** `Render/Syntax.cs:1161`
+  (`EscapeLength`) and `SyntaxLines.cs` (the cut at `MaxColumns`) count UTF-16 units and can
+  end a token between a pair's halves; a Rust `'😀'` is read as a lifetime
+  (`Render/Syntax.cs:902`), its halves being two characters. The port takes whole characters.
+  The parity test passes over only lines whose C# tokens overlap or split a pair, or that hold
+  such a literal, and still asks for the same state after them. Pinned by
+  `a_character_past_the_first_plane_is_never_cut_in_half` and
+  `the_cut_at_max_columns_takes_no_half_character` (`text/syntax/lines.rs`).
+- **Lines can be added to an empty text (a C# bug).** `Render/SyntaxLines.cs:237`: `Edit` with
+  `added > 0` on a text of no lines inserts past the end of its list and throws. Pinned by
+  `lines_typed_into_an_empty_text_are_taken`.
+- **A rule is a function, not a regular expression.** The application brings what matches; the
+  library has no regex engine, and so no 50 ms budget against a runaway pattern.

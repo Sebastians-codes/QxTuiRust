@@ -1,5 +1,5 @@
 use parity::{Oracle, Reply, Script, assert_same};
-use qxtui::text::chars::{Class, class, to_lower};
+use qxtui::text::chars::{Class, class, is_regex_word, to_lower};
 use std::fmt::Write;
 
 fn port(_: &Script) -> Reply {
@@ -19,7 +19,9 @@ fn port(_: &Script) -> Reply {
             _ = write!(lower, "{u:x}>{:x} ", to_lower(u));
         }
     }
-    vec![classes.into_bytes(), lower.into_bytes()]
+    let words =
+        (0..=u16::MAX).map(|u| if is_regex_word(u) { 'w' } else { '.' }).collect::<String>();
+    vec![classes.into_bytes(), lower.into_bytes(), words.into_bytes()]
 }
 
 #[test]

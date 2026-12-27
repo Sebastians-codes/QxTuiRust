@@ -1,4 +1,18 @@
-//! The kinds of tokens code is highlighted by, and the colours they are painted in.
+//! Highlighting: the kinds of tokens and their colours, languages, and the reading of lines.
+
+mod highlight;
+mod language;
+mod lines;
+mod patterns;
+#[cfg(test)]
+mod reading_tests;
+
+pub use highlight::{Highlighter, START, Token, embedded_in, highlight, tokenize};
+pub use language::{
+    Block, Interpolation, Language, Matcher, Mode, Rule, Scanner, c_like, for_name, for_path,
+    for_path_or_name, name_for_path, register, registered, unregister, word_set,
+};
+pub use lines::{Precomputed, REACH, SyntaxLines};
 
 use std::borrow::Cow;
 

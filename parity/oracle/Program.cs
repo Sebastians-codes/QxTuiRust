@@ -23,6 +23,7 @@ var modules = new Dictionary<string, Action<Script, Reply>>
     ["chars"] = Chars.Run,
     ["fuzzy"] = Fuzz.Run,
     ["diff"] = LineDiffs.Run,
+    ["syntax"] = Syntaxes.Run,
 };
 
 if (args.Length > 0 && args[0] == "bench") return Bench.Run(args[1..]);

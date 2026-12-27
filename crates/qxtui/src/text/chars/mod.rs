@@ -33,6 +33,16 @@ pub fn class(unit: u16) -> Class {
     }
 }
 
+/// Whether a .NET regular expression's `\w` takes the unit: letters, nonspacing marks,
+/// decimal digits and connector punctuation.
+pub fn is_regex_word(unit: u16) -> bool {
+    if unit < 0x80 {
+        return (unit as u8).is_ascii_alphanumeric() || unit == u16::from(b'_');
+    }
+    let at = table::WORDS.partition_point(|&(start, _)| start <= unit);
+    at > 0 && unit <= table::WORDS[at - 1].1
+}
+
 /// The unit in lower case, itself where it has none.
 pub fn to_lower(unit: u16) -> u16 {
     if unit < 0x80 {

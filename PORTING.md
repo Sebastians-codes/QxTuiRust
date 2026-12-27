@@ -16,7 +16,7 @@ C# paths are under `parity/.ref/src/QxTui` after `make oracle`; tests under
 | Animation/*, Reactive/Signal, Core/SmoothedSampler | anim, signal | anim | done |
 | Terminal/KeyParser, MouseEvent, CprSniffer | terminal/{keys,mouse,cpr} | keys, caps | done |
 | Terminal/TerminalCaps, TerminalSequences | terminal/{caps,sequences} | caps | done |
-| Render/Syntax, SyntaxLines | text/syntax | syntax | — |
+| Render/Syntax, SyntaxLines | text/syntax | syntax | done |
 | Core/Fuzzy | text/{fuzzy,chars} | fuzzy, chars | done |
 | Render/LineDiff | text/diff | diff | done |
 | Render/Markdown | text/markdown | markdown | — |
