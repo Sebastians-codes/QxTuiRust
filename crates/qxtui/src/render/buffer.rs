@@ -24,6 +24,8 @@ pub struct CellBuffer {
     cy0: i32,
     cx1: i32,
     cy1: i32,
+    /// For what a painter puts together before it writes it: kept, so that no frame allocates.
+    pub(super) scratch: String,
 }
 
 /// What the text writers paint with.
@@ -51,6 +53,7 @@ impl CellBuffer {
             cy0: 0,
             cx1: i32::MAX,
             cy1: i32::MAX,
+            scratch: String::new(),
         }
     }
 
