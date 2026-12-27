@@ -747,9 +747,13 @@ fn sum_intrinsic(
         .max(0);
 
     let aligned = (s.direction == Direction::Row) == parent_row;
-    let live =
-        node.children.iter().filter(|c| !nodes[c.index as usize].style.collapsed).count() as i32;
-    let mut sum = if aligned { s.gap.saturating_mul((live - 1).max(0)) } else { 0 };
+    // counted only where there is a gap to multiply: this runs for every node below every
+    // container without a size of its own
+    let mut sum = 0;
+    if aligned && s.gap != 0 {
+        let live = node.children.iter().filter(|c| !nodes[c.index as usize].style.collapsed);
+        sum = s.gap.saturating_mul((live.count() as i32 - 1).max(0));
+    }
     let mut max = 0;
     for &kid in &node.children {
         if nodes[kid.index as usize].style.collapsed {

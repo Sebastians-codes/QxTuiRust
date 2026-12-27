@@ -242,31 +242,14 @@ impl CellBuffer {
     /// terminal's cursor mid-row). The cells keep their other styles.
     pub fn write_text_clipped(
         &mut self,
-        mut clip: Rect,
+        clip: Rect,
         x: i32,
         y: i32,
         text: &str,
         style: TextStyle,
     ) -> i32 {
-        if self.is_clipped() {
-            let left = clip.x.max(self.cx0);
-            let top = clip.y.max(self.cy0);
-            let right = clip.right().min(self.cx1);
-            let bottom = clip.bottom().min(self.cy1);
-            if right <= left || bottom <= top {
-                return 0;
-            }
-            clip = Rect::new(left, top, right - left, bottom - top);
-        }
-        if y < 0 || y >= self.height || y < clip.y || y >= clip.bottom() {
-            return 0;
-        }
-        let row = y as usize;
-        self.row_dirty[row] = true;
+        let Some((row, low, end)) = self.writable(clip, y) else { return 0 };
         let at = row * self.width as usize;
-        // the columns that may be written
-        let low = clip.x.max(0);
-        let end = clip.right().min(self.width);
 
         let mut written = 0;
         let mut cx = x;
@@ -365,6 +348,54 @@ impl CellBuffer {
         written
     }
 
+    /// Writes the cells of row `y` in the columns `from..to`, each with the character and
+    /// style `cell` answers for its column: what one text write per column does, with the
+    /// clip worked out once. Every character must pass [`fits_one_cell`].
+    pub(super) fn write_cells(
+        &mut self,
+        clip: Rect,
+        y: i32,
+        from: i32,
+        to: i32,
+        mut cell: impl FnMut(i32) -> (char, TextStyle),
+    ) {
+        let Some((row, low, end)) = self.writable(clip, y) else { return };
+        let (from, to) = (from.max(low), to.min(end));
+        if from >= to {
+            return;
+        }
+        let at = row * self.width as usize;
+        let (x0, x1) = (from as usize, to as usize);
+        let was_pad = self.cells[at + x0].is_pad();
+        for (column, here) in (from..to).zip(&mut self.cells[at + x0..at + x1]) {
+            let (c, style) = cell(column);
+            debug_assert!(fits_one_cell(c), "{c:?}");
+            paint(here, c, style);
+        }
+        self.heal_span(row, x0, x1, was_pad);
+    }
+
+    /// The row a text write at `y` inside `clip` goes to, marked dirty, and the columns it
+    /// may write; none when the row is cut away.
+    fn writable(&mut self, mut clip: Rect, y: i32) -> Option<(usize, i32, i32)> {
+        if self.is_clipped() {
+            let left = clip.x.max(self.cx0);
+            let top = clip.y.max(self.cy0);
+            let right = clip.right().min(self.cx1);
+            let bottom = clip.bottom().min(self.cy1);
+            if right <= left || bottom <= top {
+                return None;
+            }
+            clip = Rect::new(left, top, right - left, bottom - top);
+        }
+        if y < 0 || y >= self.height || y < clip.y || y >= clip.bottom() {
+            return None;
+        }
+        let row = y as usize;
+        self.row_dirty[row] = true;
+        Some((row, clip.x.max(0), clip.right().min(self.width)))
+    }
+
     /// Resizes. With `preserve`, the part both sizes have keeps its content, so only what is
     /// new needs painting after the terminal changed size; without, every cell is blank.
     ///
@@ -431,6 +462,12 @@ impl CellBuffer {
             self.blank(at + x1);
         }
     }
+}
+
+/// Whether a text write of `c` alone paints exactly the one cell it is at: not wide, not a
+/// mark, not a control, not the joiner.
+pub(super) fn fits_one_cell(c: char) -> bool {
+    c >= ' ' && c != '\u{7F}' && c != '\u{200D}' && width::of(c) == 1
 }
 
 /// `slice::fill` four cells a turn: it stores one a turn, and the loop is then what a fill
@@ -692,6 +729,85 @@ mod tests {
             assert_eq!(b.write_text(i32::MAX, 0, text, fg(5)), 0, "{text:?}");
         }
         assert!(b.cells().iter().all(|&c| c == Cell::EMPTY));
+    }
+
+    #[test]
+    fn a_run_of_cells_is_what_a_text_write_per_column_is() {
+        let mut rng = 7u64;
+        let mut below = |n: i32| {
+            rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (rng >> 33) as i32 % n
+        };
+        let chars = ['a', ' ', '\u{2588}'];
+        for _ in 0..20_000 {
+            let (width, height) = (1 + below(8), 1 + below(3));
+            let texts: Vec<(i32, i32, &str)> = (0..below(8))
+                .map(|_| {
+                    let text = ["\u{4F60}\u{4F60}\u{4F60}", "x\u{4F60}", "ab"][below(3) as usize];
+                    (below(10) - 2, below(3), text)
+                })
+                .collect();
+            let narrowed = (below(3) == 0)
+                .then(|| Rect::new(below(10) - 2, below(4) - 1, below(10), below(4)));
+            let made = || {
+                let mut b = CellBuffer::new(width, height);
+                for &(x, y, text) in &texts {
+                    b.write_text(x, y, text, fg(1));
+                }
+                if let Some(clip) = narrowed {
+                    b.set_clip(clip);
+                }
+                b.clear_dirty();
+                b
+            };
+            let (mut run, mut one) = (made(), made());
+            let clip = Rect::new(below(10) - 2, below(4) - 1, below(12), below(4));
+            let (y, from) = (below(5) - 1, below(12) - 3);
+            let to = from + 1 + below(10);
+            let cell = |x: i32| (chars[x.rem_euclid(3) as usize], fg(2 + (x & 1) as u8));
+            run.write_cells(clip, y, from, to, cell);
+            for x in from..to {
+                let (c, style) = cell(x);
+                one.write_text_clipped(clip, x, y, c.encode_utf8(&mut [0; 4]), style);
+            }
+            assert_eq!(run.cells(), one.cells(), "{clip:?} {y} {from}..{to}");
+            assert_eq!(run.row_dirty(), one.row_dirty(), "{clip:?} {y} {from}..{to}");
+        }
+    }
+
+    #[test]
+    fn a_run_of_ascii_is_what_its_letters_one_by_one_are() {
+        let mut rng = 11u64;
+        let mut below = |n: i32| {
+            rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (rng >> 33) as i32 % n
+        };
+        for _ in 0..20_000 {
+            let width = 1 + below(12);
+            let wide = "\u{4F60}\u{4F60}\u{4F60}\u{4F60}";
+            let old = ["", wide, "x\u{4F60}\u{4F60}"][below(3) as usize];
+            let made = || {
+                let mut b = CellBuffer::new(width, 1);
+                b.write_text(0, 0, old, fg(1));
+                b
+            };
+            let text: String = (0..below(14)).map(|i| char::from(b'a' + i as u8)).collect();
+            let clip = Rect::new(below(14) - 3, 0, below(16), 1);
+            let x = match below(5) {
+                0 => i32::MIN,
+                1 => i32::MAX - 2,
+                _ => below(24) - 12,
+            };
+            let (mut run, mut one) = (made(), made());
+            let written = run.write_text_clipped(clip, x, 0, &text, fg(2));
+            let mut wanted = 0;
+            for (i, c) in text.chars().enumerate() {
+                let x = x.saturating_add(i as i32);
+                wanted += one.write_text_clipped(clip, x, 0, c.encode_utf8(&mut [0; 4]), fg(2));
+            }
+            assert_eq!(run.cells(), one.cells(), "{clip:?} {x} {text:?}");
+            assert_eq!(written, wanted, "{clip:?} {x} {text:?}");
+        }
     }
 
     #[test]
