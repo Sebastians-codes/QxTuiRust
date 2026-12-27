@@ -9,14 +9,21 @@ use crate::core::canvas::Canvas;
 use crate::core::theme::Theme;
 use crate::core::ui::{App, Id, Store, Ui, WidgetId};
 use crate::layout::Style;
-use crate::terminal::KeyEvent;
-use crate::{Rect, Size};
+use crate::terminal::{KeyEvent, MouseEvent};
+use crate::{Point, Rect, Size};
 
 /// What a widget is: asked when it matters, so it may change.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Flags {
     /// Takes the keyboard: from Tab, a press on it and [`Ui::focus`].
     pub focusable: bool,
+    /// A press and release on it is a [`Widget::click`].
+    pub clickable: bool,
+    /// While held it gets every mouse event, wherever the pointer is.
+    pub captures_mouse: bool,
+    /// The right button on it, or on something in it, comes to [`Widget::mouse`] as the other
+    /// buttons do and is nothing of the library's.
+    pub takes_right_button: bool,
 }
 
 /// A thing on screen. The [`Ui`] owns it; the app holds its [`Id`].
@@ -64,6 +71,31 @@ pub trait Widget<A: App>: Any {
 
     /// The keyboard went to a widget under it: what a view that scrolls shows it.
     fn descendant_focused(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _focused: WidgetId) {}
+
+    /// A mouse event on it, in the screen's cells. `true` when it used it, which also paints
+    /// the widget again.
+    fn mouse(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _event: &MouseEvent) -> bool {
+        false
+    }
+
+    /// Pressed and released on it, `at` counted from its top left.
+    fn click(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _at: Point) {}
+
+    /// A second [`Widget::click`] on the same [`Widget::click_element`] soon after the first.
+    fn double_click(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _at: Point) {}
+
+    /// What a click at `at` is on: clicks on two rows of a list are no double click.
+    fn click_element(&self, _cx: &View<'_, A>, _at: Point) -> u64 {
+        0
+    }
+
+    /// Whether the pointer is on the widget at a cell inside its rect.
+    fn hit_test(&self, _cx: &View<'_, A>, _x: i32, _y: i32) -> bool {
+        true
+    }
+
+    /// The pointer moved from it onto `to`.
+    fn pointer_left(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _to: WidgetId) {}
 
     /// Something under it said `event`. `true` ends the event here.
     fn child(
@@ -116,6 +148,12 @@ pub(crate) trait Erased<A: App>: Any {
     fn paste(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, text: &str) -> bool;
     fn select_all(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId) -> bool;
     fn descendant_focused(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, focused: WidgetId);
+    fn mouse(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, event: &MouseEvent) -> bool;
+    fn click(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, at: Point);
+    fn double_click(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, at: Point);
+    fn click_element(&self, view: &View<'_, A>, at: Point) -> u64;
+    fn hit_test(&self, view: &View<'_, A>, x: i32, y: i32) -> bool;
+    fn pointer_left(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, to: WidgetId);
     fn child(
         &mut self,
         app: &mut A,
@@ -167,6 +205,30 @@ impl<A: App, W: Widget<A>> Erased<A> for W {
 
     fn descendant_focused(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, focused: WidgetId) {
         Widget::descendant_focused(self, &mut Cx::new(app, ui, me), focused);
+    }
+
+    fn mouse(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, event: &MouseEvent) -> bool {
+        Widget::mouse(self, &mut Cx::new(app, ui, me), event)
+    }
+
+    fn click(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, at: Point) {
+        Widget::click(self, &mut Cx::new(app, ui, me), at);
+    }
+
+    fn double_click(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, at: Point) {
+        Widget::double_click(self, &mut Cx::new(app, ui, me), at);
+    }
+
+    fn click_element(&self, view: &View<'_, A>, at: Point) -> u64 {
+        Widget::click_element(self, view, at)
+    }
+
+    fn hit_test(&self, view: &View<'_, A>, x: i32, y: i32) -> bool {
+        Widget::hit_test(self, view, x, y)
+    }
+
+    fn pointer_left(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, to: WidgetId) {
+        Widget::pointer_left(self, &mut Cx::new(app, ui, me), to);
     }
 
     fn child(
@@ -234,6 +296,16 @@ impl<'a, A: App> View<'a, A> {
     /// changed.
     pub fn intact(&self) -> bool {
         self.intact
+    }
+
+    /// Whether the pointer is over the widget.
+    pub fn hovered(&self) -> bool {
+        self.store.hovered == Some(self.store.id(self.slot))
+    }
+
+    /// Whether a button is held down on it: the pushed-down look.
+    pub fn pressed(&self) -> bool {
+        self.store.pressed == Some(self.store.id(self.slot))
     }
 
     /// Whether the widget has the keyboard.

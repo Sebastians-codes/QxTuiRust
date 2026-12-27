@@ -12,10 +12,11 @@ use crate::core::theme::{Theme, ThemeRole};
 use crate::core::widget::{Cx, Erased, Flags, Node, Place, View, Widget};
 use crate::layout::{Content, Layout, NodeId, Style};
 use crate::render::{Cell, CellBuffer, RenderResult, Renderer, Style as CellStyle};
-use crate::terminal::KeyEvent;
+use crate::terminal::{KeyEvent, MouseEvent};
 use crate::{Rect, Size};
 
 mod input;
+mod mouse;
 
 /// The application: its state, and the one place its messages arrive.
 pub trait App: Sized + 'static {
@@ -36,6 +37,16 @@ pub trait App: Sized + 'static {
 
     /// Text was pasted. `false`: it is typed as keys instead.
     fn on_paste(&mut self, _ui: &mut Ui<Self>, _text: &str) -> bool {
+        false
+    }
+
+    /// Sees every mouse event first; `true` keeps it.
+    fn mouse_preview(&mut self, _ui: &mut Ui<Self>, _event: &MouseEvent) -> bool {
+        false
+    }
+
+    /// Ctrl and a turn of the wheel: 1 up, -1 down. `false`: it scrolls as any turn does.
+    fn on_ctrl_wheel(&mut self, _ui: &mut Ui<Self>, _turn: i32) -> bool {
         false
     }
 
@@ -155,6 +166,9 @@ pub(crate) struct Store<A: App> {
     pub(crate) theme: Theme,
     /// May be stale: read it through [`Ui::focused`].
     pub(crate) focus: Option<WidgetId>,
+    /// Under the pointer, and held down by a button. May be stale.
+    pub(crate) hovered: Option<WidgetId>,
+    pub(crate) pressed: Option<WidgetId>,
 }
 
 impl<A: App> Store<A> {
@@ -233,6 +247,7 @@ pub struct Ui<A: App> {
 
     size: Size,
     tab_cycles: bool,
+    mouse: mouse::Mouse,
 
     /// A resize the next frame has to take on.
     resized: bool,
@@ -320,6 +335,8 @@ impl<A: App> Ui<A> {
                 slots: Vec::new(),
                 theme: Theme::default(),
                 focus: None,
+                hovered: None,
+                pressed: None,
             },
             layout: Layout::new(),
             node_slots: Vec::new(),
@@ -337,6 +354,7 @@ impl<A: App> Ui<A> {
             needs_layout: false,
             size: Size::new(width, height),
             tab_cycles: true,
+            mouse: mouse::Mouse::default(),
             resized: false,
             base: CellBuffer::new(width, height),
             renderer: Renderer::new(width, height),
@@ -469,6 +487,9 @@ impl<A: App> Ui<A> {
             self.stack.extend(slot.children.iter());
             let id = self.store.id(index);
             unfocused |= self.store.focus == Some(id);
+            // nor may a gesture go on into it
+            self.store.hovered.take_if(|held| *held == id);
+            self.store.pressed.take_if(|held| *held == id);
             leaving.push(id);
         }
         // `leaving` has parents first

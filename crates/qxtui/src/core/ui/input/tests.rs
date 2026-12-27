@@ -62,7 +62,7 @@ impl Widget<Keys> for Sink {
     fn paint(&mut self, _cx: &View<'_, Keys>, _canvas: &mut Canvas<'_>) {}
 
     fn flags(&self) -> Flags {
-        Flags { focusable: self.focusable }
+        Flags { focusable: self.focusable, ..Flags::default() }
     }
 
     fn key(&mut self, _cx: &mut Cx<'_, Keys, ()>, key: &KeyEvent) -> bool {
