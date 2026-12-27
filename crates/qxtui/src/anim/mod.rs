@@ -204,6 +204,8 @@ pub struct Scheduler<T> {
     by_curve: [Vec<u32>; 7],
     moved: bool,
     ticks: u64,
+    // entries taken out by ticks: a tick that sees more gone than it took itself stops
+    removed: u64,
 }
 
 impl<T: Copy> Scheduler<T> {
@@ -220,6 +222,7 @@ impl<T: Copy> Scheduler<T> {
             by_curve: Default::default(),
             moved: true,
             ticks: 0,
+            removed: 0,
         }
     }
 
@@ -329,21 +332,30 @@ impl<T: Copy> Scheduler<T> {
     }
 
     /// The tick's way down the places below `left`. `GATHERED`: the transitions' parts are in
-    /// `phases`. Answers how many places it left to be done without them.
+    /// `phases`. Answers how many it wrote, and how many places it left to be done without them.
     fn steps<const GATHERED: bool>(
         &mut self,
         left: usize,
         now: i64,
-        writes: &mut usize,
+        seen: &mut u64,
         write: &mut impl FnMut(&mut Self, T, Step),
-    ) -> usize {
+    ) -> (usize, usize) {
         let tick = self.ticks;
+        let mut writes = 0;
+        // downwards, so that what `write` starts waits for the next tick and removing by
+        // swapping with the last never passes one over
         for i in (0..left).rev() {
+            // a tick from a `write` has taken entries out: the places are no longer ours
+            if self.removed != *seen {
+                break;
+            }
             let r = &mut self.running[i];
             if r.cancelled {
                 self.cancelled -= 1;
                 self.running.swap_remove(i);
                 self.moved = true;
+                self.removed += 1;
+                *seen += 1;
                 continue;
             }
             // one that may be due holds `quiet` back, so the next tick looks again
@@ -353,16 +365,41 @@ impl<T: Copy> Scheduler<T> {
                     continue;
                 }
             }
+            if GATHERED && let Kind::Transition { from, to, .. } = r.kind {
+                let tag = r.tag;
+                match self.phases[i] {
+                    Phase::Waiting => continue,
+                    Phase::At(eased) => {
+                        write(self, tag, Step::Value(from + (to - from) * eased));
+                        writes += 1;
+                    }
+                    Phase::Done => {
+                        write(self, tag, Step::Value(to));
+                        writes += 1;
+                        self.finished(i, seen);
+                    }
+                }
+                // a `write` that ticked has moved what was gathered for
+                if self.ticks != tick {
+                    return (writes, i);
+                }
+                continue;
+            }
+            let elapsed = now.saturating_sub(r.start);
+            if elapsed < r.delay {
+                continue;
+            }
+            let elapsed = seconds(elapsed - r.delay);
+            // a timer without an interval is never due
+            if r.duration <= 0 && matches!(r.kind, Kind::Timer { .. }) {
+                continue;
+            }
+            let total = r.total;
             let tag = r.tag;
             match r.kind {
                 Kind::Timer { ref mut last_cycle } => {
-                    let elapsed = now.saturating_sub(r.start);
-                    // a timer without an interval is never due
-                    if elapsed < r.delay || r.duration <= 0 {
-                        continue;
-                    }
                     // the added bit: 0.1/0.1 can come out 0.99999…, losing the tick on the edge
-                    let cycles = (seconds(elapsed - r.delay) / r.total + 1e-9).floor() as i64;
+                    let cycles = (elapsed / total + 1e-9).floor() as i64;
                     let fired = cycles > *last_cycle;
                     if fired {
                         *last_cycle = cycles;
@@ -372,44 +409,56 @@ impl<T: Copy> Scheduler<T> {
                     if fired {
                         self.deadline.set(None);
                         write(self, tag, Step::Cycle(cycles));
-                        *writes += 1;
+                        writes += 1;
+                        if GATHERED && self.ticks != tick {
+                            return (writes, i);
+                        }
                     }
                 }
                 Kind::Transition { from, to, easing, repeat } => {
-                    let phase = if GATHERED {
-                        self.phases[i]
-                    } else {
-                        match r.phase(now, repeat) {
-                            Phase::At(t) => Phase::At(easing.apply(t)),
-                            phase => phase,
-                        }
-                    };
-                    match phase {
-                        Phase::Waiting => continue,
-                        Phase::At(eased) => {
-                            write(self, tag, Step::Value(from + (to - from) * eased));
-                            *writes += 1;
-                        }
-                        Phase::Done => {
-                            write(self, tag, Step::Value(to));
-                            *writes += 1;
-                            // `write` may have cancelled it, which counted it already
-                            self.moved = true;
-                            if self.running.swap_remove(i).cancelled {
-                                self.cancelled -= 1;
-                            } else {
-                                self.transitions -= 1;
+                    let mut t = elapsed / total;
+                    if t >= 1.0 {
+                        // a repeat of no length has nothing to repeat: it ends like any other
+                        let repeat = if t.is_infinite() { Repeat::None } else { repeat };
+                        match repeat {
+                            Repeat::None => {
+                                write(self, tag, Step::Value(to));
+                                writes += 1;
+                                self.finished(i, seen);
+                                continue;
+                            }
+                            Repeat::Loop => t -= whole(t),
+                            Repeat::Reverse => {
+                                let cycle = whole(t);
+                                let part = t - cycle;
+                                t = if cycle as i64 % 2 == 0 { part } else { 1.0 - part };
                             }
                         }
                     }
+                    let value = from + (to - from) * easing.apply(t as f32);
+                    write(self, tag, Step::Value(value));
+                    writes += 1;
                 }
             }
-            // a `write` that ticked has moved what was gathered for
-            if GATHERED && self.ticks != tick {
-                return i;
-            }
         }
-        0
+        (writes, 0)
+    }
+
+    /// Takes out the transition at `i`, whose last value is written, unless a tick from that
+    /// write has taken it out itself.
+    fn finished(&mut self, i: usize, seen: &mut u64) {
+        if self.removed != *seen {
+            return;
+        }
+        self.removed += 1;
+        *seen += 1;
+        self.moved = true;
+        // `write` may have cancelled it, which counted it already
+        if self.running.swap_remove(i).cancelled {
+            self.cancelled -= 1;
+        } else {
+            self.transitions -= 1;
+        }
     }
 
     /// Fills `phases` with every transition's eased part at `now`, a curve at a time. Not for
@@ -448,6 +497,9 @@ impl<T: Copy> Scheduler<T> {
 
     /// Advances everything to the clock's time, handing each new value to `write`, which may
     /// start and cancel animations. Answers how many were written. Allocates nothing.
+    ///
+    /// A `write` may tick too. Where that takes anything out, it has brought all the rest up to
+    /// a later time as well, and the outer tick ends there.
     pub fn tick(&mut self, mut write: impl FnMut(&mut Self, T, Step)) -> usize {
         let now = steps(self.clock.now());
         if self.transitions == 0 && self.cancelled == 0 && now < self.quiet {
@@ -455,14 +507,15 @@ impl<T: Copy> Scheduler<T> {
         }
         // gathered anew from what stays, and from what `write` starts
         self.quiet = i64::MAX;
-        let mut writes = 0;
         let mut left = self.running.len();
+        let mut writes = 0;
         self.ticks += 1;
+        let mut seen = self.removed;
         // not where timers make up most of it: every place is looked at
         if self.transitions > MANY && self.transitions >= left / 2 && self.ease_by_curve(now) {
-            left = self.steps::<true>(left, now, &mut writes, &mut write);
+            (writes, left) = self.steps::<true>(left, now, &mut seen, &mut write);
         }
-        self.steps::<false>(left, now, &mut writes, &mut write);
+        writes += self.steps::<false>(left, now, &mut seen, &mut write).0;
         writes
     }
 }
