@@ -82,6 +82,8 @@ pub trait Widget<A: App>: Any {
 /// A widget without the type of its events: the only place that knows it.
 pub(crate) trait Erased<A: App>: Any {
     fn prepare(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId);
+    /// Its type's name, without the path and the parameters.
+    fn name(&self) -> &'static str;
     fn paint(&mut self, cx: &View<'_, A>, canvas: &mut Canvas<'_>);
     fn measure(&mut self, cx: &View<'_, A>, room: Size) -> Size;
     fn child(
@@ -106,6 +108,12 @@ pub(crate) trait Erased<A: App>: Any {
 impl<A: App, W: Widget<A>> Erased<A> for W {
     fn prepare(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId) {
         Widget::prepare(self, &mut Cx::new(app, ui, me));
+    }
+
+    fn name(&self) -> &'static str {
+        let full = std::any::type_name::<W>();
+        let bare = full.split('<').next().unwrap_or(full);
+        bare.rsplit("::").next().unwrap_or(bare)
     }
 
     fn paint(&mut self, cx: &View<'_, A>, canvas: &mut Canvas<'_>) {

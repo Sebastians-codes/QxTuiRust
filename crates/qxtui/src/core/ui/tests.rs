@@ -24,6 +24,12 @@ impl App for Mine {
         self.log.borrow_mut().push(format!("update {msg}"));
     }
 
+    const CATCHES_WIDGET_ERRORS: bool = true;
+
+    fn widget_error(&mut self, _ui: &mut Ui<Self>, _id: WidgetId, what: &str) {
+        self.log.borrow_mut().push(format!("widget error {what}"));
+    }
+
     fn fault(&mut self, _ui: &mut Ui<Self>, what: String) {
         self.log.borrow_mut().push(format!("fault {what}"));
     }
@@ -53,6 +59,8 @@ impl Widget<Mine> for Probe {
     type Event = String;
 
     fn paint(&mut self, cx: &View<'_, Mine>, canvas: &mut Canvas<'_>) {
+        // a probe named 'x' cannot paint
+        assert!(self.name != 'x', "broken");
         self.note("paint");
         self.seen_intact.push(cx.intact());
         let cell = Cell::new(self.name, crate::Color::palette(7), crate::Color::DEFAULT);
@@ -331,6 +339,26 @@ fn a_reparented_widget_hears_nothing_and_moves() {
     b.frame();
     assert_eq!(b.log(), ["paint p"]);
     assert_eq!(b.row(0), "    pppp");
+}
+
+#[test]
+fn a_widget_that_cannot_paint_shows_why_is_reported_once_and_the_rest_goes_on() {
+    let mut b = Bench::new(20, 2);
+    let root = b.ui.root(Container::column());
+    let broken = b.ui.add(root, b.probe('x').height(1));
+    b.ui.add(root, Label::new("still here").inset(0));
+    b.frame();
+    assert_eq!(b.row(0).trim_end(), "! Probe: broken");
+    assert_eq!(b.row(1).trim_end(), "still here");
+    assert_eq!(b.log(), ["mounted x", "widget error broken"]);
+
+    b.ui.invalidate(broken);
+    b.frame();
+    assert_eq!(b.log(), Vec::<String>::new());
+    b.ui.get_mut(broken).expect("live").name = 'y';
+    b.frame();
+    assert_eq!(b.log(), ["paint y"]);
+    assert_eq!(b.row(0).trim_end(), "y".repeat(20));
 }
 
 #[test]

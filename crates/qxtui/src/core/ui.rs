@@ -3,15 +3,18 @@
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
 use std::marker::PhantomData;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use crate::anim::{Clock, Scheduler};
 use crate::core::canvas::Canvas;
+use crate::core::jobs::message;
 use crate::core::theme::{Theme, ThemeRole};
 use crate::core::widget::{Cx, Erased, Node, Place, View, Widget};
 use crate::layout::{Content, Layout, NodeId, Style};
-use crate::render::{Cell, CellBuffer, RenderResult, Renderer, Style as CellStyle};
+use crate::render::{Cell, CellBuffer, RenderResult, Renderer, Style as CellStyle, TextStyle};
+use crate::terminal::restore;
 use crate::{Rect, Size};
 
 mod run;
@@ -26,6 +29,15 @@ pub trait App: Sized + 'static {
     type Msg: 'static;
 
     fn update(&mut self, ui: &mut Ui<Self>, msg: Self::Msg);
+
+    /// Whether a widget that panics is caught and told to [`App::widget_error`], in place of
+    /// ending the app. It needs a build that unwinds.
+    const CATCHES_WIDGET_ERRORS: bool = false;
+
+    /// The widget `id` panicked while it painted or handled input, saying `what`. One that
+    /// failed to paint shows that in its rect and is reported once until it has painted
+    /// again. Called in the middle of a frame: leave the tree alone.
+    fn widget_error(&mut self, _ui: &mut Ui<Self>, _id: WidgetId, _what: &str) {}
 
     /// A job panicked, or no thread could be had for it: `what` it said.
     fn fault(&mut self, _ui: &mut Ui<Self>, _what: String) {}
@@ -135,6 +147,8 @@ struct Slot<A: App> {
     limit: Rect,
     off: bool,
     painted_times: u64,
+    /// Its last paint panicked.
+    failed: bool,
 }
 
 pub(crate) struct Store<A: App> {
@@ -396,6 +410,7 @@ impl<A: App> Ui<A> {
                     limit: Rect::default(),
                     off: false,
                     painted_times: 0,
+                    failed: false,
                 });
                 index
             }
@@ -511,6 +526,7 @@ impl<A: App> Ui<A> {
             slot.rect = Rect::default();
             slot.watched = None;
             slot.painted_times = 0;
+            slot.failed = false;
             // a slot whose generation would start over is never used again
             if slot.generation < u32::MAX {
                 slot.generation += 1;
@@ -1137,20 +1153,28 @@ impl<A: App> Ui<A> {
             let mut canvas = Canvas::new(&mut ui.base, rect, clip, &ui.store.theme);
             let view =
                 View { app, store: &ui.store, slot: index, now, intact, watches: true.into() };
-            widget.paint(&view, &mut canvas);
+            let failed = guarded::<A, ()>(|| widget.paint(&view, &mut canvas)).err();
+            if let Some(what) = &failed {
+                paint_error(&mut canvas, widget.name(), what);
+            }
             ui.base.set_clip(before);
             if off {
                 dim(&mut ui.base, area, &ui.store.theme);
             }
-            Some((area, off))
+            Some((area, off, failed))
         });
-        let (Some(Some((area, off))), Some(i)) = (drawn, self.store.find(id)) else {
+        let (Some(Some((area, off, failed))), Some(i)) = (drawn, self.store.find(id)) else {
             return false;
         };
         let slot = &mut self.store.slots[i];
         slot.flags = slot.flags & !(DIRTY | HELD) | if off { 0 } else { HELD };
         slot.painted = (area, self.epoch);
         slot.painted_times += 1;
+        let first = failed.is_some() && !slot.failed;
+        slot.failed = failed.is_some();
+        if slot.failed {
+            slot.flags &= !HELD;
+        }
         // painting over its rect erased its children: they come later in the order
         for child in 0..self.store.slots[i].children.len() {
             let child = self.store.slots[i].children[child] as usize;
@@ -1159,8 +1183,37 @@ impl<A: App> Ui<A> {
                 self.mark(child);
             }
         }
+        if let Some(what) = failed
+            && first
+        {
+            self.widget_failed(app, id, &what);
+        }
         true
     }
+
+    pub(super) fn widget_failed(&mut self, app: &mut A, id: WidgetId, what: &str) {
+        self.running += 1;
+        app.widget_error(self, id, what);
+        self.running -= 1;
+    }
+}
+
+/// Runs a widget's `call`. With [`App::CATCHES_WIDGET_ERRORS`] a panic in it is answered
+/// with what it said.
+pub(super) fn guarded<A: App, R>(call: impl FnOnce() -> R) -> Result<R, String> {
+    if !A::CATCHES_WIDGET_ERRORS {
+        return Ok(call());
+    }
+    // what it half changed stays half changed
+    restore::catching(|| catch_unwind(AssertUnwindSafe(call))).map_err(|panic| message(&*panic))
+}
+
+/// What a widget that could not paint shows instead.
+fn paint_error(canvas: &mut Canvas<'_>, name: &str, what: &str) {
+    canvas.fill(crate::Color::DEFAULT);
+    let line = format!("! {name}: {what}");
+    let style = TextStyle { fg: canvas.color(ThemeRole::Danger), ..TextStyle::default() };
+    canvas.text_fit(0, 0, canvas.width(), &line, style);
 }
 
 /// The first set bit at or after `from`.
