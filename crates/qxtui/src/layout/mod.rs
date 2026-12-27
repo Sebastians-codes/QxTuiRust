@@ -191,6 +191,14 @@ pub struct NodeId {
     generation: u32,
 }
 
+impl NodeId {
+    /// Small and dense among the nodes of one [`Layout`], for tables beside it; a removed
+    /// node's is given out again.
+    pub(crate) fn index(self) -> usize {
+        self.index as usize
+    }
+}
+
 #[derive(Debug, Default)]
 struct Node {
     style: Style,
