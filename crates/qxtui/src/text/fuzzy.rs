@@ -25,7 +25,6 @@ const BONUS_CONSECUTIVE: i32 = -(GAP_START + GAP_EXTENSION);
 const BONUS_BOUNDARY_WHITE: i32 = BONUS_BOUNDARY + 2; // after a space
 const BONUS_BOUNDARY_DELIMITER: i32 = BONUS_BOUNDARY + 1; // after / \ : ; , |
 const FIRST_CHAR_MULTIPLIER: i32 = 2;
-const NO_SCORE: i32 = i32::MIN / 4;
 const MAX_CELLS: usize = 1 << 16; // the full alignment over a window this size, else greedy
 
 /// Ordered: what comes after `Delimiter` is part of a word.
@@ -72,12 +71,24 @@ impl Unit for u16 {
     }
 }
 
+/// A cell of the alignment that takes its letter at its own place. Every other cell of a row
+/// only carries the last take's score on, a gap further each time, so it need not be kept.
+#[derive(Clone, Copy)]
+struct Take {
+    at: usize,
+    score: i32,
+    /// The letters taken side by side, up to this one.
+    run: usize,
+    /// The bonus of the place the run started.
+    run_bonus: i32,
+}
+
 #[derive(Default)]
 struct Table {
-    h: Vec<i32>,
-    c: Vec<i32>,
-    from: Vec<bool>,
-    bonus: Vec<i32>,
+    /// Row after row, each in the text's order.
+    takes: Vec<Take>,
+    /// Where each row ends in `takes`.
+    ends: Vec<usize>,
     back: Vec<usize>,
     /// The first place each letter of the term can take.
     earliest: Vec<usize>,
@@ -292,14 +303,24 @@ fn match_term<U: Unit>(
 
     let n = last - first + 1;
     if n.saturating_mul(m) <= MAX_CELLS {
-        align(table, text, term, first, n, case_sensitive, positions)
+        Some(align(table, text, term, first, n, case_sensitive, positions))
     } else {
         Some(greedy(text, term, first, case_sensitive, positions))
     }
 }
 
-/// The best alignment (fzf's v2): `h[j * n + i]` is the best score with the term's first j+1
-/// letters placed in the window's first i+1 characters, letter j at i or before.
+/// The score of the gap from a take to `i` places after it.
+fn carried(score: i32, i: usize) -> i32 {
+    score + GAP_START + (i as i32 - 1) * GAP_EXTENSION
+}
+
+fn bonus_at<U: Unit>(text: &[U], i: usize) -> i32 {
+    bonus_for(class_before(text, i), class_of(text[i]))
+}
+
+/// The best alignment (fzf's v2): the best score of the term's first j+1 letters placed in the
+/// window's first characters, letter j at the last of them or before. Only the places where
+/// that letter stands are looked at.
 fn align<U: Unit>(
     table: &mut Table,
     text: &[U],
@@ -308,94 +329,87 @@ fn align<U: Unit>(
     n: usize,
     case_sensitive: bool,
     positions: &mut [usize],
-) -> Option<(i32, usize)> {
-    let m = term.len();
-    let cells = n * m;
-    let Table { h, c, from, bonus, back, earliest } = table;
-    if h.len() < cells {
-        h.resize(cells.max(256), 0);
-        c.resize(cells.max(256), 0);
-        from.resize(cells.max(256), false);
-    }
-    let (h, c, from) = (&mut h[..cells], &mut c[..cells], &mut from[..cells]);
+) -> (i32, usize) {
+    let Table { takes, ends, back, earliest } = table;
+    let window = &text[..first + n];
+    takes.clear();
+    ends.clear();
 
-    let mut prev = class_before(text, first);
-    bonus.clear();
-    bonus.extend(text[first..first + n].iter().map(|&unit| {
-        let class = class_of(unit);
-        let bonus = bonus_for(prev, class);
-        prev = class;
-        bonus
-    }));
-
+    // the row above's takes: `above..row`
+    let mut above = 0;
     for (j, &place) in earliest.iter().enumerate() {
-        let row = j * n;
-        let mut in_gap = false;
-        // before its earliest place a letter has no score, and no later step looks there
-        let start = place - first;
-        for i in start..n {
-            let left = if i > start && h[row + i - 1] > NO_SCORE {
-                h[row + i - 1] + if in_gap { GAP_EXTENSION } else { GAP_START }
-            } else {
-                NO_SCORE
-            };
-            let (mut diag, mut run) = (NO_SCORE, 0);
-            if eq(text, first + i, term, j, case_sensitive) {
-                let mut b = bonus[i];
+        let row = takes.len();
+        let mut up = above;
+        let mut last: Option<(usize, i32)> = None;
+        let mut i = place;
+        loop {
+            // half an emoji may be the wrong one's
+            if eq(text, i, term, j, case_sensitive) {
+                let mut take = Take { at: i, score: SCORE_MATCH, run: 1, run_bonus: 0 };
+                let own = bonus_at(text, i);
                 if j == 0 {
-                    diag = SCORE_MATCH + b * FIRST_CHAR_MULTIPLIER;
-                    run = 1;
-                } else if i > 0 && h[row - n + i - 1] > NO_SCORE {
-                    let up = row - n + i - 1;
-                    run = if from[up] { c[up] + 1 } else { 1 };
-                    if run > 1 {
+                    take.score += own * FIRST_CHAR_MULTIPLIER;
+                    take.run_bonus = own;
+                } else {
+                    // past the first place of the letter before, so there is a take up there
+                    while up + 1 < row && takes[up + 1].at < i {
+                        up += 1;
+                    }
+                    let Take { at, score, run, run_bonus } = takes[up];
+                    let mut b = own;
+                    take.run_bonus = own;
+                    if at + 1 == i {
+                        take.run = run + 1;
                         // a run keeps the bonus of the place it started, unless this is a
                         // better start
-                        let run_bonus = bonus[i + 1 - run as usize];
                         if b >= BONUS_BOUNDARY && b > run_bonus {
-                            run = 1;
+                            take.run = 1;
                         } else {
                             b = b.max(BONUS_CONSECUTIVE.max(run_bonus));
+                            take.run_bonus = run_bonus;
                         }
+                        take.score += score + b;
+                    } else {
+                        take.score += carried(score, i - 1 - at) + b;
                     }
-                    diag = h[up] + SCORE_MATCH + b;
+                }
+                if last.is_none_or(|(at, score)| take.score >= carried(score, i - at)) {
+                    takes.push(take);
+                    last = Some((i, take.score));
                 }
             }
-            let take = diag > NO_SCORE && diag >= left;
-            h[row + i] = if take { diag } else { left };
-            c[row + i] = if take { run } else { 0 };
-            from[row + i] = take;
-            in_gap = !take;
+            match U::find(&window[i + 1..], term[j], case_sensitive) {
+                Some(more) => i += 1 + more,
+                None => break,
+            }
         }
+        above = row;
+        ends.push(takes.len());
     }
 
-    let (mut best, mut at) = (NO_SCORE, None);
-    let start = earliest[m - 1] - first;
-    for (i, &score) in (start..).zip(&h[(m - 1) * n + start..]) {
-        if score > best {
-            (best, at) = (score, Some(i));
+    // the last row's first place with its best score
+    let mut best = takes[above];
+    for &take in &takes[above + 1..] {
+        if take.score > best.score {
+            best = take;
         }
     }
-    let at = at?;
     if positions.is_empty() {
-        return Some((best, 0));
+        return (best.score, 0);
     }
-    // walk back: a cell that took its letter here gave position j
+    // walk back: each letter at the last take before the one after it
+    let m = term.len();
     back.clear();
     back.resize(m, 0);
-    let mut j = m;
-    for i in (0..=at).rev() {
-        if j == 0 {
-            break;
-        }
-        if from[(j - 1) * n + i] {
-            j -= 1;
-            back[j] = first + i;
-        }
+    back[m - 1] = best.at;
+    for j in (0..m - 1).rev() {
+        let from = if j == 0 { 0 } else { ends[j - 1] };
+        let row = &takes[from..ends[j]];
+        back[j] = row[row.partition_point(|take| take.at < back[j + 1]) - 1].at;
     }
     let found = m.min(positions.len());
     positions[..found].copy_from_slice(&back[..found]);
-    Some((best, found))
+    (best.score, found)
 }
 
 /// Too big for the full table: the first places forward, then the tightest start backward.
