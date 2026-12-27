@@ -839,6 +839,8 @@ fn without_room_on_the_right_a_submenu_opens_on_the_left() {
 /// Every row is an item with its own hint, but for the third.
 struct Rows {
     log: Rc<std::cell::RefCell<Vec<String>>>,
+    count: i32,
+    scrolls: bool,
 }
 
 impl Styled for Rows {}
@@ -853,7 +855,11 @@ impl Widget<Shell> for Rows {
     fn paint(&mut self, _cx: &View<'_, Shell>, _canvas: &mut Canvas<'_>) {}
 
     fn hover_item(&self, _cx: &View<'_, Shell>, _x: i32, y: i32) -> Option<u64> {
-        Some(y as u64)
+        (y < self.count).then_some(y as u64)
+    }
+
+    fn scrollable(&self, _cx: &View<'_, Shell>) -> bool {
+        self.scrolls
     }
 
     fn tooltip(&self, _cx: &View<'_, Shell>, item: u64) -> Option<String> {
@@ -871,10 +877,14 @@ impl Widget<Shell> for Rows {
 
 /// Rows on the left half, the screen's filler on the right.
 fn resting() -> (Rig, Rc<std::cell::RefCell<Vec<String>>>) {
+    resting_on(i32::MAX, false)
+}
+
+fn resting_on(count: i32, scrolls: bool) -> (Rig, Rc<std::cell::RefCell<Vec<String>>>) {
     let (mut rig, _) = Rig::new(40, 10);
     let log = Rc::<std::cell::RefCell<Vec<String>>>::default();
     let root = rig.ui.root(Container::row());
-    let rows = rig.ui.add(root, Rows { log: log.clone() });
+    let rows = rig.ui.add(root, Rows { log: log.clone(), count, scrolls });
     let other = rig.ui.add(root, Fill::new('F'));
     for id in [rows.into(), WidgetId::from(other)] {
         rig.ui.style_mut(id).unwrap().grow = 1.0;
@@ -979,4 +989,187 @@ fn a_modal_that_closes_itself_folds_shut_with_its_backdrop() {
     rig.frame();
 
     assert_eq!(rig.ch(0, 0), ' ');
+}
+
+#[test]
+fn past_the_last_row_there_is_no_hint() {
+    let (mut rig, _) = resting_on(3, false);
+    rig.move_to(5, 8);
+    rig.rest();
+    assert_eq!(rig.ui.overlay_count(), 0);
+    rig.move_to(5, 1);
+    rig.rest();
+    assert_eq!(rig.ui.overlay_count(), 1);
+}
+
+#[test]
+fn a_hint_stays_along_its_row_and_one_a_key_took_stays_away() {
+    let (mut rig, _) = resting();
+    rig.move_to(3, 1);
+    rig.rest();
+    let hint = rig.top().expect("shown");
+    rig.move_to(9, 1);
+    assert_eq!(rig.top(), Some(hint));
+    rig.key(&typed('x'));
+    assert_eq!(rig.ui.overlay_count(), 0);
+    rig.move_to(12, 1);
+    rig.rest();
+    assert_eq!(rig.ui.overlay_count(), 0);
+    rig.move_to(12, 3);
+    rig.rest();
+    assert_eq!(rig.ui.overlay_count(), 1);
+}
+
+#[test]
+fn the_wheel_takes_a_hint_away_only_where_there_is_something_to_scroll() {
+    for (scrolls, left) in [(true, 0), (false, 1)] {
+        let (mut rig, _) = resting_on(i32::MAX, scrolls);
+        rig.move_to(3, 1);
+        rig.rest();
+        rig.mouse(MouseKind::WheelDown, 0, 3, 2);
+        rig.rest();
+        assert_eq!(rig.ui.overlay_count(), left, "scrolls: {scrolls}");
+    }
+}
+
+#[test]
+fn the_wheel_drops_a_hint_that_is_still_to_come() {
+    let (mut rig, _) = resting_on(i32::MAX, true);
+    rig.move_to(3, 1);
+    rig.mouse(MouseKind::WheelUp, 0, 3, 2);
+    rig.rest();
+    assert_eq!(rig.ui.overlay_count(), 0);
+}
+
+// ---- entrances and shadows ------------------------------------------------------------
+
+/// A 20x10 screen of `T` whose overlays open and close over time.
+fn animated() -> Rig {
+    let (mut rig, _) = Rig::new(20, 10);
+    rig.ui.set_overlay_settings(OverlaySettings { animate: true, ..rig.ui.overlay_settings() });
+    rig
+}
+
+impl Rig {
+    fn count(&self, ch: char) -> usize {
+        (0..self.ui.size().h).map(|y| self.row(y).matches(ch).count()).sum()
+    }
+
+    /// A frame `ms` later.
+    fn later(&mut self, ms: u64) {
+        self.step = Duration::from_millis(ms);
+        self.frame();
+    }
+}
+
+#[test]
+fn an_overlay_is_whole_at_once_without_animations() {
+    let (mut rig, _) = Rig::new(20, 10);
+    rig.ui.open(Fill::new('#'));
+    rig.later(0);
+    assert_eq!(rig.count('#'), 200);
+}
+
+#[test]
+fn an_overlay_grows_out_of_its_centre() {
+    let mut rig = animated();
+    rig.ui.open(Fill::new('#'));
+    rig.later(0);
+    let first = rig.count('#');
+    assert!(first > 0 && first < 200, "{first}");
+    assert_eq!((rig.ch(10, 4), rig.ch(0, 0)), ('#', 'T'));
+    rig.later(60);
+    assert!(rig.count('#') > first);
+    rig.later(300);
+    assert_eq!(rig.count('#'), 200);
+}
+
+#[test]
+fn closing_folds_back_and_leaves_no_trace() {
+    let mut rig = animated();
+    let open = rig.ui.open(Fill::new('#'));
+    rig.later(400);
+    rig.ui.close(open);
+    assert_eq!(rig.ui.overlay_count(), 0);
+    rig.later(70);
+    let folding = rig.count('#');
+    assert!(folding > 0 && folding < 200, "{folding}");
+    rig.later(300);
+    assert_eq!(rig.count('#'), 0);
+}
+
+#[test]
+fn closing_while_opening_folds_from_where_it_was() {
+    let mut rig = animated();
+    let open = rig.ui.open(Fill::new('#'));
+    rig.later(0);
+    let shown = rig.count('#');
+    rig.ui.close(open);
+    rig.later(0);
+    assert_eq!(rig.count('#'), shown);
+    rig.later(400);
+    assert_eq!(rig.count('#'), 0);
+}
+
+/// A card in the middle of a screen of one background, with shadows on.
+fn card_over(bg: Color) -> Rig {
+    let (mut rig, _) = Rig::new(20, 10);
+    rig.ui.set_overlay_settings(OverlaySettings { shadows: true, ..rig.ui.overlay_settings() });
+    let root = rig.ui.root(Container::column());
+    let under = rig.ui.add(root, Tinted(bg));
+    rig.ui.style_mut(under).unwrap().grow = 1.0;
+    rig.ui.open(Floater { area: Rect::new(5, 3, 8, 4), taken: false, presses: Rc::default() });
+    rig.frame();
+    rig
+}
+
+struct Tinted(Color);
+
+impl Styled for Tinted {}
+
+impl Widget<Shell> for Tinted {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, Shell>, canvas: &mut Canvas<'_>) {
+        canvas.fill(self.0);
+    }
+}
+
+#[test]
+fn a_card_darkens_what_is_below_and_right_of_it() {
+    let scene = Color::rgb(100, 100, 100);
+    let rig = card_over(scene);
+    let dark = Color::rgb(50, 50, 50);
+    assert_eq!([rig.bg(13, 4), rig.bg(14, 4), rig.bg(8, 7)], [dark; 3]);
+    assert_eq!(rig.bg(13, 3), scene);
+}
+
+#[test]
+fn a_shadow_leaves_the_terminals_own_background_alone() {
+    let rig = card_over(Color::DEFAULT);
+    assert_eq!([rig.bg(13, 4), rig.bg(8, 7)], [Color::DEFAULT; 2]);
+}
+
+#[test]
+fn what_covers_the_whole_screen_casts_no_shadow() {
+    let (mut rig, _) = Rig::new(20, 10);
+    rig.ui.set_overlay_settings(OverlaySettings { shadows: true, ..rig.ui.overlay_settings() });
+    rig.ui.open(Fill::new('#'));
+    rig.frame();
+    assert_eq!(rig.count('#'), 200);
+    assert!((0..20).all(|x| rig.bg(x, 9) == Color::DEFAULT));
+}
+
+#[test]
+fn a_dimming_modal_opened_before_the_first_frame_leaves_nothing_to_send() {
+    let mut ui: Ui<Shell> = Ui::new(20, 5);
+    ui.set_clock(Clock::Virtual(Duration::ZERO));
+    let root = ui.root(Container::column());
+    ui.add(root, Fill::new('T'));
+    ui.open(Modal::new("title").line("body").chip("Ok"));
+    let (mut app, mut out) = (Shell::default(), Vec::new());
+    ui.frame(&mut app, &mut out);
+    out.clear();
+    ui.frame(&mut app, &mut out);
+    assert!(out.is_empty() && !ui.animating());
 }
