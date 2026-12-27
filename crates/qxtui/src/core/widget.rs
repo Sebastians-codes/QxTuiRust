@@ -8,6 +8,7 @@ use std::time::Duration;
 use crate::core::canvas::Canvas;
 use crate::core::theme::Theme;
 use crate::core::ui::{App, Id, Store, Ui, WidgetId};
+use crate::core::{Drag, DropEffect};
 use crate::layout::Style;
 use crate::terminal::{KeyEvent, MouseEvent};
 use crate::{Point, Rect, Size};
@@ -97,6 +98,37 @@ pub trait Widget<A: App>: Any {
     /// The pointer moved from it onto `to`.
     fn pointer_left(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _to: WidgetId) {}
 
+    /// What dropping the drag at `at` would do; asked at every step of one over the widget
+    /// or something in it that declined.
+    fn drag_over(
+        &mut self,
+        _cx: &mut Cx<'_, A, Self::Event>,
+        _drag: &mut Drag,
+        _at: Point,
+    ) -> DropEffect {
+        DropEffect::None
+    }
+
+    /// The drag it accepted moved off it, or ended: take the highlight away.
+    fn drag_leave(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _drag: &Drag) {}
+
+    /// The drag was let go here, with the effect [`Widget::drag_over`] answered.
+    fn dropped(
+        &mut self,
+        _cx: &mut Cx<'_, A, Self::Event>,
+        _drag: &Drag,
+        _at: Point,
+        _effect: DropEffect,
+    ) {
+    }
+
+    /// Its own drag moved.
+    fn drag_moved(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _drag: &Drag) {}
+
+    /// Its own drag is over: with [`DropEffect::None`] when it was called off or nothing
+    /// took it.
+    fn drag_ended(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _drag: &Drag, _effect: DropEffect) {}
+
     /// Something under it said `event`. `true` ends the event here.
     fn child(
         &mut self,
@@ -154,6 +186,33 @@ pub(crate) trait Erased<A: App>: Any {
     fn click_element(&self, view: &View<'_, A>, at: Point) -> u64;
     fn hit_test(&self, view: &View<'_, A>, x: i32, y: i32) -> bool;
     fn pointer_left(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, to: WidgetId);
+    fn drag_over(
+        &mut self,
+        app: &mut A,
+        ui: &mut Ui<A>,
+        me: WidgetId,
+        drag: &mut Drag,
+        at: Point,
+    ) -> DropEffect;
+    fn drag_leave(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, drag: &Drag);
+    fn dropped(
+        &mut self,
+        app: &mut A,
+        ui: &mut Ui<A>,
+        me: WidgetId,
+        drag: &Drag,
+        at: Point,
+        effect: DropEffect,
+    );
+    fn drag_moved(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, drag: &Drag);
+    fn drag_ended(
+        &mut self,
+        app: &mut A,
+        ui: &mut Ui<A>,
+        me: WidgetId,
+        drag: &Drag,
+        effect: DropEffect,
+    );
     fn child(
         &mut self,
         app: &mut A,
@@ -229,6 +288,48 @@ impl<A: App, W: Widget<A>> Erased<A> for W {
 
     fn pointer_left(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, to: WidgetId) {
         Widget::pointer_left(self, &mut Cx::new(app, ui, me), to);
+    }
+
+    fn drag_over(
+        &mut self,
+        app: &mut A,
+        ui: &mut Ui<A>,
+        me: WidgetId,
+        drag: &mut Drag,
+        at: Point,
+    ) -> DropEffect {
+        Widget::drag_over(self, &mut Cx::new(app, ui, me), drag, at)
+    }
+
+    fn drag_leave(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, drag: &Drag) {
+        Widget::drag_leave(self, &mut Cx::new(app, ui, me), drag);
+    }
+
+    fn dropped(
+        &mut self,
+        app: &mut A,
+        ui: &mut Ui<A>,
+        me: WidgetId,
+        drag: &Drag,
+        at: Point,
+        effect: DropEffect,
+    ) {
+        Widget::dropped(self, &mut Cx::new(app, ui, me), drag, at, effect);
+    }
+
+    fn drag_moved(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, drag: &Drag) {
+        Widget::drag_moved(self, &mut Cx::new(app, ui, me), drag);
+    }
+
+    fn drag_ended(
+        &mut self,
+        app: &mut A,
+        ui: &mut Ui<A>,
+        me: WidgetId,
+        drag: &Drag,
+        effect: DropEffect,
+    ) {
+        Widget::drag_ended(self, &mut Cx::new(app, ui, me), drag, effect);
     }
 
     fn child(

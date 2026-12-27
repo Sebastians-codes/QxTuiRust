@@ -126,6 +126,15 @@ impl<A: App> Ui<A> {
         if kind == Press && event.button < EXTRA_BUTTONS || kind == Motion && event.button == 3 {
             self.drop_stale(app, event);
         }
+        // a drag owns the pointer's motion and its release (an extra button's release drops
+        // nothing); the wheel still scrolls what is under it
+        if self.dragging {
+            match kind {
+                Motion => return self.drag_motion(app, event),
+                Release if event.button < EXTRA_BUTTONS => return self.drag_release(app, event),
+                _ => {}
+            }
+        }
         let target = self.widget_at(app, event.x, event.y);
         if event.button == 2 && kind == Press {
             self.mouse.right_taken = self.climb(target, |ui, id| ui.flags(id).takes_right_button);
@@ -249,9 +258,15 @@ impl<A: App> Ui<A> {
         taken
     }
 
-    /// The button is up but its release never came: a held widget is told so, without a click.
+    pub(super) fn forget_right_press(&mut self) {
+        self.mouse.right = None;
+    }
+
+    /// The button is up but its release never came: a held widget is told so, without a
+    /// click, and a drag is called off, since where it was let go is unknown.
     fn drop_stale(&mut self, app: &mut A, event: &MouseEvent) {
         self.mouse.right = None;
+        self.end_cancelled(app);
         if let Some(resize) = self.mouse.resizing.take() {
             self.end_resize(resize);
         }
@@ -265,7 +280,7 @@ impl<A: App> Ui<A> {
         }
     }
 
-    fn release_pressed(&mut self) -> Option<WidgetId> {
+    pub(super) fn release_pressed(&mut self) -> Option<WidgetId> {
         let held = self.store.pressed.take()?;
         self.invalidate(held);
         Some(held)

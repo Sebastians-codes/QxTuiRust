@@ -124,6 +124,10 @@ impl<A: App> Ui<A> {
             self.with_app(app, |app, ui| app.on_key_release(ui, key));
             return;
         }
+        if key.key == Key::Escape && self.dragging {
+            self.end_cancelled(app);
+            return;
+        }
         if self.with_app(app, |app, ui| app.key_preview(ui, key)) {
             return;
         }

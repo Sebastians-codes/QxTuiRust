@@ -15,10 +15,12 @@ use crate::render::{Cell, CellBuffer, RenderResult, Renderer, Style as CellStyle
 use crate::terminal::{KeyEvent, MouseEvent};
 use crate::{Rect, Size};
 
+mod drag;
 mod input;
 mod mouse;
 mod resize;
 
+pub use drag::{Drag, DragData, DropEffect};
 pub use resize::Resizable;
 
 /// The application: its state, and the one place its messages arrive.
@@ -173,6 +175,8 @@ pub(crate) struct Store<A: App> {
     /// Under the pointer, and held down by a button. May be stale.
     pub(crate) hovered: Option<WidgetId>,
     pub(crate) pressed: Option<WidgetId>,
+    /// Out while a handler is handed it.
+    pub(crate) drag: Option<Drag>,
 }
 
 impl<A: App> Store<A> {
@@ -223,6 +227,8 @@ enum Task {
     /// With the widget under it that took the keyboard.
     DescendantFocused(WidgetId, WidgetId),
     FocusChanged(Option<WidgetId>),
+    DragStarted,
+    DragCancel,
 }
 
 pub struct Ui<A: App> {
@@ -252,6 +258,8 @@ pub struct Ui<A: App> {
     size: Size,
     tab_cycles: bool,
     mouse: mouse::Mouse,
+    /// From a drag's start to its end, whether it is at home or handed to a handler.
+    dragging: bool,
 
     /// A resize the next frame has to take on.
     resized: bool,
@@ -341,6 +349,7 @@ impl<A: App> Ui<A> {
                 focus: None,
                 hovered: None,
                 pressed: None,
+                drag: None,
             },
             layout: Layout::new(),
             node_slots: Vec::new(),
@@ -359,6 +368,7 @@ impl<A: App> Ui<A> {
             size: Size::new(width, height),
             tab_cycles: true,
             mouse: mouse::Mouse::default(),
+            dragging: false,
             resized: false,
             base: CellBuffer::new(width, height),
             renderer: Renderer::new(width, height),
@@ -497,6 +507,9 @@ impl<A: App> Ui<A> {
             self.store.hovered.take_if(|held| *held == id);
             self.store.pressed.take_if(|held| *held == id);
             self.mouse.resizing.take_if(|resize| resize.id == id);
+            if let Some(drag) = &mut self.store.drag {
+                drag.forget(id);
+            }
             leaving.push(id);
         }
         // `leaving` has parents first
@@ -916,6 +929,8 @@ impl<A: App> Ui<A> {
                 self.call(id, |w, ui| w.descendant_focused(app, ui, id, focused));
             }
             Task::FocusChanged(to) => self.with_app(app, |app, ui| app.focus_changed(ui, to)),
+            Task::DragStarted => self.resolve_drag(app),
+            Task::DragCancel => self.end_cancelled(app),
         }
     }
 

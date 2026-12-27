@@ -1,0 +1,185 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use super::*;
+use crate::anim::Clock;
+use crate::core::canvas::Canvas;
+use crate::core::{Cx, Flags, Styled, View, Widget};
+use crate::terminal::{Key, KeyEvent, MouseKind};
+use crate::widgets::Container;
+
+type Log = Rc<RefCell<Vec<String>>>;
+
+struct Quiet;
+
+impl App for Quiet {
+    type Msg = ();
+
+    fn update(&mut self, _ui: &mut Ui<Self>, (): ()) {}
+}
+
+/// A source once the pointer leaves the cell it was pressed on; a target when `takes`.
+struct Box_ {
+    name: char,
+    log: Log,
+    takes: bool,
+    from: Option<Point>,
+}
+
+impl Box_ {
+    fn note(&self, line: String) {
+        self.log.borrow_mut().push(line);
+    }
+}
+
+impl Styled for Box_ {}
+
+impl Widget<Quiet> for Box_ {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, Quiet>, _canvas: &mut Canvas<'_>) {}
+
+    fn flags(&self) -> Flags {
+        Flags { clickable: true, captures_mouse: true, ..Flags::default() }
+    }
+
+    fn mouse(&mut self, cx: &mut Cx<'_, Quiet, ()>, event: &MouseEvent) -> bool {
+        let at = Point::new(event.x, event.y);
+        match event.kind {
+            MouseKind::Press => self.from = Some(at),
+            MouseKind::Release => self.from = None,
+            MouseKind::Motion if self.from.is_some_and(|from| from != at) => {
+                self.from = None;
+                let data = DragData { payload: Box::new(self.name), label: "one".into(), count: 1 };
+                let me = cx.ui.me();
+                assert!(cx.ui.begin_drag(me, data, at));
+                return true;
+            }
+            _ => {}
+        }
+        false
+    }
+
+    fn click(&mut self, _cx: &mut Cx<'_, Quiet, ()>, _at: Point) {
+        self.note(format!("click {}", self.name));
+    }
+
+    fn drag_over(&mut self, _cx: &mut Cx<'_, Quiet, ()>, drag: &mut Drag, at: Point) -> DropEffect {
+        self.note(format!("over {} {},{}", self.name, at.x, at.y));
+        match (self.takes, drag.ctrl()) {
+            (false, _) => DropEffect::None,
+            (true, false) => DropEffect::Move,
+            (true, true) => DropEffect::Copy,
+        }
+    }
+
+    fn drag_leave(&mut self, _cx: &mut Cx<'_, Quiet, ()>, _drag: &Drag) {
+        self.note(format!("leave {}", self.name));
+    }
+
+    fn dropped(&mut self, _cx: &mut Cx<'_, Quiet, ()>, drag: &Drag, at: Point, effect: DropEffect) {
+        let from = drag.payload().downcast_ref::<char>().copied().unwrap_or('?');
+        self.note(format!("drop {from} on {} {},{} {effect:?}", self.name, at.x, at.y));
+    }
+
+    fn drag_ended(&mut self, _cx: &mut Cx<'_, Quiet, ()>, _drag: &Drag, effect: DropEffect) {
+        self.note(format!("ended {effect:?}"));
+    }
+}
+
+struct Rig {
+    ui: Ui<Quiet>,
+    log: Log,
+    a: Id<Box_>,
+    b: Id<Box_>,
+}
+
+impl Rig {
+    /// `a` on the left ten columns, which takes nothing; `b` on the right ten, which does.
+    fn new() -> Self {
+        let log = Log::default();
+        let mut ui = Ui::new(20, 4);
+        ui.set_clock(Clock::Virtual(Duration::ZERO));
+        let root = ui.root(Container::row());
+        let mut add = |name, takes| {
+            let id = ui.add(root, Box_ { name, log: log.clone(), takes, from: None });
+            ui.style_mut(id).unwrap().grow = 1.0;
+            id
+        };
+        let (a, b) = (add('a', false), add('b', true));
+        ui.frame(&mut Quiet, &mut Vec::new());
+        Self { ui, log, a, b }
+    }
+
+    fn send(&mut self, kind: MouseKind, button: i32, x: i32, ctrl: bool) -> Vec<String> {
+        let event =
+            MouseEvent { x, y: 1, button, kind, px: -1, py: -1, shift: false, ctrl, alt: false };
+        self.ui.dispatch_mouse(&mut Quiet, &event);
+        std::mem::take(&mut self.log.borrow_mut())
+    }
+
+    /// Presses on `a` and moves one cell, which starts the drag.
+    fn pick_up(&mut self) -> Vec<String> {
+        self.send(MouseKind::Press, 0, 2, false);
+        self.send(MouseKind::Motion, 0, 3, false)
+    }
+}
+
+#[test]
+fn a_drag_asks_what_is_under_the_pointer_and_drops_on_what_takes_it() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.pick_up(), ["over a 3,1"]);
+    assert_eq!(rig.ui.store.pressed, None);
+    assert_eq!(rig.send(MouseKind::Motion, 0, 14, false), ["over b 4,1"]);
+    assert_eq!(rig.ui.drag().unwrap().target(), Some(rig.b.into()));
+    assert_eq!(rig.ui.drag().unwrap().effect(), DropEffect::Move);
+    assert_eq!(rig.send(MouseKind::Motion, 0, 4, false), ["over a 4,1", "leave b"]);
+    assert_eq!(rig.ui.drag().unwrap().effect(), DropEffect::None);
+    // Ctrl at the release copies; no click comes of it
+    assert_eq!(
+        rig.send(MouseKind::Release, 0, 15, true),
+        ["over b 5,1", "leave b", "drop a on b 5,1 Copy", "ended Copy"]
+    );
+    assert!(rig.ui.drag().is_none());
+}
+
+#[test]
+fn let_go_where_nothing_takes_it_ends_with_nothing() {
+    let mut rig = Rig::new();
+    rig.pick_up();
+    assert_eq!(rig.send(MouseKind::Release, 0, 5, false), ["over a 5,1", "ended None"]);
+}
+
+#[test]
+fn escape_a_lost_release_and_a_call_cancel_without_a_drop() {
+    let mut rig = Rig::new();
+    rig.pick_up();
+    rig.send(MouseKind::Motion, 0, 14, false);
+    rig.ui.dispatch_key(&mut Quiet, &KeyEvent::of(Key::Escape));
+    assert_eq!(std::mem::take(&mut *rig.log.borrow_mut()), ["leave b", "ended None"]);
+
+    rig.pick_up();
+    rig.send(MouseKind::Motion, 0, 14, false);
+    // hover with no button held
+    assert_eq!(rig.send(MouseKind::Motion, 3, 14, false), ["leave b", "ended None"]);
+
+    rig.pick_up();
+    rig.send(MouseKind::Motion, 0, 14, false);
+    rig.ui.cancel_drag();
+    rig.send(MouseKind::WheelUp, 0, 14, false);
+    assert!(rig.ui.drag().is_none());
+    assert!(rig.send(MouseKind::Release, 0, 14, false).is_empty());
+}
+
+#[test]
+fn a_target_that_leaves_is_forgotten_and_one_drag_runs_at_a_time() {
+    let mut rig = Rig::new();
+    rig.pick_up();
+    rig.send(MouseKind::Motion, 0, 14, false);
+    let data = DragData { payload: Box::new(()), label: String::new(), count: 1 };
+    let a = rig.a;
+    assert!(!rig.ui.begin_drag(a, data, Point::new(0, 0)));
+    rig.ui.remove(rig.b);
+    assert_eq!(rig.ui.drag().unwrap().target(), None);
+}
