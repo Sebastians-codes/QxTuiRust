@@ -4,23 +4,26 @@ using Color = QxTui.Core.Color;
 
 namespace Oracle;
 
-/// <summary>The renderer's scenes, each at two sizes. A step paints a frame and renders it.
+/// <summary>The renderer's scenes, each at three sizes. A step paints a frame and renders it.
 /// The same in crates/parity/src/bench/render.rs.</summary>
 internal static class BenchRender
 {
     public static Dictionary<string, Func<Step>> Scenes()
     {
         var scenes = new Dictionary<string, Func<Step>>();
-        foreach (var (w, h) in new[] { (200, 60), (600, 180) })
+        foreach (var (w, h) in new[] { (200, 60), (600, 180), (1920, 540) })
         {
             scenes[$"idle-{w}x{h}"] = () => Idle(w, h);
             scenes[$"one-cell-{w}x{h}"] = () => OneCell(w, h);
+            scenes[$"status-{w}x{h}"] = () => Status(w, h);
+            scenes[$"side-{w}x{h}"] = () => Side(w, h);
             scenes[$"particles-{w}x{h}"] = () => Particles(w, h);
             scenes[$"scroll-{w}x{h}"] = () => Scroll(w, h);
             scenes[$"code-{w}x{h}"] = () => Code(w, h);
             scenes[$"plasma-{w}x{h}"] = () => Plasma(w, h);
             scenes[$"resize-{w}x{h}"] = () => Resize(w, h);
             scenes[$"chinese-{w}x{h}"] = () => Chinese(w, h);
+            scenes[$"picture-{w}x{h}"] = () => Picture(w, h);
         }
         return scenes;
     }
@@ -78,6 +81,37 @@ internal static class BenchRender
         return frame =>
         {
             s.Back[frame % w, h / 2] = new Cell { Char = (char)('0' + frame % 10), Fg = 3, Bg = -1 };
+            return s.Render();
+        };
+    }
+
+    /// <summary>A clock in the last row and a spinner in every tenth, the rest stands still.</summary>
+    private static Step Status(int w, int h)
+    {
+        var s = new Screen(w, h);
+        Page(s.Back, Lines(500, w), 0);
+        return frame =>
+        {
+            char spinner = "⠋⠙⠹⠸"[frame % 4];
+            for (int y = 0; y < h; y += 10) s.Back[2, y] = new Cell { Char = spinner, Fg = 3, Bg = -1 };
+            int time = frame * 37;
+            for (int x = w - 1; x >= w - 8; x--, time /= 10)
+                s.Back[x, h - 1] = new Cell { Char = (char)('0' + time % 10), Fg = -1, Bg = -1 };
+            return s.Render();
+        };
+    }
+
+    /// <summary>A list of 38 columns that scrolls beside text that stands still.</summary>
+    private static Step Side(int w, int h)
+    {
+        var s = new Screen(w, h);
+        var text = Lines(500, w - 40);
+        var names = Lines(500, 38).Select(name => name.Length > 38 ? name[..38] : name).ToArray();
+        for (int y = 0; y < h; y++) s.Back.WriteText(40, y, text[y % text.Length]);
+        return frame =>
+        {
+            s.Back.FillRect(0, 0, 38, h, Cell.Empty);
+            for (int y = 0; y < h; y++) s.Back.WriteText(0, y, names[(frame + y) % names.Length]);
             return s.Render();
         };
     }
@@ -190,6 +224,33 @@ internal static class BenchRender
         {
             for (int y = 0; y < h; y++)
                 s.Back.WriteText(0, y, lines[(frame + y) % 2]);
+            return s.Render();
+        };
+    }
+
+    /// <summary>A picture in half blocks that moves sideways: every pixel is set, nearly every
+    /// one changes.</summary>
+    private static Step Picture(int w, int h)
+    {
+        const int Margin = 256;
+        var s = new Screen(w, h);
+        var rng = new Bench.Rng(11);
+        var image = new int[h * 2 * (w + Margin)];
+        for (int y = 0, at = 0; y < h * 2; y++)
+            for (int x = 0; x < w + Margin; x++, at++)
+            {
+                int grain = rng.Below(12);
+                image[at] = Color.Rgb(Wave(x) / 2 + 40 + grain, Wave(y + x / 3) / 2 + 60 + grain,
+                                      Wave(x / 2 - y) / 2 + 80 + grain);
+            }
+        var surface = new HalfBlockSurface(s.Back, 0, 0, w, h * 2, Cell.Empty);
+        return frame =>
+        {
+            int from = frame * 3 % Margin;
+            for (int y = 0; y < h * 2; y++)
+                for (int x = 0; x < w; x++)
+                    surface.SetPixel(x, y, image[y * (w + Margin) + from + x]);
+            surface.Draw();
             return s.Render();
         };
     }
