@@ -1,6 +1,7 @@
 //! Parity with the C# QxTui. A test makes a script, runs it through the port and through the
 //! oracle (the original code, parity/oracle), and compares the replies part by part.
 
+pub mod bench;
 mod differs;
 mod oracle;
 mod rng;

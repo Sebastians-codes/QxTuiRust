@@ -18,3 +18,7 @@ parity: oracle
 
 fmt:
 	cargo fmt --all
+
+# the timings, C# (native) against the port: only on a quiet machine
+perf:
+	@scripts/perf.sh

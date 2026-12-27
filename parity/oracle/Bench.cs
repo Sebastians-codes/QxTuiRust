@@ -10,9 +10,7 @@ public delegate ReadOnlySpan<byte> Step(int frame);
 /// the hashes agree, so neither side can win by doing less.</summary>
 public static class Bench
 {
-    private static readonly Dictionary<string, Func<Step>> Scenes = new()
-    {
-    };
+    private static readonly Dictionary<string, Func<Step>> Scenes = BenchRender.Scenes();
 
     /// <summary>name, frames to warm up, frames to time → "p50ns p99ns meanns bytes hash allocated".</summary>
     public static int Run(string[] args)

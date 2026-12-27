@@ -24,7 +24,7 @@ internal static class Renders
         foreach (var l in s.Lines)
         {
             // after every write, before the renderer can copy the buffer
-            if (back != null) Scrub(back);
+            ScrubIfMade(back);
             switch (l.Verb)
             {
                 case "new":
@@ -110,6 +110,11 @@ internal static class Renders
                 default: throw new ArgumentException(l.Verb);
             }
         }
+    }
+
+    private static void ScrubIfMade(CellBuffer? b)
+    {
+        if (b is not null) Scrub(b);
     }
 
     /// <summary>Drops the Low the C# leaves in cells that have no use for it
