@@ -147,6 +147,36 @@ and the diff may send it again. The port has no such leftover.
 Pinned by `nothing_is_left_behind_under_a_tab_or_a_pad` (render/buffer.rs); the buffer parity test
 reads `Low` only after a high surrogate (parity/oracle/Buffer.cs).
 
+### A scroll hint at the ends of `int` is ignored
+
+`Render/Renderer.cs:170`: `Math.Abs(delta)` throws for a delta of `int.MinValue`. `:221`: the
+bottom of a rect with a huge height wraps negative, passes the edge check and the shift of the
+front buffer indexes outside it, throwing. The port ignores both hints.
+
+Pinned by `a_hint_past_the_ends_of_i32_is_ignored` (render/renderer/tests.rs).
+
+### The cursor is parked after a frame written in bands
+
+`Render/Renderer.cs:519` leaves the pen unknown after bands, row -1, so the check at `:330`
+fails and a big frame with no caret leaves the hidden cursor low: a terminal then getting
+shorter pushes rows off the top. The port parks it top left when the bands wrote anything.
+Parity takes those 6 bytes out of exactly those frames, and the benchmarks hash neither side's
+parking.
+
+Pinned by `a_frame_written_in_bands_parks_the_cursor` (render/renderer/tests.rs).
+
+### Half an emoji beside half of another wide character draws the emoji
+
+A move through part of the rows can leave an emoji's left half beside another wide character's
+right half. `Render/Renderer.cs:754` (frames) and `:847` (plain lines) take whatever stands there
+for the emoji's low half: another emoji's makes a third character nobody wrote, a CJK
+character's (or any other pad) a `?`. The port draws the emoji whose left half it is, whatever
+right half stands beside it; with none there it is a `?` on both sides. Parity accepts exactly
+the C#'s character for the port's emoji, only in a frame whose buffer holds such a pair, and
+counts the three bytes a `?` is shorter.
+
+Pinned by `an_emoji_beside_anothers_right_half_is_drawn_as_itself` (render/renderer/tests.rs).
+
 ## Theme files
 
 - **A comment before a colon** (`Core/ThemeFile.cs:64`). The files allow comments, but .NET's

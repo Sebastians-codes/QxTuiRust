@@ -8,6 +8,7 @@ pub mod layout;
 pub mod render;
 pub mod signal;
 pub mod terminal;
+pub mod testing;
 pub mod text;
 
 pub use color::Color;
