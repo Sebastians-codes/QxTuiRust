@@ -6,6 +6,7 @@ mod lines;
 mod patterns;
 #[cfg(test)]
 mod reading_tests;
+mod words;
 
 pub use highlight::{Highlighter, START, Token, embedded_in, highlight, tokenize};
 pub use language::{
@@ -13,6 +14,7 @@ pub use language::{
     for_path_or_name, name_for_path, register, registered, unregister, word_set,
 };
 pub use lines::{Precomputed, REACH, SyntaxLines};
+pub use words::{WordHasher, Words};
 
 use std::borrow::Cow;
 

@@ -158,7 +158,19 @@ fn char_before(line: &str, i: usize) -> Option<char> {
 }
 
 fn matches_at(line: &str, i: usize, text: &str) -> bool {
-    line.as_bytes().get(i..).is_some_and(|rest| rest.starts_with(text.as_bytes()))
+    // asked at every place of a line: the first byte turns most down before a call to compare
+    line.as_bytes().get(i..).is_some_and(|rest| {
+        text.as_bytes().first().is_none_or(|first| rest.first() == Some(first))
+            && rest.starts_with(text.as_bytes())
+    })
+}
+
+/// Whether `c` is one of `set`'s characters: nearly all are ASCII, which is a byte.
+fn has(set: &str, c: char) -> bool {
+    match u8::try_from(c) {
+        Ok(byte @ ..0x80) => set.as_bytes().contains(&byte),
+        _ => set.contains(c),
+    }
 }
 
 fn word_end(line: &str, i: usize) -> usize {
@@ -349,13 +361,12 @@ fn code(
         let mut opened = block_at(language, line, i, None);
         let mut skip = opened.map_or(0, |b| language.blocks[b].open.len());
         if opened.is_none()
-            && language.string_prefixes.contains(c)
+            && has(&language.string_prefixes, c)
             && (i == start || !char_before(line, i).is_some_and(is_word_char))
         {
             // a prefixed string block: $"""…""", the prefix part of the string
             let mut p = i;
-            while p < end && char_at(line, p).is_some_and(|c| language.string_prefixes.contains(c))
-            {
+            while p < end && char_at(line, p).is_some_and(|c| has(&language.string_prefixes, c)) {
                 p += char_at(line, p).map_or(1, char::len_utf8);
             }
             opened = block_at(language, line, p, Some(TokenKind::String));
@@ -376,11 +387,11 @@ fn code(
             break;
         } else if let Some(quote) = string_start(line, i, start, end, language) {
             i = scan_string(line, i, quote, end, language, tokens, holes);
-        } else if language.quotes.contains(c) {
+        } else if has(&language.quotes, c) {
             i = scan_string(line, i, i, end, language, tokens, holes);
         } else if c == '\'' && language.lifetimes {
             i = char_or_lifetime(line, i, end, language, tokens, holes);
-        } else if language.variable_prefixes.contains(c)
+        } else if has(&language.variable_prefixes, c)
             && let Some(to) = variable_end(line, i, end)
         {
             push(tokens, i, to - i, TokenKind::Variable);
@@ -394,7 +405,7 @@ fn code(
             let to = word_end(line, i + 1);
             push(tokens, i, to - i, TokenKind::Constant);
             i = to;
-        } else if language.directive_chars.contains(c)
+        } else if has(&language.directive_chars, c)
             && (i == start || char_before(line, i).is_some_and(|p| p.is_whitespace() || p == '['))
         {
             let to = word_end(line, i + c.len_utf8());
@@ -417,7 +428,7 @@ fn code(
                 naming = false; // "func (r *T)": a receiver, not a name
             }
             if matches!(language.mode, Mode::Code | Mode::Json) {
-                if "()[]{},;".contains(c) {
+                if matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';') {
                     push(tokens, i, 1, TokenKind::Punctuation);
                 } else if language.operators && is_operator(c) {
                     let mut to = i + 1;
@@ -439,7 +450,10 @@ fn code(
 }
 
 fn is_operator(c: char) -> bool {
-    "+-*/%=<>!&|^~?:".contains(c)
+    matches!(
+        c,
+        '+' | '-' | '*' | '/' | '%' | '=' | '<' | '>' | '!' | '&' | '|' | '^' | '~' | '?' | ':'
+    )
 }
 
 /// The word of ASCII letters after the spaces at `from`.
@@ -558,7 +572,7 @@ fn string_start(
     end: usize,
     language: &Language,
 ) -> Option<usize> {
-    let prefix = |j: usize| char_at(line, j).filter(|&c| language.string_prefixes.contains(c));
+    let prefix = |j: usize| char_at(line, j).filter(|&c| has(&language.string_prefixes, c));
     prefix(i)?;
     if i > start && char_before(line, i).is_some_and(is_word_char) {
         return None; // "elif" is no f-string
@@ -570,7 +584,7 @@ fn string_start(
             _ => break,
         }
     }
-    (j > i && j < end && char_at(line, j).is_some_and(|c| language.quotes.contains(c))).then_some(j)
+    (j > i && j < end && char_at(line, j).is_some_and(|c| has(&language.quotes, c))).then_some(j)
 }
 
 /// A string's plain stretches and what stands out in it.
