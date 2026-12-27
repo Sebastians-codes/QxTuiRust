@@ -1,6 +1,7 @@
 //! The clipboard's choices and its sequence, and who gets Ctrl+C, Ctrl+A and pastes, against
 //! the original: `Clipboards.cs`.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -71,8 +72,8 @@ impl Widget<Desk> for Probe {
         self.bits & 1 != 0
     }
 
-    fn selected_text(&self) -> Option<&str> {
-        (self.bits & 2 != 0).then_some(&self.selection)
+    fn selected_text<'a>(&'a self, _view: &View<'a, Desk>) -> Option<Cow<'a, str>> {
+        (self.bits & 2 != 0).then_some(Cow::Borrowed(self.selection.as_str()))
     }
 
     fn select_all(&mut self, cx: &mut Cx<'_, Desk, ()>) -> bool {

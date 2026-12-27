@@ -254,21 +254,13 @@ impl<A: App> Ui<A> {
         }
     }
 
-    /// Takes back a mode [`Ui::ask_mode`] asked for.
-    pub(super) fn drop_mode(&mut self, on: &[u8], off: &[u8]) {
-        let asked = self.modes.len();
-        self.modes.retain(|&mode| mode != on);
-        if self.modes.len() < asked
-            && let Some(host) = &mut self.host
-        {
-            host.presenter.submit_control(off);
-        }
-    }
-
     fn submit_modes(&mut self) {
         if let Some(host) = &mut self.host {
             for on in &self.modes {
                 host.presenter.submit_control(on);
+            }
+            if self.paste_into_inputs && !self.modes.contains(&super::input::PASTE_ON) {
+                host.presenter.submit_control(super::input::PASTE_ON);
             }
         }
     }

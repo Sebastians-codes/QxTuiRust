@@ -4,7 +4,8 @@
 use std::env;
 use std::ffi::OsString;
 use std::io::{Read, Write};
-use std::process::{Child, Command, Stdio};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -110,14 +111,19 @@ impl System {
         }
     }
 
+    /// The program of that name on the path. An empty entry there is not the current folder.
+    fn find(&self, name: &str) -> Option<PathBuf> {
+        env::split_paths(&self.path)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map(|dir| dir.join(name))
+            .find(|file| file.is_file())
+    }
+
     /// The tool `choose` picks among those on the path, ready to run.
     fn command(&self, choose: Choose) -> Option<Command> {
-        let find = |name: &str| {
-            env::split_paths(&self.path).map(|dir| dir.join(name)).find(|file| file.is_file())
-        };
-        let has = |name: &str| find(name).is_some();
+        let has = |name: &str| self.find(name).is_some();
         let (name, args) = choose(self.platform, self.wayland, self.display, &has)?;
-        let mut command = Command::new(find(name)?);
+        let mut command = Command::new(self.find(name)?);
         command.args(args).stderr(Stdio::null());
         Some(command)
     }
@@ -180,16 +186,31 @@ fn copier(mut command: Command) -> Option<(Sender<String>, Receiver<()>)> {
                 }
                 let Ok(mut child) = command.spawn() else { continue };
                 let started = Instant::now();
-                if let Some(mut stdin) = child.stdin.take() {
-                    // a tool that ends early has failed, and there is nothing to do about it
-                    _ = stdin.write_all(text.as_bytes());
-                }
+                let written = child.stdin.take().and_then(|stdin| feed(stdin, text));
                 finish(child, started);
+                // what the tool left running may still be reading
+                if let Some(written) = written {
+                    _ = written.recv_timeout(PATIENCE.saturating_sub(started.elapsed()));
+                }
             }
             _ = done.send(());
         })
         .ok()?;
     Some((texts, finished))
+}
+
+/// Writes `text` from a thread of its own, so that a tool which does not read cannot outlast
+/// its time. The thread is never joined: the pipe may be held open by what the tool started.
+fn feed(mut stdin: ChildStdin, text: String) -> Option<Receiver<()>> {
+    let (done, written) = mpsc::channel();
+    thread::Builder::new()
+        .spawn(move || {
+            // a tool that ends early has failed, and there is nothing to do about it
+            _ = stdin.write_all(text.as_bytes());
+            _ = done.send(());
+        })
+        .ok()?;
+    Some(written)
 }
 
 /// Waits for `child` until it has had its time since `started`, then ends it.

@@ -1,6 +1,8 @@
 //! The clipboard, each `Ui`'s own: OSC 52 and, on a local terminal, the system's tools, until
 //! the host gives another way.
 
+use std::borrow::Cow;
+
 use super::*;
 use crate::core::clipboard::{System, osc52};
 
@@ -11,7 +13,9 @@ type Read = Box<dyn FnMut() -> Option<String>>;
 pub(super) struct Clipboard {
     write: Option<Write>,
     read: Option<Read>,
-    system: Option<System>,
+    pub(super) system: Option<System>,
+    /// The host has said which system clipboard, so connecting looks for none.
+    chosen: bool,
     /// What the next frame sends the terminal ahead of its cells.
     pub(super) control: Vec<u8>,
 }
@@ -28,13 +32,20 @@ impl<A: App> Ui<A> {
     }
 
     /// The system clipboard to reach by its tools, beside OSC 52; `None` for OSC 52 alone.
-    /// [`Ui::connect`] sets it for a local terminal. A host's own clipboard comes first.
+    /// Unless this is called, [`Ui::connect`] finds it for a local terminal and drops it for any
+    /// other. A host's own clipboard comes first.
     pub fn set_system_clipboard(&mut self, system: Option<System>) {
         self.clipboard.system = system;
+        self.clipboard.chosen = true;
     }
 
     pub(super) fn find_clipboard(&mut self, local: bool) {
-        if local && self.clipboard.system.is_none() {
+        if self.clipboard.chosen {
+            return;
+        }
+        if !local {
+            self.clipboard.system = None;
+        } else if self.clipboard.system.is_none() {
             self.clipboard.system = Some(System::from_env());
         }
     }
@@ -64,10 +75,12 @@ impl<A: App> Ui<A> {
     }
 
     /// Copies what `id` has selected; `false` when that is nothing.
-    pub(super) fn copy_selection(&mut self, id: WidgetId) -> bool {
-        let widget = self.store.find(id).and_then(|i| self.store.slots[i].widget.as_deref());
-        let text = widget.and_then(|w| w.selected_text()).filter(|text| !text.is_empty());
-        let Some(text) = text.map(str::to_owned) else { return false };
+    pub(super) fn copy_selection(&mut self, app: &A, id: WidgetId) -> bool {
+        let Some(index) = self.store.find(id) else { return false };
+        let Some(widget) = self.store.slots[index].widget.as_deref() else { return false };
+        let view = self.view_of(app, index as u32, self.timers.clock.now());
+        let text = widget.selected_text(&view).filter(|text| !text.is_empty());
+        let Some(text) = text.map(Cow::into_owned) else { return false };
         self.copy(&text);
         true
     }

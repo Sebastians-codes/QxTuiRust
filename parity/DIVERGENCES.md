@@ -143,6 +143,8 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
 - **Only a terminal on this computer reaches the system's tools.** C# runs them whatever terminal
   the app is on; the port's `Ui` finds them as it connects to a local terminal, so a headless one
   touches no real clipboard. OSC 52 goes to both alike.
+  Test: `the_systems_clipboard_is_for_a_local_terminal_and_the_hosts_word_stands`
+  (`crates/qxtui/src/core/ui/tests/host.rs`).
 
 ## Cells and painting
 

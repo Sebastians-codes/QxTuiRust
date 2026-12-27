@@ -3,7 +3,7 @@
 use super::*;
 use crate::terminal::{Key, KeyEvent, KeyKind};
 
-const PASTE_ON: &[u8] = b"\x1b[?2004h";
+pub(super) const PASTE_ON: &[u8] = b"\x1b[?2004h";
 const PASTE_OFF: &[u8] = b"\x1b[?2004l";
 
 impl<A: App> Ui<A> {
@@ -143,7 +143,7 @@ impl<A: App> Ui<A> {
             let is = |control: char, letter: char| {
                 key.ch == control || key.ctrl && key.ch.eq_ignore_ascii_case(&letter)
             };
-            if is('\u{3}', 'c') && self.copy_selection(id) {
+            if is('\u{3}', 'c') && self.copy_selection(app, id) {
                 return;
             }
             if is('\u{1}', 'a') && self.call(id, |w, ui| w.select_all(app, ui, id)) == Some(true) {
@@ -201,11 +201,15 @@ impl<A: App> Ui<A> {
     /// Has pastes arrive whole in the focused input, so that their line ends submit nothing.
     /// Off from the start: a paste is then typed as keys.
     pub fn paste_into_inputs(&mut self, on: bool) {
+        if self.paste_into_inputs == on {
+            return;
+        }
         self.paste_into_inputs = on;
-        if on {
-            self.ask_mode(PASTE_ON);
-        } else {
-            self.drop_mode(PASTE_ON, PASTE_OFF);
+        // an app that asked for pastes itself keeps getting them
+        if !self.modes.contains(&PASTE_ON)
+            && let Some(host) = &mut self.host
+        {
+            host.presenter.submit_control(if on { PASTE_ON } else { PASTE_OFF });
         }
     }
 

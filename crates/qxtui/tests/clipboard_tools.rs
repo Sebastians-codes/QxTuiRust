@@ -7,7 +7,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use qxtui::core::clipboard::{Platform, System};
 
@@ -59,6 +59,27 @@ fn text_goes_to_the_tool_and_comes_back_from_it() {
     clipboard.copy("three");
     drop(clipboard);
     assert_eq!(fs::read_to_string(&log).unwrap(), "one\nthree\n");
+
+    // one that hangs without reading has its time and no more, however much was for it
+    let hung = dir.join("hung");
+    let deaf = format!(
+        "#!/bin/sh\nif [ ! -e '{hung}' ]; then : > '{hung}'; /bin/sleep 8; exit; fi\n\
+         /bin/cat > '{kept}'\n",
+        hung = hung.display(),
+        kept = kept.display()
+    );
+    fs::write(&tool, deaf).unwrap();
+    let mut clipboard = system(&dir);
+    clipboard.copy(&"x".repeat(1 << 20));
+    while !hung.exists() {
+        thread::sleep(Duration::from_millis(5));
+    }
+    clipboard.copy("after");
+    let since = Instant::now();
+    while fs::read_to_string(&kept).unwrap() != "after" {
+        assert!(since.elapsed() < Duration::from_secs(6), "the hung tool still has the copier");
+        thread::sleep(Duration::from_millis(20));
+    }
 
     let mut nothing = system(&dir.join("empty"));
     nothing.copy("lost");

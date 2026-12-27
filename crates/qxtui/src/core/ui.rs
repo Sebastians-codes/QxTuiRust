@@ -292,7 +292,6 @@ pub struct Ui<A: App> {
     mouse: mouse::Mouse,
     /// From a drag's start to its end, whether it is at home or handed to a handler.
     dragging: bool,
-    clipboard: clipboard::Clipboard,
     /// The modes asked for beyond what entering a terminal turns on.
     modes: Vec<&'static [u8]>,
     /// Whether a paste nobody else takes goes to the focused widget.
@@ -314,6 +313,8 @@ pub struct Ui<A: App> {
     work: work::Work<A>,
     /// The terminal, once one is connected.
     host: Option<Box<run::Host>>,
+    /// Declared after `host`: it may wait for a tool, and the terminal is given back first.
+    clipboard: clipboard::Clipboard,
     /// Runs external programs in place of the `Ui`.
     runner: Option<run::Runner>,
     quitting: bool,

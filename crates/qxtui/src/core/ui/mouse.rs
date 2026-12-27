@@ -100,7 +100,7 @@ impl<A: App> Ui<A> {
         true
     }
 
-    fn view_of<'a>(&'a self, app: &'a A, index: u32, now: Duration) -> View<'a, A> {
+    pub(super) fn view_of<'a>(&'a self, app: &'a A, index: u32, now: Duration) -> View<'a, A> {
         View { app, store: &self.store, slot: index, now, intact: false, watches: true.into() }
     }
 

@@ -1,5 +1,6 @@
 //! Copying a widget's selection, reading the clipboard, and pastes into the focused input.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -65,8 +66,8 @@ impl Widget<Board> for Selectable {
         self.handles_ctrl_c && key.ch == '\u{3}'
     }
 
-    fn selected_text(&self) -> Option<&str> {
-        self.selection.as_deref()
+    fn selected_text<'a>(&'a self, _view: &View<'a, Board>) -> Option<Cow<'a, str>> {
+        self.selection.as_deref().map(Cow::Borrowed)
     }
 
     fn select_all(&mut self, _cx: &mut Cx<'_, Board, ()>) -> bool {
@@ -226,6 +227,17 @@ fn a_bracketed_paste_goes_whole_into_the_focused_input() {
     assert_eq!(rig.output(), "\x1b[?2004l");
     rig.turn(b"\x1b[200~ab\x1b[201~");
     assert_eq!(rig.app.unhandled, ['a', 'b'], "a paste nobody takes is typed");
+}
+
+#[test]
+fn an_app_that_asked_for_pastes_keeps_them_when_inputs_no_longer_do() {
+    let mut rig = Rig::new(field());
+    rig.ui.paste_into_inputs(false);
+    assert_eq!(rig.output(), "");
+    rig.ui.ask_mode(b"\x1b[?2004h");
+    rig.ui.paste_into_inputs(true);
+    rig.ui.paste_into_inputs(false);
+    assert_eq!(rig.output(), "\x1b[?2004h");
 }
 
 #[test]
