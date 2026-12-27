@@ -104,6 +104,11 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   write says nothing about the output. Parity writes no empty text.
   Test: `writing_nothing_says_nothing_about_the_output` (`terminal/stream.rs`). Agreed by the
   overseer.
+- **Entering a far end that reads nothing** (`Terminal/StreamTerminal.cs:234`). The C# writes
+  `Enter` on the calling thread, so a reattach to such an end hangs the frame loop. The port
+  gives it as long as leaving has, then closes the terminal. Test:
+  `entering_a_far_end_that_reads_nothing_ends_and_closes` (`terminal/stream.rs`). Agreed by the
+  overseer.
 
 
 ## Cells and painting
