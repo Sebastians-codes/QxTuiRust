@@ -312,6 +312,45 @@ fn a_drop_puts_the_mode_back_though_the_terminal_is_stopped() {
     tcflow(&same, Action::OOn).unwrap();
 }
 
+/// Frames the loop writes itself, too big for the terminal to take at once.
+#[test]
+fn a_full_terminal_never_holds_the_loop_and_gets_whole_frames_in_order() {
+    let _alone = alone();
+    let emulator = Emulator::new(SIZE);
+    let mut terminal = PosixTerminal::at(&emulator.path).unwrap();
+    terminal.enter().unwrap();
+    emulator.read();
+    let mut presenter =
+        Presenter::new(terminal.writer(), None).unwrap().with_direct(terminal.direct_writer());
+    let same = std::fs::File::options().read(true).write(true).open(&emulator.path).unwrap();
+
+    // stopped, it takes nothing; running but unread, only the start of a frame
+    for (stopped, id, first, second) in [(true, 1, b'a', b'b'), (false, 3, b'c', b'd')] {
+        if stopped {
+            tcflow(&same, Action::OOff).unwrap();
+        }
+        let (one, two) = (vec![first; 60 << 10], vec![second; 20 << 10]);
+        let wanted = [&one[..], &two[..]].concat();
+        presenter = left_in_time(move || {
+            presenter.submit(&mut one.clone(), id);
+            // once it is the writer's, the next cannot replace it
+            while presenter.claimed_id() < id {
+                std::thread::yield_now();
+            }
+            presenter.submit(&mut two.clone(), id + 1);
+            presenter
+        });
+        tcflow(&same, Action::OOn).unwrap();
+        let mut got = Vec::new();
+        let limit = Instant::now() + Duration::from_secs(5);
+        while got.len() < wanted.len() && Instant::now() < limit {
+            got.extend(emulator.read());
+        }
+        assert!(got == wanted, "{} of {} bytes", got.len(), wanted.len());
+        presenter.drain(Duration::from_secs(1));
+    }
+}
+
 #[test]
 fn leaving_opens_nothing() {
     let _alone = alone();

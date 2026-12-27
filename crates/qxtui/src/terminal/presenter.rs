@@ -22,7 +22,7 @@ const CHUNK: usize = 64 * 1024;
 
 /// The largest frame the loop writes itself: a bigger one would hold it up for longer than
 /// waking the thread does.
-const DIRECT: usize = 4 * 1024;
+const DIRECT: usize = 64 * 1024;
 
 #[derive(Default)]
 struct State {
