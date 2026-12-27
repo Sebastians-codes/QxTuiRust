@@ -16,9 +16,6 @@ mod tests;
 
 /// More changed runs than this: the whole screen is one rect (merging is quadratic).
 const MAX_DIRTY_RUNS: usize = 256;
-/// From this many cells a frame that changed little is copied back cell by cell: it no
-/// longer fits the caches.
-const SPARSE_CELLS: usize = 1 << 15;
 /// The fewest trailing blanks worth an erase (`ESC[K`) instead of writing them.
 const MIN_ERASE: i32 = 4;
 /// Moving the cursor forward costs about 5 bytes: only runs of unchanged palette cells this
@@ -26,6 +23,7 @@ const MIN_ERASE: i32 = 4;
 const MIN_SKIP: i32 = 4;
 /// Rects at least this large are serialized in bands on several cores.
 const PARALLEL_CELLS: i64 = 20_000;
+const MAX_BANDS: usize = 64;
 
 const BOLD: Style = Style::BOLD;
 const UNDERLINES: Style =
@@ -250,13 +248,12 @@ impl Renderer {
         }
 
         let unknown = force_full || self.resync;
-        // every row compared: every row must be copied back too
         let scanned_all = self.scan_all || unknown;
         self.scan_all = false;
         self.damage.clear();
         let (width, height) = (self.width, self.height);
-        let (dirty_cells, mut full_repaint) = if unknown {
-            (width as usize * height as usize, true)
+        let Changes { cells: dirty_cells, too_many: mut full_repaint, passed_over } = if unknown {
+            Changes { cells: back.cells().len(), too_many: true, passed_over: false }
         } else {
             self.diff(back, scanned_all)
         };
@@ -309,30 +306,34 @@ impl Renderer {
         if self.relative_rows {
             pen.y = Some(0);
         }
+        // rows never written equal prev: with unchanged cells skipped anyway, scanning them is
+        // pure cost, as long as prev is trusted
+        let only_written = full_repaint && skip_unchanged && !scanned_all;
         let frame = Frame {
             cells: back.cells(),
-            prev: &self.prev,
             width,
             relative_rows: self.relative_rows,
             use_rep: self.use_rep,
             erase_with_background: self.erase_with_background,
+            skip_unchanged,
+            rows: only_written.then(|| back.row_dirty()),
         };
         let split = if self.relative_rows { 1 } else { self.threads };
+        // half of it is remembered if this panics
+        self.resync = true;
         if full_repaint {
             // a bare ESC[H marks a full repaint; an inline band is already on its row 0
             out.extend_from_slice(if self.relative_rows { b"\r" } else { b"\x1b[H" });
             pen.x = Some(0);
             pen.y = Some(0);
-            // rows never written equal prev: with unchanged cells skipped anyway, scanning
-            // them is pure cost, as long as prev is trusted
-            let rows = (skip_unchanged && !scanned_all).then(|| back.row_dirty());
             let all = DamageRect::new(0, 0, width, height);
-            frame.serialize(out, &mut pen, all, skip_unchanged, rows, split, &mut self.bands);
+            frame.serialize(out, &mut pen, all, &mut self.prev, split, &mut self.bands);
         } else {
             for &rect in &self.damage {
-                frame.serialize(out, &mut pen, rect, false, None, split, &mut self.bands);
+                frame.serialize(out, &mut pen, rect, &mut self.prev, split, &mut self.bands);
             }
         }
+        self.resync = false;
 
         let caret = if self.relative_rows { None } else { self.caret };
         if self.relative_rows {
@@ -388,20 +389,14 @@ impl Renderer {
         }
 
         let damage_rects = if full_repaint { 1 } else { self.damage.len() };
-        let w = width as usize;
-        // a big frame that came out as few bytes changed little, and writing over all of
-        // `prev` would send megabytes back to memory
-        let cells = back.cells().len();
-        let sparse = cells >= SPARSE_CELLS && out.len() - start < cells / 4;
-        let rows = back.cells().chunks_exact(w).zip(self.prev.chunks_exact_mut(w));
-        for ((new, old), &dirty) in rows.zip(back.row_dirty()) {
-            if !dirty && !scanned_all {
-                continue;
-            }
-            if sparse {
-                copy_changed(new, old);
-            } else {
-                old.copy_from_slice(new);
+        // what was sent was remembered as it was written
+        if passed_over && !full_repaint {
+            let w = width as usize;
+            let rows = back.cells().chunks_exact(w).zip(self.prev.chunks_exact_mut(w));
+            for ((new, old), &dirty) in rows.zip(back.row_dirty()) {
+                if dirty || scanned_all {
+                    copy_changed(new, old);
+                }
             }
         }
         back.clear_dirty();
@@ -410,11 +405,10 @@ impl Renderer {
         RenderResult { bytes_written: out.len() - start, dirty_cells, damage_rects, full_repaint }
     }
 
-    /// The changed runs of the rows written, merged into `self.damage`; answers how many
-    /// cells differ, and whether there are too many runs to bother.
-    fn diff(&mut self, back: &CellBuffer, scan_all: bool) -> (usize, bool) {
+    /// The changed runs of the rows written, merged into `self.damage`.
+    fn diff(&mut self, back: &CellBuffer, scan_all: bool) -> Changes {
         let width = self.width as usize;
-        let mut dirty = 0;
+        let mut changes = Changes { cells: 0, too_many: false, passed_over: false };
         let rows = back.cells().chunks_exact(width).zip(self.prev.chunks_exact(width));
         for (y, ((new, old), &written)) in rows.zip(back.row_dirty()).enumerate() {
             if !written && !scan_all {
@@ -432,6 +426,7 @@ impl Renderer {
                     && (new[x] == old[x]
                         || new.get(x + 1).is_none_or(|next| !next.is_pad() || *next != old[x + 1]))
                 {
+                    changes.passed_over = true;
                     x += 1;
                     continue;
                 }
@@ -440,7 +435,7 @@ impl Renderer {
                 while x < width && !same(&new[x], &old[x]) {
                     x += 1;
                 }
-                dirty += x - run;
+                changes.cells += x - run;
                 // cells beside the run that look different for it: a wide character that
                 // lost its right half, and a right half that lost its character
                 let lost_pad =
@@ -452,12 +447,13 @@ impl Renderer {
                 self.damage.push(DamageRect::new(from as i32, y as i32, (x - from) as i32, 1));
                 if self.damage.len() > MAX_DIRTY_RUNS {
                     self.damage.clear();
-                    return (dirty, true);
+                    changes.too_many = true;
+                    return changes;
                 }
             }
         }
         coalesce(&mut self.damage);
-        (dirty, false)
+        changes
     }
 
     /// Does to `prev` what SU/SD do on the terminal to the rows of `r`.
@@ -477,6 +473,16 @@ impl Renderer {
             region[..by].fill(Cell::EMPTY);
         }
     }
+}
+
+/// What a comparison with the last frame found.
+struct Changes {
+    /// How many cells differ.
+    cells: usize,
+    /// There are more runs of them than is worth merging.
+    too_many: bool,
+    /// Some cells differ, yet are shown as they are: they are in no rect.
+    passed_over: bool,
 }
 
 /// Makes `old` equal to `new`, writing only near the cells that differ.
@@ -552,48 +558,58 @@ impl Ink {
 #[derive(Clone, Copy)]
 struct Frame<'a> {
     cells: &'a [Cell],
-    prev: &'a [Cell],
     width: i32,
     relative_rows: bool,
     use_rep: bool,
     erase_with_background: bool,
+    /// Cells that are as in the last frame are jumped over.
+    skip_unchanged: bool,
+    /// The rows to look at; all of them when `None`.
+    rows: Option<&'a [bool]>,
 }
 
 impl Frame<'_> {
     /// Writes a rect, split into bands of rows on several threads when it is big (a
     /// full-screen animation is megabytes a frame). Each band starts from an unknown pen, so
     /// it is right whatever the one before it left; they are joined in row order.
-    #[allow(clippy::too_many_arguments)]
     fn serialize(
         self,
         out: &mut Vec<u8>,
         pen: &mut Pen,
         rect: DamageRect,
-        skip_unchanged: bool,
-        rows: Option<&[bool]>,
+        prev: &mut [Cell],
         threads: usize,
         kept: &mut Bands,
     ) {
+        let w = self.width as usize;
+        let prev = &mut prev[rect.y as usize * w..rect.bottom() as usize * w];
         let cells = i64::from(rect.w) * i64::from(rect.h);
         if cells < PARALLEL_CELLS || rect.h < 16 || threads < 2 {
-            return self.serialize_rect(out, pen, rect, skip_unchanged, rows);
+            return self.serialize_rect(out, pen, rect, prev);
         }
-        let bands = threads.min(rect.h as usize / 8).clamp(1, 64);
+        let bands = threads.min(rect.h as usize / 8).clamp(1, MAX_BANDS);
+        let top = |band: usize| rect.h * band as i32 / bands as i32;
         if kept.out.len() < bands {
             kept.out.resize_with(bands, || Mutex::new(Vec::with_capacity(64 * 1024)));
         }
         let slots = &kept.out[..bands];
+        let mut rest = prev;
+        let prev: [_; MAX_BANDS] = std::array::from_fn(|b| {
+            let rows = if b < bands { top(b + 1) - top(b) } else { 0 };
+            let (own, below) = std::mem::take(&mut rest).split_at_mut(rows as usize * w);
+            rest = below;
+            Mutex::new(own)
+        });
         kept.pool.run(bands, &|b| {
-            // nothing else locks a band's slot while it is written
+            // nothing else locks what is a band's own while it is written
+            let mut prev = prev[b].lock().unwrap_or_else(PoisonError::into_inner);
             let mut slot = slots[b].lock().unwrap_or_else(PoisonError::into_inner);
             // written from a local: the slots' lengths share cache lines, and every push
             // on one core would take the line from the others
             let mut out = std::mem::take(&mut *slot);
             out.clear();
-            let y0 = rect.y + rect.h * b as i32 / bands as i32;
-            let y1 = rect.y + rect.h * (b as i32 + 1) / bands as i32;
-            let part = DamageRect::new(rect.x, y0, rect.w, y1 - y0);
-            self.serialize_rect(&mut out, &mut Pen::default(), part, skip_unchanged, rows);
+            let part = DamageRect::new(rect.x, rect.y + top(b), rect.w, top(b + 1) - top(b));
+            self.serialize_rect(&mut out, &mut Pen::default(), part, &mut prev);
             *slot = out;
         });
         let before = out.len();
@@ -624,23 +640,25 @@ impl Frame<'_> {
         (pen.x, pen.y) = (Some(x), Some(y));
     }
 
+    /// Writes a rect, and copies it to `prev`, its rows of the last frame: a second pass over a
+    /// big frame would fetch both from memory again, on one core.
     fn serialize_rect(
         self,
         out: &mut Vec<u8>,
         pen: &mut Pen,
         rect: DamageRect,
-        skip_unchanged: bool,
-        rows: Option<&[bool]>,
+        prev: &mut [Cell],
     ) {
         let bw = self.width;
         let w = bw as usize;
-        for y in rect.y..rect.bottom() {
-            if rows.is_some_and(|rows| !rows[y as usize]) {
+        let skip_unchanged = self.skip_unchanged;
+        for (y, prev) in (rect.y..rect.bottom()).zip(prev.chunks_exact_mut(w)) {
+            if self.rows.is_some_and(|rows| !rows[y as usize]) {
                 continue;
             }
+            let row_start = out.len();
             let at = y as usize * w;
             let row = &self.cells[at..at + w];
-            let prev = &self.prev[at..at + w];
             // an image cell just past the damage takes its place from the last cell inside
             // it (see `settled`): it is part of this row's work
             let mut right = rect.right();
@@ -801,6 +819,14 @@ impl Frame<'_> {
                     x += characters(out, ink, &row[from..to.max(from)], unchanged) as i32;
                     pen.x = (x < bw).then_some(x);
                 }
+            }
+            let sent = rect.x as usize..rect.right() as usize;
+            let (new, old) = (&row[sent.clone()], &mut prev[sent]);
+            // few bytes: few cells changed, and the others need no write back to memory
+            if skip_unchanged && out.len() - row_start < w / 4 {
+                copy_changed(new, old);
+            } else {
+                old.copy_from_slice(new);
             }
         }
     }
