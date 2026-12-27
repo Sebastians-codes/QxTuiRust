@@ -358,8 +358,6 @@ impl<A: App> Ui<A> {
             let id = self.store.id(index);
             let slot = &mut self.store.slots[index as usize];
             slot.flags = slot.flags & !HELD | MOUNTED | DIRTY;
-            // what it showed while away is not on screen any more
-            slot.watched = None;
             self.stack.extend(slot.children.iter().rev());
             self.tasks.push_back(Task::Mounted(id));
         }
@@ -964,49 +962,9 @@ impl<A: App> Ui<A> {
                 self.tasks.push_back(Task::Resized(id, from, to));
             }
         }
+        // cells are painted only inside a widget's rect, so blanking what was left behind
+        // is enough to keep the room no widget covers blank
         self.erase();
-        self.clear_uncovered();
-    }
-
-    /// Blanks the cells no widget covers: gaps, and room given up.
-    fn clear_uncovered(&mut self) {
-        let screen = Rect::new(0, 0, self.size.w, self.size.h);
-        // the root nearly always fills the screen, and then nothing is uncovered
-        if self.store.slots[self.root as usize].rect.intersect(screen) == screen {
-            return;
-        }
-        let mut covers: Vec<Rect> = self
-            .order
-            .iter()
-            .map(|&i| self.store.slots[i as usize].rect.intersect(screen))
-            .filter(|r| !r.is_empty())
-            .collect();
-        covers.sort_unstable_by_key(|r| r.x);
-        let mut cleared = false;
-        for y in 0..screen.h {
-            // everything left of `x` is covered or handled
-            let mut x = 0;
-            let mut blank = |base: &mut CellBuffer, from: i32, to: i32| {
-                let at = (y * screen.w) as usize;
-                let cells = &base.cells()[at + from as usize..at + to as usize];
-                if cells.iter().any(|&c| c != Cell::EMPTY) {
-                    base.fill_rect(Rect::new(from, y, to - from, 1), Cell::EMPTY);
-                    cleared = true;
-                }
-            };
-            for r in covers.iter().filter(|r| y >= r.y && y < r.bottom()) {
-                if r.x > x {
-                    blank(&mut self.base, x, r.x);
-                }
-                x = x.max(r.right());
-            }
-            if x < screen.w {
-                blank(&mut self.base, x, screen.w);
-            }
-        }
-        if cleared {
-            self.epoch += 1;
-        }
     }
 
     /// Where the ancestors let the widget paint, and whether it or one of them is disabled.

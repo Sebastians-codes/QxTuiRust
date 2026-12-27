@@ -29,7 +29,7 @@ internal static class BenchWidgets
 
     private static readonly string[] Words = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta"];
 
-    private sealed class Sink : ITerminal
+    internal sealed class Sink : ITerminal
     {
         public readonly ArrayBufferWriter<byte> Written = new(1 << 20);
         public int Width { get; private set; } = 200;
