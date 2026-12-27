@@ -278,6 +278,7 @@ fn weight(rng: &mut Rng) -> String {
     match rng.below(16) {
         0 => "NaN".to_owned(),
         1 => "-1".to_owned(),
+        12 => "Infinity".to_owned(),
         2..=5 => "0".to_owned(),
         6..=9 => "1".to_owned(),
         10 | 11 => rng.pick(&["2", "3", "0.5", "0.1", "0.3", "7"]).to_string(),
