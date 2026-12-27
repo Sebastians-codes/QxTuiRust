@@ -122,9 +122,14 @@ pub fn is_match(text: &str, query: &str) -> bool {
 /// The score, and in `positions` the byte offsets of the matched characters, ascending: as
 /// many as fit, which is the count returned with it.
 pub fn score_into(text: &str, query: &str, positions: &mut [usize]) -> Option<(i32, usize)> {
-    let case_sensitive = query.encode_utf16().any(|u| chars::class(u) == Class::Upper);
+    let plain_query = query.is_ascii();
+    let case_sensitive = if plain_query {
+        query.bytes().any(|b| b.is_ascii_uppercase())
+    } else {
+        query.encode_utf16().any(|u| chars::class(u) == Class::Upper)
+    };
     SCRATCH.with_borrow_mut(|s| {
-        let ascii = text.is_ascii() && query.is_ascii();
+        let ascii = plain_query && text.is_ascii();
         // most rows do not match: see that before the text is rewritten as UTF-16
         if !ascii && !has_plain_letters(text.as_bytes(), query, case_sensitive) {
             return None;
