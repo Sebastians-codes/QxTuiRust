@@ -2,8 +2,9 @@
 //! so that it can be read, and before an aborting build aborts.
 
 use std::cell::Cell;
+use std::fs::File;
 use std::io;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::AsFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
@@ -92,7 +93,7 @@ fn write_soon(tty: impl AsFd, mut bytes: &[u8]) -> io::Result<()> {
 /// A terminal to put back: how to write to it without waiting, and its mode from before.
 struct Entry {
     id: u64,
-    tty: OwnedFd,
+    tty: Arc<File>,
     mode: Termios,
     gate: Arc<Gate>,
 }
@@ -116,7 +117,7 @@ pub fn catching<T>(call: impl FnOnce() -> T) -> T {
 }
 
 /// Remembers a terminal that is about to be taken over, until [`remove`].
-pub(super) fn add(tty: OwnedFd, mode: Termios, gate: Arc<Gate>) -> u64 {
+pub(super) fn add(tty: Arc<File>, mode: Termios, gate: Arc<Gate>) -> u64 {
     static HOOK: Once = Once::new();
     static NEXT: AtomicU64 = AtomicU64::new(0);
     HOOK.call_once(|| {
@@ -145,8 +146,8 @@ fn restore() {
     for entry in std::mem::take(&mut *entered()) {
         entry.gate.given_back.store(true, Ordering::SeqCst);
         let _writing = entry.gate.lock_soon();
-        // a frame may be cut in half
-        // `tty` never waits, so that a full terminal cannot keep the mode from being put back
+        // A frame may be cut in half: it is ended first. `tty` never waits, so that a full
+        // terminal cannot keep the mode from being put back.
         let _ = write_soon(&entry.tty, sequences::CUT)
             .and_then(|()| write_soon(&entry.tty, sequences::EXIT));
         let _ = tcsetattr(&entry.tty, OptionalActions::Now, &entry.mode);

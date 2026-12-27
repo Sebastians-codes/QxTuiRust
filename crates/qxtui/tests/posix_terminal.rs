@@ -311,3 +311,21 @@ fn a_drop_puts_the_mode_back_though_the_terminal_is_stopped() {
     assert!(!emulator.raw());
     tcflow(&same, Action::OOn).unwrap();
 }
+
+#[test]
+fn leaving_opens_nothing() {
+    let _alone = alone();
+    let emulator = Emulator::new(SIZE);
+    // a name that can be taken away, as a process out of descriptors can open none
+    let name = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("qxtui-tty-{}", std::process::id()));
+    let _ = std::fs::remove_file(&name);
+    std::os::unix::fs::symlink(&emulator.path, &name).unwrap();
+    let mut terminal = PosixTerminal::at(&name).unwrap();
+    std::fs::remove_file(&name).unwrap();
+    terminal.enter().unwrap();
+    emulator.read();
+    terminal.exit(false).unwrap();
+    assert!(!emulator.raw());
+    assert_eq!(emulator.read(), sequences::EXIT);
+}

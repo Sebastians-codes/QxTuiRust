@@ -22,6 +22,9 @@ use crate::geom::Size;
 pub struct PosixTerminal {
     path: PathBuf,
     tty: File,
+    /// Another open of the tty, for leaving it: its writes never wait, and it is there when
+    /// nothing more can be opened.
+    spare: Arc<File>,
     wake: Wake,
     /// The mode found, put back on exit.
     mode: Termios,
@@ -53,9 +56,11 @@ impl PosixTerminal {
         // listening before the size is asked: a resize between the two would otherwise be
         // lost, as to a pane still being laid out while it opens
         let resizes = Resizes::listen()?;
+        let spare = Arc::new(reopen(path)?);
         let mut terminal = Self {
             path: path.to_owned(),
             tty,
+            spare,
             wake: Wake::new()?,
             mode,
             size: Size { w: 80, h: 24 },
@@ -79,19 +84,19 @@ impl PosixTerminal {
         }
     }
 
-    /// Another open of the tty, whose writes never wait. Opened anew: the flag sits on the
-    /// open file, which a duplicate would share with the shell.
-    fn reopen(&self) -> io::Result<File> {
-        let mut how = OpenOptions::new();
-        how.write(true).custom_flags((OFlags::NOCTTY | OFlags::NONBLOCK).bits() as i32);
-        how.open(&self.path)
-    }
-
     fn forget(&mut self) {
         if let Some(id) = self.entered.take() {
             restore::remove(id);
         }
     }
+}
+
+/// Another open of the tty, whose writes never wait. Opened anew: the flag sits on the open
+/// file, which a duplicate would share with the shell.
+fn reopen(path: &Path) -> io::Result<File> {
+    let mut how = OpenOptions::new();
+    how.write(true).custom_flags((OFlags::NOCTTY | OFlags::NONBLOCK).bits() as i32);
+    how.open(path)
 }
 
 impl Terminal for PosixTerminal {
@@ -101,10 +106,8 @@ impl Terminal for PosixTerminal {
 
     fn enter(&mut self) -> io::Result<()> {
         self.forget();
-        // the panic hook's: it must not wait on a terminal that takes nothing
-        let spare = self.reopen()?.into();
         self.gate.open();
-        self.entered = Some(restore::add(spare, self.mode.clone(), self.gate.clone()));
+        self.entered = Some(restore::add(self.spare.clone(), self.mode.clone(), self.gate.clone()));
         let mut raw = self.mode.clone();
         raw.make_raw();
         tcsetattr(&self.tty, OptionalActions::Drain, &raw)?;
@@ -114,7 +117,7 @@ impl Terminal for PosixTerminal {
     fn exit(&mut self, keep_screen: bool) -> io::Result<()> {
         let bytes = if keep_screen { sequences::EXIT_MODES } else { sequences::EXIT };
         // never the waiting descriptor: a full or stopped terminal must not hold up an exit
-        let written = self.reopen().and_then(|tty| self.gate.leave(&tty, bytes));
+        let written = self.gate.leave(&self.spare, bytes);
         // the mode is put back also when the sequences could not be written, and without
         // waiting for output that may never drain
         tcsetattr(&self.tty, OptionalActions::Now, &self.mode)?;
@@ -123,7 +126,7 @@ impl Terminal for PosixTerminal {
     }
 
     fn direct_writer(&self) -> Option<Box<dyn Write + Send>> {
-        let tty = self.reopen().ok()?;
+        let tty = reopen(&self.path).ok()?;
         Some(Box::new(Writer { tty: Ok(tty), gate: self.gate.clone() }))
     }
 
