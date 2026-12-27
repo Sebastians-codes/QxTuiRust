@@ -5,9 +5,11 @@
 
 use super::buffer::is_wide;
 use super::damage::{DamageRect, coalesce};
+use super::pool::Pool;
 use super::scan;
 use super::{Caret, Cell, CellBuffer, Style, image, width, writer};
 use crate::{Color, Rect};
+use std::sync::{Mutex, PoisonError};
 
 #[cfg(test)]
 mod tests;
@@ -62,7 +64,7 @@ pub struct Renderer {
     scroll: Option<(Rect, i32)>,
     sent_caret: Option<Caret>,
     caret_shown: bool,
-    band_out: Vec<Vec<u8>>,
+    bands: Bands,
 
     /// The terminal's cursor for the next frame, in screen cells; `None` hides it.
     pub caret: Option<Caret>,
@@ -104,7 +106,7 @@ impl Renderer {
             scroll: None,
             sent_caret: None,
             caret_shown: false,
-            band_out: Vec::new(),
+            bands: Bands::default(),
             caret: None,
             synchronized_output: true,
             use_rep: false,
@@ -325,10 +327,10 @@ impl Renderer {
             // them is pure cost, as long as prev is trusted
             let rows = (skip_unchanged && !scanned_all).then(|| back.row_dirty());
             let all = DamageRect::new(0, 0, width, height);
-            frame.serialize(out, &mut pen, all, skip_unchanged, rows, split, &mut self.band_out);
+            frame.serialize(out, &mut pen, all, skip_unchanged, rows, split, &mut self.bands);
         } else {
             for &rect in &self.damage {
-                frame.serialize(out, &mut pen, rect, false, None, split, &mut self.band_out);
+                frame.serialize(out, &mut pen, rect, false, None, split, &mut self.bands);
             }
         }
 
@@ -513,6 +515,13 @@ fn move_rows(out: &mut Vec<u8>, dy: i32) {
     }
 }
 
+/// What writing a big frame on several threads keeps from one to the next.
+#[derive(Default)]
+struct Bands {
+    pool: Pool,
+    out: Vec<Mutex<Vec<u8>>>,
+}
+
 /// What the terminal's pen holds while a frame is written; `None` until said outright.
 #[derive(Clone, Copy, Default)]
 struct Pen {
@@ -563,37 +572,33 @@ impl Frame<'_> {
         skip_unchanged: bool,
         rows: Option<&[bool]>,
         threads: usize,
-        band_out: &mut Vec<Vec<u8>>,
+        kept: &mut Bands,
     ) {
         let cells = i64::from(rect.w) * i64::from(rect.h);
         if cells < PARALLEL_CELLS || rect.h < 16 || threads < 2 {
             return self.serialize_rect(out, pen, rect, skip_unchanged, rows);
         }
         let bands = threads.min(rect.h as usize / 8).clamp(1, 64);
-        if band_out.len() < bands {
-            band_out.resize_with(bands, || Vec::with_capacity(64 * 1024));
+        if kept.out.len() < bands {
+            kept.out.resize_with(bands, || Mutex::new(Vec::with_capacity(64 * 1024)));
         }
-        let band = |b: usize, slot: &mut Vec<u8>| {
+        let slots = &kept.out[..bands];
+        kept.pool.run(bands, &|b| {
+            // nothing else locks a band's slot while it is written
+            let mut slot = slots[b].lock().unwrap_or_else(PoisonError::into_inner);
             // written from a local: the slots' lengths share cache lines, and every push
             // on one core would take the line from the others
-            let mut out = std::mem::take(slot);
+            let mut out = std::mem::take(&mut *slot);
             out.clear();
             let y0 = rect.y + rect.h * b as i32 / bands as i32;
             let y1 = rect.y + rect.h * (b as i32 + 1) / bands as i32;
             let part = DamageRect::new(rect.x, y0, rect.w, y1 - y0);
             self.serialize_rect(&mut out, &mut Pen::default(), part, skip_unchanged, rows);
             *slot = out;
-        };
-        std::thread::scope(|scope| {
-            let (first, rest) = band_out[..bands].split_at_mut(1);
-            for (b, out) in rest.iter_mut().enumerate() {
-                scope.spawn(move || band(b + 1, out));
-            }
-            band(0, &mut first[0]);
         });
         let before = out.len();
-        for part in &band_out[..bands] {
-            out.extend_from_slice(part);
+        for part in &mut kept.out[..bands] {
+            out.extend_from_slice(part.get_mut().unwrap_or_else(PoisonError::into_inner));
         }
         // The terminal's pen is whatever the last band left. Its cursor is low if any band
         // wrote, which the frame must still know to park it.

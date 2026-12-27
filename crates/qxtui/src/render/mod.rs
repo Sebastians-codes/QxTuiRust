@@ -14,6 +14,7 @@ pub mod half_block;
 pub mod image;
 pub mod key_hints;
 mod marks;
+mod pool;
 pub mod renderer;
 pub mod ring_history;
 mod scan;
