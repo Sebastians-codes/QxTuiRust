@@ -38,6 +38,10 @@ fn unparked(frame: &[u8]) -> (&[u8], &[u8]) {
     }
 }
 
+fn fnv(hash: u64, &b: &u8) -> u64 {
+    (hash ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let scenes = parity::bench::scenes();
@@ -63,9 +67,10 @@ fn main() {
         times.push(start.elapsed().as_nanos() as u64);
         let (body, end) = unparked(wrote);
         bytes += body.len() + end.len();
-        for &b in body.iter().chain(end) {
-            hash = (hash ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
-        }
+        hash = body.iter().chain(end).fold(hash, fnv);
+        let shown = scene.shown();
+        bytes += shown.len();
+        hash = shown.iter().fold(hash, fnv);
     }
     let allocated = ALLOCATED.load(Relaxed) - before;
     times.sort_unstable();

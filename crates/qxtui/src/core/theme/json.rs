@@ -215,7 +215,8 @@ impl<'a> Reader<'a> {
         loop {
             let rest = &self.text[self.at..];
             let plain = rest
-                .find(|c: char| c == '"' || c == '\\' || c < ' ')
+                .bytes()
+                .position(|b| matches!(b, b'"' | b'\\' | ..b' '))
                 .ok_or_else(|| self.wrong("a string without an end"))?;
             out.push_str(&rest[..plain]);
             self.at += plain;

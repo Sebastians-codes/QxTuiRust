@@ -15,9 +15,21 @@ public static class Bench
     private static Dictionary<string, Func<Step>> All()
     {
         var scenes = BenchRender.Scenes();
+        foreach (var more in new[]
+        {
+            BenchPaint.Scenes(), BenchLayout.Scenes(), BenchTime.Scenes(),
+            BenchInput.Scenes(), BenchTheme.Scenes(),
+        })
+        {
+            foreach (var (name, scene) in more) scenes.Add(name, scene);
+        }
         BenchText.Add(scenes);
         return scenes;
     }
+
+    /// <summary>Set by a scene whose writing out would swamp the step's own time: read after
+    /// the clock has stopped, and hashed like what the step wrote.</summary>
+    public static Step? Shown;
 
     /// <summary>name, frames to warm up, frames to time → "p50ns p99ns meanns bytes hash allocated".</summary>
     public static int Run(string[] args)
@@ -35,6 +47,12 @@ public static class Bench
             long t = Stopwatch.GetTimestamp();
             var wrote = step(warm + i);
             times[i] = Stopwatch.GetTimestamp() - t;
+            if (Shown is not null)
+            {
+                var shown = Shown(warm + i);
+                bytes += shown.Length;
+                foreach (byte b in shown) hash = (hash ^ b) * 0x100000001b3;
+            }
             // neither side's parking of the cursor counts: after bands the port parks and the
             // C# doesn't (parity/DIVERGENCES.md)
             var end = "\e[?2026l"u8;

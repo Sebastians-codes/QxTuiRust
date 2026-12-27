@@ -124,6 +124,22 @@ struct Running<T> {
     delay: i64,
     duration: i64,
     cancelled: bool,
+    // no write is due before this: see `not_before`, and the earliest time for a transition
+    wake: i64,
+}
+
+impl<T> Running<T> {
+    /// A time before which a timer cannot fire, so that the exact sum need not be done until
+    /// then: a little early, more than the sum in floating point can be off by.
+    fn not_before(&self) -> i64 {
+        let Kind::Timer { last_cycle } = self.kind else { return i64::MIN };
+        if self.duration <= 0 {
+            return i64::MAX;
+        }
+        let due = last_cycle.saturating_add(1).saturating_mul(self.duration);
+        let slack = due / 1_000_000 + self.duration / 1_000_000 + 2;
+        self.start.saturating_add(self.delay).saturating_add(due - slack)
+    }
 }
 
 /// Everything that is animating. `T` says what a value is for; [`Scheduler::tick`] hands it
@@ -133,11 +149,26 @@ pub struct Scheduler<T> {
     pub clock: Clock,
     running: Vec<Running<T>>,
     started: u64,
+    // what lets a frame with nothing to do cost nothing, however many timers wait: the
+    // transitions not cancelled, the entries to take out, and no timer due before `quiet`
+    transitions: usize,
+    cancelled: usize,
+    quiet: i64,
+    // the next deadline, until a timer starts, fires or is cancelled
+    deadline: std::cell::Cell<Option<Option<i64>>>,
 }
 
 impl<T: Copy> Scheduler<T> {
     pub fn new(clock: Clock) -> Self {
-        Self { clock, running: Vec::with_capacity(16), started: 0 }
+        Self {
+            clock,
+            running: Vec::with_capacity(16),
+            started: 0,
+            transitions: 0,
+            cancelled: 0,
+            quiet: i64::MAX,
+            deadline: std::cell::Cell::new(None),
+        }
     }
 
     /// Those running, the cancelled ones included until the next tick.
@@ -148,11 +179,20 @@ impl<T: Copy> Scheduler<T> {
     /// True while a transition runs: it needs a tick every frame. Without one the app can sleep
     /// until the next timer.
     pub fn has_continuous(&self) -> bool {
-        self.running.iter().any(|r| !r.cancelled && matches!(r.kind, Kind::Transition { .. }))
+        self.transitions > 0
     }
 
     /// The earliest moment a timer fires next.
     pub fn next_deadline(&self) -> Option<Duration> {
+        let next = self.deadline.get().unwrap_or_else(|| {
+            let next = self.earliest();
+            self.deadline.set(Some(next));
+            next
+        });
+        next.map(duration)
+    }
+
+    fn earliest(&self) -> Option<i64> {
         self.running
             .iter()
             .filter_map(|r| {
@@ -169,7 +209,6 @@ impl<T: Copy> Scheduler<T> {
                 )
             })
             .min()
-            .map(duration)
     }
 
     /// Takes a value from `from` to `to`. The last step is exactly `to`.
@@ -188,13 +227,28 @@ impl<T: Copy> Scheduler<T> {
         self.started += 1;
         let id = AnimId(self.started);
         let start = steps(self.clock.now());
-        self.running.push(Running { id, tag, kind, start, delay, duration, cancelled: false });
+        let mut running =
+            Running { id, tag, kind, start, delay, duration, cancelled: false, wake: i64::MIN };
+        if matches!(running.kind, Kind::Transition { .. }) {
+            self.transitions += 1;
+        } else {
+            running.wake = running.not_before();
+            self.quiet = self.quiet.min(running.wake);
+            self.deadline.set(None);
+        }
+        self.running.push(running);
         id
     }
 
     pub fn cancel(&mut self, id: AnimId) {
-        if let Some(r) = self.running.iter_mut().find(|r| r.id == id) {
+        if let Some(r) = self.running.iter_mut().find(|r| r.id == id && !r.cancelled) {
             r.cancelled = true;
+            self.cancelled += 1;
+            if matches!(r.kind, Kind::Transition { .. }) {
+                self.transitions -= 1;
+            } else {
+                self.deadline.set(None);
+            }
         }
     }
 
@@ -207,14 +261,27 @@ impl<T: Copy> Scheduler<T> {
     /// start and cancel animations. Answers how many were written. Allocates nothing.
     pub fn tick(&mut self, mut write: impl FnMut(&mut Self, T, Step)) -> usize {
         let now = steps(self.clock.now());
+        if self.transitions == 0 && self.cancelled == 0 && now < self.quiet {
+            return 0;
+        }
         let mut writes = 0;
+        // gathered anew from what stays, and from what `write` starts
+        self.quiet = i64::MAX;
         // downwards, so that what `write` starts waits for the next tick and removing by
         // swapping with the last never passes one over
         for i in (0..self.running.len()).rev() {
             let r = &mut self.running[i];
             if r.cancelled {
+                self.cancelled -= 1;
                 self.running.swap_remove(i);
                 continue;
+            }
+            // one that may be due holds `quiet` back, so the next tick looks again
+            if r.wake != i64::MIN {
+                self.quiet = self.quiet.min(r.wake);
+                if now < r.wake {
+                    continue;
+                }
             }
             let elapsed = now.saturating_sub(r.start);
             if elapsed < r.delay {
@@ -235,8 +302,14 @@ impl<T: Copy> Scheduler<T> {
                 Kind::Timer { ref mut last_cycle } => {
                     // the added bit: 0.1/0.1 can come out 0.99999…, losing the tick on the edge
                     let cycles = (elapsed / total + 1e-9).floor() as i64;
-                    if cycles > *last_cycle {
+                    let fired = cycles > *last_cycle;
+                    if fired {
                         *last_cycle = cycles;
+                    }
+                    // before `write`, which may cancel it or start others
+                    r.wake = r.not_before();
+                    if fired {
+                        self.deadline.set(None);
                         write(self, tag, Step::Cycle(cycles));
                         writes += 1;
                     }
@@ -250,12 +323,17 @@ impl<T: Copy> Scheduler<T> {
                             Repeat::None => {
                                 write(self, tag, Step::Value(to));
                                 writes += 1;
-                                self.running.swap_remove(i);
+                                // `write` may have cancelled it, which counted it already
+                                if self.running.swap_remove(i).cancelled {
+                                    self.cancelled -= 1;
+                                } else {
+                                    self.transitions -= 1;
+                                }
                                 continue;
                             }
-                            Repeat::Loop => t -= t.floor(),
+                            Repeat::Loop => t -= whole(t),
                             Repeat::Reverse => {
-                                let cycle = t.floor();
+                                let cycle = whole(t);
                                 let part = t - cycle;
                                 t = if cycle as i64 % 2 == 0 { part } else { 1.0 - part };
                             }
@@ -269,6 +347,13 @@ impl<T: Copy> Scheduler<T> {
         }
         writes
     }
+}
+
+/// `floor` for a number not below zero, inline: without SSE4.1 it is a call, and every
+/// repeating animation makes it on every frame.
+fn whole(t: f64) -> f64 {
+    // from 2^52 on every number is whole
+    if t < (1u64 << 52) as f64 { t as i64 as f64 } else { t }
 }
 
 /// Saturating: a time past the end of the counter is the end.

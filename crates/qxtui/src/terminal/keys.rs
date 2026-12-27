@@ -2,6 +2,7 @@
 //! pastes, and read what the terminal answered to probes.
 
 use std::collections::VecDeque;
+use std::io::BufRead;
 
 use crate::Color;
 use crate::terminal::{MouseEvent, MouseKind};
@@ -212,8 +213,28 @@ impl KeyParser {
 
     /// Reads bytes that arrived at `now`.
     pub fn feed(&mut self, bytes: &[u8], now: u64) {
-        for &b in bytes {
-            self.byte(b, now);
+        let mut rest = bytes;
+        while let Some((&b, tail)) = rest.split_first() {
+            if self.state == State::Paste {
+                self.pasted(&mut rest);
+            } else {
+                rest = tail;
+                self.byte(b, now);
+            }
+        }
+    }
+
+    /// Takes paste from the front of `rest`, up to the next byte that may end it: one search
+    /// for that byte and one copy, however much was pasted.
+    fn pasted(&mut self, rest: &mut &[u8]) {
+        // reading a slice cannot fail
+        _ = rest.read_until(b'~', &mut self.paste);
+        if self.paste.ends_with(PASTE_END) {
+            let body = &self.paste[..self.paste.len() - PASTE_END.len()];
+            let text = String::from_utf8_lossy(body).into_owned();
+            self.pastes.push_back((text, self.mouse_in));
+            self.paste.clear();
+            self.state = State::Ground;
         }
     }
 
@@ -354,17 +375,8 @@ impl KeyParser {
 
     fn byte(&mut self, b: u8, now: u64) {
         match self.state {
-            State::Paste => {
-                // everything up to ESC [ 201 ~ is text, never keys
-                self.paste.push(b);
-                if b == b'~' && self.paste.ends_with(PASTE_END) {
-                    let body = &self.paste[..self.paste.len() - PASTE_END.len()];
-                    let text = String::from_utf8_lossy(body).into_owned();
-                    self.pastes.push_back((text, self.mouse_in));
-                    self.paste.clear();
-                    self.state = State::Ground;
-                }
-            }
+            // everything up to ESC [ 201 ~ is text, never keys
+            State::Paste => self.pasted(&mut &[b][..]),
             State::Ground => {
                 if b == 0x1b {
                     self.esc_since = now;

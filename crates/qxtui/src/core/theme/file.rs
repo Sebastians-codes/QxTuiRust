@@ -386,7 +386,12 @@ fn derived(theme: &mut Theme) -> SyntaxColors {
 fn suggest(name: &str) -> String {
     let mut best = None;
     let mut nearest = 3;
+    let long = name.encode_utf16().count();
     for role in ROLES {
+        // it takes at least as many edits as their lengths differ
+        if long.abs_diff(role.len()) >= nearest {
+            continue;
+        }
         let distance = distance(name, role);
         if distance < nearest {
             (nearest, best) = (distance, Some(role));
@@ -395,19 +400,32 @@ fn suggest(name: &str) -> String {
     best.map_or_else(String::new, |role| format!(" (did you mean \"{role}\"?)"))
 }
 
-fn distance(a: &str, b: &str) -> usize {
-    let b: Vec<u16> = b.encode_utf16().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, x) in a.encode_utf16().enumerate() {
+/// The edits from a name to a role, which is ASCII.
+fn distance(name: &str, role: &str) -> usize {
+    let mut row: [usize; LONGEST_ROLE + 1] = std::array::from_fn(|j| j);
+    for (i, x) in name.encode_utf16().enumerate() {
         let mut diagonal = row[0];
         row[0] = i + 1;
-        for (j, &y) in b.iter().enumerate() {
-            let next = (row[j] + 1).min(row[j + 1] + 1).min(diagonal + usize::from(x != y));
+        for (j, y) in role.bytes().enumerate() {
+            let other = diagonal + usize::from(x != u16::from(y));
+            let next = (row[j] + 1).min(row[j + 1] + 1).min(other);
             diagonal = std::mem::replace(&mut row[j + 1], next);
         }
     }
-    row[b.len()]
+    row[role.len()]
 }
+
+/// Bytes of the longest of [`ROLES`].
+const LONGEST_ROLE: usize = {
+    let (mut longest, mut i) = (0, 0);
+    while i < ROLES.len() {
+        if ROLES[i].len() > longest {
+            longest = ROLES[i].len();
+        }
+        i += 1;
+    }
+    longest
+};
 
 fn quoted(text: &str) -> String {
     let mut out = String::from("\"");

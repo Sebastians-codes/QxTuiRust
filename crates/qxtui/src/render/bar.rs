@@ -1,5 +1,6 @@
 //! A fraction as a horizontal bar: progress, use of something.
 
+use super::buffer::fits_one_cell;
 use super::{CellBuffer, TextStyle};
 use crate::{Color, Rect};
 
@@ -39,19 +40,28 @@ impl Bar {
         // and a few before it: a wide character or a tab reaches into it from there
         let from = (left - i64::from(x) - 8).max(0);
         let to = (right - i64::from(x)).min(i64::from(width));
-        if from >= to {
-            // the row still counts as painted
-            buf.write_text_clipped(clip, x, y, "", TextStyle::default());
-        }
-        for i in from..to {
+        let cell = |i: i64| {
             let (ch, fg) = if i < i64::from(filled) {
                 (self.fill, self.fg)
             } else {
                 (self.empty, self.empty_fg)
             };
-            let style = TextStyle { fg, ..TextStyle::default() };
-            let at = (i64::from(x) + i) as i32;
-            buf.write_text_clipped(clip, at, y, ch.encode_utf8(&mut [0; 4]), style);
+            (ch, TextStyle { fg, ..TextStyle::default() })
+        };
+        let column = |i: i64| (i64::from(x) + i) as i32;
+        if fits_one_cell(self.fill) && fits_one_cell(self.empty) {
+            let (from, to) = if from < to { (column(from), column(to)) } else { (0, 0) };
+            buf.write_cells(clip, y, from, to, |at| cell(i64::from(at) - i64::from(x)));
+            return;
+        }
+        // wide characters, marks and controls take the text writer's rules
+        if from >= to {
+            // the row still counts as painted
+            buf.write_text_clipped(clip, x, y, "", TextStyle::default());
+        }
+        for i in from..to {
+            let (ch, style) = cell(i);
+            buf.write_text_clipped(clip, column(i), y, ch.encode_utf8(&mut [0; 4]), style);
         }
     }
 }

@@ -3,7 +3,7 @@
 use super::{CellBuffer, RingHistory, TextStyle};
 use crate::{Color, Rect};
 
-const LEVELS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+const LEVELS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 /// How a sparkline is drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,14 +43,14 @@ impl Sparkline {
         let start = x.saturating_add(width - n as i32);
         let style = TextStyle { fg: self.fg, ..TextStyle::default() };
         let last = (len - 1) as f32;
-        for i in 0..n {
+        let end = start.saturating_add(n as i32);
+        buf.write_cells(clip, y, start, end, |column| {
+            let i = (column - start) as usize;
             let index = (len - n + i) as f32 + self.phase;
-            // not `min`: a phase that is no number must stay one
             let value = history.at_interp(if index > last { last } else { index });
             let level = ((value / max * 7.999) as i32).clamp(0, 7);
-            let at = start.saturating_add(i as i32);
-            buf.write_text_clipped(clip, at, y, LEVELS[level as usize], style);
-        }
+            (LEVELS[level as usize], style)
+        });
     }
 }
 

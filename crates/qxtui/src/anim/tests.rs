@@ -314,3 +314,76 @@ fn a_sampler_without_an_interval_shows_the_last_sample() {
     s.update(0, || 7.0);
     assert_eq!((s.value().to_bits(), s.phase().to_bits()), (7.0_f64.to_bits(), 1.0_f32.to_bits()));
 }
+
+/// Timers are passed over until they can be due, and a tick with nothing due returns at once:
+/// neither may move when one fires.
+#[test]
+fn a_timer_fires_on_its_edge_however_the_ticks_fall() {
+    let nanos = Duration::from_nanos;
+    let mut rng = 1u64;
+    let mut below = |n: u64| {
+        rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (rng >> 33) % n
+    };
+    for _ in 0..2000 {
+        let mut s: Scheduler<usize> = Scheduler::new(Clock::Virtual(Duration::ZERO));
+        let intervals: Vec<u64> = (0..1 + below(4)).map(|_| 1 + below(1000)).collect();
+        for (i, &steps) in intervals.iter().enumerate() {
+            s.every(nanos(steps * 100), i);
+        }
+        let mut now = 0;
+        let mut seen = vec![0i64; intervals.len()];
+        for _ in 0..30 {
+            // small steps and ones that land right on a deadline or just short of it
+            let next = s.next_deadline().map_or(0, |d| d.as_nanos() as u64 / 100);
+            let to = match below(3) {
+                0 => now + below(300),
+                1 => next.max(now),
+                _ => next.saturating_sub(1).max(now),
+            };
+            s.clock.advance(nanos((to - now) * 100));
+            now = to;
+            let mut fired = Vec::new();
+            s.tick(|_, i, step| fired.push((i, step)));
+            for (i, &steps) in intervals.iter().enumerate() {
+                let cycles = ((now as f64 / 1e7) / (steps as f64 / 1e7) + 1e-9).floor() as i64;
+                let wanted = (cycles > seen[i]).then_some((i, Step::Cycle(cycles)));
+                assert_eq!(fired.iter().find(|f| f.0 == i).copied(), wanted, "{intervals:?} {now}");
+                seen[i] = seen[i].max(cycles);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_finishing_animation_cancelled_by_its_own_last_write_is_counted_once() {
+    let mut s: Scheduler<u8> = Scheduler::new(Clock::Virtual(Duration::ZERO));
+    let id = s.animate(0.0, 1.0, linear(1.0, Repeat::None, 0.0), 0);
+    s.clock.advance(secs(2.0));
+    s.tick(|s, _, _| {
+        assert!(!s.is_completed(id));
+        s.cancel(id);
+        s.cancel(id);
+    });
+    assert!(!s.has_continuous());
+    s.animate(0.0, 1.0, linear(1.0, Repeat::None, 0.0), 0);
+    assert!(s.has_continuous());
+    s.clock.advance(secs(2.0));
+    assert_eq!(s.tick(|_, _, _| ()), 1);
+    assert!(!s.has_continuous());
+}
+
+#[test]
+fn whole_is_floor_for_every_number_not_below_zero() {
+    let edge = (1u64 << 52) as f64;
+    let mut all = vec![0.0, 0.5, 1.0, 1.5, edge - 0.5, edge, edge + 1.0, 1e300, f64::INFINITY];
+    let mut bits = 1u64;
+    for _ in 0..100_000 {
+        bits = bits.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        all.push(f64::from_bits(bits >> 1));
+        all.push((bits % 10_000_000) as f64 / 997.0);
+    }
+    for t in all.into_iter().filter(|t| !t.is_nan()) {
+        assert_eq!(super::whole(t).to_bits(), t.floor().to_bits(), "{t}");
+    }
+}
