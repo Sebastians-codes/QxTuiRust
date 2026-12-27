@@ -1,6 +1,7 @@
 //! One line of text.
 
 use std::cell::RefCell;
+use std::fmt;
 
 use crate::core::canvas::Canvas;
 use crate::core::theme::ThemeRole;
@@ -99,27 +100,91 @@ impl<A: App> Widget<A> for Label {
     }
 }
 
+/// `starts_with` without the call for the few bytes of a usual label.
+#[inline]
+fn starts(all: &[u8], head: &[u8]) -> bool {
+    let n = head.len();
+    if n > all.len() {
+        return false;
+    }
+    let all = &all[..n];
+    let word = |s: &[u8], at: usize| u32::from_le_bytes(s[at..at + 4].try_into().unwrap());
+    match n {
+        0 => true,
+        1..4 => all[0] == head[0] && all[n / 2] == head[n / 2] && all[n - 1] == head[n - 1],
+        4..=8 => word(all, 0) == word(head, 0) && word(all, n - 4) == word(head, n - 4),
+        _ => all == head,
+    }
+}
+
+/// Where a [`LiveLabel`] has its text written; `write!` works on it too.
+///
+/// It holds the text of last time and compares what comes against it, which costs far less
+/// than writing a second copy and reading that back.
+pub struct LabelText<'a> {
+    text: &'a mut String,
+    /// How much of the old text has come again.
+    same: usize,
+    changed: bool,
+}
+
+impl LabelText<'_> {
+    // out of line it is most of what a steady label costs
+    #[inline]
+    pub fn push_str(&mut self, more: &str) {
+        if !self.changed {
+            if starts(&self.text.as_bytes()[self.same..], more.as_bytes()) {
+                self.same += more.len();
+                return;
+            }
+            // what matched so far was whole strings, so this is between two chars
+            self.text.truncate(self.same);
+            self.changed = true;
+        }
+        self.text.push_str(more);
+    }
+
+    pub fn push(&mut self, c: char) {
+        self.push_str(c.encode_utf8(&mut [0; 4]));
+    }
+
+    /// Whether it now reads differently.
+    fn finish(self) -> bool {
+        if !self.changed && self.same < self.text.len() {
+            self.text.truncate(self.same);
+            return true;
+        }
+        self.changed
+    }
+}
+
+impl fmt::Write for LabelText<'_> {
+    fn write_str(&mut self, more: &str) -> fmt::Result {
+        self.push_str(more);
+        Ok(())
+    }
+}
+
 /// A line of text read from the app, painted again when it reads differently.
 pub struct LiveLabel<F> {
     write: F,
-    /// What was last read, and a second string to read into.
     read: RefCell<Read>,
     pub look: LabelLook,
 }
 
+/// What was last read.
 #[derive(Default)]
 struct Read {
     text: String,
-    next: String,
     version: u64,
 }
 
 impl<F> LiveLabel<F> {
-    /// `write` puts the text into the empty string it is given, so reading it takes no memory
-    /// of its own.
+    /// `write` says what the label reads now, piece by piece; reading it takes no memory of
+    /// its own.
     pub fn new<A>(write: F) -> Self
     where
-        F: Fn(&A, &mut String),
+        F: Fn(&A, &mut LabelText<'_>),
     {
         Self { write, read: RefCell::default(), look: LabelLook::default() }
     }
@@ -128,13 +193,12 @@ impl<F> LiveLabel<F> {
 
     fn refresh<A>(&self, app: &A) -> u64
     where
-        F: Fn(&A, &mut String),
+        F: Fn(&A, &mut LabelText<'_>),
     {
         let read = &mut *self.read.borrow_mut();
-        read.next.clear();
-        (self.write)(app, &mut read.next);
-        if read.next != read.text {
-            std::mem::swap(&mut read.next, &mut read.text);
+        let mut out = LabelText { text: &mut read.text, same: 0, changed: false };
+        (self.write)(app, &mut out);
+        if out.finish() {
             read.version += 1;
         }
         read.version
@@ -143,7 +207,7 @@ impl<F> LiveLabel<F> {
 
 impl<F> Styled for LiveLabel<F> {}
 
-impl<A: App, F: Fn(&A, &mut String) + 'static> Widget<A> for LiveLabel<F> {
+impl<A: App, F: Fn(&A, &mut LabelText<'_>) + 'static> Widget<A> for LiveLabel<F> {
     type Event = ();
 
     fn measure(&mut self, cx: &View<'_, A>, _room: Size) -> Size {
@@ -158,5 +222,71 @@ impl<A: App, F: Fn(&A, &mut String) + 'static> Widget<A> for LiveLabel<F> {
     fn paint(&mut self, cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
         self.refresh(cx.app);
         self.look.paint(&self.read.get_mut().text, canvas);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write;
+
+    use super::{LiveLabel, starts};
+
+    #[test]
+    fn a_live_label_counts_a_version_only_when_it_reads_differently() {
+        let label = LiveLabel::new(|parts: &Vec<&'static str>, out| {
+            for part in parts {
+                out.push_str(part);
+            }
+        });
+        // the text, and whether it is news
+        let read = |parts: &[&'static str]| {
+            let before = label.read.borrow().version;
+            let after = label.refresh(&parts.to_vec());
+            (label.read.borrow().text.clone(), after != before)
+        };
+        let check = |parts: &[&'static str], text: &str, news| {
+            assert_eq!(read(parts), (text.to_string(), news), "{parts:?}");
+        };
+        check(&[], "", false);
+        check(&["ab", "cd"], "abcd", true);
+        check(&["ab", "cd"], "abcd", false);
+        // the same text in other pieces
+        check(&["abcd"], "abcd", false);
+        // shorter, longer, other in the middle, other from the start
+        check(&["ab"], "ab", true);
+        check(&["ab", "é"], "abé", true);
+        check(&["ab", "è", "f"], "abèf", true);
+        check(&["x"], "x", true);
+        check(&[], "", true);
+    }
+
+    #[test]
+    fn a_live_label_can_be_written_with_write() {
+        let label = LiveLabel::new(|n: &i32, out| {
+            let _ = write!(out, "{n} items");
+            out.push('.');
+        });
+        assert_eq!(label.refresh(&3), 1);
+        assert_eq!(label.refresh(&3), 1);
+        assert_eq!(label.refresh(&12), 2);
+        assert_eq!(label.read.borrow().text, "12 items.");
+    }
+
+    #[test]
+    fn the_short_compare_answers_as_starts_with_does() {
+        let all: Vec<u8> = (1..=20).collect();
+        for n in 0..=all.len() {
+            for head in 0..=all.len() {
+                // the text itself, and with each byte in turn changed
+                for wrong in 0..=head {
+                    let mut part = all[..head].to_vec();
+                    if wrong < head {
+                        part[wrong] ^= 0x80;
+                    }
+                    let all = &all[..n];
+                    assert_eq!(starts(all, &part), all.starts_with(&part), "{n} {head} {wrong}");
+                }
+            }
+        }
     }
 }

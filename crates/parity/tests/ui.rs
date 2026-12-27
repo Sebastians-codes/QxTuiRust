@@ -53,11 +53,12 @@ fn add(ui: &mut Ui<Texts>, app: &mut Texts, ids: &mut Vec<WidgetId>, l: &mut Lin
     app.0.push(l.text().to_owned());
     let parent = ids[parent];
     let added = if kind == 2 {
-        let mut label = LiveLabel::new(move |app: &Texts, out: &mut String| {
-            out.push_str(&app.0[new]);
-        })
-        .fg(fg)
-        .inset(inset);
+        let mut label =
+            LiveLabel::new(move |app: &Texts, out: &mut qxtui::widgets::LabelText<'_>| {
+                out.push_str(&app.0[new]);
+            })
+            .fg(fg)
+            .inset(inset);
         if bg >= 0 {
             label = label.bg(ROLES[bg as usize]);
         }

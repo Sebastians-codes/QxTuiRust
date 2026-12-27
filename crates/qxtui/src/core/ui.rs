@@ -1,7 +1,7 @@
 //! The widgets of one screen: who holds them, what they say, and the frames they are painted in.
 
 use std::any::Any;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -36,6 +36,8 @@ const SURVIVES: u8 = 1 << 4;
 const NEVER_WATCHES: u8 = 1 << 5;
 /// The cells are still the widget's last paint, unless the epoch says otherwise.
 const HELD: u8 = 1 << 6;
+/// It has been laid out, so a change of its rect is news to it.
+const SEEN: u8 = 1 << 7;
 
 /// Names a widget of one [`Ui`]. One whose widget is gone, or of another `Ui`, reads as
 /// nothing everywhere.
@@ -155,7 +157,6 @@ impl<A: App> Store<A> {
 
 /// A removed widget, kept until what it says on leaving has been delivered.
 struct Buried<A: App> {
-    id: WidgetId,
     widget: Option<Box<dyn Erased<A>>>,
     connect: Option<Connect<A::Msg>>,
     parent: Option<WidgetId>,
@@ -179,7 +180,7 @@ pub struct Ui<A: App> {
 
     said: VecDeque<(WidgetId, Box<dyn Any>)>,
     tasks: VecDeque<Task>,
-    buried: Vec<Buried<A>>,
+    buried: HashMap<WidgetId, Buried<A>>,
     quiet: u32,
     /// How many widgets and updates are running: what they say waits for them to return.
     running: u32,
@@ -208,7 +209,10 @@ pub struct Ui<A: App> {
     // kept for their capacity
     stack: Vec<u32>,
     moved: Vec<(u32, Rect)>,
+    /// What the next layout has to blank.
     vacated: Vec<Rect>,
+    /// Mounted and not yet laid out for the first time.
+    unseen: Vec<u32>,
 }
 
 struct Measure<'a, A: App> {
@@ -236,12 +240,39 @@ impl<A: App> Content for Measure<'_, A> {
     }
 }
 
+/// The smallest rect around two.
+fn around(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    let w = a.right().max(b.right()).saturating_sub(x);
+    let h = a.bottom().max(b.bottom()).saturating_sub(y);
+    Rect::new(x, y, w, h)
+}
+
+/// Adds `rect` to the rects to blank, growing the last one where the two make one rect.
+fn vacate(vacated: &mut Vec<Rect>, rect: Rect) {
+    if rect.is_empty() {
+        return;
+    }
+    if let Some(last) = vacated.last_mut() {
+        let both = around(*last, rect);
+        let column = last.x == rect.x && last.w == rect.w;
+        let row = last.y == rect.y && last.h == rect.h;
+        let touch = column && rect.y <= last.bottom() && last.y <= rect.bottom()
+            || row && rect.x <= last.right() && last.x <= rect.right();
+        if touch || both == *last {
+            *last = both;
+            return;
+        }
+    }
+    vacated.push(rect);
+}
+
 impl<A: App> Ui<A> {
     /// An empty screen of `width` × `height` cells.
     ///
-    /// # Panics
-    /// When either is not above zero.
     pub fn new(width: i32, height: i32) -> Self {
+        // as `resize` does: there is no screen of no cells
+        let (width, height) = (width.max(1), height.max(1));
         static TAG: AtomicU32 = AtomicU32::new(0);
         Self {
             store: Store {
@@ -255,7 +286,7 @@ impl<A: App> Ui<A> {
             root: NONE,
             said: VecDeque::new(),
             tasks: VecDeque::new(),
-            buried: Vec::new(),
+            buried: HashMap::new(),
             quiet: 0,
             running: 0,
             order: Vec::new(),
@@ -274,6 +305,7 @@ impl<A: App> Ui<A> {
             stack: Vec::new(),
             moved: Vec::new(),
             vacated: Vec::new(),
+            unseen: Vec::new(),
         }
     }
 
@@ -362,6 +394,9 @@ impl<A: App> Ui<A> {
             let id = self.store.id(index);
             let slot = &mut self.store.slots[index as usize];
             slot.flags = slot.flags & !HELD | MOUNTED | DIRTY;
+            if slot.flags & SEEN == 0 {
+                self.unseen.push(index);
+            }
             self.stack.extend(slot.children.iter().rev());
             self.tasks.push_back(Task::Mounted(id, self.quiet > 0));
         }
@@ -376,7 +411,8 @@ impl<A: App> Ui<A> {
             return;
         }
         let quiet = self.quiet > 0;
-        self.vacated.clear();
+        let cover = self.store.slots[top].rect;
+        vacate(&mut self.vacated, cover);
         let mut leaving = Vec::new();
         self.stack.clear();
         self.stack.push(top as u32);
@@ -384,8 +420,8 @@ impl<A: App> Ui<A> {
             let slot = &mut self.store.slots[index as usize];
             slot.flags &= !MOUNTED;
             slot.pos = NONE;
-            if !slot.rect.is_empty() {
-                self.vacated.push(slot.rect);
+            if slot.rect.intersect(cover) != slot.rect {
+                vacate(&mut self.vacated, slot.rect);
             }
             self.stack.extend(slot.children.iter());
             leaving.push(self.store.id(index));
@@ -394,7 +430,6 @@ impl<A: App> Ui<A> {
         self.tasks.extend(leaving.into_iter().rev().map(|id| Task::Detached(id, quiet)));
         self.tree_changed = true;
         self.needs_layout = true;
-        self.erase();
     }
 
     /// Blanks what was vacated and repaints whatever stays there.
@@ -403,15 +438,18 @@ impl<A: App> Ui<A> {
             return;
         }
         self.epoch += 1;
+        let mut bounds = self.vacated[0];
         for &rect in &self.vacated {
             self.base.fill_rect(rect, Cell::EMPTY);
+            bounds = around(bounds, rect);
         }
         for index in 0..self.store.slots.len() {
             let slot = &self.store.slots[index];
             if slot.flags & (MOUNTED | DIRTY) != MOUNTED {
                 continue;
             }
-            if self.vacated.iter().any(|&r| !slot.rect.intersect(r).is_empty()) {
+            let near = !slot.rect.intersect(bounds).is_empty();
+            if near && self.vacated.iter().any(|&r| !slot.rect.intersect(r).is_empty()) {
                 self.mark(index);
             }
         }
@@ -434,12 +472,9 @@ impl<A: App> Ui<A> {
             let id = self.store.id(index);
             let slot = &mut self.store.slots[index as usize];
             doomed.extend(slot.children.drain(..).map(|child| (child, Some(id))));
-            self.buried.push(Buried {
-                id,
-                widget: slot.widget.take(),
-                connect: slot.connect.take(),
-                parent,
-            });
+            let widget = slot.widget.take();
+            let connect = slot.connect.take();
+            self.buried.insert(id, Buried { widget, connect, parent });
             slot.flags = 0;
             slot.parent = NONE;
             slot.pos = NONE;
@@ -457,7 +492,10 @@ impl<A: App> Ui<A> {
     fn unlink(&mut self, index: usize) {
         let parent = self.store.slots[index].parent;
         if parent != NONE {
-            self.store.slots[parent as usize].children.retain(|&c| c != index as u32);
+            let children = &mut self.store.slots[parent as usize].children;
+            if let Some(at) = children.iter().position(|&c| c == index as u32) {
+                children.remove(at);
+            }
             self.store.slots[index].parent = NONE;
             self.layout.detach(self.store.slots[index].node);
         }
@@ -740,7 +778,7 @@ impl<A: App> Ui<A> {
     ) -> Option<R> {
         let mut widget = match self.store.find(id) {
             Some(index) => self.store.slots[index].widget.take()?,
-            None => self.buried.iter_mut().find(|b| b.id == id)?.widget.take()?,
+            None => self.buried.get_mut(&id)?.widget.take()?,
         };
         self.running += 1;
         let answer = f(&mut *widget, self);
@@ -752,7 +790,7 @@ impl<A: App> Ui<A> {
     fn put_back(&mut self, id: WidgetId, widget: Box<dyn Erased<A>>) {
         if let Some(index) = self.store.find(id) {
             self.store.slots[index].widget = Some(widget);
-        } else if let Some(buried) = self.buried.iter_mut().find(|b| b.id == id) {
+        } else if let Some(buried) = self.buried.get_mut(&id) {
             // it was removed while it ran
             buried.widget = Some(widget);
         }
@@ -773,7 +811,10 @@ impl<A: App> Ui<A> {
                 break;
             }
         }
-        self.buried.clear();
+        // clearing costs by the room kept, which a large removal leaves behind
+        if !self.buried.is_empty() {
+            self.buried.clear();
+        }
     }
 
     fn run_task(&mut self, app: &mut A, task: Task) {
@@ -799,13 +840,13 @@ impl<A: App> Ui<A> {
         if self.store.find(id).is_some() {
             return self.parent(id);
         }
-        self.buried.iter().find(|b| b.id == id)?.parent
+        self.buried.get(&id)?.parent
     }
 
     fn connection(&mut self, id: WidgetId) -> Option<&mut Option<Connect<A::Msg>>> {
         match self.store.find(id) {
             Some(index) => Some(&mut self.store.slots[index].connect),
-            None => self.buried.iter_mut().find(|b| b.id == id).map(|b| &mut b.connect),
+            None => self.buried.get_mut(&id).map(|b| &mut b.connect),
         }
     }
 
@@ -876,11 +917,8 @@ impl<A: App> Ui<A> {
         for at in 0..self.watchers.len() {
             let index = self.watchers[at];
             let i = index as usize;
-            // gone since the list was made
-            if self.store.slots[i].pos == NONE {
-                continue;
-            }
-            let Some(widget) = self.store.slots[i].widget.take() else { continue };
+            // asked where it is: `watch` only reads
+            let Some(widget) = self.store.slots[i].widget.as_deref() else { continue };
             let view = View {
                 app,
                 store: &self.store,
@@ -892,7 +930,6 @@ impl<A: App> Ui<A> {
             let value = widget.watch(&view);
             let watches = view.watches.get();
             let slot = &mut self.store.slots[i];
-            slot.widget = Some(widget);
             if !watches {
                 slot.flags |= NEVER_WATCHES;
                 continue;
@@ -940,6 +977,7 @@ impl<A: App> Ui<A> {
         if self.root == NONE {
             self.base.clear();
             self.epoch += 1;
+            self.vacated.clear();
             return;
         }
         let root = self.store.slots[self.root as usize].node;
@@ -949,13 +987,12 @@ impl<A: App> Ui<A> {
         self.layout.compute(root, self.size.w, self.size.h, &mut content);
 
         self.moved.clear();
-        self.vacated.clear();
         for &index in &self.order {
             let slot = &mut self.store.slots[index as usize];
             if !self.layout.changed(slot.node) {
                 continue;
             }
-            let (from, to) = (self.layout.previous_rect(slot.node), self.layout.rect(slot.node));
+            let (from, to) = (slot.rect, self.layout.rect(slot.node));
             slot.rect = to;
             self.moved.push((index, from));
         }
@@ -963,10 +1000,18 @@ impl<A: App> Ui<A> {
             let (index, from) = self.moved[at];
             let to = self.store.slots[index as usize].rect;
             self.mark(index as usize);
-            if from != Rect::default() && from != to {
-                self.vacated.push(from);
-                let id = self.store.id(index);
-                self.tasks.push_back(Task::Resized(id, from, to));
+            if from != to {
+                vacate(&mut self.vacated, from);
+                if self.store.slots[index as usize].flags & SEEN != 0 {
+                    let id = self.store.id(index);
+                    self.tasks.push_back(Task::Resized(id, from, to));
+                }
+            }
+        }
+        for index in self.unseen.drain(..) {
+            let slot = &mut self.store.slots[index as usize];
+            if slot.flags & MOUNTED != 0 {
+                slot.flags |= SEEN;
             }
         }
         // cells are painted only inside a widget's rect, so blanking what was left behind
@@ -1006,6 +1051,8 @@ impl<A: App> Ui<A> {
         self.pass += 1;
         let mut any = false;
         let mut from = 0;
+        // one reading for the pass: it costs about as much as painting a label
+        let now = self.clock.now();
         while let Some(at) = next_bit(&self.dirty, from) {
             from = at + 1;
             self.dirty[at / 64] &= !(1 << (at % 64));
@@ -1015,14 +1062,13 @@ impl<A: App> Ui<A> {
             if slot.pos != at as u32 || slot.flags & DIRTY == 0 {
                 continue;
             }
-            any |= self.paint_one(app, index);
+            any |= self.paint_one(app, index, now);
         }
         any
     }
 
-    fn paint_one(&mut self, app: &mut A, index: u32) -> bool {
+    fn paint_one(&mut self, app: &mut A, index: u32, now: Duration) -> bool {
         let id = self.store.id(index);
-        let now = self.clock.now();
         let drawn = self.call(id, |widget, ui| {
             widget.prepare(app, ui, id);
             // it may have removed or detached itself just now

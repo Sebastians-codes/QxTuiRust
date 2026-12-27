@@ -3,7 +3,7 @@
 
 use qxtui::core::{App, Id, Node, Styled, Ui};
 use qxtui::layout::Direction;
-use qxtui::widgets::{Container, LiveLabel};
+use qxtui::widgets::{Container, LabelText, LiveLabel};
 
 use super::{Build, Scene};
 
@@ -38,8 +38,8 @@ impl Scene for Frames {
     }
 }
 
-fn label(i: usize) -> LiveLabel<impl Fn(&State, &mut String)> {
-    LiveLabel::new(move |app: &State, out: &mut String| out.push_str(app.texts[i]))
+fn label(i: usize) -> LiveLabel<impl Fn(&State, &mut LabelText<'_>)> {
+    LiveLabel::new(move |app: &State, out: &mut LabelText<'_>| out.push_str(app.texts[i]))
 }
 
 fn flex(direction: Direction) -> Node<Container> {

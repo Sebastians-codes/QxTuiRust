@@ -89,6 +89,12 @@ impl Widget<Mine> for Probe {
         }
     }
 
+    fn resized(&mut self, _cx: &mut Cx<'_, Mine, String>, _from: Rect, to: Rect) {
+        if self.name == 'z' {
+            self.note(&format!("{}x{}", to.w, to.h));
+        }
+    }
+
     fn detached(&mut self, cx: &mut Cx<'_, Mine, String>) {
         self.note("detached");
         cx.ui.emit(format!("gone {}", self.name));
@@ -574,4 +580,32 @@ fn quietly_drops_what_a_widget_says_on_mounting() {
     });
     b.frame();
     assert!(!b.log().iter().any(|line| line == "update here"));
+}
+
+#[test]
+fn a_widget_collapsed_from_the_start_hears_of_the_place_it_gets() {
+    let mut b = Bench::new(6, 3);
+    let root = b.ui.root(Container::column());
+    // at the origin, where a collapsed rect and one never laid out look the same
+    let z = b.ui.add(root, b.probe('z').height(1));
+    b.ui.set_collapsed(z, true);
+    b.frame();
+    let heard = |b: &Bench| b.log().into_iter().filter(|l| l.contains('x')).collect::<Vec<_>>();
+    assert_eq!(heard(&b), Vec::<String>::new(), "the first place is not news");
+    b.ui.set_collapsed(z, false);
+    b.frame();
+    assert_eq!(heard(&b), ["6x1 z"]);
+    b.ui.set_collapsed(z, true);
+    b.frame();
+    assert_eq!(heard(&b), ["0x0 z"]);
+}
+
+#[test]
+fn a_screen_of_no_cells_is_one_cell() {
+    let mut b = Bench::new(6, 2);
+    b.ui = Ui::new(0, -3);
+    b.ui.root(b.probe('a'));
+    b.screen = TerminalScreen::new(1, 1);
+    b.frame();
+    assert_eq!(b.row(0), "a");
 }

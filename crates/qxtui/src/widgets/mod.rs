@@ -5,4 +5,4 @@ mod label;
 pub mod line_edit;
 
 pub use container::Container;
-pub use label::{Label, LabelLook, LiveLabel};
+pub use label::{Label, LabelLook, LabelText, LiveLabel};
