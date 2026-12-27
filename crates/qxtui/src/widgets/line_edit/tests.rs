@@ -183,7 +183,9 @@ fn a_masked_field_neither_copies_nor_cuts() {
 fn a_wide_character_over_a_selection_is_one_undo_step() {
     let mut field = LineEdit::new("abc");
     field.select_all();
+    let cursor = field.cursor();
     typed(&mut field, "👍");
     undo(&mut field);
     assert_eq!(field.text(), "abc");
+    assert_eq!((field.cursor(), field.selection()), (cursor, None));
 }

@@ -310,4 +310,4 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   The field is handed its two halves one after the other: the first replaces the selection and
   is an undo step, the second is another, so one undo leaves half a character. The port takes
   the character whole, one step. The oracle joins the two steps (`parity/oracle/LineEdits.cs`).
-  Test: `a_wide_character_over_a_selection_is_one_undo_step`.
+  Test: `a_wide_character_over_a_selection_is_one_undo_step`. Agreed by the overseer.
