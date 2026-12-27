@@ -106,7 +106,7 @@ pub fn parse(
         let members = matches!(colors.value, Value::Object).then(|| colors.members());
         for (key, value) in members.into_iter().flatten() {
             let key = key.trim();
-            let low = lower(key);
+            let low = folded(key);
             if low == "syntax.brackets" {
                 if !matches!(value.value, Value::Array) {
                     problems.push("syntax.brackets is a list of colours".to_owned());
@@ -286,12 +286,21 @@ fn read_color(value: &Json<'_>) -> Option<Color> {
     }
 }
 
+/// A name in lower case, itself where it has nothing to lower.
+fn folded(name: &str) -> Cow<'_, str> {
+    if name.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase()) {
+        Cow::Borrowed(name)
+    } else {
+        Cow::Owned(lower(name))
+    }
+}
+
 fn canonical(lower: &str) -> &str {
     if lower == "panelbg" { "panel" } else { lower }
 }
 
 fn set(theme: &mut Theme, key: &str, color: Color) {
-    let low = lower(key);
+    let low = folded(key);
     match canonical(&low) {
         "border" => theme.border = color,
         "title" => theme.title = color,
@@ -305,14 +314,14 @@ fn set(theme: &mut Theme, key: &str, color: Color) {
         "panel" => theme.panel_bg = color,
         "field" => theme.field = Some(color),
         "shadow" => theme.shadow = Some(color),
-        syntax if syntax.starts_with("syntax.") => _ = theme.custom.insert(low, color),
+        syntax if syntax.starts_with("syntax.") => _ = theme.custom.insert(low.into_owned(), color),
         // an app's or a plugin's role keeps its spelling
         _ => _ = theme.custom.insert(key.to_owned(), color),
     }
 }
 
 fn lookup(theme: &Theme, role: &str) -> Option<Color> {
-    let low = lower(role.trim());
+    let low = folded(role.trim());
     let role_of = match canonical(&low) {
         "border" => ThemeRole::Border,
         "title" => ThemeRole::Title,
