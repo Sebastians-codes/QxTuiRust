@@ -36,9 +36,10 @@ is designed before this starts.
 
 | C# | Rust | parity | state |
 |---|---|---|---|
-| Core/{App, Widget}: the tree, messages, layout, painting | core/{ui,widget} | ui | wip: timers, overlays to come |
+| Core/{App, Widget}: the tree, messages, layout, painting | core/{ui,widget} | ui | wip: timers to come |
 | Widgets/{Container, Label} | widgets/{container,label} | ui | done |
 | The whole screen, driven by a script (`parity/oracle/Screens.cs`) | core/ui | screen | wip: cells, bytes, resize, ticks, keys, mouse, paste; timers, messages and jobs to come |
+| Overlays, tooltips, context menus, resting (`App.cs`, `ContextMenuPopup`), Widgets/Modal | core/ui/{overlay,menu,tip,rest}, widgets/modal | screen | done but for the press flash and drag auto-scroll (need timers) and what only a menu bar uses (`PointerAway`, `Sideways`, `AlsoOwns`); the C# tests of toasts, prompt, picker, inline mode, `TreeView` fit and list hints come with those |
 
 ## 3. Widgets (after 2)
 
