@@ -305,7 +305,7 @@ fn named(name: &str) -> Option<char> {
         "gt" => '>',
         "quot" => '"',
         "apos" => '\'',
-        "nbsp" => ' ',
+        "nbsp" => '\u{a0}',
         "mdash" => '—',
         "ndash" => '–',
         "hellip" => '…',

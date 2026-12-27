@@ -37,7 +37,7 @@ pub fn paint(
             let left = x.max(clip.x);
             let right = x.saturating_add(layout.width()).min(clip.right());
             buffer.fill_rect(
-                Rect::new(left, ly, right - left, 1),
+                Rect::new(left, ly, right.saturating_sub(left), 1),
                 Cell::new(' ', theme.text, code_bg),
             );
         }
@@ -49,7 +49,7 @@ pub fn paint(
             buffer.write_text_clipped(clip, cx, ly, &piece.text, text);
             let add = if strike { style | Style::STRIKE } else { style };
             if add != Style::NONE {
-                for k in cx.max(clip.x)..(cx + w).min(clip.right()) {
+                for k in cx.max(clip.x)..cx.saturating_add(w).min(clip.right()) {
                     let Some(cell) = buffer.get_mut(k, ly) else { continue };
                     if !piece.attr.has(Attr::LINK) && !cell.is_pad() && cell.ch() == ' ' {
                         continue;
@@ -57,7 +57,7 @@ pub fn paint(
                     cell.set_style(cell.style() | add);
                 }
             }
-            cx += w;
+            cx = cx.saturating_add(w);
         }
     }
 }
@@ -138,6 +138,27 @@ mod tests {
         assert_eq!(cell(&buffer, 2, 2).fg, theme.syntax_color(TokenKind::Keyword));
         assert_eq!(cell(&buffer, 2, 3).fg, theme.syntax_color(TokenKind::Comment));
         assert_eq!(cell(&buffer, 7, 3).fg, theme.syntax_color(TokenKind::Keyword));
+    }
+
+    #[test]
+    fn places_at_the_ends_of_i32_paint_without_overflow() {
+        let layout = parse("**bold** and [link](u)\n\n```\nfn main() {}\n```").layout(20);
+        let (lo, hi) = (i32::MIN, i32::MAX);
+        let clips = [
+            Rect::new(0, 0, 10, 10),
+            Rect::new(100, 0, 5, 5),
+            Rect::new(5, 5, hi, hi),
+            Rect::new(lo, lo, hi, hi),
+        ];
+        let mut buffer = CellBuffer::new(10, 10);
+        for x in [lo, lo + 5, hi - 5, hi] {
+            for y in [lo, 0, hi] {
+                for clip in clips {
+                    let theme = &Theme::NIGHT;
+                    paint(&layout, &mut buffer, clip, (x, y), 0..99, theme, Color::DEFAULT);
+                }
+            }
+        }
     }
 
     #[test]

@@ -113,6 +113,29 @@ const WORDS: &[&str] = &[
     "&amp;",
     "&lt;",
     "&gt;",
+    "&quot;",
+    "&apos;",
+    "&nbsp;",
+    "&mdash;",
+    "&ndash;",
+    "&hellip;",
+    "&copy;",
+    "&reg;",
+    "&trade;",
+    "&larr;",
+    "&rarr;",
+    "&uarr;",
+    "&darr;",
+    "&times;",
+    "&middot;",
+    "&bull;",
+    "&laquo;",
+    "&raquo;",
+    "&deg;",
+    "&plusmn;",
+    "&ne;",
+    "&le;",
+    "&ge;",
     "&#65;",
     "&#x1F600;",
     "&#0;",
@@ -283,8 +306,11 @@ fn painted(layout: &Layout, p: &Paint) -> CellBuffer {
     buffer
 }
 
-/// What the port answers, and for each paint its arguments and the layout's width.
-fn port(script: &Script) -> (Reply, Vec<Option<(Paint, i32)>>) {
+/// A paint's arguments, the layout's width and which of its lines are code blocks'.
+type Painting = (Paint, i32, Vec<bool>);
+
+/// What the port answers, and what each paint was of.
+fn port(script: &Script) -> (Reply, Vec<Option<Painting>>) {
     let mut layout: Option<Layout> = None;
     let (mut reply, mut paints) = (Reply::new(), Vec::new());
     for l in script.lines() {
@@ -329,7 +355,8 @@ fn port(script: &Script) -> (Reply, Vec<Option<(Paint, i32)>>) {
                 let p = read_paint(&mut l);
                 let layout = layout.as_ref().expect("md comes first");
                 out = dump(&painted(layout, &p));
-                painting = Some((p, layout.width()));
+                let code = layout.lines().iter().map(|line| line.code_block).collect();
+                painting = Some((p, layout.width(), code));
             }
             verb => panic!("no such verb: {verb}"),
         }
@@ -340,9 +367,9 @@ fn port(script: &Script) -> (Reply, Vec<Option<(Paint, i32)>>) {
 }
 
 /// The C# paints a code block's background past the layout's width, and it and the styles of
-/// pieces outside the clip's rows: those cells are not compared, and the port must have left
+/// pieces outside the clip: those cells are not compared, and the port must have left
 /// them alone. Returns whether the rest agrees.
-fn same_but_for_overpainting(want: &str, got: &str, p: &Paint, width: i32) -> bool {
+fn same_but_for_overpainting(want: &str, got: &str, (p, width, code): &Painting) -> bool {
     let cells = |dump: &str| -> Vec<Vec<String>> {
         dump.lines()
             .skip(1)
@@ -361,7 +388,9 @@ fn same_but_for_overpainting(want: &str, got: &str, p: &Paint, width: i32) -> bo
             if w == g {
                 continue;
             }
-            let outside = !inside_clip(cx, cy) || cx >= p.at.0 + width;
+            let line = usize::try_from(cy - p.at.1).ok().filter(|&row| row < p.rows as usize);
+            let code_row = line.and_then(|row| code.get(p.first as usize + row)) == Some(&true);
+            let outside = !inside_clip(cx, cy) || code_row && cx >= p.at.0 + width;
             same &= outside && *g == untouched[y][x];
         }
     }
@@ -378,8 +407,8 @@ fn compare(script: &Script) -> usize {
             continue;
         }
         let (w, g) = (String::from_utf8_lossy(w), String::from_utf8_lossy(g));
-        if let Some((p, width)) = &paints[i]
-            && same_but_for_overpainting(&w, &g, p, *width)
+        if let Some(painting) = &paints[i]
+            && same_but_for_overpainting(&w, &g, painting)
         {
             passed += 1;
             continue;
