@@ -1,0 +1,984 @@
+//! The exact bytes of frames, and what a terminal fed them shows.
+
+use super::*;
+use crate::render::{CaretShape, TextStyle};
+use crate::testing::TerminalScreen;
+
+const NONE: Color = Color::DEFAULT;
+
+fn ink(n: u8) -> Color {
+    Color::palette(n)
+}
+
+fn plain_cell(ch: char, fg: Color, bg: Color) -> Cell {
+    Cell::new(ch, fg, bg)
+}
+
+fn put(b: &mut CellBuffer, x: i32, y: i32, cell: Cell) {
+    *b.get_mut(x, y).expect("inside") = cell;
+}
+
+fn at(b: &CellBuffer, x: i32, y: i32) -> Cell {
+    b.cells()[(y * b.width() + x) as usize]
+}
+
+fn text(b: &mut CellBuffer, x: i32, y: i32, s: &str, fg: Color, bg: Color) -> i32 {
+    b.write_text(x, y, s, TextStyle { fg, bg, bold: false })
+}
+
+fn fill(b: &mut CellBuffer, x: i32, y: i32, w: i32, h: i32, cell: Cell) {
+    b.fill_rect(Rect::new(x, y, w, h), cell);
+}
+
+fn renderer(w: i32, h: i32) -> Renderer {
+    let mut r = Renderer::new(w, h);
+    r.synchronized_output = false;
+    r
+}
+
+fn frame(r: &mut Renderer, b: &mut CellBuffer) -> String {
+    render(r, b).0
+}
+
+fn render(r: &mut Renderer, b: &mut CellBuffer) -> (String, RenderResult) {
+    let mut out = Vec::new();
+    let result = r.render(b, &mut out, false);
+    (String::from_utf8(out).expect("UTF-8"), result)
+}
+
+fn shows(screen: &TerminalScreen, b: &CellBuffer, context: &str) {
+    if let Some((x, y)) = screen.mismatch(b) {
+        panic!("{context}: ({x},{y}) wants {:?}, shows {:?}", at(b, x, y), screen.get(x, y));
+    }
+}
+
+/// Whether `s` holds `ESC [ digits <last>`.
+fn has_csi(s: &str, last: char) -> bool {
+    s.split("\x1b[").skip(1).any(|p| {
+        let rest = p.trim_start_matches(|c: char| c.is_ascii_digit());
+        rest.len() < p.len() && rest.starts_with(last)
+    })
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: u32) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % u64::from(n)) as u32
+    }
+
+    fn pick<T: Copy>(&mut self, of: &[T]) -> T {
+        of[self.below(of.len() as u32) as usize]
+    }
+
+    fn colour(&mut self) -> Color {
+        match self.below(3) {
+            0 => NONE,
+            1 => ink(self.below(256) as u8),
+            _ => Color::rgb(self.below(256) as u8, self.below(256) as u8, self.below(256) as u8),
+        }
+    }
+}
+
+#[test]
+fn an_identical_frame_writes_nothing() {
+    let mut back = CellBuffer::new(40, 10);
+    let mut r = Renderer::new(40, 10);
+    text(&mut back, 5, 3, "hello world", ink(42), NONE);
+    frame(&mut r, &mut back);
+
+    let (s, result) = render(&mut r, &mut back);
+    assert_eq!(s, ""); // not even an empty sync pair
+    assert_eq!((result.dirty_cells, result.bytes_written), (0, 0));
+}
+
+#[test]
+fn a_single_changed_cell_is_all_that_is_sent() {
+    let mut back = CellBuffer::new(40, 10);
+    let mut r = Renderer::new(40, 10);
+    text(&mut back, 0, 0, "aaaa", ink(7), NONE);
+    frame(&mut r, &mut back);
+    put(&mut back, 2, 5, plain_cell('X', ink(7), NONE));
+
+    let (s, result) = render(&mut r, &mut back);
+    assert_eq!(result.dirty_cells, 1);
+    assert!(result.bytes_written < 64, "{s:?}");
+    assert!(s.contains("\x1b[6;3H") && s.contains('X') && !s.contains('a'), "{s:?}");
+}
+
+#[test]
+fn an_empty_first_frame_writes_nothing() {
+    let mut back = CellBuffer::new(10, 4);
+    assert_eq!(frame(&mut renderer(10, 4), &mut back), "");
+}
+
+#[test]
+fn massive_damage_repaints_in_full() {
+    let mut back = CellBuffer::new(200, 60);
+    let mut r = renderer(200, 60);
+    frame(&mut r, &mut back);
+    for y in 0..60 {
+        for x in (0..200).step_by(2) {
+            put(&mut back, x, y, plain_cell('*', ink(9), NONE));
+        }
+    }
+    let (s, result) = render(&mut r, &mut back);
+    assert!(result.full_repaint);
+    assert!(s.contains("\x1b[H"));
+}
+
+#[test]
+fn adjacent_cells_are_one_run() {
+    let mut back = CellBuffer::new(40, 10);
+    let mut r = renderer(40, 10);
+    frame(&mut r, &mut back);
+    put(&mut back, 5, 2, plain_cell('a', ink(7), NONE));
+    put(&mut back, 6, 2, plain_cell('b', ink(7), NONE));
+
+    let (s, result) = render(&mut r, &mut back);
+    assert_eq!((result.dirty_cells, result.damage_rects), (2, 1));
+    assert!(s.contains("\x1b[3;6H") && s.contains("ab"), "{s:?}");
+}
+
+#[test]
+fn a_rows_text_is_written_before_the_cursor_moves_on() {
+    let mut back = CellBuffer::new(20, 4);
+    text(&mut back, 0, 0, "row-zero", ink(7), NONE);
+    text(&mut back, 0, 1, "row-one!", ink(7), NONE);
+    let s = frame(&mut renderer(20, 4), &mut back);
+
+    let first = s.find("row-zero").expect("row 0");
+    let moved = s.find("\x1b[2;1H").expect("the move to row 1");
+    let second = s.find("row-one!").expect("row 1");
+    assert!(first < moved && moved < second, "{s:?}");
+}
+
+#[test]
+fn colours_are_sent_only_when_they_change() {
+    let mut back = CellBuffer::new(20, 3);
+    for x in 0..10 {
+        put(&mut back, x, 1, plain_cell('=', ink(if x < 5 { 1 } else { 2 }), NONE));
+    }
+    let (s, result) = render(&mut renderer(20, 3), &mut back);
+    assert_eq!(s.matches("\x1b[0").count(), 1, "{s:?}");
+    assert_eq!(s.matches("\x1b[38;5;2m").count(), 1, "{s:?}");
+    assert_eq!(result.dirty_cells, 10);
+}
+
+#[test]
+fn only_what_changed_is_sent_and_blanks_ignore_the_foreground() {
+    let (red, blue, green) = (Color::rgb(255, 0, 0), Color::rgb(0, 0, 255), Color::rgb(0, 255, 0));
+    let mut back = CellBuffer::new(20, 3);
+    put(&mut back, 0, 0, plain_cell('▀', red, blue));
+    put(&mut back, 1, 0, plain_cell('▀', green, blue));
+    put(&mut back, 2, 0, plain_cell(' ', blue, blue));
+    put(&mut back, 3, 0, plain_cell('▀', green, red));
+    put(&mut back, 4, 0, plain_cell('x', NONE, NONE).styled(Style::BOLD));
+    put(&mut back, 5, 0, plain_cell('y', NONE, NONE));
+    let s = frame(&mut renderer(20, 3), &mut back);
+
+    assert!(s.contains("\x1b[0;38;2;255;0;0;48;2;0;0;255m▀"), "{s:?}");
+    assert!(s.contains("\x1b[38;2;0;255;0m▀"), "{s:?}");
+    assert!(s.contains("▀ \x1b[48;2;255;0;0m▀"), "{s:?}");
+    assert!(s.contains("\x1b[1;39;49mx"), "{s:?}");
+    assert!(s.contains("\x1b[22my"), "{s:?}");
+}
+
+fn row_of(styles: &[Style]) -> String {
+    let mut back = CellBuffer::new(20, 3);
+    for (x, (&style, ch)) in styles.iter().zip('a'..).enumerate() {
+        put(&mut back, x as i32, 0, plain_cell(ch, NONE, NONE).styled(style));
+    }
+    frame(&mut renderer(20, 3), &mut back)
+}
+
+#[test]
+fn strikethrough_is_sgr_9_and_29_and_keeps_bold_apart() {
+    let (strike, bold) = (Style::STRIKE, Style::BOLD);
+    let s = row_of(&[Style::NONE, strike, strike.with(bold), bold, Style::NONE]);
+    for part in ["a\x1b[9mb", "b\x1b[1mc", "c\x1b[29md", "d\x1b[22me"] {
+        assert!(s.contains(part), "{part:?} in {s:?}");
+    }
+}
+
+#[test]
+fn italic_underline_faint_and_blink_have_their_sgr() {
+    let s = row_of(&[
+        Style::NONE,
+        Style::ITALIC,
+        Style::ITALIC.with(Style::UNDERLINE),
+        Style::UNDERLINE.with(Style::CURLY_UNDERLINE),
+        Style::FAINT,
+        Style::FAINT.with(Style::BOLD),
+        Style::BOLD,
+        Style::BLINK,
+        Style::NONE,
+    ]);
+    for part in [
+        "a\x1b[3mb",
+        "b\x1b[4mc",
+        "c\x1b[23;4:3md",
+        "d\x1b[2;24me",
+        "e\x1b[1mf",
+        "f\x1b[22;1mg",
+        "g\x1b[22;5mh",
+        "h\x1b[25mi",
+    ] {
+        assert!(s.contains(part), "{part:?} in {s:?}");
+    }
+}
+
+#[test]
+fn a_struck_blank_keeps_the_line_and_the_one_after_is_not_struck() {
+    let mut back = CellBuffer::new(20, 3);
+    for (i, ch) in "a b c".chars().enumerate() {
+        let style = if i < 3 { Style::STRIKE } else { Style::NONE };
+        put(&mut back, i as i32, 0, plain_cell(ch, NONE, NONE).styled(style));
+    }
+    let s = frame(&mut renderer(20, 3), &mut back);
+
+    assert!(s.contains("\x1b[0;9ma b"), "{s:?}");
+    let after_b = s.find("a b").expect("struck") + 3;
+    let after = &s[after_b..after_b + s[after_b..].find('c').expect("c")];
+    assert!(!after.contains(' ') && after.ends_with("\x1b[29m"), "{s:?}");
+}
+
+#[test]
+fn an_unknown_pen_is_reset_with_all_styles() {
+    let mut back = CellBuffer::new(10, 2);
+    put(&mut back, 0, 0, plain_cell('x', NONE, NONE).styled(Style::BOLD.with(Style::STRIKE)));
+    assert!(frame(&mut renderer(10, 2), &mut back).contains("\x1b[0;1;9mx"));
+}
+
+fn image_row(b: &mut CellBuffer, cols: i32) {
+    for x in 0..cols {
+        put(b, x, 0, Cell::image(0, x as u32, Color::rgb(0, 0, 9), NONE));
+    }
+}
+
+fn stated(row: usize, col: usize) -> String {
+    [image::PLACEHOLDER, image::DIACRITICS[row], image::DIACRITICS[col]].iter().collect()
+}
+
+#[test]
+fn only_an_image_runs_first_cell_carries_its_place() {
+    let mut back = CellBuffer::new(6, 1);
+    image_row(&mut back, 3);
+    put(&mut back, 3, 0, plain_cell('|', NONE, NONE));
+    let s = frame(&mut renderer(6, 1), &mut back);
+
+    let run = format!("{}{1}{1}", stated(0, 0), image::PLACEHOLDER);
+    let after = &s[s.find(&run).expect("the run") + run.len()..];
+    assert!(after.starts_with("\x1b[") && after.contains('|'), "{s:?}");
+}
+
+#[test]
+fn an_image_cell_whose_neighbour_was_covered_is_sent_again() {
+    let mut back = CellBuffer::new(10, 1);
+    let mut r = renderer(10, 1);
+    image_row(&mut back, 10);
+    frame(&mut r, &mut back);
+    put(&mut back, 3, 0, plain_cell('│', NONE, NONE));
+    put(&mut back, 4, 0, plain_cell('│', NONE, NONE));
+
+    let s = frame(&mut r, &mut back);
+    let border = s.find("││").expect("the border");
+    assert!(s[border..].contains(&stated(0, 5)), "{s:?}");
+}
+
+#[test]
+fn unchanged_image_cells_are_not_sent_again() {
+    let mut back = CellBuffer::new(8, 2);
+    let mut r = renderer(8, 2);
+    image_row(&mut back, 6);
+    frame(&mut r, &mut back);
+    put(&mut back, 7, 0, plain_cell('z', NONE, NONE));
+
+    let s = frame(&mut r, &mut back);
+    assert!(s.contains('z') && !s.contains(image::PLACEHOLDER), "{s:?}");
+}
+
+#[test]
+fn an_underlines_colour_is_sent_once_and_only_where_a_line_is_drawn() {
+    let mut back = CellBuffer::new(20, 2);
+    let mut r = Renderer::new(20, 2);
+    for (x, ch) in "abcd".chars().enumerate() {
+        let mut cell =
+            plain_cell(ch, NONE, NONE).styled(Style::UNDERLINE.with(Style::CURLY_UNDERLINE));
+        cell.underline = Color::rgb(240, 60, 60);
+        put(&mut back, x as i32, 0, cell);
+    }
+    put(&mut back, 5, 0, plain_cell('e', NONE, NONE));
+    put(&mut back, 7, 0, plain_cell('f', NONE, NONE).styled(Style::UNDERLINE));
+    let s = frame(&mut r, &mut back);
+
+    assert_eq!(s.matches("58;2;240;60;60").count(), 1, "{s:?}");
+    assert!(s.contains("4:3"), "{s:?}");
+    let (e, f) = (s.find('e').expect("e"), s.find('f').expect("f"));
+    assert!(!s[..e].contains("\x1b[59m") && s[e..f].contains("\x1b[59m"), "{s:?}");
+}
+
+#[test]
+fn a_resize_repaints_everything() {
+    let mut back = CellBuffer::new(10, 5);
+    let mut r = renderer(10, 5);
+    text(&mut back, 0, 0, "hi", NONE, NONE);
+    frame(&mut r, &mut back);
+    back.resize(12, 6, true);
+    r.resize(12, 6);
+
+    let (s, result) = render(&mut r, &mut back);
+    assert!(result.full_repaint && s.contains("hi"), "{s:?}");
+}
+
+#[test]
+#[should_panic(expected = "resize first")]
+fn a_buffer_of_another_size_is_refused() {
+    frame(&mut Renderer::new(20, 5), &mut CellBuffer::new(10, 5));
+}
+
+#[test]
+fn a_run_from_a_wide_characters_right_half_redraws_all_of_it() {
+    let mut back = CellBuffer::new(10, 1);
+    let mut r = renderer(10, 1);
+    text(&mut back, 0, 0, "ウab|", ink(7), NONE);
+    frame(&mut r, &mut back);
+    back.get_mut(1, 0).expect("inside").bg = ink(4);
+    let a = back.get_mut(2, 0).expect("inside");
+    a.set_ch('Z');
+    a.bg = ink(4);
+
+    let s = frame(&mut r, &mut back);
+    assert!(s.contains("\x1b[1;1H") && !s.contains("\x1b[1;2H"), "{s:?}");
+    assert!(s.find('ウ').expect("ウ") < s.find('Z').expect("Z"));
+}
+
+#[test]
+fn a_box_over_half_a_wide_character_leaves_no_half_behind() {
+    let mut below = CellBuffer::new(10, 1);
+    text(&mut below, 0, 0, "aイウム|", ink(7), NONE);
+    let mut window = CellBuffer::new(10, 1);
+    fill(&mut window, 4, 0, 2, 1, plain_cell('#', ink(1), NONE));
+    below.blit_from(&window, Rect::new(4, 0, 2, 1));
+
+    let chars: String = (3..8).map(|x| at(&below, x, 0).ch()).collect();
+    assert_eq!(chars, " ## |");
+    assert!(!at(&below, 6, 0).is_pad());
+    let s = frame(&mut renderer(10, 1), &mut below);
+    assert!(!s.contains('ウ') && !s.contains('ム'), "{s:?}");
+}
+
+#[test]
+fn a_wide_character_is_sent_once_and_its_pad_never() {
+    let mut back = CellBuffer::new(10, 3);
+    text(&mut back, 0, 0, "你好", ink(7), NONE);
+    let s = frame(&mut renderer(10, 3), &mut back);
+    assert_eq!((s.matches('你').count(), s.matches('好').count()), (1, 1));
+    assert!(!s.contains('\0'));
+}
+
+fn line(s: &str) -> String {
+    let mut back = CellBuffer::new(14, 1);
+    text(&mut back, 0, 0, s, ink(7), NONE);
+    frame(&mut renderer(14, 1), &mut back)
+}
+
+#[test]
+fn characters_past_the_basic_plane_arrive_whole_and_in_order() {
+    assert!(line("👍").contains('👍'));
+    let mut s = line("𝓣𝓮𝓪𝓶|x");
+    // the cursor moves between them aside
+    while let Some(start) = s.find("\x1b[") {
+        let end = start + 2 + s[start + 2..].find(|c: char| c.is_ascii_alphabetic()).expect("end");
+        s.replace_range(start..=end, "");
+    }
+    assert!(s.contains("𝓣𝓮𝓪𝓶|x"), "{s:?}");
+}
+
+#[test]
+fn the_cell_after_an_emoji_is_placed_outright() {
+    assert!(line("a\u{1FA76}b").contains("\u{1FA76}\x1b[1;4Hb"));
+}
+
+#[test]
+fn plain_text_and_borders_stay_one_run() {
+    assert!(line("│ åäö ─── │").contains("│ åäö ─── │"));
+}
+
+#[test]
+fn colours_are_sent_as_24_bit_or_palette() {
+    let mut back = CellBuffer::new(6, 2);
+    put(&mut back, 1, 1, plain_cell('x', Color::rgb(10, 20, 30), Color::rgb(1, 2, 3)));
+    let s = frame(&mut renderer(6, 2), &mut back);
+    assert!(s.contains("38;2;10;20;30") && s.contains("48;2;1;2;3"), "{s:?}");
+
+    put(&mut back, 1, 1, plain_cell('x', ink(42), NONE));
+    let s = frame(&mut renderer(6, 2), &mut back);
+    assert!(s.contains("38;5;42") && !s.contains("38;2;"), "{s:?}");
+}
+
+#[test]
+fn an_image_cell_states_its_row_and_column() {
+    let mut back = CellBuffer::new(10, 4);
+    let mut r = Renderer::new(10, 4);
+    image::put(&mut back, 2, 1, 2, 2, 7, Rect::new(0, 0, 10, 4), NONE);
+    let s = frame(&mut r, &mut back);
+
+    assert!(s.contains("38;2;0;0;7"), "{s:?}");
+    for row in 0..2 {
+        assert!(s.contains(&format!("{}{}", stated(row, 0), image::PLACEHOLDER)), "{s:?}");
+    }
+}
+
+#[test]
+fn an_image_is_clipped_and_a_changed_place_or_text_over_it_is_damage() {
+    let mut back = CellBuffer::new(10, 4);
+    image::put(&mut back, 0, 0, 6, 3, 1, Rect::new(0, 0, 4, 2), NONE);
+    assert_eq!(at(&back, 3, 1).place(), Some((1, 3)));
+    assert_eq!((at(&back, 4, 0).place(), at(&back, 0, 2).place()), (None, None));
+
+    let mut r = Renderer::new(10, 4);
+    frame(&mut r, &mut back);
+    let id = at(&back, 1, 0).fg;
+    put(&mut back, 1, 0, Cell::image(0, 2, id, NONE));
+    assert_eq!(render(&mut r, &mut back).1.dirty_cells, 1);
+
+    text(&mut back, 0, 0, "ab", NONE, NONE);
+    assert_eq!((at(&back, 0, 0).place(), at(&back, 1, 0).place()), (None, None));
+}
+
+#[test]
+fn every_image_diacritic_takes_no_column() {
+    for c in image::DIACRITICS {
+        assert_eq!(width::of(c), 0, "U+{:04X}", u32::from(c));
+    }
+}
+
+#[test]
+fn a_forced_frame_sends_the_whole_screen() {
+    let mut back = CellBuffer::new(40, 10);
+    let mut r = renderer(40, 10);
+    text(&mut back, 5, 5, "x", ink(7), NONE);
+    let delta = render(&mut r, &mut back).1;
+    let mut full = Vec::new();
+    let forced = r.render(&mut back, &mut full, true);
+    assert!(forced.full_repaint && forced.bytes_written > delta.bytes_written);
+
+    // a terminal showing anything at all shows exactly the frame after it
+    let mut junk = CellBuffer::new(40, 10);
+    for y in 0..10 {
+        text(&mut junk, 0, y, &"#".repeat(40), ink(3), ink(4));
+    }
+    let mut paint = Vec::new();
+    renderer(40, 10).render(&mut junk, &mut paint, true);
+    let mut screen = TerminalScreen::new(40, 10);
+    screen.feed(&paint);
+    screen.feed(&full);
+    shows(&screen, &back, "forced");
+}
+
+#[test]
+fn half_blocks_are_never_swapped_to_save_a_colour() {
+    let (red, blue) = (Color::rgb(255, 0, 0), Color::rgb(0, 0, 255));
+    let mut back = CellBuffer::new(4, 1);
+    put(&mut back, 0, 0, plain_cell('▀', red, blue));
+    put(&mut back, 1, 0, plain_cell('▀', blue, red));
+    assert!(!frame(&mut renderer(4, 1), &mut back).contains('▄'));
+}
+
+#[test]
+fn scattered_changes_replay_exactly_frame_after_frame() {
+    // the second size is big enough to be written in parallel bands
+    for (w, h, frames) in [(80, 30, 40), (240, 120, 12)] {
+        let mut back = CellBuffer::new(w, h);
+        let mut r = Renderer::new(w, h);
+        r.threads = 4;
+        let mut screen = TerminalScreen::new(w, h);
+        let mut rng = Rng(42);
+        let glyphs = [' ', '▀', '▄', '█', 'a', 'B'];
+        let colours = [
+            Color::rgb(10, 20, 30),
+            Color::rgb(200, 100, 50),
+            Color::rgb(0, 255, 0),
+            ink(33),
+            NONE,
+        ];
+        let mut saw_skip = false;
+        for n in 0..frames {
+            for y in 0..h {
+                for x in 0..w {
+                    if n == 0 || rng.below(10) < 3 {
+                        let cell =
+                            plain_cell(rng.pick(&glyphs), rng.pick(&colours), rng.pick(&colours));
+                        let bold = rng.below(5) == 0;
+                        put(&mut back, x, y, if bold { cell.styled(Style::BOLD) } else { cell });
+                    }
+                }
+            }
+            let (s, result) = render(&mut r, &mut back);
+            saw_skip |= n > 0 && result.full_repaint && has_csi(&s, 'C');
+            screen.feed(s.as_bytes());
+            shows(&screen, &back, &format!("{w}x{h} frame {n}"));
+        }
+        assert!(saw_skip, "never jumped over unchanged cells");
+    }
+}
+
+#[test]
+fn a_mostly_still_frame_sends_far_less_than_every_cell() {
+    let mut back = CellBuffer::new(200, 60);
+    let mut r = renderer(200, 60);
+    for y in 0..60 {
+        for x in 0..200 {
+            let cell = plain_cell(
+                '▀',
+                Color::rgb(x as u8, y as u8, 100),
+                Color::rgb(x as u8, y as u8, 120),
+            );
+            put(&mut back, x, y, cell);
+        }
+    }
+    frame(&mut r, &mut back);
+    for y in 0..60 {
+        for x in (0..200).step_by(10) {
+            put(&mut back, x, y, plain_cell('▀', Color::rgb(255, 0, 0), Color::rgb(0, 0, 255)));
+        }
+    }
+    let (s, result) = render(&mut r, &mut back);
+    assert!(result.full_repaint);
+    assert!((1..=18_000).contains(&s.len()), "{} bytes", s.len());
+}
+
+const TINT: Color = Color::rgb(39, 39, 46);
+
+fn tinted_page(w: i32, h: i32, tint_row: i32) -> CellBuffer {
+    let mut b = CellBuffer::new(w, h);
+    for y in 0..h {
+        let bg = if y == tint_row { TINT } else { NONE };
+        fill(&mut b, 0, y, w, 1, plain_cell(' ', NONE, bg));
+        text(&mut b, 2, y, &format!("line {y} of text"), ink(7), bg);
+    }
+    b
+}
+
+#[test]
+fn a_tinted_rows_blanks_are_erased_where_the_terminal_erases_in_colour() {
+    for bce in [true, false] {
+        let mut r = renderer(120, 6);
+        r.erase_with_background = bce;
+        let mut screen = TerminalScreen::new(120, 6);
+        screen.feed(frame(&mut r, &mut tinted_page(120, 6, 1)).as_bytes());
+        let mut b = tinted_page(120, 6, 2);
+        let s = frame(&mut r, &mut b);
+        screen.feed(s.as_bytes());
+        shows(&screen, &b, "tint");
+        assert_eq!(bce, s.contains("\x1b[K") && !s.contains(&" ".repeat(50)), "{s:?}");
+        assert!(if bce { s.len() < 120 } else { s.len() > 100 }, "{bce}: {} bytes", s.len());
+    }
+}
+
+#[test]
+fn default_blanks_are_erased_on_every_terminal() {
+    let mut r = renderer(120, 3);
+    let mut a = CellBuffer::new(120, 3);
+    fill(&mut a, 0, 0, 120, 3, plain_cell(' ', NONE, TINT));
+    frame(&mut r, &mut a);
+    let s = frame(&mut r, &mut CellBuffer::new(120, 3));
+    assert!(s.contains("\x1b[K") && s.len() < 60, "{s:?}");
+}
+
+#[test]
+fn random_tinted_frames_stay_right_on_the_terminal() {
+    let mut rng = Rng(7);
+    let mut r = renderer(60, 12);
+    r.erase_with_background = true;
+    let mut screen = TerminalScreen::new(60, 12);
+    let colours = [NONE, TINT, Color::rgb(10, 80, 20), ink(4)];
+    for n in 0..300 {
+        let mut b = CellBuffer::new(60, 12);
+        for y in 0..12 {
+            fill(&mut b, 0, y, 60, 1, plain_cell(' ', NONE, rng.pick(&colours)));
+            if rng.below(3) > 0 {
+                let x = rng.below(20) as i32;
+                let s = "x".repeat(1 + rng.below(29) as usize);
+                let fg = ink(rng.below(8) as u8);
+                let style = TextStyle { fg, bg: rng.pick(&colours), bold: rng.below(4) == 0 };
+                b.write_text(x, y, &s, style);
+            }
+            if rng.below(6) == 0 {
+                put(&mut b, 59, y, plain_cell(' ', NONE, rng.pick(&colours)));
+            }
+        }
+        screen.feed(frame(&mut r, &mut b).as_bytes());
+        shows(&screen, &b, &format!("frame {n}"));
+    }
+}
+
+#[test]
+fn a_frame_with_a_caret_goes_to_its_rows_and_then_the_caret() {
+    let mut r = Renderer::new(40, 6);
+    r.caret = Some(Caret::new(5, 1));
+    frame(&mut r, &mut tinted_page(40, 6, 1));
+    r.caret = Some(Caret::new(5, 2));
+    let s = frame(&mut r, &mut tinted_page(40, 6, 2));
+    assert!(!s.contains("\x1b[H") && !s.contains("\x1b[1;1H"), "{s:?}");
+    assert!(s.ends_with("\x1b[3;6H\x1b[?25h\x1b[?2026l"), "{s:?}");
+
+    // with no caret the hidden cursor is still parked top left, for a shrinking terminal
+    r.caret = None;
+    assert!(frame(&mut r, &mut tinted_page(40, 6, 3)).contains("\x1b[1;1H"));
+}
+
+#[test]
+fn a_caret_alone_is_sent_when_it_changes_and_its_shape_once() {
+    let mut back = CellBuffer::new(10, 3);
+    let mut r = renderer(10, 3);
+    r.caret = Some(Caret { x: 1, y: 2, shape: CaretShape::Block, blink: false });
+    assert_eq!(frame(&mut r, &mut back), "\x1b[3;2H\x1b[2 q\x1b[?25h");
+    assert_eq!(frame(&mut r, &mut back), "");
+    r.caret = Some(Caret { x: 4, y: 2, shape: CaretShape::Block, blink: false });
+    // without synchronized output the caret is hidden while the frame goes out
+    assert_eq!(frame(&mut r, &mut back), "\x1b[?25l\x1b[3;5H\x1b[?25h");
+    r.caret = None;
+    // once before anything is drawn, once as the caret itself
+    assert_eq!(frame(&mut r, &mut back), "\x1b[?25l\x1b[?25l");
+}
+
+#[test]
+fn the_diff_finds_exactly_the_cells_that_changed() {
+    let (w, h) = (97, 9); // an odd width: runs end at every alignment
+    let mut rng = Rng(11);
+    let mut r = renderer(w, h);
+    let mut back = CellBuffer::new(w, h);
+    frame(&mut r, &mut back);
+    let mut last = back.cells().to_vec();
+    for _ in 0..200 {
+        for _ in 0..rng.below(40) {
+            let i = rng.below((w * h) as u32) as usize;
+            let cell = &mut back.cells_mut()[i];
+            match rng.below(4) {
+                0 => cell.set_ch(char::from(b'a' + rng.below(26) as u8)),
+                1 => cell.fg = ink(rng.below(8) as u8),
+                2 => cell.set_style(Style::from_bits(cell.style().bits() ^ Style::BOLD.bits())),
+                _ => cell.underline = ink(rng.below(3) as u8),
+            }
+        }
+        let expected = back.cells().iter().zip(&last).filter(|(a, b)| a != b).count();
+        assert_eq!(render(&mut r, &mut back).1.dirty_cells, expected);
+        last = back.cells().to_vec();
+    }
+}
+
+fn lettered(w: i32, h: i32, shift: i32) -> CellBuffer {
+    let mut b = CellBuffer::new(w, h);
+    for y in 0..h {
+        let ch = char::from(b'a' + ((y + shift) % 26) as u8);
+        fill(&mut b, 0, y, w, 1, plain_cell(ch, ink(7), NONE));
+    }
+    b
+}
+
+fn scroller() -> Renderer {
+    let mut r = renderer(20, 10);
+    r.hardware_scroll = true;
+    r
+}
+
+#[test]
+fn a_scroll_hint_scrolls_the_region_and_repaints_the_exposed_rows() {
+    let mut r = scroller();
+    let full = render(&mut r, &mut lettered(20, 10, 0)).1;
+    let mut shifted = lettered(20, 10, 3);
+    r.scroll_hint(Rect::new(0, 0, 20, 10), 3);
+    let (s, hinted) = render(&mut r, &mut shifted);
+
+    assert!(s.contains("\x1b[1;10r") && s.contains("\x1b[3S"), "{s:?}");
+    assert!(hinted.bytes_written < full.bytes_written / 2);
+    assert_eq!(render(&mut r, &mut shifted).1.dirty_cells, 0);
+}
+
+#[test]
+fn a_downward_scroll_uses_sd() {
+    let mut r = scroller();
+    frame(&mut r, &mut lettered(20, 10, 3));
+    r.scroll_hint(Rect::new(0, 0, 20, 10), -3);
+    assert!(frame(&mut r, &mut lettered(20, 10, 0)).contains("\x1b[3T"));
+}
+
+#[test]
+fn a_hint_that_keeps_no_row_is_ignored() {
+    let mut r = scroller();
+    frame(&mut r, &mut lettered(20, 10, 0));
+    r.scroll_hint(Rect::new(0, 0, 20, 10), 10);
+    let s = frame(&mut r, &mut lettered(20, 10, 10));
+    assert!(!has_csi(&s, 'S') && !s.contains("\x1b[1;10r"), "{s:?}");
+}
+
+#[test]
+fn exposed_rows_repaint_even_when_the_frame_looks_unchanged() {
+    let mut r = scroller();
+    let mut b = CellBuffer::new(20, 10);
+    fill(&mut b, 0, 0, 20, 10, plain_cell('x', ink(7), NONE));
+    frame(&mut r, &mut b);
+    r.scroll_hint(Rect::new(0, 0, 20, 10), 2);
+    assert!(render(&mut r, &mut b).1.dirty_cells >= 40);
+}
+
+#[test]
+fn a_hint_leaves_the_rows_outside_it_alone() {
+    let page = |shift| {
+        let mut b = lettered(20, 10, shift);
+        fill(&mut b, 0, 0, 20, 1, plain_cell('H', ink(7), NONE));
+        b
+    };
+    let mut r = scroller();
+    frame(&mut r, &mut page(0));
+    r.scroll_hint(Rect::new(0, 1, 20, 9), 2);
+    let (s, result) = render(&mut r, &mut page(2));
+    assert!(s.contains("\x1b[2;10r"), "{s:?}");
+    assert!(result.dirty_cells <= 40, "{}", result.dirty_cells);
+}
+
+/// Columns 5 to 14 scroll; their neighbours stand still.
+fn side_by_side(shift: i32) -> CellBuffer {
+    let mut b = CellBuffer::new(20, 10);
+    for y in 0..10 {
+        for x in 0..20 {
+            let ch =
+                if (5..15).contains(&x) { b'a' + ((y + shift) % 26) as u8 } else { b'0' + y as u8 };
+            put(&mut b, x, y, plain_cell(char::from(ch), ink(7), NONE));
+        }
+    }
+    b
+}
+
+#[test]
+fn a_hint_narrower_than_the_screen_is_ignored() {
+    for rect in [Rect::new(5, 0, 10, 10), Rect::new(0, 0, 15, 10)] {
+        let mut r = scroller();
+        frame(&mut r, &mut side_by_side(0));
+        r.scroll_hint(rect, 3);
+        let (s, result) = render(&mut r, &mut side_by_side(3));
+        assert!(!has_csi(&s, 'S') && !has_csi(&s, 'T') && !has_csi(&s, 'r'), "{s:?}");
+        assert!(result.dirty_cells <= 100, "{}", result.dirty_cells);
+    }
+}
+
+#[test]
+fn without_hardware_scroll_a_hint_is_only_a_diff() {
+    let mut r = renderer(20, 10);
+    frame(&mut r, &mut lettered(20, 10, 0));
+    r.scroll_hint(Rect::new(0, 0, 20, 10), 3);
+    let s = frame(&mut r, &mut lettered(20, 10, 3));
+    assert!(!s.contains("\x1b[3S") && !s.contains("\x1b[1;10r"), "{s:?}");
+}
+
+#[test]
+fn a_full_width_hint_repaints_the_exposed_scrollbar_and_a_narrow_one_scrolls_nothing() {
+    let page = |shift| {
+        let mut b = lettered(20, 10, shift);
+        fill(&mut b, 19, 0, 1, 10, plain_cell('│', ink(8), NONE));
+        b
+    };
+    for (w, scrolls) in [(20, true), (19, false)] {
+        let mut r = scroller();
+        frame(&mut r, &mut page(0));
+        r.scroll_hint(Rect::new(0, 0, w, 10), 2);
+        let s = frame(&mut r, &mut page(2));
+        assert_eq!((s.contains('│'), has_csi(&s, 'S')), (scrolls, scrolls), "{s:?}");
+    }
+}
+
+#[test]
+fn a_hint_past_the_ends_of_i32_is_ignored() {
+    let mut r = scroller();
+    frame(&mut r, &mut lettered(20, 10, 0));
+    r.scroll_hint(Rect::new(0, 0, 20, 10), i32::MIN);
+    r.scroll_hint(Rect::new(0, 5, 20, i32::MAX), 2);
+    let s = frame(&mut r, &mut lettered(20, 10, 2));
+    assert!(!has_csi(&s, 'S') && !has_csi(&s, 'r'), "{s:?}");
+}
+
+#[test]
+fn an_adopted_frame_is_repaired_with_a_delta() {
+    let page = |ch| {
+        let mut b = CellBuffer::new(20, 10);
+        fill(&mut b, 0, 0, 20, 10, plain_cell(ch, ink(7), NONE));
+        b
+    };
+    let (a, mut b) = (page('a'), page('b'));
+    let mut r = renderer(20, 10);
+    frame(&mut r, &mut page('a'));
+    frame(&mut r, &mut b);
+    r.adopt_prev(&a); // the terminal actually shows a: a frame was dropped
+
+    let repair = render(&mut r, &mut b).1;
+    assert!(repair.dirty_cells >= 200 && !repair.full_repaint, "{repair:?}");
+    assert_eq!(render(&mut r, &mut b).1.dirty_cells, 0);
+}
+
+#[test]
+fn the_terminal_shows_every_fuzzed_frame() {
+    let (w, h) = (48, 16);
+    let mut back = CellBuffer::new(w, h);
+    let mut r = Renderer::new(w, h);
+    r.hardware_scroll = true;
+    let mut screen = TerminalScreen::new(w, h);
+    let mut rng = Rng(7);
+    let words = [
+        "hello",
+        "中文字",
+        "a😀b",
+        "░▒▓█",
+        "⠋⠙⠹",
+        "→←",
+        "  ",
+        "x",
+        "ｗｉｄｅ",
+        "é",
+        "𝓣ext",
+        "────────────",
+        "aaaaaaaaaaaaaaaa",
+        "⠿⠿⠿⠿⠿⠿⠿⠿",
+        "                    ",
+    ];
+    let mut reps = 0;
+    for n in 0..1500 {
+        let edits = match rng.below(10) {
+            0 => 400,
+            1 => 0,
+            _ => rng.below(12),
+        };
+        for _ in 0..edits {
+            let style = TextStyle { fg: rng.colour(), bg: rng.colour(), bold: rng.below(2) == 0 };
+            let x = rng.below(w as u32 + 2) as i32 - 2;
+            let y = rng.below(h as u32) as i32;
+            match rng.below(4) {
+                0 => {
+                    back.write_text(x, y, rng.pick(&words), style);
+                }
+                1 => {
+                    let (fw, fh) = (rng.below(10) as i32, rng.below(4) as i32);
+                    fill(&mut back, x, y, fw, fh, plain_cell(' ', style.fg, style.bg));
+                }
+                2 => fill(&mut back, x.max(0), y, 1, 1, plain_cell('▀', style.fg, style.bg)),
+                _ => {
+                    back.write_text(x, y, "plain", style);
+                }
+            }
+        }
+        if rng.below(20) == 0 {
+            // a full-width scroll, shifted in the back buffer as a list would
+            let by = if rng.below(2) == 0 { 1 } else { -1 };
+            let rect = Rect::new(0, 2, w, 10);
+            let copy = back.cells().to_vec();
+            for y in rect.y..rect.bottom() {
+                let from = y + by;
+                for x in 0..w {
+                    let cell = if (rect.y..rect.bottom()).contains(&from) {
+                        copy[(from * w + x) as usize]
+                    } else {
+                        Cell::EMPTY
+                    };
+                    put(&mut back, x, y, cell);
+                }
+            }
+            r.scroll_hint(rect, by);
+        }
+        r.use_rep = rng.below(2) == 0;
+        let mut out = Vec::new();
+        r.render(&mut back, &mut out, rng.below(50) == 0);
+        if r.use_rep && has_csi(std::str::from_utf8(&out).expect("UTF-8"), 'b') {
+            reps += 1;
+        }
+        screen.feed(&out);
+        shows(&screen, &back, &format!("frame {n}"));
+    }
+    assert!(reps > 50, "REP was used in only {reps} frames");
+}
+
+#[test]
+fn big_frames_in_parallel_bands_show_exactly_the_buffer() {
+    // none, two, more than one a core, and more than the rows allow
+    for threads in [1, 2, 4, 64] {
+        frames_in_bands_show_the_buffer(threads);
+    }
+}
+
+fn frames_in_bands_show_the_buffer(threads: usize) {
+    let (w, h) = (320, 120);
+    let mut back = CellBuffer::new(w, h);
+    let mut r = Renderer::new(w, h);
+    r.use_rep = true;
+    r.threads = threads;
+    let mut screen = TerminalScreen::new(w, h);
+    let mut rng = Rng(11);
+    for n in 0..10u8 {
+        for y in 0..h {
+            let mut x = 0;
+            while x < w {
+                let k = rng.below(20) as u8;
+                if k == 0 && x + 1 < w {
+                    back.write_text(x, y, "中", TextStyle { fg: ink(3), bg: NONE, bold: true });
+                    x += 2;
+                    continue;
+                }
+                let ch = match k {
+                    0..10 => '▀',
+                    10..15 => char::from(b'a' + k),
+                    _ => ' ',
+                };
+                let fg = if k.is_multiple_of(3) {
+                    NONE
+                } else {
+                    Color::rgb(rng.below(256) as u8, rng.below(256) as u8, n)
+                };
+                let bg = if k.is_multiple_of(4) {
+                    ink(rng.below(256) as u8)
+                } else {
+                    Color::rgb(rng.below(256) as u8, 9, 9)
+                };
+                let cell = plain_cell(ch, fg, bg);
+                put(
+                    &mut back,
+                    x,
+                    y,
+                    if k.is_multiple_of(5) { cell.styled(Style::BOLD) } else { cell },
+                );
+                x += 1;
+            }
+        }
+        screen.feed(frame(&mut r, &mut back).as_bytes());
+        shows(&screen, &back, &format!("frame {n}"));
+    }
+}
+
+#[test]
+fn a_frame_written_in_bands_parks_the_cursor() {
+    for threads in [1, 8] {
+        let mut back = CellBuffer::new(320, 120);
+        let mut r = renderer(320, 120);
+        r.threads = threads;
+        fill(&mut back, 0, 0, 320, 120, plain_cell('a', ink(1), NONE));
+        assert!(frame(&mut r, &mut back).ends_with("\x1b[1;1H"), "{threads} threads");
+        back.mark_all_dirty();
+        assert_eq!(frame(&mut r, &mut back), "", "{threads} threads, nothing changed");
+    }
+}
+
+#[test]
+fn an_emoji_beside_anothers_right_half_is_drawn_as_itself() {
+    let mut back = CellBuffer::new(4, 2);
+    text(&mut back, 0, 0, "\u{1F600}", NONE, NONE);
+    text(&mut back, 0, 1, "\u{1F916}", NONE, NONE);
+    // the right half alone moves up: the lower emoji's pad beside the upper one's lead
+    back.move_rows(Rect::new(1, 0, 3, 2), 1);
+    let drawn = frame(&mut renderer(4, 2), &mut back);
+    assert!(drawn.contains('\u{1F600}') && !drawn.contains('\u{1F516}'), "{drawn:?}");
+    let mut lines = Vec::new();
+    write_lines(&back, &mut lines, false);
+    assert!(String::from_utf8(lines).expect("UTF-8").starts_with("\u{1F600}\n"));
+}

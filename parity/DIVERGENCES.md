@@ -147,6 +147,33 @@ and the diff may send it again. The port has no such leftover.
 Pinned by `nothing_is_left_behind_under_a_tab_or_a_pad` (render/buffer.rs); the buffer parity test
 reads `Low` only after a high surrogate (parity/oracle/Buffer.cs).
 
+### A scroll hint at the ends of `int` is ignored
+
+`Render/Renderer.cs:170`: `Math.Abs(delta)` throws for a delta of `int.MinValue`. `:221`: the
+bottom of a rect with a huge height wraps negative, passes the edge check and the shift of the
+front buffer indexes outside it, throwing. The port ignores both hints.
+
+Pinned by `a_hint_past_the_ends_of_i32_is_ignored` (render/renderer/tests.rs).
+
+### The cursor is parked after a frame written in bands
+
+`Render/Renderer.cs:519` leaves the pen unknown after bands, row -1, so the check at `:330`
+fails and a big frame with no caret leaves the hidden cursor low: a terminal then getting
+shorter pushes rows off the top. The port parks it top left when the bands wrote anything.
+Parity takes those 6 bytes out of exactly those frames, and the benchmarks hash neither side's
+parking.
+
+Pinned by `a_frame_written_in_bands_parks_the_cursor` (render/renderer/tests.rs).
+
+### Halves of two emoji side by side draw the left one
+
+A move through part of the rows can leave one emoji's left half beside another's right half.
+`Render/Renderer.cs:754` (frames) and `:847` (plain lines) join the two UTF-16 halves into a
+third character nobody wrote. The port draws the left one's. Parity counts the two characters
+as one only in a frame whose buffer holds such a pair.
+
+Pinned by `an_emoji_beside_anothers_right_half_is_drawn_as_itself` (render/renderer/tests.rs).
+
 ## Theme files
 
 - **A comment before a colon** (`Core/ThemeFile.cs:64`). The files allow comments, but .NET's

@@ -1,5 +1,5 @@
 /target
 /parity/.ref
 /parity/.out
-bin/
-obj/
+/parity/oracle/bin/
+/parity/oracle/obj/
