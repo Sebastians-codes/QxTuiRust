@@ -442,7 +442,11 @@ impl Renderer {
                 }
                 let run = x;
                 x += 1;
-                while x < width && !same(&new[x], &old[x]) {
+                loop {
+                    x += scan::changed_run(&new[x..], &old[x..]);
+                    if x >= width || same(&new[x], &old[x]) {
+                        break;
+                    }
                     x += 1;
                 }
                 changes.cells += x - run;
@@ -512,8 +516,11 @@ fn copy_changed(new: &[Cell], old: &mut [Cell]) {
 /// Two wide characters from the same block of 1024 past U+FFFF count as the same cell: their
 /// pads differ, so the diff still sends the character, starting from the pad.
 fn same(new: &Cell, old: &Cell) -> bool {
-    if new == old {
+    if new.equals(old) {
         return true;
+    }
+    if !new.may_be_past_bmp() || !old.may_be_past_bmp() {
+        return false;
     }
     let (a, b) = (new.ch(), old.ch());
     let block = |c: char| (u32::from(c) - 0x1_0000) >> 10;

@@ -166,6 +166,15 @@ impl Cell {
     pub(super) const SIMPLE_MASK: u32 = CHAR | PLACE | PAD;
     pub(super) const SIMPLE_LIMIT: u32 = 0x1100;
 
+    /// Whether the character may lie past U+FFFF (an emoji, mostly); an image's cell may
+    /// answer yes too.
+    pub(super) const fn may_be_past_bmp(&self) -> bool {
+        self.glyph & Self::PAST_BMP != 0
+    }
+
+    /// The bits of the last word that [`Cell::may_be_past_bmp`] looks at.
+    pub(super) const PAST_BMP: u32 = CHAR & !0xFFFF;
+
     /// `==` without a branch per field, for the loops that compare whole screens.
     pub(super) const fn equals(&self, o: &Cell) -> bool {
         (self.fg.raw() ^ o.fg.raw()
