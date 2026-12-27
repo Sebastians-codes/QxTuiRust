@@ -335,7 +335,14 @@ Esc, keys, probes, mouse, resize, timers, watches, overlays, layout, painting, c
 presenting, and the frame-rate backpressure.
 
 - The loop sleeps in `poll` on the terminal and a wake pipe until the next timer.
-- The writer is its own thread with a mailbox of one, ported from `FramePresenter`.
+- The writer is its own thread with a mailbox of one, ported from `FramePresenter`. Waking it
+  costs about as much as drawing a small frame, so the loop writes a frame of up to 4 KB itself
+  when the thread is idle with nothing queued. It writes without waiting: what the terminal has
+  no room for goes to the thread, ahead of everything else, and counts as claimed, so it can be
+  cut by a resize but not replaced. The second writer comes from `Terminal::direct_writer`:
+  `PosixTerminal` opens the tty again for it, since the non-blocking flag sits on the open file
+  and the shell shares the one inherited; `StreamTerminal` has one only if its host gives it one
+  (`set_direct`), and without one every frame goes through the thread.
 - **Many views** (Edi's server): one `App` value holds everything shared, one `Ui` per view,
   and a host drives them on one thread. See below.
 
