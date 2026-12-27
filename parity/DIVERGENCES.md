@@ -18,14 +18,14 @@ The C# takes any UTF-16 text and writes `?` for half a surrogate pair
 
 No test can feed one to the port. Agreed by the overseer.
 
-## `MoveRows` with a bottom edge past `i32::MAX` does nothing
+## A rect whose far edge is past `int.MaxValue` reaches to the end
 
-`Render/CellBuffer.cs:177`: with `rect.Y >= 1` and a height near `int.MaxValue`, the bottom edge
-wraps negative, the count of rows to move wraps back to a huge positive one, and `AsSpan`
-throws. The port moves nothing, as the C# `FillRect` does with such a rect.
+`Render/CellBuffer.cs:39`, `:134`, `:175`, `:199` and `Render/RenderClip.cs:10`: `x + w` and
+`y + h` wrap negative, so `SetClip`, `BlitFrom`, `FillRect` and a text clip paint nothing, and
+`MoveRows` overflows again counting its rows and throws. The port's sums stop at `int.MaxValue`.
 
-Pinned by `move_rows_with_a_bottom_edge_past_the_largest_number_does_nothing` (render/buffer.rs);
-the buffer parity test moves by 0 in exactly those calls (`csharp_move_overflows`).
+Pinned by `a_rect_reaching_past_the_largest_number_reaches_to_the_end` (render/buffer.rs); the
+buffer parity test shortens exactly such rects to end at `int.MaxValue` (`fit`).
 
 ## Text at column `int.MaxValue` paints nothing
 
@@ -42,4 +42,5 @@ are written over a cell without clearing `Low`, so the low half of an earlier na
 past U+FFFF can stay behind. Nothing reads it, but the C# compares it: such a cell differs from
 one that looks the same, and the diff may send it again. The port has no such leftover.
 
-The buffer parity test reads `Low` only after a high surrogate (parity/oracle/Buffer.cs).
+Pinned by `nothing_is_left_behind_under_a_tab_or_a_pad` (render/buffer.rs); the buffer parity test
+reads `Low` only after a high surrogate (parity/oracle/Buffer.cs).

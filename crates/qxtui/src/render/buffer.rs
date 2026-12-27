@@ -65,7 +65,7 @@ impl CellBuffer {
         self.cx0 = clip.x.max(0);
         self.cy0 = clip.y.max(0);
         let end = |from: i32, at: i32, len: i32| {
-            if len == i32::MAX { len } else { from.max(at.wrapping_add(len)) }
+            if len == i32::MAX { len } else { from.max(at.saturating_add(len)) }
         };
         self.cx1 = end(self.cx0, clip.x, clip.w);
         self.cy1 = end(self.cy0, clip.y, clip.h);
@@ -147,8 +147,8 @@ impl CellBuffer {
     pub fn blit_from(&mut self, src: &CellBuffer, rect: Rect) {
         let x0 = rect.x.max(0);
         let y0 = rect.y.max(0);
-        let x1 = self.width.min(src.width).min(rect.x.wrapping_add(rect.w)).max(x0);
-        let y1 = self.height.min(src.height).min(rect.y.wrapping_add(rect.h)).max(y0);
+        let x1 = self.width.min(src.width).min(rect.x.saturating_add(rect.w)).max(x0);
+        let y1 = self.height.min(src.height).min(rect.y.saturating_add(rect.h)).max(y0);
         if x1 <= x0 || y1 <= y0 {
             return;
         }
@@ -185,9 +185,9 @@ impl CellBuffer {
     /// over. The clip doesn't apply.
     pub fn move_rows(&mut self, rect: Rect, delta: i32) {
         let x0 = rect.x.max(0);
-        let x1 = self.width.min(rect.x.wrapping_add(rect.w));
+        let x1 = self.width.min(rect.x.saturating_add(rect.w));
         let y0 = rect.y.max(0);
-        let y1 = self.height.min(rect.y.wrapping_add(rect.h));
+        let y1 = self.height.min(rect.y.saturating_add(rect.h));
         let n = i64::from(y1) - i64::from(y0) - i64::from(delta).abs();
         if delta == 0 || x1 <= x0 || n <= 0 {
             return;
@@ -212,8 +212,8 @@ impl CellBuffer {
     pub fn fill_rect(&mut self, rect: Rect, cell: Cell) {
         let x0 = self.cx0.max(rect.x);
         let y0 = self.cy0.max(rect.y);
-        let x1 = self.width.min(self.cx1).min(rect.x.wrapping_add(rect.w)).max(x0);
-        let y1 = self.height.min(self.cy1).min(rect.y.wrapping_add(rect.h)).max(y0);
+        let x1 = self.width.min(self.cx1).min(rect.x.saturating_add(rect.w)).max(x0);
+        let y1 = self.height.min(self.cy1).min(rect.y.saturating_add(rect.h)).max(y0);
         if x1 <= x0 || y1 <= y0 || x0 >= self.width || y0 >= self.height {
             return;
         }
@@ -251,15 +251,15 @@ impl CellBuffer {
         if self.is_clipped() {
             let left = clip.x.max(self.cx0);
             let top = clip.y.max(self.cy0);
-            let right = clip.x.wrapping_add(clip.w).min(self.cx1);
-            let bottom = clip.y.wrapping_add(clip.h).min(self.cy1);
+            let right = clip.x.saturating_add(clip.w).min(self.cx1);
+            let bottom = clip.y.saturating_add(clip.h).min(self.cy1);
             if right <= left || bottom <= top {
                 return 0;
             }
             clip = Rect::new(left, top, right - left, bottom - top);
         }
-        let right = clip.x.wrapping_add(clip.w);
-        let bottom = clip.y.wrapping_add(clip.h);
+        let right = clip.x.saturating_add(clip.w);
+        let bottom = clip.y.saturating_add(clip.h);
         if y < 0 || y >= self.height || y < clip.y || y >= bottom {
             return 0;
         }
@@ -546,13 +546,37 @@ mod tests {
     }
 
     #[test]
-    fn move_rows_with_a_bottom_edge_past_the_largest_number_does_nothing() {
-        let mut b = CellBuffer::new(3, 4);
-        b.write_text(0, 2, "abc", TextStyle::default());
-        b.clear_dirty();
-        b.move_rows(Rect::new(0, 1, 3, i32::MAX), 1);
-        assert_eq!(rows(&b), "   |   |abc|   ");
-        assert!(!b.row_dirty().contains(&true));
+    fn a_rect_reaching_past_the_largest_number_reaches_to_the_end() {
+        let far = Rect::new(1, 1, i32::MAX, i32::MAX);
+        let mut b = CellBuffer::new(3, 3);
+        b.fill_rect(far, cell('#', 1));
+        assert_eq!(rows(&b), "   | ##| ##");
+
+        let mut over = CellBuffer::new(3, 3);
+        over.blit_from(&b, far);
+        assert_eq!(rows(&over), "   | ##| ##");
+
+        over.move_rows(far, 1);
+        assert_eq!(rows(&over), "   | ##| ##");
+        over.fill_rect(Rect::new(0, 2, 3, 1), cell('x', 1));
+        over.move_rows(far, 1);
+        assert_eq!(rows(&over), "   | xx|xxx");
+
+        over.set_clip(far);
+        assert_eq!(over.write_text(1, 1, "ab", fg(1)), 2);
+        over.reset_clip();
+        assert_eq!(over.write_text_clipped(far, 1, 2, "cd", fg(1)), 2);
+        assert_eq!(rows(&over), "   | ab|xcd");
+    }
+
+    #[test]
+    fn nothing_is_left_behind_under_a_tab_or_a_pad() {
+        let mut b = CellBuffer::new(4, 1);
+        b.write_text(0, 0, "\u{1D4E3}\u{1D4E3}", fg(1));
+        b.write_text(0, 0, "\r\r", fg(1));
+        let mut fresh = CellBuffer::new(4, 1);
+        fresh.write_text(0, 0, "  ", fg(1));
+        assert!(b.cells() == fresh.cells());
     }
 
     #[test]

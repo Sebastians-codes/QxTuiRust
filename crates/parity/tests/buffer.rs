@@ -195,14 +195,10 @@ fn csharp_writes_left_of_zero(clip_x: i32, end: i32, x: i32, text: &str) -> bool
     false
 }
 
-/// Whether the C# `MoveRows` overflows counting the rows to move, and throws.
-fn csharp_move_overflows(area: &str, width: i32, height: i32, delta: i32) -> bool {
-    let words: Vec<i32> = area.split(' ').map(|word| word.parse().expect("a number")).collect();
-    let [x, y, w, h] = words[..] else { panic!("no rect: {area}") };
-    let columns = x.max(0) < width.min(x.wrapping_add(w));
-    let bottom = i64::from(height.min(y.wrapping_add(h)));
-    let rows = bottom - i64::from(y.max(0)) - i64::from(delta).abs();
-    delta != 0 && columns && rows < i64::from(i32::MIN)
+/// A length from `at` that ends at i32::MAX at the latest: the C# sum wraps past it
+/// (parity/DIVERGENCES.md), the port's stops there.
+fn fit(at: i32, len: i32) -> i32 {
+    if at > 0 { len.min(i32::MAX - at) } else { len }
 }
 
 struct Gen {
@@ -248,7 +244,7 @@ impl Gen {
     fn rect(&mut self, n: usize) -> String {
         let (w, h) = self.size[n];
         let (x, y) = (self.at(w), self.at(h));
-        format!("{x} {y} {} {}", self.len(w), self.len(h))
+        format!("{x} {y} {} {}", fit(x, self.len(w)), fit(y, self.len(h)))
     }
 
     fn cell(&mut self) -> String {
@@ -296,11 +292,12 @@ impl Gen {
                 } else {
                     (self.rng.range(-2, h), self.len(w), self.len(h))
                 };
-                let right = clip_x.wrapping_add(clip_w);
+                let (clip_w, clip_h) = (fit(clip_x, clip_w), fit(clip_y, clip_h));
+                let right = clip_x + clip_w;
                 if !self.clips[n].is_clipped()
                     && (0..h).contains(&y)
                     && y >= clip_y
-                    && y < clip_y.wrapping_add(clip_h)
+                    && y < clip_y + clip_h
                     && csharp_writes_left_of_zero(clip_x, right.min(w), x, &text)
                 {
                     clip_x = 0;
@@ -310,11 +307,17 @@ impl Gen {
             7 | 8 => format!("put {n} {} {} {}", self.at(w), self.at(h), self.cell()),
             9..=11 => format!("fill {n} {} {}", self.rect(n), self.cell()),
             12 => {
-                let area = self.rect(n);
-                let mut words = area.split(' ').map(|word| word.parse().expect("a number"));
-                let mut next = || words.next().expect("four numbers");
-                self.clips[n].set_clip(Rect::new(next(), next(), next(), next()));
-                format!("set_clip {n} {area}")
+                let (x, y) = (self.at(w), self.at(h));
+                // i32::MAX is "no limit" to both, and compared as it is
+                let (mut cw, mut ch) = (self.len(w), self.len(h));
+                if cw != i32::MAX {
+                    cw = fit(x, cw);
+                }
+                if ch != i32::MAX {
+                    ch = fit(y, ch);
+                }
+                self.clips[n].set_clip(Rect::new(x, y, cw, ch));
+                format!("set_clip {n} {x} {y} {cw} {ch}")
             }
             13 => {
                 self.clips[n].reset_clip();
@@ -324,8 +327,6 @@ impl Gen {
             17 | 18 => {
                 let delta = self.rng.range(-h - 1, h + 2);
                 let area = self.rect(n);
-                // the C# throws on a bottom edge past i32::MAX (parity/DIVERGENCES.md)
-                let delta = if csharp_move_overflows(&area, w, h, delta) { 0 } else { delta };
                 format!("move {n} {area} {delta}")
             }
             19 => {
