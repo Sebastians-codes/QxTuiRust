@@ -7,7 +7,8 @@ use super::buffer::is_wide;
 use super::damage::{DamageRect, coalesce};
 use super::pool::Pool;
 use super::scan;
-use super::{Caret, Cell, CellBuffer, Style, image, width, writer};
+use super::writer::{self, BLOCK, Block, Sink};
+use super::{Caret, Cell, CellBuffer, Style, image, width};
 use crate::{Color, Rect};
 use std::sync::{Mutex, PoisonError};
 
@@ -63,6 +64,7 @@ pub struct Renderer {
     sent_caret: Option<Caret>,
     caret_shown: bool,
     bands: Bands,
+    block: Box<Block>,
 
     /// The terminal's cursor for the next frame, in screen cells; `None` hides it.
     pub caret: Option<Caret>,
@@ -105,6 +107,7 @@ impl Renderer {
             sent_caret: None,
             caret_shown: false,
             bands: Bands::default(),
+            block: Box::new([0; BLOCK]),
             caret: None,
             synchronized_output: true,
             use_rep: false,
@@ -267,15 +270,17 @@ impl Renderer {
             scrolled = None;
         }
 
+        let mut sink = Sink::new(out, &mut self.block);
+        let out = &mut sink;
         let start = out.len();
         if self.synchronized_output {
-            out.extend_from_slice(b"\x1b[?2026h");
+            out.text(b"\x1b[?2026h");
         }
         let frame_start = out.len();
         // the caret stands where the last frame left it: without synchronized output it is
         // hidden while the frame draws, or it is seen jumping along the rows
         if self.caret_shown && !self.relative_rows && !self.synchronized_output {
-            out.extend_from_slice(b"\x1b[?25l");
+            out.text(b"\x1b[?25l");
         }
         let draw_start = out.len();
 
@@ -284,7 +289,7 @@ impl Renderer {
             if self.clear_screen {
                 // default colours first: terminals erase in the current background. The
                 // screen is then known to be blank, so only what isn't needs sending
-                out.extend_from_slice(b"\x1b[0m\x1b[2J");
+                out.text(b"\x1b[0m\x1b[2J");
                 erased = true;
                 skip_unchanged = true;
             }
@@ -292,13 +297,13 @@ impl Renderer {
         }
 
         if let Some((r, delta)) = scrolled {
-            out.extend_from_slice(b"\x1b[");
+            out.text(b"\x1b[");
             writer::int(out, r.y + 1);
             out.push(b';');
             writer::int(out, r.bottom());
             out.push(b'r');
             writer::csi(out, delta.abs(), if delta > 0 { b'S' } else { b'T' });
-            out.extend_from_slice(b"\x1b[r");
+            out.text(b"\x1b[r");
         }
 
         // one pen for the whole frame: colours and the cursor carry over between rects
@@ -325,7 +330,7 @@ impl Renderer {
         self.resync = true;
         if full_repaint {
             // a bare ESC[H marks a full repaint; an inline band is already on its row 0
-            out.extend_from_slice(if self.relative_rows { b"\r" } else { b"\x1b[H" });
+            out.bytes(if self.relative_rows { b"\r" } else { b"\x1b[H" });
             pen.x = Some(0);
             pen.y = Some(0);
             let all = DamageRect::new(0, 0, width, height);
@@ -346,7 +351,7 @@ impl Renderer {
             if out.len() > body_start {
                 let last = height - 1;
                 move_rows(out, last - pen.y.unwrap_or(0));
-                out.extend_from_slice(b"\r\x1b7");
+                out.text(b"\r\x1b7");
                 move_rows(out, -last);
                 out.push(b'\r');
             }
@@ -354,7 +359,7 @@ impl Renderer {
             // park the hidden cursor top left: left low, a terminal getting shorter would
             // push rows off the top to keep the cursor's on screen. (Spelled 1;1H: a bare
             // ESC[H marks a full repaint.)
-            out.extend_from_slice(b"\x1b[1;1H");
+            out.text(b"\x1b[1;1H");
         }
 
         // the caret last: when the frame drew anything (which moved the cursor) or the
@@ -363,20 +368,20 @@ impl Renderer {
         let caret_sent = drew || caret != self.sent_caret;
         if caret_sent {
             if let Some(c) = caret {
-                out.extend_from_slice(b"\x1b[");
+                out.text(b"\x1b[");
                 writer::int(out, c.y.wrapping_add(1));
                 out.push(b';');
                 writer::int(out, c.x.wrapping_add(1));
                 out.push(b'H');
                 if self.sent_caret.is_none_or(|was| was.decscusr() != c.decscusr()) {
-                    out.extend_from_slice(b"\x1b[");
+                    out.text(b"\x1b[");
                     writer::int(out, c.decscusr());
-                    out.extend_from_slice(b" q");
+                    out.text(b" q");
                 }
-                out.extend_from_slice(b"\x1b[?25h");
+                out.text(b"\x1b[?25h");
                 self.caret_shown = true;
             } else if self.caret_shown {
-                out.extend_from_slice(b"\x1b[?25l");
+                out.text(b"\x1b[?25l");
                 self.caret_shown = false;
             }
             self.sent_caret = caret;
@@ -385,9 +390,9 @@ impl Renderer {
         // a frame that changed nothing is not sent at all: an empty synchronized pair per
         // tick is bytes, a wake-up and a parse in the terminal for nothing
         if out.len() == frame_start || !caret_sent {
-            out.truncate(start);
+            out.cut(start);
         } else if self.synchronized_output {
-            out.extend_from_slice(b"\x1b[?2026l");
+            out.text(b"\x1b[?2026l");
         }
 
         let damage_rects = if full_repaint { 1 } else { self.damage.len() };
@@ -403,6 +408,8 @@ impl Renderer {
         }
         back.clear_dirty();
         debug_assert!(back.cells() == &self.prev[..], "a write missed its row's mark");
+
+        out.flush();
 
         RenderResult { bytes_written: out.len() - start, dirty_cells, damage_rects, full_repaint }
     }
@@ -519,7 +526,7 @@ fn same(new: &Cell, old: &Cell) -> bool {
 }
 
 /// CUD (positive) or CUU (negative) by `dy` rows; nothing for 0.
-fn move_rows(out: &mut Vec<u8>, dy: i32) {
+fn move_rows(out: &mut Sink<'_>, dy: i32) {
     if dy != 0 {
         writer::csi_count(out, dy.abs(), if dy > 0 { b'B' } else { b'A' });
     }
@@ -529,7 +536,12 @@ fn move_rows(out: &mut Vec<u8>, dy: i32) {
 #[derive(Default)]
 struct Bands {
     pool: Pool,
-    out: Vec<Mutex<Vec<u8>>>,
+    out: Vec<Mutex<Band>>,
+}
+
+struct Band {
+    out: Vec<u8>,
+    block: Block,
 }
 
 /// What the terminal's pen holds while a frame is written; `None` until said outright.
@@ -580,7 +592,7 @@ impl Frame<'_> {
     /// it is right whatever the one before it left; they are joined in row order.
     fn serialize(
         self,
-        out: &mut Vec<u8>,
+        out: &mut Sink<'_>,
         pen: &mut Pen,
         rect: DamageRect,
         prev: &mut [Cell],
@@ -596,7 +608,9 @@ impl Frame<'_> {
         let bands = threads.min(rect.h as usize / 8).clamp(1, MAX_BANDS);
         let top = |band: usize| rect.h * band as i32 / bands as i32;
         if kept.out.len() < bands {
-            kept.out.resize_with(bands, || Mutex::new(Vec::with_capacity(64 * 1024)));
+            kept.out.resize_with(bands, || {
+                Mutex::new(Band { out: Vec::with_capacity(64 * 1024), block: [0; BLOCK] })
+            });
         }
         let slots = &kept.out[..bands];
         let mut rest = prev;
@@ -610,17 +624,16 @@ impl Frame<'_> {
             // nothing else locks what is a band's own while it is written
             let mut prev = prev[b].lock().unwrap_or_else(PoisonError::into_inner);
             let mut slot = slots[b].lock().unwrap_or_else(PoisonError::into_inner);
-            // written from a local: the slots' lengths share cache lines, and every push
-            // on one core would take the line from the others
-            let mut out = std::mem::take(&mut *slot);
+            let Band { out, block } = &mut *slot;
             out.clear();
+            let mut out = Sink::new(out, block);
             let part = DamageRect::new(rect.x, rect.y + top(b), rect.w, top(b + 1) - top(b));
             self.serialize_rect(&mut out, &mut Pen::default(), part, &mut prev);
-            *slot = out;
+            out.flush();
         });
         let before = out.len();
         for part in &mut kept.out[..bands] {
-            out.extend_from_slice(part.get_mut().unwrap_or_else(PoisonError::into_inner));
+            out.bytes(&part.get_mut().unwrap_or_else(PoisonError::into_inner).out);
         }
         // The terminal's pen is whatever the last band left. Its cursor is low if any band
         // wrote, which the frame must still know to park it.
@@ -629,7 +642,7 @@ impl Frame<'_> {
     }
 
     /// Puts the cursor at (x, y) with the shortest sequence that is certain.
-    fn move_to(self, out: &mut Vec<u8>, pen: &mut Pen, x: i32, y: i32) {
+    fn move_to(self, out: &mut Sink<'_>, pen: &mut Pen, x: i32, y: i32) {
         if self.relative_rows {
             move_rows(out, y - pen.y.unwrap_or(0));
             match pen.x {
@@ -648,7 +661,13 @@ impl Frame<'_> {
 
     /// Writes a rect, and copies it to `prev`, its rows of the last frame: a second pass over a
     /// big frame would fetch both from memory again, on one core.
-    fn serialize_rect(self, out: &mut Vec<u8>, pen: &mut Pen, rect: DamageRect, prev: &mut [Cell]) {
+    fn serialize_rect(
+        self,
+        out: &mut Sink<'_>,
+        pen: &mut Pen,
+        rect: DamageRect,
+        prev: &mut [Cell],
+    ) {
         let bw = self.width;
         let w = bw as usize;
         let skip_unchanged = self.skip_unchanged;
@@ -859,12 +878,12 @@ impl Frame<'_> {
     }
 
     /// Erases from (x, y) to the end of the row.
-    fn erase(self, out: &mut Vec<u8>, pen: &mut Pen, x: i32, y: i32, bg: Color) {
+    fn erase(self, out: &mut Sink<'_>, pen: &mut Pen, x: i32, y: i32, bg: Color) {
         if pen.y != Some(y) || pen.x != Some(x) {
             self.move_to(out, pen, x, y);
         }
         if self.relative_rows {
-            out.extend_from_slice(b"\x1b[0m\x1b[K");
+            out.text(b"\x1b[0m\x1b[K");
             pen.ink = Some(Ink::PLAIN);
             return;
         }
@@ -874,14 +893,14 @@ impl Frame<'_> {
             (ink.fg, Style::from_bits(ink.style.bits() & KEEP_ON_BLANK.bits()))
         });
         set_ink(out, &mut pen.ink, fg, bg, style);
-        out.extend_from_slice(b"\x1b[K");
+        out.text(b"\x1b[K");
     }
 }
 
 /// Sends the characters of the cells from the front that need nothing else: printable ASCII
 /// that the pen is already right for, and changed since `prev`, where that is given. Answers
 /// how many. Text is mostly such runs, and the loop around them has far more to ask.
-fn characters(out: &mut Vec<u8>, pen: &Ink, row: &[Cell], prev: Option<&[Cell]>) -> usize {
+fn characters(out: &mut Sink<'_>, pen: &Ink, row: &[Cell], prev: Option<&[Cell]>) -> usize {
     let lined = pen.style.has(UNDERLINES);
     let fits = |cell: &Cell| {
         cell.fg == pen.fg
@@ -954,7 +973,7 @@ fn measures_oddly(c: char, next_is_pad: bool) -> bool {
 /// changes one colour far more often than both), and answers what it then holds.
 #[inline(always)]
 fn set_ink<'a>(
-    out: &mut Vec<u8>,
+    out: &mut Sink<'_>,
     held: &'a mut Option<Ink>,
     fg: Color,
     bg: Color,
@@ -995,22 +1014,22 @@ fn underline_code(style: Style) -> &'static [u8] {
 }
 
 /// The pen is unknown: a reset, then everything.
-fn full_sgr(out: &mut Vec<u8>, fg: Color, bg: Color, style: Style) {
-    out.extend_from_slice(b"\x1b[0");
+fn full_sgr(out: &mut Sink<'_>, fg: Color, bg: Color, style: Style) {
+    out.text(b"\x1b[0");
     for (flag, code) in [(BOLD, &b";1"[..]), (Style::FAINT, b";2"), (Style::ITALIC, b";3")] {
         if style.has(flag) {
-            out.extend_from_slice(code);
+            out.bytes(code);
         }
     }
     if style.has(UNDERLINES) {
         out.push(b';');
-        out.extend_from_slice(underline_code(style));
+        out.bytes(underline_code(style));
     }
     if style.has(Style::BLINK) {
-        out.extend_from_slice(b";5");
+        out.text(b";5");
     }
     if style.has(Style::STRIKE) {
-        out.extend_from_slice(b";9");
+        out.text(b";9");
     }
     for (kind, c) in [(b"38", fg), (b"48", bg)] {
         if !c.is_default() {
@@ -1021,17 +1040,17 @@ fn full_sgr(out: &mut Vec<u8>, fg: Color, bg: Color, style: Style) {
     out.push(b'm');
 }
 
-fn changed_sgr(out: &mut Vec<u8>, ink: Ink, fg: Color, bg: Color, style: Style) {
-    out.extend_from_slice(b"\x1b[");
+fn changed_sgr(out: &mut Sink<'_>, ink: Ink, fg: Color, bg: Color, style: Style) {
+    out.text(b"\x1b[");
     let first = out.len();
-    let sep = |out: &mut Vec<u8>| {
+    let sep = |out: &mut Sink<'_>| {
         if out.len() > first {
             out.push(b';');
         }
     };
-    let param = |out: &mut Vec<u8>, code: &[u8]| {
+    let param = |out: &mut Sink<'_>, code: &[u8]| {
         sep(out);
-        out.extend_from_slice(code);
+        out.bytes(code);
     };
     let was = ink.style;
     let changed = Style::from_bits(was.bits() ^ style.bits());
@@ -1076,11 +1095,11 @@ fn changed_sgr(out: &mut Vec<u8>, ink: Ink, fg: Color, bg: Color, style: Style) 
 }
 
 /// SGR 58 (the underline's colour) or 59 (the text's own again).
-fn underline_color(out: &mut Vec<u8>, c: Color) {
+fn underline_color(out: &mut Sink<'_>, c: Color) {
     if c.is_default() {
-        out.extend_from_slice(b"\x1b[59m");
+        out.text(b"\x1b[59m");
     } else {
-        out.extend_from_slice(b"\x1b[");
+        out.text(b"\x1b[");
         writer::color(out, b"58", c);
         out.push(b'm');
     }
@@ -1090,6 +1109,8 @@ fn underline_color(out: &mut Vec<u8>, c: Color) {
 /// clears or modes. With `color`, each row is SGR runs as in a frame, reset at its end;
 /// without, no escape at all. Trailing blanks in the default background are left out.
 pub fn write_lines(back: &CellBuffer, out: &mut Vec<u8>, color: bool) {
+    let mut block = [0; BLOCK];
+    let out = &mut Sink::new(out, &mut block);
     for row in back.cells().chunks_exact(back.width() as usize) {
         let end = row.iter().rposition(|c| !is_empty_tail(c)).map_or(0, |i| i + 1);
         // each line starts on the default pen, so one in default colours has no escape
@@ -1125,10 +1146,11 @@ pub fn write_lines(back: &CellBuffer, out: &mut Vec<u8>, color: bool) {
             }
         }
         if held != Some(Ink::PLAIN) {
-            out.extend_from_slice(b"\x1b[0m");
+            out.text(b"\x1b[0m");
         }
         out.push(b'\n');
     }
+    out.flush();
 }
 
 /// Out of line: changed in place, the copy of every cell costs the writing loop more.
