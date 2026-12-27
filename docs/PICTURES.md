@@ -250,15 +250,8 @@ attached to a message, not the messages (annex B there; from knowledge, not trie
 variable is wrong inside tmux, and hyq and several other terminals answer it already (**read** for
 hyq). It is a new question for QxTui, asked with the others at the start.
 
-**The name** is the user's to pick. `framelink` stands in both documents until then.
-
-| | For | Against |
-|---|---|---|
-| `framelink` | one short word, can be searched for, fits pictures and cells | says little by itself |
-| `shared-frames` | says what it is | two common words, hard to search for |
-| `term-buffers` | says whose buffers they are | sounds like the text buffer |
-
-Whether one of them is taken by something else has not been looked up.
+**The name** is Zemes, `zemes` on the wire. Each side has it in one constant. Whether something else
+already goes by it has not been looked up.
 
 ### 4.2 hyq's parts
 

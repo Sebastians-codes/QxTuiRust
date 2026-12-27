@@ -1,7 +1,6 @@
-# Shared pictures for terminals
+# Zemes: shared pictures for terminals
 
-Version 1, **draft**: nothing implements it yet, and anything here may still change. `framelink` is
-a working name.
+Version 1, **draft**: anything here may still change.
 
 A program in a terminal shows pictures, video or a game without sending pixels through the
 terminal's text stream. The terminal makes a few buffers and hands them to the program; the program
@@ -38,13 +37,13 @@ It decides by the terminal's answers only, never by the terminal's name or versi
 The program asks through the terminal with XTGETTCAP, the name in hexadecimal:
 
 ```
-ESC P + q 6672616d656c696e6b ESC \            "framelink"
+ESC P + q 7a656d6573 ESC \            "zemes"
 ```
 
 A terminal that has the protocol answers with name and value in hexadecimal, separated by `=`:
 
 ```
-ESC P 1 + r 6672616d656c696e6b = <value> ESC \
+ESC P 1 + r 7a656d6573 = <value> ESC \
 ```
 
 (The spaces are for reading; none are sent.) Before it is turned into hexadecimal, the value is
@@ -481,7 +480,7 @@ memory as in §5.1, each large enough for every cell of that size.
 ordinary output:
 
 ```
-ESC _ framelink;<connection>;<generation>;<buffer>;<frame> ESC \
+ESC _ zemes;<connection>;<generation>;<buffer>;<frame> ESC \
 ```
 
 in decimal, the connection's number from the terminal's `Hello`. The frame takes effect where the
