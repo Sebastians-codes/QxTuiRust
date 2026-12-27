@@ -1,5 +1,6 @@
 //! A widget's own surface, in its own coordinates.
 
+use crate::core::pictures::{Brush, PictureId};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::render::frame::{self, BoxStyle};
 use crate::render::{Cell, CellBuffer, Style, TextStyle, text, width, wrap};
@@ -12,6 +13,8 @@ pub struct Canvas<'a> {
     rect: Rect,
     clip: Rect,
     theme: &'a Theme,
+    /// `None` where there are no pictures.
+    brush: Option<Brush<'a>>,
 }
 
 impl<'a> Canvas<'a> {
@@ -19,7 +22,12 @@ impl<'a> Canvas<'a> {
     /// parent cuts it off. Text keeps to `clip`; the rest is held by the buffer's own clip,
     /// which whoever paints a widget sets to the same.
     pub fn new(buf: &'a mut CellBuffer, rect: Rect, clip: Rect, theme: &'a Theme) -> Self {
-        Self { buf, rect, clip, theme }
+        Self { buf, rect, clip, theme, brush: None }
+    }
+
+    pub(super) fn with_pictures(mut self, brush: Option<Brush<'a>>) -> Self {
+        self.brush = brush;
+        self
     }
 
     pub fn width(&self) -> i32 {
@@ -62,6 +70,22 @@ impl<'a> Canvas<'a> {
         }
         let at = Rect::new(self.screen_x(x0), self.screen_y(y0), x1 - x0, y1 - y0);
         self.buf.fill_rect(at, Cell::new(' ', Color::DEFAULT, bg));
+    }
+
+    /// Paints the picture `id` over `area`, squeezed or stretched to it, and of that only what
+    /// lies in `clip`. What it lets through is `bg`, and so is all of it until the terminal has
+    /// it.
+    pub fn picture(&mut self, area: Rect, id: PictureId, clip: Rect, bg: Color) {
+        let clip = clip.intersect(self.bounds());
+        let at = |r: Rect| Rect::new(self.screen_x(r.x), self.screen_y(r.y), r.w, r.h);
+        let (area, clip) = (at(area), at(clip).intersect(self.clip));
+        match &mut self.brush {
+            Some(brush) => {
+                brush.pictures.paint(self.buf, area, id.0, clip, bg);
+                brush.painted.push(id.0);
+            }
+            None => self.buf.fill_rect(area.intersect(clip), Cell::new(' ', Color::DEFAULT, bg)),
+        }
     }
 
     /// Writes one line from (x, y), cut at the widget's edge. Answers the columns it took.

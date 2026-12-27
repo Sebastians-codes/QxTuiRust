@@ -7,6 +7,7 @@ use std::time::Duration;
 use super::{App, Ui};
 use crate::geom::Size;
 use crate::render::{FramePacer, Renderer};
+use crate::terminal::pictures::Pictures;
 use crate::terminal::{KeyParser, Presenter, Terminal};
 
 /// How long a frame of the old screen may take before the terminal is handed on or entered
@@ -28,6 +29,7 @@ pub(super) struct Host {
     frames: u64,
     /// The modes asked for beyond what entering turns on, to ask for again.
     modes: Vec<&'static [u8]>,
+    pictures: Option<Pictures>,
 }
 
 impl Host {
@@ -51,6 +53,9 @@ impl Host {
 
     /// Gives the terminal back, after all that was made for it.
     fn leave(&mut self) {
+        if let Some(pictures) = &self.pictures {
+            pictures.close();
+        }
         self.presenter.stop();
         _ = self.terminal.exit(false);
     }
@@ -91,8 +96,26 @@ impl<A: App> Ui<A> {
             out: Vec::new(),
             frames: 0,
             modes: Vec::new(),
+            pictures: None,
         }));
+        self.connect_pictures();
         Ok(())
+    }
+
+    pub(in crate::core) fn connect_pictures(&mut self) {
+        if let Some(host) = &mut self.host {
+            let now = self.timers.clock.now();
+            host.pictures = self.gallery.connect(&host.presenter, host.terminal.waker(), now);
+        }
+    }
+
+    /// The size of a cell in pixels, 0 by 0 where the terminal doesn't say.
+    pub(in crate::core) fn cell_pixels(&self) -> Size {
+        let Some(host) = &self.host else { return Size::new(0, 0) };
+        match host.parser.cell_pixels() {
+            (w, h) if w > 0 && h > 0 => Size::new(w, h),
+            _ => host.terminal.identity().map_or(Size::new(0, 0), |its| its.cell),
+        }
     }
 
     /// Runs the app until [`Ui::quit`] or the terminal's end. It sleeps while there is
@@ -136,6 +159,7 @@ impl<A: App> Ui<A> {
             }
             host.parser.feed(&read[..n], now);
         }
+        self.gallery.hear(&mut host.parser, &*host.terminal);
         if host.terminal.take_resize() {
             host.presenter.abort_in_flight();
             let Size { w, h } = host.terminal.size();
@@ -186,13 +210,14 @@ impl<A: App> Ui<A> {
     }
 
     /// How long the loop may sleep; `None` until something wakes it.
-    pub(super) fn sleep_limit(&self) -> Option<Duration> {
+    pub(in crate::core) fn sleep_limit(&self) -> Option<Duration> {
         // keys can be left over: a paste nobody took behind the last mouse event
         let keys = self.host.as_ref().is_some_and(|host| host.parser.has_keys());
         if self.frames_follow() || self.ask_again || keys {
             return Some(Duration::ZERO);
         }
-        let due = [self.next_deadline(), self.settle_at].into_iter().flatten().min();
+        let due = [self.next_deadline(), self.settle_at, self.gallery.deadline()];
+        let due = due.into_iter().flatten().min();
         let now = self.timers.clock.now();
         let mut due = due.map(|at| at.saturating_sub(now).max(Duration::from_millis(1)));
         if self.live_poll && self.watching() {
@@ -239,6 +264,7 @@ impl<A: App> Ui<A> {
         if let Some(run) = &mut self.runner {
             return run(command);
         }
+        self.gallery.suspend();
         if let Some(host) = &mut self.host {
             host.presenter.drain(DRAIN);
             host.presenter.pause_graphics(true);
@@ -249,7 +275,7 @@ impl<A: App> Ui<A> {
         if let Some(host) = &mut self.host {
             host.terminal.resume();
         }
-        self.enter_again();
+        self.enter_again(true);
         status.ok().and_then(|status| status.code())
     }
 
@@ -261,10 +287,11 @@ impl<A: App> Ui<A> {
             host.presenter.drain(DRAIN);
             host.parser.forget_probes();
         }
-        self.enter_again();
+        self.enter_again(false);
     }
 
-    fn enter_again(&mut self) {
+    /// The terminal is the `same` as before, or nothing it said holds any more.
+    fn enter_again(&mut self, same: bool) {
         if let Some(host) = &mut self.host {
             _ = host.terminal.enter();
             host.presenter.pause_graphics(false);
@@ -272,6 +299,7 @@ impl<A: App> Ui<A> {
                 host.presenter.submit_control(on);
             }
         }
+        self.gallery.entered(same, self.timers.clock.now());
         self.renderer.resync();
         self.needs_layout = true;
         self.invalidate_all();

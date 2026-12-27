@@ -39,6 +39,7 @@ is designed before this starts.
 | Core/{App, Widget}: the tree, messages, layout, painting | core/{ui,widget} | ui | wip: overlays to come |
 | Widgets/{Container, Label} | widgets/{container,label} | ui | done |
 | The whole screen, driven by a script (`parity/oracle/Screens.cs`) | core/ui | screen | wip: cells, bytes, resize, keys, mouse, paste, timers, messages, jobs, external programs, reattach; the input script hands no terminal on until B2b |
+| `App.SendGraphics` and what each app does around it (`Kitty.cs`) | terminal/pictures, core/pictures | none: made anew, see docs/PICTURES.md | done without sixel and the graphics card |
 | Core/KeyboardState (`app.Keys`): held keys, and their releases when the terminal is handed on | core/ui | screen | to come (B2b) |
 
 ## 3. Widgets (after 2)

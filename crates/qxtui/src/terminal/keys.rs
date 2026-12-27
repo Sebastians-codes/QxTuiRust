@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::io::BufRead;
 
 use crate::Color;
+use crate::terminal::pictures::NAME;
 use crate::terminal::{MouseEvent, MouseKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +105,27 @@ pub const ESC_SETTLE_MS: u64 = 50;
 /// The id the kitty graphics support query uses.
 pub const KITTY_QUERY_ID: u32 = 31;
 
+/// The id of the query whether the terminal can read a file of this machine.
+pub const KITTY_FILE_QUERY_ID: u32 = 32;
+
+/// An answer of the terminal that is about pictures.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reply {
+    /// It took a command for the image `id`, or did not.
+    Image { id: u32, ok: bool },
+    /// It has the protocol asked for, and this is what it says about it.
+    Capability(Vec<u8>),
+    /// The answer every terminal gives (device attributes): whatever was asked before it and
+    /// has no answer yet gets none.
+    Attributes,
+}
+
+/// Replies kept for whoever reads them; when nobody does the rest are let go.
+const MOST_REPLIES: usize = 256;
+
+/// The longest name a terminal can have here.
+const LONGEST_NAME: usize = 96;
+
 const PASTE_END: &[u8] = b"\x1b[201~";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -173,8 +195,8 @@ pub struct KeyParser {
     param_done: bool,
     is_mouse: bool,
     intermediate: u8,
-    // the body of a DCS or APC string
-    dcs: Capped<96>,
+    // the body of a DCS or APC string: an answer names a socket by its path
+    dcs: Capped<512>,
     apc: bool,
     osc: Capped<128>,
     paste: Vec<u8>,
@@ -200,6 +222,7 @@ pub struct KeyParser {
     terminal_name: Option<String>,
     device_attributes_seen: bool,
     kitty_graphics_reply: Option<bool>,
+    replies: VecDeque<Reply>,
     cell_pixels: (i32, i32),
     window_pixels: (i32, i32),
     pixel_mouse: Option<bool>,
@@ -342,12 +365,28 @@ impl KeyParser {
         self.kitty_graphics_reply
     }
 
+    /// The next answer that is about pictures, in the order they came.
+    pub fn take_reply(&mut self) -> Option<Reply> {
+        self.replies.pop_front()
+    }
+
+    pub fn has_replies(&self) -> bool {
+        !self.replies.is_empty()
+    }
+
+    fn reply(&mut self, reply: Reply) {
+        if self.replies.len() < MOST_REPLIES {
+            self.replies.push_back(reply);
+        }
+    }
+
     /// Forgets the answers to capability probes: the terminal behind the app is another one
     /// now (a reattached session).
     pub fn forget_probes(&mut self) {
         self.device_attributes_seen = false;
         self.kitty_graphics_reply = None;
         self.terminal_name = None;
+        self.replies.clear();
     }
 
     /// Cell size in pixels, width and height (reply to CSI 16 t); zeros until it answers.
@@ -540,7 +579,10 @@ impl KeyParser {
                 self.paste.clear();
                 self.state = State::Paste;
             }
-            (b'c', _) if private => self.device_attributes_seen = true, // CSI ? 62 ; … c
+            (b'c', _) if private => {
+                self.device_attributes_seen = true; // CSI ? 62 ; … c
+                self.reply(Reply::Attributes);
+            }
             (b'u', _) if len > 0 && first.is_ascii_digit() => self.kitty_key(),
             (b'u', _) if private && len > 1 => {
                 // the answer to CSI ? u
@@ -807,20 +849,34 @@ impl KeyParser {
 
     fn finish_dcs(&mut self) {
         let body = self.dcs.get();
+        let short = &body[..body.len().min(LONGEST_NAME)];
+        let mut reply = None;
         if self.apc {
             // "Gi=31;OK": keys in any order, comma separated, before the ';'
-            if let Some(rest) = body.strip_prefix(b"G")
+            if let Some(rest) = short.strip_prefix(b"G")
                 && let Some(semi) = rest.iter().position(|&c| c == b';')
+                && let Some(id) = rest[..semi]
+                    .split(|&c| c == b',')
+                    .find_map(|p| std::str::from_utf8(p.strip_prefix(b"i=")?).ok()?.parse().ok())
             {
-                let ours = format!("i={KITTY_QUERY_ID}");
-                if rest[..semi].split(|&c| c == b',').any(|p| p == ours.as_bytes()) {
-                    self.kitty_graphics_reply = Some(rest[semi + 1..].starts_with(b"OK"));
+                let ok = rest[semi + 1..].starts_with(b"OK");
+                if id == KITTY_QUERY_ID {
+                    self.kitty_graphics_reply = Some(ok);
                 }
+                reply = Some(Reply::Image { id, ok });
             }
-        } else if let Some(name) = body.strip_prefix(b">|")
+        } else if let Some(name) = short.strip_prefix(b">|")
             && !name.is_empty()
         {
             self.terminal_name = Some(latin1(name));
+        } else if let Some(told) = body.strip_prefix(b"1+r")
+            && let Some(eq) = told.iter().position(|&c| c == b'=')
+            && unhex(&told[..eq]).is_some_and(|name| name == NAME.as_bytes())
+        {
+            reply = unhex(&told[eq + 1..]).map(Reply::Capability);
+        }
+        if let Some(reply) = reply {
+            self.reply(reply);
         }
     }
 
@@ -850,6 +906,13 @@ impl KeyParser {
         }
         self.color_version += 1;
     }
+}
+
+/// What pairs of hexadecimal digits stand for.
+fn unhex(digits: &[u8]) -> Option<Vec<u8>> {
+    let digit = |d: u8| char::from(d).to_digit(16).map(|d| d as u8);
+    let (pairs, []) = digits.as_chunks::<2>() else { return None };
+    pairs.iter().map(|&[a, b]| Some(digit(a)? << 4 | digit(b)?)).collect()
 }
 
 /// The reply's bytes, a character each.

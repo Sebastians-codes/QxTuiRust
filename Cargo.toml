@@ -31,4 +31,4 @@ opt-level = 2
 
 [workspace.dependencies]
 libc = "0.2"
-rustix = { version = "1", features = ["event", "fs", "pipe", "termios"] }
+rustix = { version = "1", features = ["event", "fs", "mm", "net", "pipe", "process", "termios", "time"] }

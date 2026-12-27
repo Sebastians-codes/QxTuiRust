@@ -10,6 +10,7 @@ use std::time::Duration;
 use crate::anim::{Clock, Scheduler};
 use crate::core::canvas::Canvas;
 use crate::core::jobs::message;
+use crate::core::pictures::{Gallery, Looks};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::core::widget::{Cx, Erased, Flags, Node, Place, View, Widget};
 use crate::layout::{Content, Layout, NodeId, Style};
@@ -198,10 +199,11 @@ pub(crate) struct Store<A: App> {
     pub(crate) pressed: Option<WidgetId>,
     /// Out while a handler is handed it.
     pub(crate) drag: Option<Drag>,
+    pub(crate) looks: Looks,
 }
 
 impl<A: App> Store<A> {
-    fn find(&self, id: WidgetId) -> Option<usize> {
+    pub(crate) fn find(&self, id: WidgetId) -> Option<usize> {
         let slot = self.slots.get(id.index as usize)?;
         (id.ui == self.tag && slot.generation == id.generation && slot.flags & LIVE != 0)
             .then_some(id.index as usize)
@@ -253,7 +255,7 @@ enum Task {
 }
 
 pub struct Ui<A: App> {
-    store: Store<A>,
+    pub(super) store: Store<A>,
     layout: Layout,
     /// The slot behind each layout node, by the node's index.
     node_slots: Vec<u32>,
@@ -300,6 +302,7 @@ pub struct Ui<A: App> {
     /// The app's timers and everything that fires once; [`Due::Listed`] names a place here.
     listed: Vec<Option<Timer<A>>>,
     work: work::Work<A>,
+    pub(super) gallery: Gallery,
     /// The terminal, once one is connected.
     host: Option<Box<run::Host>>,
     /// Runs external programs in place of the `Ui`.
@@ -391,6 +394,7 @@ impl<A: App> Ui<A> {
                 hovered: None,
                 pressed: None,
                 drag: None,
+                looks: Looks::default(),
             },
             layout: Layout::new(),
             node_slots: Vec::new(),
@@ -421,6 +425,7 @@ impl<A: App> Ui<A> {
             spare: Some(Scheduler::new(Clock::default())),
             listed: Vec::new(),
             work: work::Work::default(),
+            gallery: Gallery::default(),
             host: None,
             runner: None,
             quitting: false,
@@ -803,6 +808,18 @@ impl<A: App> Ui<A> {
         }
     }
 
+    pub(super) fn now(&self) -> Duration {
+        self.timers.clock.now()
+    }
+
+    /// Paints all of the widget again, whatever it could keep.
+    pub(super) fn repaint_whole(&mut self, id: WidgetId) {
+        if let Some(index) = self.store.find(id) {
+            self.store.slots[index].flags &= !HELD;
+            self.mark(index);
+        }
+    }
+
     fn mark(&mut self, index: usize) {
         let slot = &mut self.store.slots[index];
         slot.flags |= DIRTY;
@@ -1051,6 +1068,7 @@ impl<A: App> Ui<A> {
             self.settle_at = None;
         }
         self.tick_timers(app);
+        self.follow_pictures();
         if self.tree_changed {
             self.rebuild_order();
         }
@@ -1267,7 +1285,8 @@ impl<A: App> Ui<A> {
             let intact = slot.flags & HELD != 0 && slot.painted == (area, ui.epoch);
             let clip = if slot.parent == NONE { rect } else { area };
             let before = ui.base.set_clip(clip);
-            let mut canvas = Canvas::new(&mut ui.base, rect, clip, &ui.store.theme);
+            let mut canvas = Canvas::new(&mut ui.base, rect, clip, &ui.store.theme)
+                .with_pictures(ui.gallery.brush());
             let view =
                 View { app, store: &ui.store, slot: index, now, intact, watches: true.into() };
             let failed = guarded::<A, ()>(|| widget.paint(&view, &mut canvas)).err();
@@ -1278,6 +1297,7 @@ impl<A: App> Ui<A> {
             if off {
                 dim(&mut ui.base, area, &ui.store.theme);
             }
+            ui.gallery.painted_by(id, intact);
             Some((area, off, failed))
         });
         let (Some(Some((area, off, failed))), Some(i)) = (drawn, self.store.find(id)) else {

@@ -101,7 +101,11 @@ process never needs this.
 - **T5.** A terminal MUST NOT let two of its processes read the same connection: they would take
   each other's messages.
 - **T6.** A terminal that will only take pictures after a `Move` sets `ELSEWHERE` in its first
-  `Hello`. It then MUST send `Move`, or `Hidden` for picture 0 while nobody looks, or `End`.
+  `Hello`. It then MUST send `Move`, or `Hidden` for picture 0 while nobody looks, or `End`. The
+  limits in that `Hello` are 0 and say nothing: the one behind the `Move` has them.
+- When a moved connection hangs up and the first is still open, the part that drew is gone, not the
+  screen. The program waits for the next word on the first one (`Move`, `Hidden` or `End`), and uses
+  another way if none has come within a second.
 
 Several windows on one screen are the terminal's own affair. The program sees one: a buffer is free
 when the last window is done with it, and the next frame is wanted when any window wants it.
@@ -183,7 +187,8 @@ Sent again with a new generation when the size or anything else changes.
 | 44 | 4 | zero |
 | 48 | 16 n | what changed since the frame sent before: x, y, width, height, 4 bytes each. None: all of it |
 
-**`Drop`, 0x0004**, 16 bytes: the picture is over, its buffers and its last frame can go.
+**`Drop`, 0x0004**, 16 bytes: the picture is over, its buffers and its last frame can go. A picture
+told later under the same number is a new one, its generations and frames start anew.
 
 | Offset | Size | |
 |---|---|---|
@@ -205,7 +210,7 @@ Sent again with a new generation when the size or anything else changes.
 | 32 | 4 | how many pictures at a time |
 | 36 | 4 | what kind of number the card below is; 0: not said |
 | 40 | 8 | the card that shows the pictures (§5.2) |
-| 48 | 4 | the number of this connection (annex A) |
+| 48 | 4 | zero |
 | 52 | 4 | n: formats that follow, beyond the two of §4.4 |
 | 56 | 4 n | the formats |
 
@@ -333,8 +338,11 @@ to the terminal, `Free` gives it back.
   a larger ring to get around it.
 - **T13.** `Ready` for a generation older than the current one (§4.2), or for one that `Gone` took
   back, is ignored: the two crossed, and its buffers went with it. `Ready` for the current one
-  counts, also while a newer `Picture` waits for its answer. `Ready` for a buffer that doesn't exist
-  or isn't the program's is answered with `End`.
+  counts, also while a newer `Picture` waits for its answer. What can't come from two messages
+  crossing is answered with `End`, why 4: `Ready` for a picture the terminal wasn't told of, for a
+  generation newer than the current one, for a buffer that doesn't exist or isn't the program's, or
+  with a frame number not larger than the last; `Picture` with the number 0, a width or height of 0,
+  or a generation not larger than the last one asked for.
 - **T14.** Rectangles are a hint. One that reaches outside the picture makes the whole frame count
   as changed.
 - **T15.** When a new generation becomes current, the terminal shows the last frame of the old one,
@@ -466,6 +474,24 @@ program                                     terminal
 Not part of version 1 until it is shown to be worth it. It is written down so that it needs no
 second protocol: the same connection, ring and words, for a program that already knows which cells
 of its screen changed. It then needn't write them as escape codes for the terminal to parse again.
+
+What that could save at most, measured on hyq and QxTui: the work of writing and parsing the escape
+codes, in microseconds a frame.
+
+| What moves | 320x90 | 600x180 | 1920x540 |
+|---|---|---|---|
+| plasma, every cell in colours of its own | 2944 | 10537 | 104204 |
+| a picture in half blocks | 2985 | 10947 | 103572 |
+| Chinese text, every row | 689 | 2543 | 24297 |
+| code, every row | 244 | 837 | 7015 |
+| scrolling | 46 | 81 | 208 |
+| particles | 74 | 53 | -270 |
+| a side panel | 19 | -2 | -313 |
+| one cell | 4 | 4 | 5 |
+
+It pays for whole screens in colours of their own, and never where little changes. Four fifths of
+what Chinese text costs there goes with one cursor move for each run instead of each character, for
+which nothing new is needed.
 
 Two things differ from pictures. Cells belong to the terminal's *screen*, so they go to whoever
 keeps that, and over the first connection, never a moved one. And a frame of cells holds only what
