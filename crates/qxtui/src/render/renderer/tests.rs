@@ -971,14 +971,17 @@ fn a_frame_written_in_bands_parks_the_cursor() {
 
 #[test]
 fn an_emoji_beside_anothers_right_half_is_drawn_as_itself() {
-    let mut back = CellBuffer::new(4, 2);
-    text(&mut back, 0, 0, "\u{1F600}", NONE, NONE);
-    text(&mut back, 0, 1, "\u{1F916}", NONE, NONE);
-    // the right half alone moves up: the lower emoji's pad beside the upper one's lead
-    back.move_rows(Rect::new(1, 0, 3, 2), 1);
-    let drawn = frame(&mut renderer(4, 2), &mut back);
-    assert!(drawn.contains('\u{1F600}') && !drawn.contains('\u{1F516}'), "{drawn:?}");
-    let mut lines = Vec::new();
-    write_lines(&back, &mut lines, false);
-    assert!(String::from_utf8(lines).expect("UTF-8").starts_with("\u{1F600}\n"));
+    // another emoji's, and a CJK character's
+    for other in ["\u{1F916}", "\u{4E2D}"] {
+        let mut back = CellBuffer::new(4, 2);
+        text(&mut back, 0, 0, "\u{1F600}", NONE, NONE);
+        text(&mut back, 0, 1, other, NONE, NONE);
+        // the right half alone moves up: the lower pad beside the upper emoji's lead
+        back.move_rows(Rect::new(1, 0, 3, 2), 1);
+        let drawn = frame(&mut renderer(4, 2), &mut back);
+        assert!(drawn.contains('\u{1F600}') && !drawn.contains(['?', '\u{1F516}']), "{drawn:?}");
+        let mut lines = Vec::new();
+        write_lines(&back, &mut lines, false);
+        assert!(String::from_utf8(lines).expect("UTF-8").starts_with("\u{1F600}\n"), "{other}");
+    }
 }

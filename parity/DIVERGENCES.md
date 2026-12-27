@@ -165,12 +165,15 @@ parking.
 
 Pinned by `a_frame_written_in_bands_parks_the_cursor` (render/renderer/tests.rs).
 
-### Halves of two emoji side by side draw the left one
+### Half an emoji beside half of another wide character draws the emoji
 
-A move through part of the rows can leave one emoji's left half beside another's right half.
-`Render/Renderer.cs:754` (frames) and `:847` (plain lines) join the two UTF-16 halves into a
-third character nobody wrote. The port draws the left one's. Parity counts the two characters
-as one only in a frame whose buffer holds such a pair.
+A move through part of the rows can leave an emoji's left half beside another wide character's
+right half. `Render/Renderer.cs:754` (frames) and `:847` (plain lines) take whatever stands there
+for the emoji's low half: another emoji's makes a third character nobody wrote, a CJK
+character's (or any other pad) a `?`. The port draws the emoji whose left half it is, whatever
+right half stands beside it; with none there it is a `?` on both sides. Parity accepts exactly
+the C#'s character for the port's emoji, only in a frame whose buffer holds such a pair, and
+counts the three bytes a `?` is shorter.
 
 Pinned by `an_emoji_beside_anothers_right_half_is_drawn_as_itself` (render/renderer/tests.rs).
 
