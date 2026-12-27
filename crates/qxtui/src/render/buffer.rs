@@ -64,11 +64,11 @@ impl CellBuffer {
         let old = Rect::new(self.cx0, self.cy0, span(self.cx0, self.cx1), span(self.cy0, self.cy1));
         self.cx0 = clip.x.max(0);
         self.cy0 = clip.y.max(0);
-        let end = |from: i32, at: i32, len: i32| {
-            if len == i32::MAX { len } else { from.max(at.saturating_add(len)) }
+        let end = |from: i32, edge: i32, len: i32| {
+            if len == i32::MAX { len } else { from.max(edge) }
         };
-        self.cx1 = end(self.cx0, clip.x, clip.w);
-        self.cy1 = end(self.cy0, clip.y, clip.h);
+        self.cx1 = end(self.cx0, clip.right(), clip.w);
+        self.cy1 = end(self.cy0, clip.bottom(), clip.h);
         old
     }
 
@@ -147,8 +147,8 @@ impl CellBuffer {
     pub fn blit_from(&mut self, src: &CellBuffer, rect: Rect) {
         let x0 = rect.x.max(0);
         let y0 = rect.y.max(0);
-        let x1 = self.width.min(src.width).min(rect.x.saturating_add(rect.w)).max(x0);
-        let y1 = self.height.min(src.height).min(rect.y.saturating_add(rect.h)).max(y0);
+        let x1 = self.width.min(src.width).min(rect.right()).max(x0);
+        let y1 = self.height.min(src.height).min(rect.bottom()).max(y0);
         if x1 <= x0 || y1 <= y0 {
             return;
         }
@@ -185,9 +185,9 @@ impl CellBuffer {
     /// over. The clip doesn't apply.
     pub fn move_rows(&mut self, rect: Rect, delta: i32) {
         let x0 = rect.x.max(0);
-        let x1 = self.width.min(rect.x.saturating_add(rect.w));
+        let x1 = self.width.min(rect.right());
         let y0 = rect.y.max(0);
-        let y1 = self.height.min(rect.y.saturating_add(rect.h));
+        let y1 = self.height.min(rect.bottom());
         let n = i64::from(y1) - i64::from(y0) - i64::from(delta).abs();
         if delta == 0 || x1 <= x0 || n <= 0 {
             return;
@@ -212,8 +212,8 @@ impl CellBuffer {
     pub fn fill_rect(&mut self, rect: Rect, cell: Cell) {
         let x0 = self.cx0.max(rect.x);
         let y0 = self.cy0.max(rect.y);
-        let x1 = self.width.min(self.cx1).min(rect.x.saturating_add(rect.w)).max(x0);
-        let y1 = self.height.min(self.cy1).min(rect.y.saturating_add(rect.h)).max(y0);
+        let x1 = self.width.min(self.cx1).min(rect.right()).max(x0);
+        let y1 = self.height.min(self.cy1).min(rect.bottom()).max(y0);
         if x1 <= x0 || y1 <= y0 || x0 >= self.width || y0 >= self.height {
             return;
         }
@@ -251,16 +251,14 @@ impl CellBuffer {
         if self.is_clipped() {
             let left = clip.x.max(self.cx0);
             let top = clip.y.max(self.cy0);
-            let right = clip.x.saturating_add(clip.w).min(self.cx1);
-            let bottom = clip.y.saturating_add(clip.h).min(self.cy1);
+            let right = clip.right().min(self.cx1);
+            let bottom = clip.bottom().min(self.cy1);
             if right <= left || bottom <= top {
                 return 0;
             }
             clip = Rect::new(left, top, right - left, bottom - top);
         }
-        let right = clip.x.saturating_add(clip.w);
-        let bottom = clip.y.saturating_add(clip.h);
-        if y < 0 || y >= self.height || y < clip.y || y >= bottom {
+        if y < 0 || y >= self.height || y < clip.y || y >= clip.bottom() {
             return 0;
         }
         let row = y as usize;
@@ -268,7 +266,7 @@ impl CellBuffer {
         let at = row * self.width as usize;
         // the columns that may be written
         let low = clip.x.max(0);
-        let end = right.min(self.width);
+        let end = clip.right().min(self.width);
 
         let mut written = 0;
         let mut cx = x;

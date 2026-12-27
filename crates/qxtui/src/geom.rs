@@ -38,14 +38,14 @@ impl Rect {
         Self { x, y, w, h }
     }
 
-    /// The first column past the right edge.
+    /// The first column past the right edge; `i32::MAX` for a rect that reaches further.
     pub const fn right(self) -> i32 {
-        self.x + self.w
+        self.x.saturating_add(self.w)
     }
 
-    /// The first row past the bottom edge.
+    /// The first row past the bottom edge; `i32::MAX` for a rect that reaches further.
     pub const fn bottom(self) -> i32 {
-        self.y + self.h
+        self.y.saturating_add(self.h)
     }
 
     pub const fn is_empty(self) -> bool {
@@ -63,8 +63,44 @@ impl Rect {
         Rect::new(
             x,
             y,
-            (self.right().min(o.right()) - x).max(0),
-            (self.bottom().min(o.bottom()) - y).max(0),
+            self.right().min(o.right()).saturating_sub(x).max(0),
+            self.bottom().min(o.bottom()).saturating_sub(y).max(0),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MAX: i32 = i32::MAX;
+    const MIN: i32 = i32::MIN;
+
+    #[test]
+    fn edges_stop_at_the_largest_and_smallest_numbers() {
+        let far = Rect::new(1, 2, MAX, MAX);
+        assert_eq!((far.right(), far.bottom()), (MAX, MAX));
+        let before = Rect::new(-1, -2, MIN, MIN);
+        assert_eq!((before.right(), before.bottom()), (MIN, MIN));
+    }
+
+    #[test]
+    fn a_rect_reaching_past_the_end_contains_what_lies_before_it() {
+        let far = Rect::new(1, 1, MAX, MAX);
+        assert!(far.contains(1, 1) && far.contains(MAX - 1, MAX - 1));
+        assert!(!far.contains(0, 1) && !far.contains(1, 0));
+    }
+
+    #[test]
+    fn intersections_at_the_ends_do_not_overflow() {
+        let wide = Rect::new(-5, -5, MAX, MAX);
+        let far = Rect::new(10, 10, MAX, MAX);
+        assert_eq!(wide.intersect(far), Rect::new(10, 10, MAX - 15, MAX - 15));
+        // the right edge is the largest number, the left one negative
+        let end = Rect::new(MAX, MAX, 1, 1);
+        assert_eq!(end.intersect(wide), Rect::new(MAX, MAX, 0, 0));
+        let negative = Rect::new(-3, -3, MIN, MIN);
+        assert_eq!(far.intersect(negative), Rect::new(10, 10, 0, 0));
+        assert_eq!(negative.intersect(negative), Rect::new(-3, -3, 0, 0));
     }
 }

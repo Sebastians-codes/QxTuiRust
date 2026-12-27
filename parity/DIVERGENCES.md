@@ -20,12 +20,14 @@ No test can feed one to the port. Agreed by the overseer.
 
 ## A rect whose far edge is past `int.MaxValue` reaches to the end
 
+`Layout/Primitives.cs:40` and `:41` (`Rect.Right`, `Bottom`, and so `Contains`),
 `Render/CellBuffer.cs:39`, `:134`, `:175`, `:199` and `Render/RenderClip.cs:10`: `x + w` and
 `y + h` wrap negative, so `SetClip`, `BlitFrom`, `FillRect` and a text clip paint nothing, and
-`MoveRows` overflows again counting its rows and throws. The port's sums stop at `int.MaxValue`.
+`MoveRows` overflows again counting its rows and throws; such a rect contains nothing. The
+port's sums stop at `int.MaxValue` (and at `int.MinValue`).
 
-Pinned by `a_rect_reaching_past_the_largest_number_reaches_to_the_end` (render/buffer.rs); the
-buffer parity test shortens exactly such rects to end at `int.MaxValue` (`fit`).
+Pinned by `a_rect_reaching_past_the_largest_number_reaches_to_the_end` (render/buffer.rs) and
+the tests of `geom`; the buffer parity test shortens exactly such rects to end at `int.MaxValue` (`fit`).
 
 ## Text at column `int.MaxValue` paints nothing
 
