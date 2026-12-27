@@ -398,10 +398,12 @@ fn code(
             i = finish_block(line, i, end, language, block, tokens, 0);
             continue;
         }
-        // most places are blanks and words that nothing of the language's own begins at
+        // most places are blanks, words and marks that nothing of the language's own begins at
+        let mut special = true;
         if let Some(&b @ ..0x80) = line.as_bytes().get(i)
             && starts & (1 << b) == 0
         {
+            special = false;
             if b == b' ' || b == b'\t' {
                 i += 1;
                 continue;
@@ -416,9 +418,10 @@ fn code(
             }
         }
         let Some(c) = char_at(line, i) else { break };
-        let mut opened = block_at(language, line, i, None);
+        let mut opened = special.then(|| block_at(language, line, i, None)).flatten();
         let mut skip = opened.map_or(0, |b| language.blocks[b].open.len());
-        if opened.is_none()
+        if special
+            && opened.is_none()
             && has(&language.string_prefixes, c)
             && (i == start || !char_before(line, i).is_some_and(is_word_char))
         {
@@ -435,7 +438,7 @@ fn code(
         if let Some(b) = opened {
             *block = b as i32;
             i = finish_block(line, i, end, language, block, tokens, skip);
-        } else if line_comment_at(language, line, i, start) {
+        } else if special && line_comment_at(language, line, i, start) {
             // "///" documents, "////" is a rule of slashes
             let doc = language.doc_comments.iter().any(|d| {
                 matches_at(line, i, d)
@@ -443,18 +446,20 @@ fn code(
             });
             push(tokens, i, end - i, if doc { TokenKind::DocComment } else { TokenKind::Comment });
             break;
-        } else if let Some(quote) = string_start(line, i, start, end, language) {
+        } else if special && let Some(quote) = string_start(line, i, start, end, language) {
             i = scan_string(line, i, quote, end, language, tokens, holes);
-        } else if has(&language.quotes, c) {
+        } else if special && has(&language.quotes, c) {
             i = scan_string(line, i, i, end, language, tokens, holes);
-        } else if c == '\'' && language.lifetimes {
+        } else if special && c == '\'' && language.lifetimes {
             i = char_or_lifetime(line, i, end, language, tokens, holes);
-        } else if has(&language.variable_prefixes, c)
+        } else if special
+            && has(&language.variable_prefixes, c)
             && let Some(to) = variable_end(line, i, end)
         {
             push(tokens, i, to - i, TokenKind::Variable);
             i = to;
-        } else if language.symbols
+        } else if special
+            && language.symbols
             && c == ':'
             && i + 1 < end
             && char_at(line, i + 1).is_some_and(is_word_start)
@@ -463,7 +468,8 @@ fn code(
             let to = word_end(line, i + 1);
             push(tokens, i, to - i, TokenKind::Constant);
             i = to;
-        } else if has(&language.directive_chars, c)
+        } else if special
+            && has(&language.directive_chars, c)
             && (i == start || char_before(line, i).is_some_and(|p| p.is_whitespace() || p == '['))
         {
             let to = word_end(line, i + c.len_utf8());
