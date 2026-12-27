@@ -72,39 +72,49 @@ enum Move {
 /// Myers' greedy forward search: the moves from `a` to `b`, `None` past `max_cost` edits. The
 /// trace keeps each round's reach, so memory is O(cost²), bounded by `max_cost`.
 fn moves<T: PartialEq>(a: &[T], b: &[T], max_cost: usize) -> Option<Vec<Move>> {
-    let (n, m) = (a.len() as isize, b.len() as isize);
-    let most = (a.len() + b.len()).min(max_cost) as isize;
+    // i32 keeps the trace at half the memory: no text comes near 2^31 lines
+    let (n, m) = (a.len() as i32, b.len() as i32);
+    let most = (a.len() + b.len()).min(max_cost) as i32;
     let off = most + 1;
-    let at = |k: isize| (off + k) as usize;
-    let mut v = vec![0isize; (2 * most + 3) as usize];
-    // round d's 2d+1 values start at d², the sum of the rounds before
-    let mut trace: Vec<isize> = Vec::new();
-    let found = (0..=most).find(|&d| {
-        trace.extend_from_slice(&v[at(-d)..=at(d)]);
-        for k in (-d..=d).step_by(2) {
-            let mut x = if k == -d || (k != d && v[at(k - 1)] < v[at(k + 1)]) {
-                v[at(k + 1)]
-            } else {
-                v[at(k - 1)] + 1
-            };
+    let at = |k: i32| (off + k) as usize;
+    let mut v = vec![0i32; (2 * most + 3) as usize];
+    // one block a round: a single growing buffer would copy the trace over and over
+    let mut trace: Vec<Box<[i32]>> = Vec::new();
+    let mut found = None;
+    'search: for d in 0..=most {
+        trace.push(v[at(-d)..=at(d)].into());
+        // diagonals -d-1..=d+1: what is above one is below the next, so read it once
+        let row = &mut v[at(-d - 1)..=at(d + 1)];
+        let (first, rest) = row.split_at_mut(1);
+        let mut below = first[0];
+        // a pair is a diagonal of this round and the one above it
+        for (i, pair) in rest.chunks_exact_mut(2).enumerate() {
+            let k = 2 * i as i32 - d;
+            let above = pair[1];
+            let mut x = if k == -d || (k != d && below < above) { above } else { below + 1 };
+            below = above;
             let mut y = x - k;
-            while x < n && y < m && a[x as usize] == b[y as usize] {
+            // the slice ends are the loop's ends: one test each, not a bounds check as well
+            while let (Some(p), Some(q)) = (a.get(x as usize), b.get(y as usize))
+                && p == q
+            {
                 (x, y) = (x + 1, y + 1);
             }
-            v[at(k)] = x;
+            pair[0] = x;
             if x >= n && y >= m {
-                return true;
+                found = Some(d);
+                break 'search;
             }
         }
-        false
-    })?;
+    }
+    let found = found?;
 
     // walk back from the end through the rounds
     let mut moves = Vec::with_capacity((n + m) as usize);
     let (mut x, mut y) = (n, m);
     for d in (0..=found).rev() {
-        let saved = &trace[(d * d) as usize..((d + 1) * (d + 1)) as usize];
-        let reach = |k: isize| if k < -d || k > d { -1 } else { saved[(k + d) as usize] };
+        let saved = &trace[d as usize];
+        let reach = |k: i32| if k < -d || k > d { -1 } else { saved[(k + d) as usize] };
         let k = x - y;
         let (prev_x, prev_k) = if d == 0 {
             (0, 0)
