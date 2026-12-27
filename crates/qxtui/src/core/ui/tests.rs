@@ -632,5 +632,21 @@ fn a_screen_of_no_cells_is_one_cell() {
     assert_eq!(b.row(0), "a");
 }
 
+#[test]
+fn what_is_added_off_screen_asks_for_no_layout() {
+    let mut app = Mine { log: Log::default(), title: String::new(), count: Signal::new(0) };
+    let mut ui: Ui<Mine> = Ui::new(20, 2);
+    let root = ui.root(Container::row());
+    let label = ui.add(root, Label::new("a").inset(0));
+    let away = ui.add(root, Container::column());
+    ui.frame(&mut app, &mut Vec::new());
+    ui.detach(away);
+    ui.frame(&mut app, &mut Vec::new());
+    ui.get_mut(label).expect("live").set_text("abc");
+    ui.add(away, Container::column());
+    ui.frame(&mut app, &mut Vec::new());
+    assert_eq!(ui.rect(label).w, 1);
+}
+
 #[cfg(test)]
 mod loop_work;
