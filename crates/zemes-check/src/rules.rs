@@ -500,20 +500,27 @@ fn ring_meanwhile(b: &mut Bench) -> Found {
     Ok(if seen { String::new() } else { "nobody looks".into() })
 }
 
+/// What is wrong with a message, and the message for a picture's id.
+type Wrong = (&'static str, fn(u32) -> Vec<u8>);
+
 fn impossible(b: &mut Bench) -> Found {
-    let ready = |id, generation, buffer, frame| wire::ready(id, generation, buffer, frame, &[]);
-    let small = |id, generation, w, h| Picture::new(id, generation, w, h).message();
+    fn ready(id: u32, generation: u32, buffer: u32, frame: u64) -> Vec<u8> {
+        wire::ready(id, generation, buffer, frame, &[])
+    }
+    fn small(id: u32, generation: u32, w: u32, h: u32) -> Vec<u8> {
+        Picture::new(id, generation, w, h).message()
+    }
     // each comes after frame 5 in buffer 0 of generation 3
-    let wrong: [(&str, &dyn Fn(u32) -> Vec<u8>); 9] = [
-        ("a frame in a buffer there isn't", &|id| ready(id, 3, 8, 6)),
-        ("a frame of a picture there isn't", &|id| ready(id + 9999, 3, 1, 6)),
-        ("a frame of a generation never asked for", &|id| ready(id, 4, 1, 6)),
-        ("the same frame number again", &|id| ready(id, 3, 1, 5)),
-        ("a smaller frame number", &|id| ready(id, 3, 1, 4)),
-        ("a Picture with the number 0", &|_| small(0, 4, 8, 8)),
-        ("a Picture 0 wide", &|id| small(id, 4, 0, 8)),
-        ("a Picture 0 high", &|id| small(id, 4, 8, 0)),
-        ("a Picture of the same generation", &|id| small(id, 3, 8, 8)),
+    let wrong: [Wrong; 9] = [
+        ("a frame in a buffer there isn't", |id| ready(id, 3, 8, 6)),
+        ("a frame of a picture there isn't", |id| ready(id + 9999, 3, 1, 6)),
+        ("a frame of a generation never asked for", |id| ready(id, 4, 1, 6)),
+        ("the same frame number again", |id| ready(id, 3, 1, 5)),
+        ("a smaller frame number", |id| ready(id, 3, 1, 4)),
+        ("a Picture with the number 0", |_| small(0, 4, 8, 8)),
+        ("a Picture 0 wide", |id| small(id, 4, 0, 8)),
+        ("a Picture 0 high", |id| small(id, 4, 8, 0)),
+        ("a Picture of the same generation", |id| small(id, 3, 8, 8)),
     ];
     for (what, message) in &wrong {
         let mut talk = b.talk()?;
