@@ -158,8 +158,13 @@ impl Cell {
     /// A character below U+1100, not an image's cell or half of a wide one: what nearly
     /// every cell is, told by one comparison.
     pub(super) const fn is_simple(&self) -> bool {
-        self.glyph & (CHAR | PLACE | PAD) < 0x1100
+        self.glyph & Self::SIMPLE_MASK < Self::SIMPLE_LIMIT
     }
+
+    /// [`Cell::is_simple`]'s two halves, for comparisons of several cells at once: the bits of
+    /// the last word it looks at, and where they stop being simple.
+    pub(super) const SIMPLE_MASK: u32 = CHAR | PLACE | PAD;
+    pub(super) const SIMPLE_LIMIT: u32 = 0x1100;
 
     /// `==` without a branch per field, for the loops that compare whole screens.
     pub(super) const fn equals(&self, o: &Cell) -> bool {

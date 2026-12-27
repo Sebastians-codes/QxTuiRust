@@ -5,6 +5,7 @@
 
 use super::buffer::is_wide;
 use super::damage::{DamageRect, coalesce};
+use super::scan;
 use super::{Caret, Cell, CellBuffer, Style, image, width, writer};
 use crate::{Color, Rect};
 
@@ -411,7 +412,7 @@ impl Renderer {
             }
             let mut x = 0;
             while x < width {
-                x += new[x..].iter().zip(&old[x..]).take_while(|(a, b)| a.equals(b)).count();
+                x += scan::equal_run(&new[x..], &old[x..]);
                 if x >= width {
                     break;
                 }
@@ -650,7 +651,7 @@ impl Frame<'_> {
 
                 // the cursor moves only right before something is written
                 if x >= content_end {
-                    if !skip_unchanged || row[i..] != prev[i..] {
+                    if !skip_unchanged || scan::equal_run(&row[i..], &prev[i..]) < w - i {
                         self.erase(out, pen, x, y, erase_bg);
                     }
                     break;
@@ -660,7 +661,13 @@ impl Frame<'_> {
                 {
                     // the cells after it need no `settled`: their left neighbour is unchanged
                     let mut end = i + 1;
-                    while end < right as usize && row[end].equals(&prev[end]) && plain(&row[end]) {
+                    let limit = right as usize;
+                    loop {
+                        end += scan::unchanged_simple_run(&row[end..limit], &prev[end..limit]);
+                        // the few plain cells that aren't simple, one at a time
+                        if end >= limit || !row[end].equals(&prev[end]) || !plain(&row[end]) {
+                            break;
+                        }
                         end += 1;
                     }
                     let end = end as i32;
