@@ -24,13 +24,14 @@ impl App for Xidian {
 
 **What it means for xidian and Edi.**
 
-- Your own widgets (about 25 in xidian, 18 in Edi) stay widgets: a struct and a `Widget`
+- Your own widgets (24 in xidian, 16 in Edi) stay widgets: a struct and a `Widget`
   implementation each. That is the main thing you will write.
 - C# events become messages. C# `Func` hooks ("does this link resolve?") stay functions, and
   are handed the app's state to read. `App?.Something` becomes a call on the context a widget
   is given.
 - A widget's key, mouse and timer handlers may change your state directly (Edi's editor edits
-  the document there, as it does now). Painting can only read.
+  the document there, as it does now). Painting itself can only read; what a widget must do
+  once it knows its size goes in a step just before.
 - One difference in order: what a widget says is delivered when its handler has returned, not
   in the middle of it. It is still before the next key and before the frame is drawn.
 - There are no reference cycles, no `Rc<RefCell<…>>` and no lifetimes in your types.
@@ -58,7 +59,7 @@ frame a function of your state builds a description of the screen, and the libra
 against the last one. It reads well and needs no ids. It was rejected because:
 
 - QxTui repaints only what changed. A rebuilt tree has to be compared to find that, which is
-  work and allocation in every frame, and the C# makes none in a steady one.
+  work and allocation in every frame, where a steady frame here is to make none.
 - Cursor, scroll, selection and animations must survive the rebuild, matched by position or by
   keys the app hands out: the ids again, but hidden and easy to get wrong.
 - Whole-screen parity wants the same tree on both sides. The C# tree is retained.
@@ -107,6 +108,9 @@ pub struct Id<W> { raw: WidgetId, … }                           // Copy, Send
   wheel) does so by a loop, after the call, so no widget sits on the stack below another.
 - A widget that removes itself finishes its call, its messages still go out, and it is
   dropped then.
+- `detached` is the C#'s `OnDetach`: it runs when a widget is closed, hidden, detached or
+  removed, whoever did it, with a `Cx`, and what it says is delivered. That is how a prompt or
+  the finder says "cancelled".
 
 ## The widget and what it is given
 
@@ -114,6 +118,7 @@ pub struct Id<W> { raw: WidgetId, … }                           // Copy, Send
 pub trait Widget<A: App>: Any {
     type Event: 'static;                       // () when it says nothing
 
+    fn prepare(&mut self, cx: &mut Cx<A, Self::Event>) {}   // just before paint
     fn paint(&mut self, cx: &View<A>, canvas: &mut Canvas);
     fn measure(&mut self, cx: &View<A>, room: Size) -> Size { … }
 
@@ -127,9 +132,11 @@ pub trait Widget<A: App>: Any {
     fn watch(&self, cx: &View<A>) -> u64 { 0 }
     fn flags(&self) -> Flags { Flags::default() }        // focusable, clickable, scrollable, …
 
-    // and, as in the C#: mounted, removed, resized, tick, animate, received (from a worker),
-    // tooltip, menu_at, caret, selected_text, accepts_drop, drag_over, dropped, hit_test,
-    // overlay_box, before_frame
+    // and, as in the C#: mounted, detached, resized, tick, animate, received (from a worker),
+    // key_release, tooltip, hover_item, rested, unrested, pointer_left, menu_at, caret,
+    // selected_text, select_all, accepts_drop, drag_over, drag_leave, drag_auto_scroll,
+    // dropped, hit_test, overlay_box, before_frame, descendant_focused
+    fn asked(&mut self, cx: …, question: &mut dyn Any) -> bool { false }
 }
 ```
 
@@ -150,6 +157,30 @@ pub struct Cx<'a, A, E> {
 ```
 
 A call may keep nothing it is given: the lifetimes see to that. It keeps ids.
+
+### Acting before painting
+
+The C# does more than paint in `Render`: it hints a scroll, sends a picture once its fitted
+size is known, starts a load for that size, arms a timer, and brings a highlighter that all
+views share up to date. Here that is `prepare`, which has a full `Cx`. It is called for each
+widget about to be painted, right before its `paint` and in paint order, with layout done, so
+it sees what `Render` would. `paint` stays read-only; `Canvas` takes the scroll hint. What
+`prepare` says is delivered after the frame, and a change it makes to the tree shows in the
+next one. `before_frame` is the C#'s `BeforeFrame`: before layout, overlays only.
+
+### Settings on a widget, and widgets of unknown type
+
+What the C# sets on any widget from outside is kept in its slot and set through the `Ui`:
+enabled, collapsed, tooltip and its delay, resizable, survives a parent's repaint.
+`ui.glide(id, shown)` slides one in or out. What a widget is, it says in `flags`: focusable,
+clickable, scrollable, captures the mouse, takes the right button, casts a shadow, animates
+its entrance.
+
+xidian looks for "whatever on top takes a paste", and its window asks its body whether Tab is
+at the last control. An app has `ui.overlay_count()` and `overlay_at(i)`; a `WidgetId` can be
+tried as a type (`ui.get(id.cast::<ToastStack>())` is `None` for anything else);
+`ui.send_paste(id, text)` reaches whatever widget takes pastes; and for an app's own
+questions, `ui.ask(id, &mut question)` calls `asked` with any value the two widgets agree on.
 
 `with` calls a widget's own methods from outside, which is how an app drives one:
 
@@ -179,6 +210,12 @@ ui.on(tree, |e| match e {
 The function can capture what only the creator knows (which file this prompt renames), so
 `Msg` carries it.
 
+**A setter speaks only where the C# one does.** `set_text` says nothing and works through
+`get_mut`; selecting a tree node from code raises `SelectionChanged` in the C#, so that method
+takes a `Cx` and is called through `with`. The compiler keeps the two apart. Since delivery is
+later, a "don't react, I did this" flag around the call would be down again in time for
+nothing; `ui.quietly(|ui| …)` instead drops what is said inside it (xidian's `_quiet`).
+
 **Questions are not messages.** Where the C# asks and uses the answer at once (`CanMove`,
 `AcceptsDrop`, `Resolves`, `Tabs`, a row painter), the widget holds a function of
 `&View<A>`. It can read the state and other widgets; it can't change anything.
@@ -205,15 +242,25 @@ All ported from `App.cs` as it is, rule for rule, since parity is whole screens:
   or `ui.hide(id)` (keep, to open again). Closing puts focus back where it was. A dimming or
   clearing modal takes every key and freezes the painting below; a floating card passes on the
   keys it has no use for. A click beside an overlay's box reaches what is under it. Entrance
-  and exit animate as in the C#.
+  and exit animate as in the C#. `ui.is_open(id)` is true from `open` to `close` or `hide`.
+- **An overlay opened by a widget** (`cx.ui.open`: a text field's suggestions, a menu bar's
+  menu, a submenu, a dropdown) belongs to it. What the overlay says is offered to the owner's
+  `child` first and climbs from the owner, and it is closed when the owner leaves. One opened
+  by the app (`ui.open`) has no owner; a widget that wants a dialog to outlive it says so in a
+  message and lets the app open it.
 - **Tooltips, context menus and toasts** are overlays the `Ui` opens itself.
 
 ## Layout and repaint
 
 One tree. Every node of the existing `layout::Layout` is a widget (`Container` paints
 nothing), and the `Ui` answers the layout's questions about content by asking widgets to
-`measure`. Walks over the tree use a kept stack, not recursion, so a deep tree can't overflow.
-Layout runs when a style, the children or the size changed.
+`measure`. The `Ui`'s own walks use a kept stack; the layout under them recurses, which is
+fine for any real screen (a chain of 10 000 passes, 50 000 overflows).
+
+Layout runs when a style, the children or the terminal's size changed, and when asked:
+`request_layout()`, the C#'s `RequestLayout`, for content that now measures differently.
+`get_mut` and `with` don't lay out by themselves, so that a layout happens where the C# one
+does.
 
 A widget is painted again when:
 
@@ -264,7 +311,9 @@ ui.spawn(|cancel| { …; Msg::Scanned(found) });
 cx.ui.spawn(|cancel| Box::new(preview));   // -> the widget's `received`, cancelled with it
 ```
 
-A job that panics is reported to `App::fault`; it doesn't end the app.
+`post`, `to` and `spawn` need what they carry to be `Send`, `Msg` included; an app that uses
+none of them may have a `Msg` that isn't. A job that panics is reported to `App::fault`; it
+doesn't end the app.
 
 ## Themes
 
@@ -282,8 +331,21 @@ presenting, and the frame-rate backpressure.
 - The loop sleeps in `poll` on the terminal and a wake pipe until the next timer.
 - The writer is its own thread with a mailbox of one, ported from `FramePresenter`.
 - **Many views** (Edi's server): one `App` value holds everything shared, one `Ui` per view,
-  and a host drives them on one thread. `update` asks `ui.view()` whose message it is. Work for
-  all of them is `host.post(|app| …)`, after which every view gets a frame.
+  and a host drives them on one thread. See below.
+
+### Many views
+
+Edi's core asks every view things and uses the answer at once, and tells all of them things.
+
+- In `update`, `ui.view()` says whose message it is and `ui.each_view(|other| …)` reaches the
+  other `Ui`s: the host lends them for the call.
+- A widget's handler has only its own `Ui`. So what the core may ask about a view (the lines in
+  sight) its widgets keep written in the app's state, and what the core tells all views (a
+  toast) it queues there for each view to take in `App::before_frame(ui)`.
+- Work from outside is `host.post(|app| …)`, after which every view gets a frame.
+
+Clipboard, external command runner and terminal are per `Ui` (`ui.set_clipboard`,
+`ui.set_runner`), as Edi's server replaces them per view.
 
 ### Suspend, resize, reattach
 
@@ -298,10 +360,19 @@ delay a resize by up to the idle sleep of a second.
 
 ### Panics
 
-A guard restores the terminal when the loop is left by any road, and a panic hook restores it
-before the message is printed. A panic in the writer thread ends the loop the same way. An app
-may ask for what `WidgetError` does: a panic in one widget's handler or paint is caught, the
-widget shows the error, the rest goes on. A panic in `update` ends the app.
+A guard restores the terminal when the loop is left by any road. A panic hook restores it
+before the message is printed, but a hook runs before anything can catch the panic, so the
+`Ui` marks the thread while it is inside a call whose panic it will catch, and the hook leaves
+the terminal alone then. A panic in `update` or in the writer thread is not caught.
+
+An app may ask for what `WidgetError` does: a panic in a widget's handler or paint is caught
+and handed to the app, a widget that failed to paint shows the error in its rect, the rest
+goes on. The widget goes back into its slot and is called again, as in the C#; whatever it
+half changed stays half changed. A job's panic is caught the same way.
+
+Catching needs a build that unwinds. This repository's release profile aborts, so the demo
+needs a profile of its own, and an app that wants this must not set `panic = "abort"`; in an
+aborting build the hook restores the terminal for every panic.
 
 ## The API as it reads
 
@@ -383,7 +454,13 @@ fn ask_delete(&self, ui: &mut Ui<Self>, path: PathBuf) {
 
 As in the C#, a chip (a click or its number) does not close the modal: the app does. Esc
 closes it and says `ModalEvent::Dismissed`. `open_modal` is `open` with a modal's options. A
-modal with a widget inside takes it with `.body(TextField::new())`.
+widget inside is added as its body, which gives the app its id to read when a chip is pressed:
+
+```rust
+let modal = ui.open_modal(Modal::new("Rename").chip("rename").chip("cancel"));
+let name = ui.add(modal, TextField::new());
+// Msg::Rename: let text = ui.get(name)?.text().to_owned();
+```
 
 ### A screen of xidian: the shell (`Shell/Shell.cs`)
 
@@ -500,7 +577,11 @@ What the two apps do with `App`, and where it is:
 | --- | --- |
 | `Focus`, `Focused`, `PushOverlay`, `PopOverlay`, `OverlayCount`, `SetRoot` | the same names on `Ui` and `cx.ui` (`open`, `close`) |
 | `Post`, `Invoke`, `Effect`, `OnMessage` | `sender`, `spawn`, `update` |
-| `KeyPreview`, `OnKey`, `MousePreview`, `OnPaste`, `WidgetError` | methods of `App` |
+| `KeyPreview`, `OnKey`, `OnKeyRelease`, `MousePreview`, `OnPaste`, `WidgetError`, `FocusChanged`, `CellSizeChanged` | methods of `App` |
+| `IsOpen`, `OverlayAt` | `is_open`, `overlay_at` |
+| `InvalidateAll`, `RequestLayout`, `PasteIntoFocusedInput`, `Stats` | on `Ui` |
+| `ClipboardReader`, `ClipboardWriter`, `ExternalRunner` | `set_clipboard`, `set_runner`, per `Ui` |
+| `ToastPlacement`, `OverlayShadows`, `AnimateOverlays`, `KittyKeyboard`, `KittyGraphics`, target frame rate | settings on `Ui` |
 | `Scheduler` | `after`, `every`, `animate` |
 | `Copy`, clipboard read and write, `Toast`, `BeginDrag`, `ScrollHint` | on `Ui` and `cx.ui` |
 | `SendGraphics`, cell pixel size, `GraphicsReset` | `send_graphics`, `cell_pixels`, a method of `App` |
@@ -596,8 +677,9 @@ Each task has its code, the C# tests of what it ports, and its whole-screen pari
 **3. The proof**
 
 - **A3** Overlays, modals, backdrops, entrances, tooltips, context menus; `Modal`.
-- **C3** A demo with a tree, a field and a modal; the steady-frame allocation test
-  (`PlasmaTests.cs:175`) in `crates/qxtui/tests/alloc.rs`; whole-frame benchmark scenes.
+- **C3** A demo with a tree, a field and a modal; whole-frame benchmark scenes; a new
+  steady-frame allocation test in `crates/qxtui/tests/alloc.rs`. The C# has none for a whole
+  frame (its own measure painting alone), so its figure has to be measured too.
 - You try the demo. What it shows wrong in this design is changed before the widgets.
 
 **4. The rest of what the apps need**
