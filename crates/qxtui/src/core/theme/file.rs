@@ -259,7 +259,7 @@ pub fn write(theme: &Theme, name: Option<&str>) -> String {
     lines.push(format!("    \"syntax.brackets\": [{}]", list.join(", ")));
     let mut own: Vec<_> = theme.custom.iter().filter(|(k, _)| !k.starts_with("syntax.")).collect();
     own.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
-    lines.extend(own.iter().map(|&(k, &v)| format!("    {}: \"{}\"", quoted(k), format(v))));
+    lines.extend(own.iter().map(|&(k, v)| format!("    {}: \"{}\"", quoted(k), format(v))));
     out.push_str(&lines.join(",\n"));
     out.push_str("\n  },\n");
     let row = if theme.current_row == RowMark::Bar { "bar" } else { "fill" };
@@ -345,9 +345,9 @@ fn set(theme: &mut Theme, key: &str, color: Color) {
         "field" => theme.field = Some(color),
         "shadow" => theme.shadow = Some(color),
         "overlay" => theme.overlay = Some(color),
-        syntax if syntax.starts_with("syntax.") => _ = theme.custom.insert(low.into_owned(), color),
+        syntax if syntax.starts_with("syntax.") => theme.custom.set(syntax, color),
         // an app's or a plugin's role keeps its spelling
-        _ => _ = theme.custom.insert(key.to_owned(), color),
+        _ => theme.custom.set(key, color),
     }
 }
 
@@ -368,9 +368,9 @@ fn lookup(theme: &Theme, role: &str) -> Option<Color> {
         "shadow" => return theme.shadow,
         "overlay" => return theme.overlay,
         other => {
-            return match TokenKind::ALL[1..].iter().find(|k| k.role() == other) {
-                Some(&kind) => Some(theme.syntax_color(kind)),
-                None => theme.custom.get(role.trim()).copied(),
+            return match TokenKind::of_role(other) {
+                Some(kind) if kind != TokenKind::Text => Some(theme.syntax_color(kind)),
+                _ => theme.custom.get(role.trim()),
             };
         }
     };
@@ -417,7 +417,7 @@ fn derived(theme: &mut Theme) -> SyntaxColors {
         // the code colours cannot say "the terminal's own": only a named colour can
         match slot.filter(|_| !color.is_default()) {
             Some(slot) => *slot = Some(color),
-            None => _ = theme.custom.insert(kind.role().to_owned(), color),
+            None => theme.custom.set(kind.role(), color),
         }
     }
     theme.syntax.take().expect("set above")

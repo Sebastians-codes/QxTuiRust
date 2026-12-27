@@ -3,16 +3,17 @@
 
 pub mod file;
 mod json;
+mod named;
 #[cfg(test)]
 mod tests;
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::ops::BitOr;
 
 use crate::color::Color;
 use crate::render::key_hints::KeyHintStyle;
 use crate::text::syntax::{SyntaxColors, TokenKind};
+pub use named::NamedColors;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemeRole {
@@ -157,8 +158,8 @@ pub struct Theme {
     pub shadow_style: ShadowStyle,
     pub current_row: RowMark,
     pub key_hints: KeyHintStyle,
-    /// Colours of the app's own, by name.
-    pub custom: BTreeMap<String, Color>,
+    /// Colours set by name: a token kind's ([`TokenKind::role`]), or one of the app's own.
+    pub custom: NamedColors,
 }
 
 const fn p(index: u8) -> Color {
@@ -375,7 +376,7 @@ impl Theme {
             shadow_style: ShadowStyle::Block,
             current_row: RowMark::Fill,
             key_hints: KeyHintStyle::Text,
-            custom: BTreeMap::new(),
+            custom: NamedColors::NONE,
         }
     }
 
@@ -386,7 +387,7 @@ impl Theme {
         if kind == K::Text {
             return self.text;
         }
-        if let Some(&named) = self.custom.get(kind.role()) {
+        if let Some(named) = self.custom.kind(kind) {
             return named;
         }
         let syntax = self.syntax.as_ref();
@@ -442,13 +443,13 @@ impl Theme {
 
     /// A named colour, or `fallback`'s where this theme does not define it.
     pub fn named(&self, role: &str, fallback: ThemeRole) -> Color {
-        self.custom.get(role).copied().unwrap_or_else(|| self.get(fallback))
+        self.custom.get(role).unwrap_or_else(|| self.get(fallback))
     }
 
     /// This theme with one more named colour, or a new value for it.
     #[must_use]
     pub fn with(mut self, role: &str, color: Color) -> Theme {
-        self.custom.insert(role.to_owned(), color);
+        self.custom.set(role, color);
         self
     }
 

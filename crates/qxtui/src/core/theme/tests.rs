@@ -55,6 +55,28 @@ fn code_colours_own_roles_and_references_are_read() {
 }
 
 #[test]
+fn a_colour_set_by_name_is_found_by_name_and_by_its_kind() {
+    let plain = Theme::NIGHT_RGB;
+    let t = TokenKind::ALL
+        .into_iter()
+        .fold(plain.clone(), |t, kind| t.with(kind.role(), p(kind as u8)))
+        .with("syntax.none", p(100))
+        .with("gutter", p(101))
+        .with("gutter", p(102));
+    for kind in TokenKind::ALL {
+        let painted = if kind == TokenKind::Text { t.text } else { p(kind as u8) };
+        assert_eq!(t.syntax_color(kind), painted);
+        assert_eq!(t.named(kind.role(), ThemeRole::Dim), p(kind as u8));
+        assert_eq!(plain.named(kind.role(), ThemeRole::Dim), plain.dim);
+    }
+    assert_eq!(t.named("syntax.none", ThemeRole::Dim), p(100));
+    assert_eq!(t.named("gutter", ThemeRole::Dim), p(102));
+    assert_eq!(t.named("Gutter", ThemeRole::Dim), t.dim);
+    assert_eq!(t.custom.iter().count(), TokenKind::ALL.len() + 2);
+    assert_ne!(t, plain);
+}
+
+#[test]
 fn mistakes_are_reported_and_skipped() {
     let r = read(
         r##"{ "base": "nope", "colors": { "acent": "#ffffff", "text": "blue", "title": "@nothing" }, "extra": 1 }"##,
@@ -274,8 +296,8 @@ fn a_capital_past_ascii_is_lowered_in_a_name() {
     let r = read(r##"{ "colors": { "syntax.É": "#010203", "text": "@syntax.é" } }"##);
     assert_eq!(r.problems, [""; 0]);
     let t = r.theme.unwrap();
-    assert_eq!(t.custom.get("syntax.é"), Some(&hex(0x010203)));
-    assert!(!t.custom.contains_key("syntax.É"));
+    assert_eq!(t.custom.get("syntax.é"), Some(hex(0x010203)));
+    assert_eq!(t.custom.get("syntax.É"), None);
     assert_eq!(t.text, hex(0x010203));
 }
 
@@ -347,7 +369,7 @@ fn very_vague_is_the_colours_written_here() {
         ("Search", 0x47515e),
         ("Visual", 0x343637),
     ];
-    let has: Vec<_> = t.custom.iter().map(|(name, &color)| (name.as_str(), color)).collect();
+    let has: Vec<_> = t.custom.iter().collect();
     assert_eq!(has, named.map(|(name, value)| (name, hex(value))));
 }
 

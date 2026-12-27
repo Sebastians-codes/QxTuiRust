@@ -123,6 +123,12 @@ impl TokenKind {
         }
     }
 
+    /// The kind whose colour a theme gives this name.
+    pub fn of_role(name: &str) -> Option<TokenKind> {
+        name.strip_prefix("syntax.")?;
+        Self::ALL.into_iter().find(|kind| kind.role() == name)
+    }
+
     /// Whether a kind is painted bold.
     pub const fn bold(self) -> bool {
         matches!(self, Self::Heading | Self::Marker)
