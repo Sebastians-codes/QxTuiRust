@@ -120,3 +120,16 @@ fn both_block_comparisons_agree() {
         assert_eq!(block::<true>(&a, &b), portable::<true>(&a, &b), "round {round}");
     }
 }
+
+#[test]
+fn a_block_of_one_cell_is_told_from_one_with_another_in_it() {
+    let mut r = Random(6);
+    for _ in 0..20_000 {
+        let cell = r.cell();
+        let mut block = [cell; BLOCK];
+        assert!(all_are(&block, &cell));
+        let place = r.below(BLOCK as u64) as usize;
+        r.change(&mut block[place]);
+        assert_eq!(all_are(&block, &cell), block[place] == cell);
+    }
+}

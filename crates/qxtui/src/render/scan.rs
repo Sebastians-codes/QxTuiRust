@@ -39,6 +39,30 @@ pub(super) fn changed_run(a: &[Cell], b: &[Cell]) -> usize {
     at + changed_portable(rest_a, rest_b)
 }
 
+/// Whether the whole block is `cell`.
+#[inline(always)]
+pub(super) fn all_are(block: &[Cell; BLOCK], cell: &Cell) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    return all_are_sse2(block, cell);
+    #[cfg(not(target_arch = "x86_64"))]
+    return block.iter().all(|c| c.equals(cell));
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn all_are_sse2(block: &[Cell; BLOCK], cell: &Cell) -> bool {
+    use std::arch::x86_64::{
+        __m128i, _mm_and_si128, _mm_cmpeq_epi32, _mm_load_si128, _mm_movemask_epi8,
+    };
+    // SAFETY: SSE2 is part of every x86_64, and each load reads one `Cell`: 16 initialised
+    // bytes with no padding, aligned to 16.
+    unsafe {
+        let load = |c: &Cell| _mm_load_si128(std::ptr::from_ref(c).cast::<__m128i>());
+        let [a, b, c, d] = block.each_ref().map(|c| _mm_cmpeq_epi32(load(c), load(cell)));
+        _mm_movemask_epi8(_mm_and_si128(_mm_and_si128(a, b), _mm_and_si128(c, d))) == 0xFFFF
+    }
+}
+
 fn changed_portable(a: &[Cell], b: &[Cell]) -> usize {
     a.iter().zip(b).take_while(|(x, y)| !x.equals(y) && !x.may_be_past_bmp()).count()
 }

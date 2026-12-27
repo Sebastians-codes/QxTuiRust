@@ -23,7 +23,7 @@ const MIN_ERASE: i32 = 4;
 /// long are jumped (a truecolor cell costs about 35 to send again: even one is worth it).
 const MIN_SKIP: i32 = 4;
 /// Rects at least this large are serialized in bands on several cores.
-const PARALLEL_CELLS: i64 = 20_000;
+pub(super) const PARALLEL_CELLS: usize = 20_000;
 const MAX_BANDS: usize = 64;
 /// What the bands wrote is joined on several cores from this many bytes on.
 const PARALLEL_BYTES: usize = 512 * 1024;
@@ -642,7 +642,7 @@ impl Frame<'_> {
     ) {
         let w = self.width as usize;
         let prev = &mut prev[rect.y as usize * w..rect.bottom() as usize * w];
-        let cells = i64::from(rect.w) * i64::from(rect.h);
+        let cells = rect.w as usize * rect.h as usize;
         if cells < PARALLEL_CELLS || rect.h < 16 || threads < 2 {
             return self.serialize_rect(out, pen, rect, prev);
         }
