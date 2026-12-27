@@ -211,9 +211,9 @@ The first that works:
 
 For kitty through memory the library asks for an answer to each frame, which QxEngine doesn't, so
 that it needn't trust eight files to be enough. (That kitty and Ghostty answer `a=f` like other
-commands is **read** in the protocol, not tried.) An RGBA frame costs hyq about 15 % less CPU than an
-RGB one: 14.5 ms against 17.0. (The totals in §1.2 say a quarter, but fewer RGBA frames were shown.)
-What suits kitty and Ghostty is to be measured there.
+commands is **read** in the protocol, not tried.) An RGBA frame costs hyq about 15 % less CPU than
+an RGB one: 14.5 ms against 17.0. (The totals in §1.2 say a quarter, but fewer RGBA frames were
+shown.) What suits kitty and Ghostty is to be measured there.
 
 Over compressed text `Frames::size` is at most 960x540: §1 shows what a 1080p frame costs there. The
 terminal scales it up to the same cells, so nothing moves.

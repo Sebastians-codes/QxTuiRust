@@ -212,8 +212,13 @@ Sent again with a new generation when the size or anything else changes.
 
 **`Buffers`, 0x8002**, 64 bytes, a descriptor for each buffer. The answer to `Picture`; each
 `Picture` gets one, in order. All buffers are the program's to draw into, and what is in them is not
-said. **P15.** The program closes the descriptors of a generation it has gone past, or of a picture
-it has dropped: the two crossed.
+said.
+
+The **current** generation of a picture is the newest one that got its `Buffers`. A `Picture` that
+has no answer yet, or was refused, changes nothing: the program goes on drawing into the current
+ring, and the terminal goes on showing it. **P15.** The program keeps the descriptors of a
+generation until a later one is current, `Gone` took it back, or the picture is dropped, and then
+closes them. Those that arrive for a picture it has dropped it closes at once.
 
 | Offset | Size | |
 |---|---|---|
@@ -231,7 +236,7 @@ it has dropped: the two crossed.
 | 56 | 8 | size of each buffer |
 
 **`Refused`, 0x8003**, and **`Gone`, 0x8004**, 24 bytes. `Refused` is the other answer to `Picture`;
-an earlier generation stays as it was. `Gone` takes back buffers that were given: the program may
+the current generation stays as it was. `Gone` takes back buffers that were given: the program may
 ask again.
 
 | Offset | Size | |
@@ -327,12 +332,14 @@ to the terminal, `Free` gives it back.
   be shown, the older one's buffer is free as soon as the terminal has stopped reading it.
 - **P12.** A program with no free buffer skips the frame or waits, as it likes. It MUST NOT ask for
   a larger ring to get around it.
-- **T13.** `Ready` for a generation that is no longer the newest is ignored: the two crossed.
-  `Ready` for a buffer that doesn't exist or isn't the program's is answered with `End`.
+- **T13.** `Ready` for a generation older than the current one (§4.2), or for one that `Gone` took
+  back, is ignored: the two crossed, and its buffers went with it. `Ready` for the current one
+  counts, also while a newer `Picture` waits for its answer. `Ready` for a buffer that doesn't exist
+  or isn't the program's is answered with `End`.
 - **T14.** Rectangles are a hint. One that reaches outside the picture makes the whole frame count
   as changed.
-- **T15.** After a new `Picture` for the same id, the terminal shows the last frame of the old
-  generation, scaled into the same cells, until the first of the new one is done. Nothing flickers.
+- **T15.** When a new generation becomes current, the terminal shows the last frame of the old one,
+  scaled into the same cells, until the first of the new one is done. Nothing flickers.
 - **T16.** No picture may hold up another one, or the terminal's text, keys and other screens. That
   means above all: no copying or decoding of pixels where the text stream is read.
 
