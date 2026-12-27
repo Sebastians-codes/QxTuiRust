@@ -1,6 +1,7 @@
 //! The scenes the port is timed against, the same as parity/oracle/Bench*.cs. Both sides hash
 //! what they wrote: a scene only counts when the hashes agree.
 
+mod events;
 mod input;
 mod latency;
 mod layout;
@@ -34,6 +35,7 @@ pub fn scenes() -> Vec<(String, Build)> {
         theme::scenes(),
         text::scenes(),
         widgets::scenes(),
+        events::scenes(),
     ] {
         scenes.extend(more);
     }

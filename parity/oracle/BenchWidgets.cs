@@ -7,7 +7,10 @@ using QxTui.Widgets;
 namespace Oracle;
 
 /// <summary>Whole frames of an app: a deep tree and a wide one of labels that read the app's
-/// state. The same in crates/parity/src/bench/widgets.rs.</summary>
+/// state. Each runs at 200x60 and 600x180, a full repaint and a
+/// small change also at 1920x540. The wide tree's rows grow in height with the screen to cover
+/// it. The same in
+/// crates/parity/src/bench/widgets.rs.</summary>
 internal static class BenchWidgets
 {
     public static Dictionary<string, Func<Step>> Scenes()
@@ -15,14 +18,25 @@ internal static class BenchWidgets
         var scenes = new Dictionary<string, Func<Step>>();
         foreach (var (name, deep) in new[] { ("deep", true), ("wide", false) })
         {
-            scenes[$"app-{name}-steady"] = () => Of(deep, (_, _) => { });
-            scenes[$"app-{name}-one"] = () => Of(deep, (s, frame) => s.Texts[s.One] = Words[frame % Words.Length]);
-            scenes[$"app-{name}-all"] = () => Of(deep, (s, frame) =>
+            foreach (var (width, height, suffix) in new[] { (200, 60, ""), (600, 180, "-600x180"), (1920, 540, "-1920x540") })
             {
-                for (int i = 0; i < s.Texts.Length; i++) s.Texts[i] = Words[(i + frame) % Words.Length];
-            });
-            scenes[$"app-{name}-resize"] = () => Of(deep, (s, frame) => s.Term.Resize(150 + frame * 7 % 80, 40 + frame * 3 % 25));
-            scenes[$"app-{name}-churn"] = () => Of(deep, Churn);
+                Step Run(Action<State, int> change) => Of(deep, width, height, change);
+                bool largest = width == 1920;
+                if (!largest || !deep)
+                {
+                    scenes[$"app-{name}-one{suffix}"] = () => Run((s, frame) => s.Texts[s.One] = Words[frame % Words.Length]);
+                    scenes[$"app-{name}-all{suffix}"] = () => Run((s, frame) =>
+                    {
+                        for (int i = 0; i < s.Texts.Length; i++) s.Texts[i] = Words[(i + frame) % Words.Length];
+                    });
+                }
+                if (largest) continue;
+                int scale = height / 60;
+                scenes[$"app-{name}-steady{suffix}"] = () => Run((_, _) => { });
+                scenes[$"app-{name}-resize{suffix}"] = () => Run((s, frame) =>
+                    s.Term.Resize(scale * (150 + frame * 7 % 80), scale * (40 + frame * 3 % 25)));
+                scenes[$"app-{name}-churn{suffix}"] = () => Run(Churn);
+            }
         }
         return scenes;
     }
@@ -82,7 +96,7 @@ internal static class BenchWidgets
 
     private static Label Reads(State s, int i) => new(() => s.Texts[i]);
 
-    private static State Build(bool deep)
+    private static State Build(bool deep, int width, int height)
     {
         var s = new State { Root = Column() };
         var tree = Column();
@@ -112,7 +126,7 @@ internal static class BenchWidgets
             for (int r = 0; r < 50; r++)
             {
                 var row = Row();
-                row.Node.Height = 1;
+                row.Node.Height = height / 50;
                 tree.AddChild(row);
                 for (int c = 0; c < 20; c++)
                 {
@@ -124,6 +138,8 @@ internal static class BenchWidgets
             s.One = 137;
         }
         for (int i = 0; i < s.Texts.Length; i++) s.Texts[i] = Words[i % Words.Length];
+        s.Term.Resize(width, height);
+        s.Term.ConsumeResize();
         s.App = new App(s.Term, s.Root.Node, targetFps: 60, asyncPresenting: false);
         return s;
     }
@@ -155,9 +171,9 @@ internal static class BenchWidgets
         s.Extra = panel;
     }
 
-    private static Step Of(bool deep, Action<State, int> change)
+    private static Step Of(bool deep, int width, int height, Action<State, int> change)
     {
-        var s = Build(deep);
+        var s = Build(deep, width, height);
         s.App.RunFrame();
         return frame =>
         {
