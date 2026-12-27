@@ -123,6 +123,8 @@ struct Running<T> {
     start: i64,
     delay: i64,
     duration: i64,
+    // `seconds(duration)`, or the least there is where that is nothing
+    total: f64,
     cancelled: bool,
     // no write is due before this: see `not_before`, and the earliest time for a transition
     wake: i64,
@@ -227,8 +229,18 @@ impl<T: Copy> Scheduler<T> {
         self.started += 1;
         let id = AnimId(self.started);
         let start = steps(self.clock.now());
-        let mut running =
-            Running { id, tag, kind, start, delay, duration, cancelled: false, wake: i64::MIN };
+        let total = if duration > 0 { seconds(duration) } else { f64::from_bits(1) };
+        let mut running = Running {
+            id,
+            tag,
+            kind,
+            start,
+            delay,
+            duration,
+            total,
+            cancelled: false,
+            wake: i64::MIN,
+        };
         if matches!(running.kind, Kind::Transition { .. }) {
             self.transitions += 1;
         } else {
@@ -288,15 +300,11 @@ impl<T: Copy> Scheduler<T> {
                 continue;
             }
             let elapsed = seconds(elapsed - r.delay);
-            let mut total = seconds(r.duration);
-            if total <= 0.0 {
-                // a timer without an interval is never due
-                if matches!(r.kind, Kind::Timer { .. }) {
-                    continue;
-                }
-                // so small that any time passed at all is past the end
-                total = f64::from_bits(1);
+            // a timer without an interval is never due
+            if r.duration <= 0 && matches!(r.kind, Kind::Timer { .. }) {
+                continue;
             }
+            let total = r.total;
             let tag = r.tag;
             match r.kind {
                 Kind::Timer { ref mut last_cycle } => {
