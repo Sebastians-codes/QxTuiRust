@@ -50,7 +50,9 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
 
 - **A NaN inside a larger value** (`Reactive/Signal.cs:29`). The C# compares field by field, NaN
   equal to NaN; the port knows a NaN only when it is the whole value, and tells subscribers
-  again when such a value is set to itself. Parity's signals hold plain floats.
+  again when such a value is set to itself. Pinned by
+  `a_larger_value_holding_a_nan_is_told_again_when_set_to_itself`. Parity's signals hold plain
+  floats.
 
 ## Keys and terminal
 

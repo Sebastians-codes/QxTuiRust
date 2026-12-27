@@ -127,4 +127,12 @@ mod tests {
         signal.set((f32::NAN, 2));
         assert_eq!((signal.get().1, signal.version()), (2, 1));
     }
+
+    #[test]
+    fn a_larger_value_holding_a_nan_is_told_again_when_set_to_itself() {
+        let mut signal = Signal::new((f32::NAN, 1));
+        let (seen, _) = record(&mut signal);
+        signal.set((f32::NAN, 1));
+        assert_eq!((seen.borrow().len(), signal.version()), (1, 1));
+    }
 }
