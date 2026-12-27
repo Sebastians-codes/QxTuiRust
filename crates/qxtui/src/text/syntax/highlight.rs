@@ -240,34 +240,36 @@ fn override_with(tokens: &mut Vec<Token>, start: usize, len: usize, kind: TokenK
 // ---- one language inside another -------------------------------------
 //
 // The state carried from line to line is one int. Inside a Markdown fence or an HTML
-// <script>/<style> it holds three things: which host construct is open (2 values), which
-// language is inside it, and that language's own open block.
+// <script>/<style> it holds three things: which host construct is open, which language is
+// inside it, and that language's own open block. The int has a bit for the host; a language
+// with more than two constructs takes a slot for each further pair of them.
 
 const EMBED_BASE: i32 = 1 << 16;
 const EMBED_SLOTS: usize = 512;
 
-static EMBEDDED: Mutex<Vec<Arc<Language>>> = Mutex::new(Vec::new());
+static EMBEDDED: Mutex<Vec<(Arc<Language>, usize)>> = Mutex::new(Vec::new());
 
 fn embed(host: usize, inner: &Arc<Language>, inner_block: i32) -> i32 {
     let mut embedded = EMBEDDED.lock().unwrap_or_else(PoisonError::into_inner);
-    let id = match embedded.iter().position(|l| Arc::ptr_eq(l, inner)) {
+    let pair = host / 2;
+    let id = match embedded.iter().position(|(l, p)| Arc::ptr_eq(l, inner) && *p == pair) {
         Some(id) => id,
         None if embedded.len() >= EMBED_SLOTS => return START,
         None => {
-            embedded.push(Arc::clone(inner));
+            embedded.push((Arc::clone(inner), pair));
             embedded.len() - 1
         }
     };
-    // the host is 0 or 1 and the id below the slots: both fit
-    (EMBED_BASE + (host + 2 * id) as i32)
+    // the bit is 0 or 1 and the id below the slots: both fit
+    (EMBED_BASE + (host % 2 + 2 * id) as i32)
         .wrapping_add((2 * EMBED_SLOTS as i32).wrapping_mul(inner_block.wrapping_add(1)))
 }
 
 fn unembed(block: i32) -> Option<(usize, Arc<Language>, i32)> {
     let v = usize::try_from(block.checked_sub(EMBED_BASE)?).ok()?;
     let embedded = EMBEDDED.lock().unwrap_or_else(PoisonError::into_inner);
-    let inner = embedded.get(v / 2 % EMBED_SLOTS)?;
-    Some((v % 2, Arc::clone(inner), (v / (2 * EMBED_SLOTS)) as i32 - 1))
+    let (inner, pair) = embedded.get(v / 2 % EMBED_SLOTS)?;
+    Some((v % 2 + 2 * pair, Arc::clone(inner), (v / (2 * EMBED_SLOTS)) as i32 - 1))
 }
 
 /// The language a block state is inside of, when the line it applies to belongs to another
@@ -766,13 +768,23 @@ fn scan_string(
     end
 }
 
-/// Where an interpolation hole closes: its close at depth zero, stepping over nested braces or
-/// parentheses and strings inside it.
+/// Where an interpolation hole closes: its whole closer at depth zero, stepping over nested
+/// brackets of the closer's kind and strings inside it. An empty closer closes at a brace.
 fn hole_end(line: &str, i: usize, end: usize, closer: &str) -> usize {
-    let (open, close) = if closer == ")" { ('(', ')') } else { ('{', '}') };
+    let (open, close) = match closer.as_bytes().first() {
+        Some(b')') => ('(', ')'),
+        Some(b']') => ('[', ']'),
+        _ => ('{', '}'),
+    };
+    // an empty closer is found at the first closing bracket
+    let first = closer.chars().next().unwrap_or(close);
     let mut depth = 0;
-    let mut chars = line.get(i..end).unwrap_or("").char_indices();
+    let hole = line.get(i..end).unwrap_or("");
+    let mut chars = hole.char_indices();
     while let Some((at, c)) = chars.next() {
+        if depth == 0 && c == first && hole[at..].starts_with(closer) {
+            return i + at;
+        }
         if matches!(c, '"' | '\'' | '`') {
             while let Some((_, inner)) = chars.next() {
                 if inner == c {
@@ -784,10 +796,7 @@ fn hole_end(line: &str, i: usize, end: usize, closer: &str) -> usize {
             }
         } else if c == open {
             depth += 1;
-        } else if c == close {
-            if depth == 0 {
-                return i + at;
-            }
+        } else if c == close && depth > 0 {
             depth -= 1;
         }
     }
@@ -959,7 +968,8 @@ fn css_line(line: &str, start: usize, tokens: &mut Vec<Token>) {
 const CLOSERS: [&str; 2] = ["</script", "</style"];
 
 fn find_closer(line: &str, from: usize, host: usize) -> Option<usize> {
-    let closer = CLOSERS[host].as_bytes();
+    // a state left by another language may name a host markup has not got
+    let closer = CLOSERS[host % 2].as_bytes();
     line.as_bytes()[from..]
         .windows(closer.len())
         .position(|w| w.eq_ignore_ascii_case(closer))
