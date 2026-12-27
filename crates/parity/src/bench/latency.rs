@@ -51,7 +51,9 @@ fn page(back: &mut CellBuffer, lines: &[String], n: usize, _: char) {
 
 fn run(mut terminal: StreamTerminal, size: Size, paint: Paint) {
     let waker = terminal.waker();
-    let presenter = Presenter::new(terminal.writer(), Some(waker)).expect("a writer thread");
+    let presenter = Presenter::new(terminal.writer(), Some(waker))
+        .expect("a writer thread")
+        .with_direct(terminal.direct_writer());
     let mut parser = KeyParser::new();
     let mut back = CellBuffer::new(size.w, size.h);
     let mut renderer = Renderer::new(size.w, size.h);
@@ -87,8 +89,10 @@ impl Latency {
         let (input, typist) = io::pipe().expect("a pipe");
         let written = Arc::new(Written::default());
         written.bytes.lock().expect("unpoisoned").reserve(1 << 16);
-        let terminal = StreamTerminal::new(input.into(), Sink(written.clone()), size)
+        let mut terminal = StreamTerminal::new(input.into(), Sink(written.clone()), size)
             .expect("a stream terminal");
+        // a sink in memory never waits
+        terminal.set_direct(Sink(written.clone()));
         // ends when the typist is dropped
         std::thread::spawn(move || run(terminal, size, paint));
         Self { typist, written, frame: Vec::with_capacity(1 << 16) }

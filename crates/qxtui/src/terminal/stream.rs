@@ -102,6 +102,7 @@ fn at_least_one(size: Size) -> Size {
 pub struct StreamTerminal {
     input: OwnedFd,
     output: Output,
+    direct: Option<Output>,
     wake: Wake,
     shared: Arc<Shared>,
     suspended: bool,
@@ -126,7 +127,14 @@ impl StreamTerminal {
             waker: wake.waker(),
         });
         let output: Output = Arc::new(Mutex::new(Box::new(output)));
-        Ok(Self { input, output, wake, shared, suspended: false, ready: false })
+        Ok(Self { input, output, direct: None, wake, shared, suspended: false, ready: false })
+    }
+
+    /// Gives the terminal a second way to the far end that never waits, for small frames: it
+    /// takes what there is room for and says `WouldBlock` for the rest, without changing how
+    /// the output itself behaves (a socket's `send` that does not wait).
+    pub fn set_direct(&mut self, direct: impl Write + Send + 'static) {
+        self.direct = Some(Arc::new(Mutex::new(Box::new(direct))));
     }
 
     pub fn handle(&self) -> StreamHandle {
@@ -152,6 +160,11 @@ impl Terminal for StreamTerminal {
     fn exit(&mut self, keep_screen: bool) -> io::Result<()> {
         self.send(if keep_screen { sequences::EXIT_MODES } else { sequences::EXIT });
         Ok(())
+    }
+
+    fn direct_writer(&self) -> Option<Box<dyn Write + Send>> {
+        let output = self.direct.clone()?;
+        Some(Box::new(Direct(Writer { output, shared: self.shared.clone() })))
     }
 
     fn writer(&self) -> Box<dyn Write + Send> {
@@ -227,6 +240,38 @@ impl Write for Writer {
             }
         }
         Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Writes what there is room for; a failure closes the terminal, as with [`Writer`].
+struct Direct(Writer);
+
+impl Write for Direct {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let Writer { output, shared } = &self.0;
+        if shared.output_closed.load(Ordering::SeqCst) {
+            return Ok(bytes.len());
+        }
+        let written = output.lock().unwrap_or_else(PoisonError::into_inner).write(bytes);
+        match written {
+            Ok(n) => Ok(n),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                Err(error)
+            }
+            Err(_) => {
+                shared.close(&shared.output_closed);
+                Ok(bytes.len())
+            }
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {

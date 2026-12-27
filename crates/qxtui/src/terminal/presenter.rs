@@ -3,8 +3,12 @@
 //! A terminal's output queue is small: when the emulator has not drained it, `write` blocks and
 //! would drag the frame loop down to the emulator's pace. So the loop hands frames to this
 //! thread and never waits; a frame still in the mailbox is replaced by the next one.
+//!
+//! Waking the thread costs as much as drawing a small frame. With a writer that never waits
+//! ([`Presenter::with_direct`]) the loop writes such a frame itself when the thread has nothing
+//! to do, and leaves it only what the terminal had no room for.
 
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -15,6 +19,10 @@ use super::Waker;
 /// Frames go out in pieces this big, so that a resize can cut a stale one short.
 const CHUNK: usize = 64 * 1024;
 
+/// The largest frame the loop writes itself: a bigger one would hold it up for longer than
+/// waking the thread does.
+const DIRECT: usize = 4 * 1024;
+
 /// Ends an escape sequence cut in half, then the synchronized update the frame opened.
 const CUT: &[u8] = b"\x18\x1b[?2026l";
 
@@ -24,6 +32,12 @@ struct State {
     frame: Vec<u8>,
     id: u64,
     waiting: bool,
+    /// A writer that never waits, for the loop's own thread.
+    direct: Option<Box<dyn Write + Send>>,
+    /// The frame the loop wrote only the start of. It is under way: nothing may replace it and
+    /// nothing may go out before the rest of it.
+    rest: Vec<u8>,
+    started_rest: Option<Started>,
     /// The newest frame the writer has taken: it will reach the terminal in full, unless a
     /// resize cuts it, so it is the only safe base for the next delta.
     claimed: u64,
@@ -45,9 +59,20 @@ struct State {
     longest_write: Duration,
 }
 
+/// Where the thread takes up a frame begun on the loop's thread.
+#[derive(Clone, Copy)]
+struct Started {
+    id: u64,
+    written: usize,
+    at: Instant,
+}
+
 impl State {
     fn has_work(&self) -> bool {
-        self.waiting || !self.control.is_empty() || !self.graphics.is_empty()
+        self.started_rest.is_some()
+            || self.waiting
+            || !self.control.is_empty()
+            || !self.graphics.is_empty()
     }
 }
 
@@ -85,6 +110,14 @@ impl Presenter {
         Ok(Self { shared, thread: Some(thread) })
     }
 
+    /// Lets small frames be written by the thread that submits them. `direct` writes to the
+    /// same terminal as the writer thread's output, and never waits: see
+    /// [`Terminal::direct_writer`](super::Terminal::direct_writer). `None` changes nothing.
+    pub fn with_direct(self, direct: Option<Box<dyn Write + Send>>) -> Self {
+        self.shared.state().direct = direct;
+        self
+    }
+
     /// Hands a frame to the writer and gives back an empty buffer for the next one; nothing
     /// is copied. A frame still waiting is dropped, and its id is never
     /// [`written_id`](Self::written_id). `id` is the caller's.
@@ -94,6 +127,13 @@ impl Presenter {
             frame.clear();
             return;
         }
+        if !state.has_work()
+            && !state.writing
+            && (1..=DIRECT).contains(&frame.len())
+            && self.write_now(&mut state, frame, id)
+        {
+            return;
+        }
         state.dropped += u64::from(state.waiting);
         std::mem::swap(&mut state.frame, frame);
         state.id = id;
@@ -101,6 +141,39 @@ impl Presenter {
         drop(state);
         self.shared.work.notify_one();
         frame.clear();
+    }
+
+    /// Writes the frame without waiting, while the lock keeps the thread from starting
+    /// anything. False when none of it went out: it then takes the mailbox like any other. A
+    /// terminal that fails is left to the thread to find, which ends then.
+    fn write_now(&self, state: &mut State, frame: &mut Vec<u8>, id: u64) -> bool {
+        let Some(direct) = state.direct.as_mut() else { return false };
+        let at = Instant::now();
+        let mut written = 0;
+        while written < frame.len() {
+            match direct.write(&frame[written..]) {
+                Ok(n @ 1..) => written += n,
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                _ => break,
+            }
+        }
+        if written == 0 {
+            return false;
+        }
+        state.claimed = id;
+        // an abort meant for an earlier frame must not cut this one
+        self.shared.abort.store(false, Ordering::SeqCst);
+        if written == frame.len() {
+            state.written = id;
+            state.presented += 1;
+            state.longest_write = state.longest_write.max(at.elapsed());
+        } else {
+            std::mem::swap(&mut state.rest, frame);
+            state.started_rest = Some(Started { id, written, at });
+            self.shared.work.notify_one();
+        }
+        frame.clear();
+        true
     }
 
     /// Withdraws the frame the writer has not taken yet. Called before making a delta, it
@@ -256,6 +329,8 @@ fn write_frames(shared: &Shared, mut output: Box<dyn Write + Send>, waker: Optio
     let mut graphics = Vec::new();
     loop {
         let id;
+        // of the frame: what the loop's thread had written of it already, and since when
+        let mut begun = None;
         {
             let mut state = shared.state();
             while !state.has_work() && !state.stopping {
@@ -264,14 +339,21 @@ fn write_frames(shared: &Shared, mut output: Box<dyn Write + Send>, waker: Optio
             if !state.has_work() {
                 return;
             }
-            std::mem::swap(&mut state.control, &mut control);
-            std::mem::swap(&mut state.graphics, &mut graphics);
-            id = std::mem::take(&mut state.waiting).then_some(state.id);
-            if let Some(id) = id {
-                std::mem::swap(&mut state.frame, &mut frame);
-                state.claimed = id;
-                // an abort meant for an earlier frame must not cut this one
-                shared.abort.store(false, Ordering::SeqCst);
+            if let Some(started) = state.started_rest.take() {
+                // alone: what is queued came after it
+                std::mem::swap(&mut state.rest, &mut frame);
+                id = Some(started.id);
+                begun = Some(started);
+            } else {
+                std::mem::swap(&mut state.control, &mut control);
+                std::mem::swap(&mut state.graphics, &mut graphics);
+                id = std::mem::take(&mut state.waiting).then_some(state.id);
+                if let Some(id) = id {
+                    std::mem::swap(&mut state.frame, &mut frame);
+                    state.claimed = id;
+                    // an abort meant for an earlier frame must not cut this one
+                    shared.abort.store(false, Ordering::SeqCst);
+                }
             }
             state.writing = true;
         }
@@ -288,10 +370,10 @@ fn write_frames(shared: &Shared, mut output: Box<dyn Write + Send>, waker: Optio
             return;
         }
         control.clear();
-        let started = Instant::now();
+        let started = begun.map_or_else(Instant::now, |begun| begun.at);
         let mut cut = false;
         if id.is_some() {
-            for chunk in frame.chunks(CHUNK) {
+            for chunk in frame[begun.map_or(0, |begun| begun.written)..].chunks(CHUNK) {
                 cut = shared.abort.swap(false, Ordering::SeqCst);
                 if !write(&mut output, if cut { CUT } else { chunk }) {
                     return;
@@ -632,5 +714,169 @@ mod tests {
             presenter.drain(Duration::from_secs(5));
             presenter.stop();
         }
+    }
+
+    /// The writer of the loop's thread: it takes as much as there is room for.
+    #[derive(Clone, Default)]
+    struct Room(Arc<RoomState>);
+
+    #[derive(Default)]
+    struct RoomState {
+        room: Mutex<usize>,
+        taken: Mutex<Vec<u8>>,
+        dead: AtomicBool,
+    }
+
+    impl Room {
+        fn of(room: usize) -> Self {
+            let taker = Self::default();
+            *taker.0.room.lock().unwrap() = room;
+            taker
+        }
+
+        fn taken(&self) -> String {
+            String::from_utf8_lossy(&self.0.taken.lock().unwrap()).into_owned()
+        }
+    }
+
+    impl Write for Room {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if self.0.dead.load(Ordering::SeqCst) {
+                return Err(ErrorKind::BrokenPipe.into());
+            }
+            let mut room = self.0.room.lock().unwrap();
+            let n = bytes.len().min(*room);
+            if n == 0 {
+                return Err(ErrorKind::WouldBlock.into());
+            }
+            *room -= n;
+            self.0.taken.lock().unwrap().extend_from_slice(&bytes[..n]);
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn with_room(sink: &Sink, room: &Room) -> Presenter {
+        sink.presenter().with_direct(Some(Box::new(room.clone())))
+    }
+
+    #[test]
+    fn a_small_frame_goes_out_on_the_thread_that_submits_it() {
+        let (sink, room) = (Sink::default(), Room::of(1000));
+        let presenter = with_room(&sink, &room);
+        let mut frame = b"small".to_vec();
+        presenter.submit(&mut frame, 1);
+        assert!(frame.is_empty());
+        assert_eq!((presenter.written_id(), presenter.claimed_id()), (1, 1));
+        assert_eq!((presenter.presented(), presenter.dropped()), (1, 0));
+        assert_eq!(room.taken(), "small");
+        assert!(sink.writes().is_empty());
+    }
+
+    #[test]
+    fn a_big_frame_is_the_threads() {
+        let (sink, room) = (Sink::default(), Room::of(1 << 20));
+        let presenter = with_room(&sink, &room);
+        submit(&presenter, &vec![b'x'; DIRECT + 1], 1);
+        until(|| presenter.written_id() == 1);
+        assert_eq!(sink.writes().concat().len(), DIRECT + 1);
+        assert_eq!(room.taken(), "");
+    }
+
+    #[test]
+    fn the_rest_of_a_part_written_frame_goes_first_and_cannot_be_replaced() {
+        let (sink, room) = (Sink::blocked(), Room::of(3));
+        let presenter = with_room(&sink, &room);
+        submit(&presenter, b"onetwo", 1);
+        assert_eq!((presenter.claimed_id(), presenter.written_id()), (1, 0));
+        sink.entered();
+        submit(&presenter, b"stale", 2);
+        submit(&presenter, b"latest", 3);
+        assert!(presenter.submit_control(b"mode"));
+        assert_eq!(presenter.dropped(), 1);
+        assert!(presenter.cancel_pending());
+        submit(&presenter, b"last", 4);
+        sink.block(false);
+        presenter.drain(Duration::from_secs(10));
+        assert_eq!(room.taken(), "one");
+        assert_eq!(texts(&sink), ["two", "mode", "last"]);
+        assert_eq!((presenter.written_id(), presenter.presented(), presenter.dropped()), (4, 2, 2));
+    }
+
+    #[test]
+    fn a_resize_cuts_the_rest_short() {
+        // the lock is held until the resize has come, so the thread has not begun the rest
+        let (sink, room) = (Sink::default(), Room::of(3));
+        let presenter = with_room(&sink, &room);
+        {
+            let mut state = presenter.shared.state();
+            let mut frame = b"onetwo".to_vec();
+            assert!(presenter.write_now(&mut state, &mut frame, 1));
+            presenter.shared.abort.store(true, Ordering::SeqCst);
+        }
+        presenter.drain(Duration::from_secs(10));
+        assert_eq!(sink.writes(), [CUT]);
+        assert_eq!((presenter.written_id(), presenter.claimed_id()), (0, 0));
+    }
+
+    #[test]
+    fn a_full_terminal_leaves_the_frame_to_the_thread() {
+        let (sink, room) = (Sink::blocked(), Room::of(0));
+        let presenter = with_room(&sink, &room);
+        submit(&presenter, b"first", 1);
+        sink.entered();
+        // the thread is busy: nothing may overtake it, however much room there is now
+        *room.0.room.lock().unwrap() = 100;
+        submit(&presenter, b"second", 2);
+        sink.block(false);
+        presenter.drain(Duration::from_secs(10));
+        assert_eq!(texts(&sink), ["first", "second"]);
+        assert_eq!(room.taken(), "");
+        submit(&presenter, b"third", 3);
+        assert_eq!(room.taken(), "third");
+    }
+
+    #[test]
+    fn a_dead_terminal_is_found_by_the_thread() {
+        let room = Room::of(100);
+        room.0.dead.store(true, Ordering::SeqCst);
+        let presenter =
+            Presenter::new(Box::new(Gone(false)), None).unwrap().with_direct(Some(Box::new(room)));
+        submit(&presenter, b"a", 1);
+        until(|| presenter.ended());
+        assert_eq!(presenter.written_id(), 0);
+    }
+
+    #[test]
+    fn whatever_the_room_the_bytes_arrive_whole_and_in_order() {
+        // one stream for both writers, as one terminal is
+        let room = Room::of(0);
+        let shared = room.0.clone();
+        struct Both(Arc<RoomState>);
+        impl Write for Both {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.taken.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let presenter = Presenter::new(Box::new(Both(shared)), None)
+            .unwrap()
+            .with_direct(Some(Box::new(room.clone())));
+        let mut wanted = String::new();
+        for i in 0..2000usize {
+            *room.0.room.lock().unwrap() = i * 7 % 13;
+            let text = format!("<frame {i}>");
+            submit(&presenter, text.as_bytes(), i as u64 + 1);
+            wanted += &text;
+            presenter.drain(Duration::from_secs(10));
+        }
+        assert_eq!(room.taken(), wanted);
+        assert_eq!(presenter.presented(), 2000);
     }
 }

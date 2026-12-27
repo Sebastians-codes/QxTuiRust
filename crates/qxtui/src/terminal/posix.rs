@@ -5,7 +5,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,6 +19,7 @@ use super::{Terminal, Waker, restore, sequences};
 use crate::geom::Size;
 
 pub struct PosixTerminal {
+    path: PathBuf,
     tty: File,
     wake: Wake,
     /// The mode found, put back on exit.
@@ -49,6 +50,7 @@ impl PosixTerminal {
         // lost, as to a pane still being laid out while it opens
         let resizes = Resizes::listen()?;
         let mut terminal = Self {
+            path: path.to_owned(),
             tty,
             wake: Wake::new()?,
             mode,
@@ -103,6 +105,15 @@ impl Terminal for PosixTerminal {
         tcsetattr(&self.tty, OptionalActions::Drain, &self.mode)?;
         self.forget();
         written
+    }
+
+    fn direct_writer(&self) -> Option<Box<dyn Write + Send>> {
+        // opened anew: the flag sits on the open file, which a duplicate would share with
+        // the shell
+        let mut how = OpenOptions::new();
+        how.write(true).custom_flags((OFlags::NOCTTY | OFlags::NONBLOCK).bits() as i32);
+        let tty = how.open(&self.path).ok()?;
+        Some(Box::new(Writer { tty: Ok(tty), gate: self.gate.clone() }))
     }
 
     fn writer(&self) -> Box<dyn Write + Send> {
@@ -177,5 +188,27 @@ impl Write for Writer {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rustix::fs::{OFlags, fcntl_getfl};
+    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+
+    use super::*;
+
+    #[test]
+    fn the_direct_writer_says_full_and_leaves_the_other_descriptions_waiting() {
+        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        grantpt(&master).unwrap();
+        unlockpt(&master).unwrap();
+        let name = ptsname(&master, Vec::new()).unwrap().into_string().unwrap();
+        let terminal = PosixTerminal::at(Path::new(&name)).unwrap();
+        let mut direct = terminal.direct_writer().unwrap();
+        // nobody reads the master: it fills
+        let full = (0..1 << 16).find_map(|_| direct.write(&[b'x'; 4096]).err());
+        assert_eq!(full.map(|error| error.kind()), Some(io::ErrorKind::WouldBlock));
+        assert!(!fcntl_getfl(&terminal.tty).unwrap().contains(OFlags::NONBLOCK));
     }
 }
