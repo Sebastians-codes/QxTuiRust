@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustix::fs::OFlags;
+use rustix::io::Errno;
 use rustix::termios::{OptionalActions, Termios, tcgetattr, tcgetwinsize, tcsetattr};
 
 use super::restore::Gate;
@@ -30,6 +31,8 @@ pub struct PosixTerminal {
     paused: bool,
     /// The last wait found input: the next read need not ask again.
     ready: bool,
+    /// The far end is gone: there is nothing more to read, and polling it would never sleep.
+    hung: bool,
     /// The entry for the panic hook, while entered.
     entered: Option<u64>,
     gate: Arc<Gate>,
@@ -58,6 +61,7 @@ impl PosixTerminal {
             resizes,
             paused: false,
             ready: false,
+            hung: false,
             entered: None,
             gate: Arc::default(),
         };
@@ -74,6 +78,14 @@ impl PosixTerminal {
         }
     }
 
+    /// Another open of the tty, whose writes never wait. Opened anew: the flag sits on the
+    /// open file, which a duplicate would share with the shell.
+    fn reopen(&self) -> io::Result<File> {
+        let mut how = OpenOptions::new();
+        how.write(true).custom_flags((OFlags::NOCTTY | OFlags::NONBLOCK).bits() as i32);
+        how.open(&self.path)
+    }
+
     fn forget(&mut self) {
         if let Some(id) = self.entered.take() {
             restore::remove(id);
@@ -88,7 +100,8 @@ impl Terminal for PosixTerminal {
 
     fn enter(&mut self) -> io::Result<()> {
         self.forget();
-        let spare = self.tty.as_fd().try_clone_to_owned()?;
+        // the panic hook's: it must not wait on a terminal that takes nothing
+        let spare = self.reopen()?.into();
         self.gate.open();
         self.entered = Some(restore::add(spare, self.mode.clone(), self.gate.clone()));
         let mut raw = self.mode.clone();
@@ -108,11 +121,7 @@ impl Terminal for PosixTerminal {
     }
 
     fn direct_writer(&self) -> Option<Box<dyn Write + Send>> {
-        // opened anew: the flag sits on the open file, which a duplicate would share with
-        // the shell
-        let mut how = OpenOptions::new();
-        how.write(true).custom_flags((OFlags::NOCTTY | OFlags::NONBLOCK).bits() as i32);
-        let tty = how.open(&self.path).ok()?;
+        let tty = self.reopen().ok()?;
         Some(Box::new(Writer { tty: Ok(tty), gate: self.gate.clone() }))
     }
 
@@ -121,14 +130,25 @@ impl Terminal for PosixTerminal {
     }
 
     fn read(&mut self, into: &mut [u8]) -> usize {
-        if self.paused || !(std::mem::take(&mut self.ready) || readable(self.tty.as_fd())) {
+        if self.paused
+            || self.hung
+            || into.is_empty()
+            || !(std::mem::take(&mut self.ready) || readable(self.tty.as_fd()))
+        {
             return 0;
         }
-        rustix::io::read(&self.tty, into).unwrap_or(0)
+        match rustix::io::read(&self.tty, into) {
+            Ok(n @ 1..) => n,
+            Err(Errno::INTR | Errno::AGAIN) => 0,
+            _ => {
+                self.hung = true;
+                0
+            }
+        }
     }
 
     fn wait(&mut self, limit: Option<Duration>) {
-        let input = (!self.paused).then(|| self.tty.as_fd());
+        let input = (!self.paused && !self.hung).then(|| self.tty.as_fd());
         [self.ready, _] = self.wake.wait([input, Some(self.resizes.fd())], limit);
     }
 
@@ -158,9 +178,10 @@ impl Terminal for PosixTerminal {
         self.paused = false;
     }
 
-    /// True after a panic elsewhere gave the terminal back: the loop has nothing to draw on.
+    /// True once the terminal has hung up, or after a panic elsewhere gave it back: either way
+    /// the loop has nothing to draw on.
     fn closed(&self) -> bool {
-        self.gate.given_back()
+        self.hung || self.gate.given_back()
     }
 }
 

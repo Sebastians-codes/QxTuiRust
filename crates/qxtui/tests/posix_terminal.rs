@@ -5,7 +5,7 @@ use std::io::Write;
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use qxtui::geom::Size;
 use qxtui::terminal::{PosixTerminal, Presenter, Terminal, restore, sequences};
@@ -210,4 +210,43 @@ fn a_panic_that_is_caught_leaves_the_terminal_alone() {
     assert!(caught.is_err());
     assert!(emulator.raw() && !terminal.closed());
     assert_eq!(emulator.read(), b"");
+}
+
+#[test]
+fn a_terminal_that_hangs_up_is_closed_and_waited_on_no_more() {
+    let _alone = alone();
+    let emulator = Emulator::new(SIZE);
+    let mut terminal = PosixTerminal::at(&emulator.path).unwrap();
+    terminal.enter().unwrap();
+    drop(emulator);
+    terminal.wait(None);
+    assert_eq!(read(&mut terminal), b"");
+    assert!(terminal.closed());
+    let before = Instant::now();
+    terminal.wait(Some(Duration::from_millis(50)));
+    assert!(before.elapsed() >= Duration::from_millis(50));
+}
+
+#[test]
+fn a_panic_puts_the_mode_back_though_the_terminal_takes_nothing() {
+    let _alone = alone();
+    let emulator = Emulator::new(SIZE);
+    let mut terminal = PosixTerminal::at(&emulator.path).unwrap();
+    terminal.enter().unwrap();
+    // nobody reads: the terminal fills, and a writer blocks in the middle of a frame
+    let mut direct = terminal.direct_writer().unwrap();
+    while direct.write(&[b'x'; 4096]).is_ok() {}
+    let mut writer = terminal.writer();
+    let stuck = std::thread::spawn(move || writer.write_all(&[b'y'; 1 << 16]));
+    std::thread::sleep(Duration::from_millis(50));
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(std::thread::spawn(|| panic!("elsewhere")).join().is_err());
+    });
+    assert_eq!(ended.recv_timeout(Duration::from_secs(3)), Ok(true), "the hook never finished");
+    assert!(!emulator.raw());
+    // reading lets the writer go
+    while !stuck.is_finished() {
+        emulator.read();
+    }
 }

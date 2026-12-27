@@ -72,7 +72,7 @@ impl Wake {
         if poll(&mut fds[..n], limit.as_ref()).is_err() {
             return ready;
         }
-        let mut answered = fds[1..n].iter().map(|fd| !fd.revents().is_empty());
+        let mut answered = fds[1..n].iter().map(has_input);
         for (ready, other) in ready.iter_mut().zip(others) {
             *ready = other.is_some() && answered.next() == Some(true);
         }
@@ -81,15 +81,21 @@ impl Wake {
             // this return. The other way round its byte could be read here with the flag left
             // set, and nothing would ever wake again.
             let _ = rustix::io::read(&self.pipe, &mut [0; 16]);
-            self.waker.0.pending.store(false, Ordering::SeqCst);
+            // a swap, to see what was written before the wake
+            self.waker.0.pending.swap(false, Ordering::SeqCst);
         }
         ready
     }
+}
+
+/// Input or its end; not an error alone, after which a read might wait.
+fn has_input(fd: &PollFd<'_>) -> bool {
+    fd.revents().intersects(PollFlags::IN | PollFlags::HUP)
 }
 
 /// Whether `fd` has something to read, or has ended, right now.
 pub(super) fn readable(fd: BorrowedFd<'_>) -> bool {
     let mut fds = [PollFd::from_borrowed_fd(fd, PollFlags::IN)];
     let now = Timespec { tv_sec: 0, tv_nsec: 0 };
-    poll(&mut fds, Some(&now)).is_ok_and(|n| n > 0)
+    poll(&mut fds, Some(&now)).is_ok() && has_input(&fds[0])
 }

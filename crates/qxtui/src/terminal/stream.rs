@@ -172,7 +172,8 @@ impl Terminal for StreamTerminal {
     }
 
     fn read(&mut self, into: &mut [u8]) -> usize {
-        if self.suspended || into.is_empty() || self.closed() {
+        // an output that failed leaves what has arrived to be read
+        if self.suspended || into.is_empty() || self.shared.input_closed.load(Ordering::SeqCst) {
             return 0;
         }
         if !(std::mem::take(&mut self.ready) || readable(self.input.as_fd())) {
@@ -190,7 +191,8 @@ impl Terminal for StreamTerminal {
 
     fn wait(&mut self, limit: Option<Duration>) {
         // an ended input is always readable: waiting on it would spin
-        let input = (!self.suspended && !self.closed()).then(|| self.input.as_fd());
+        let input = (!self.suspended && !self.shared.input_closed.load(Ordering::SeqCst))
+            .then(|| self.input.as_fd());
         [self.ready, _] = self.wake.wait([input, None], limit);
     }
 
@@ -401,6 +403,20 @@ mod tests {
         terminal.writer().write_all(b"again").unwrap();
         terminal.enter().unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn what_has_arrived_is_read_though_the_output_failed() {
+        let (ours, mut far) = UnixStream::pair().unwrap();
+        let size = Size { w: 20, h: 5 };
+        let mut terminal = StreamTerminal::new(ours.into(), Failing, size).unwrap();
+        far.write_all(b"\x13").unwrap();
+        terminal.writer().write_all(b"frame").unwrap();
+        assert!(terminal.closed());
+        terminal.wait(None);
+        let mut into = [0; 8];
+        assert_eq!(terminal.read(&mut into), 1);
+        assert_eq!(into[0], 0x13);
     }
 
     #[test]

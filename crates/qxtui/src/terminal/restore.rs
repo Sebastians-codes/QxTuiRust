@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Once, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
+use rustix::io::Errno;
 use rustix::termios::{OptionalActions, Termios, tcsetattr};
 
 use super::sequences;
@@ -36,7 +37,7 @@ impl Gate {
     }
 }
 
-/// A terminal to put back: how to write to it, and its mode from before.
+/// A terminal to put back: how to write to it without waiting, and its mode from before.
 struct Entry {
     id: u64,
     tty: OwnedFd,
@@ -101,11 +102,15 @@ fn restore() {
         }
         // a frame may be cut in half: CAN ends its escape sequence, then its synchronized
         // update is closed
+        // `tty` never waits, so that a full terminal cannot keep the mode from being put back
+        let until = Instant::now() + Duration::from_millis(200);
         for mut bytes in [&b"\x18\x1b[?2026l"[..], sequences::EXIT] {
             while !bytes.is_empty() {
                 match rustix::io::write(&entry.tty, bytes) {
                     Ok(n @ 1..) => bytes = &bytes[n..],
-                    Err(rustix::io::Errno::INTR) => {}
+                    Err(Errno::INTR | Errno::AGAIN) if Instant::now() < until => {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
                     _ => break,
                 }
             }
