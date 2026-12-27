@@ -9,6 +9,7 @@ mod render;
 mod text;
 mod theme;
 mod time;
+mod typed;
 mod widgets;
 
 /// A scene's frames, borrowing from the scene rather than copying them out.
@@ -34,6 +35,7 @@ pub fn scenes() -> Vec<(String, Build)> {
         theme::scenes(),
         text::scenes(),
         widgets::scenes(),
+        typed::scenes(),
     ] {
         scenes.extend(more);
     }

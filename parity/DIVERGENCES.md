@@ -346,5 +346,32 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   the removed widget last painted (`DetachSubtree`, `erase`). In the port adding, removing,
   detaching and attaching under a detached widget do nothing on screen; the scripts skip
   those four there and do the rest (`crates/parity/tests/screen.rs`). Setting a style or
-  collapsing one there asks for a layout in both.
-  Test: `what_is_added_off_screen_asks_for_no_layout`. Put to the overseer.
+  collapsing one there asks for a layout in both. The C# also mounts (`OnMount`) a widget
+  added under a detached one.
+  Test: `what_is_added_off_screen_asks_for_no_layout`. Agreed.
+
+## Tree view
+
+The C# holds the cursor, the anchor and a multiple selection as row numbers (`Widgets/TreeView.cs`,
+a C# bug); the port holds them as nodes. The scripts keep clear of rows changing above the
+selection and of closing a folder with selected nodes in it. Tests are in
+`crates/qxtui/src/widgets/tree_view/tests.rs`.
+
+- **Rows that change above the selection.** In the C# the same row numbers then name other
+  nodes. Here cursor and selection stay on their nodes. Tests:
+  `cursor_and_selection_stay_on_their_nodes_while_rows_above_open_and_close`,
+  `a_reload_of_the_same_keys_keeps_cursor_and_selection`.
+- **A closed folder takes what it hides out of the selection**, so that a delete or a move never
+  acts on what cannot be seen; if that was all of it, the folder is selected. Opening it again
+  brings nothing back. Tests: `closing_a_folder_takes_what_it_hides_out_of_the_selection`,
+  `a_folder_that_hides_all_of_the_selection_is_selected_instead`.
+- **A node that goes away** hands the cursor, and the anchor, to its next sibling, else the one
+  before, else its parent. Test:
+  `a_node_that_goes_hands_the_cursor_to_the_next_then_the_one_before_then_its_parent`.
+- **The mark on what a selected folder holds** is there when the folder is scrolled above the
+  view, and under a selected folder inside a selected folder. The C# drops it in both. Test:
+  `a_selected_folder_above_the_view_marks_the_rows_under_it`.
+- **A pointer that never moved** (`Core/App.cs:1152`, a C# bug). It starts at (0, 0), so a tree
+  in the top left corner lights its first row before any mouse is there. In the port the pointer
+  is nowhere until it moves; the scripts put the C# one off screen. Test:
+  `a_tree_shows_its_hierarchy_with_glyphs`.

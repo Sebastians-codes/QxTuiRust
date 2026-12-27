@@ -22,6 +22,13 @@ impl<'a> Canvas<'a> {
         Self { buf, rect, clip, theme }
     }
 
+    /// This canvas with text also kept inside `area`: a widget's inside, when it has a margin.
+    pub fn clipped(&mut self, area: Rect) -> Canvas<'_> {
+        let at = Rect::new(self.screen_x(area.x), self.screen_y(area.y), area.w, area.h);
+        let clip = self.clip.intersect(at);
+        Canvas { buf: &mut *self.buf, rect: self.rect, clip, theme: self.theme }
+    }
+
     pub fn width(&self) -> i32 {
         self.rect.w
     }
