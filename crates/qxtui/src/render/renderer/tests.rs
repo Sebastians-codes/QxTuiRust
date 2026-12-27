@@ -922,6 +922,46 @@ fn big_frames_in_parallel_bands_show_exactly_the_buffer() {
     }
 }
 
+/// About the most runs a frame may have, and with cells that differ without being sent.
+#[test]
+fn bands_find_the_changes_one_thread_finds() {
+    let (w, h) = (300, 150);
+    let mut rng = Rng(23);
+    let mut alone = renderer(w, h);
+    let mut split = renderer(w, h);
+    let mut back = CellBuffer::new(w, h);
+    let mut seen = [0; 3];
+    for round in 0..120 {
+        back.clear_dirty();
+        if round % 3 > 0 {
+            back.mark_all_dirty();
+        }
+        for _ in 0..[0, 60, 120, 170, 200, 1500][round % 6] {
+            // mostly below where the threads are asked for help, and often over another emoji
+            let (x, y) = (rng.below(75) as i32 * 4, rng.pick(&[40, 0]) + rng.below(110) as i32);
+            let text = rng.pick(&["x", "中", "\u{1F600}", "\u{1F601}", "abcdefgh"]);
+            back.write_text(x, y, text, TextStyle::default());
+            // whole rows at times
+            if rng.below(100) == 0 {
+                back.fill_rect(Rect::new(0, y, w, 2), Cell::EMPTY);
+            }
+        }
+        let scan_all = round % 5 == 0;
+        let one = alone.diff(&back, scan_all, 1);
+        let many = split.diff(&back, scan_all, 2 + round % 40);
+        assert_eq!((one.cells, one.too_many), (many.cells, many.too_many), "round {round}");
+        assert_eq!(alone.damage, split.damage, "round {round}");
+        assert!(one.too_many || one.passed_over == many.passed_over, "round {round}");
+        seen[0] += usize::from(one.too_many);
+        seen[1] += usize::from(!one.too_many && !alone.damage.is_empty());
+        seen[2] += usize::from(!one.too_many && one.passed_over);
+        for r in [&mut alone, &mut split] {
+            r.prev.copy_from_slice(back.cells());
+        }
+    }
+    assert!(seen.iter().all(|&n| n > 5), "too many, some, passed over: {seen:?}");
+}
+
 fn frames_in_bands_show_the_buffer(threads: usize) {
     let (w, h) = (320, 120);
     let mut back = CellBuffer::new(w, h);
