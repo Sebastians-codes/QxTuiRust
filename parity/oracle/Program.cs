@@ -14,6 +14,8 @@ var modules = new Dictionary<string, Action<Script, Reply>>
     // one line per module, each in a file of its own (parity/oracle/<Name>.cs)
     ["color"] = Basics.Color,
     ["width"] = Basics.Width,
+    ["layout"] = Layouts.Run,
+    ["anim"] = Anims.Run,
 };
 
 if (args.Length > 0 && args[0] == "bench") return Bench.Run(args[1..]);

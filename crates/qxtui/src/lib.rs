@@ -1,8 +1,11 @@
 //! QxTui: a terminal UI framework, ported from the C# QxTui (see PORTING.md).
 
+pub mod anim;
 pub mod color;
 pub mod geom;
+pub mod layout;
 pub mod render;
+pub mod signal;
 
 pub use color::Color;
 pub use geom::{Point, Rect, Size};
