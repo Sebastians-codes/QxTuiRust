@@ -97,7 +97,6 @@ struct Table {
 #[derive(Default)]
 struct Scratch {
     table: Table,
-    term: Vec<u8>,
     wide_term: Vec<u16>,
     wide: Vec<u16>,
     /// The byte where the character of each unit of `wide` starts.
@@ -163,10 +162,9 @@ pub fn score_into(text: &str, query: &str, positions: &mut [usize]) -> Option<(i
             let room = positions.len() - count;
             let out = &mut positions[count..];
             let (score, found) = if ascii {
-                s.term.clear();
-                s.term.extend(term.bytes().map(|b| if case_sensitive { b } else { b.lower() }));
-                let out = &mut out[..room.min(s.term.len())];
-                match_term(&mut s.table, text.as_bytes(), &s.term, case_sensitive, out)?
+                // already in the case it is matched in: a capital makes the query exact
+                let out = &mut out[..room.min(term.len())];
+                match_term(&mut s.table, text.as_bytes(), term.as_bytes(), case_sensitive, out)?
             } else {
                 s.wide_term.clear();
                 let units = term.encode_utf16();
