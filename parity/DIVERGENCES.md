@@ -45,6 +45,11 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
 - **A sampler with interval 0** (`Core/SmoothedSampler.cs:43`). Value and phase are 0/0, NaN.
   The port shows the last sample. Parity uses no interval of 0.
   Test: `a_sampler_without_an_interval_shows_the_last_sample`.
+- **A tick from inside a write that takes entries out**
+  (`Animation/AnimationScheduler.cs:140-142`). The outer tick walks on with its old index into
+  a list the inner one has shortened (`RemoveAt`, `:207`), and throws. The port ends the outer
+  tick there. Parity makes none.
+  Test: `a_tick_from_a_write_that_takes_entries_out_ends_the_outer_one`.
 
 ## Signals
 
