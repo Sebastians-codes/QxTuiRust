@@ -168,6 +168,12 @@ it sees what `Render` would. `paint` stays read-only; `Canvas` takes the scroll 
 `prepare` says is delivered after the frame, and a change it makes to the tree shows in the
 next one. `before_frame` is the C#'s `BeforeFrame`: before layout, overlays only.
 
+Pictures need no subscriptions. `View` and `Cx` have `graphics()`: whether the terminal can
+draw them (it answers a moment after the start), the cell's size in pixels, and a count of how
+often the terminal forgot what it was sent. A picture widget returns those from `watch`, so a
+change repaints it, and its `prepare` sends again when the count differs from the one it sent
+under. One that is hidden at the time finds that out when it is next painted.
+
 ### Settings on a widget, and widgets of unknown type
 
 What the C# sets on any widget from outside is kept in its slot and set through the `Ui`:
@@ -577,14 +583,14 @@ What the two apps do with `App`, and where it is:
 | --- | --- |
 | `Focus`, `Focused`, `PushOverlay`, `PopOverlay`, `OverlayCount`, `SetRoot` | the same names on `Ui` and `cx.ui` (`open`, `close`) |
 | `Post`, `Invoke`, `Effect`, `OnMessage` | `sender`, `spawn`, `update` |
-| `KeyPreview`, `OnKey`, `OnKeyRelease`, `MousePreview`, `OnPaste`, `WidgetError`, `FocusChanged`, `CellSizeChanged` | methods of `App` |
+| `KeyPreview`, `OnKey`, `OnKeyRelease`, `MousePreview`, `OnPaste`, `WidgetError`, `FocusChanged`, `CellSizeChanged`, `GraphicsAvailableChanged`, `GraphicsReset` | methods of `App`; a widget watches `graphics()` |
 | `IsOpen`, `OverlayAt` | `is_open`, `overlay_at` |
 | `InvalidateAll`, `RequestLayout`, `PasteIntoFocusedInput`, `Stats` | on `Ui` |
 | `ClipboardReader`, `ClipboardWriter`, `ExternalRunner` | `set_clipboard`, `set_runner`, per `Ui` |
 | `ToastPlacement`, `OverlayShadows`, `AnimateOverlays`, `KittyKeyboard`, `KittyGraphics`, target frame rate | settings on `Ui` |
 | `Scheduler` | `after`, `every`, `animate` |
 | `Copy`, clipboard read and write, `Toast`, `BeginDrag`, `ScrollHint` | on `Ui` and `cx.ui` |
-| `SendGraphics`, cell pixel size, `GraphicsReset` | `send_graphics`, `cell_pixels`, a method of `App` |
+| `SendGraphics`, `GraphicsAvailable`, cell pixel size | `send_graphics`, `graphics()` |
 | `TryReadScreen`, `AfterFrame`, `BackWidth/Height`, `Pointer` | `screen_cell`, `after_frame`, `size`, `pointer` |
 | `RunExternal`, `Quit`, `Run`, `Wake` | the same |
 | xidian's `ITerminal` wrapper for Alt keys | wrap the `Terminal` trait |
