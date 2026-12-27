@@ -17,3 +17,13 @@ An entry: what differs, why, the test that pins it, who agreed.
   (`wraps_in_csharp`, `cursor_report_wraps_in_csharp`). Pinned by `overlong_numbers_do_not_wrap_round_to_small_ones`
   (`terminal/keys/tests.rs`) and `a_report_with_an_overflowing_number_is_none`
   (`terminal/cpr.rs`).
+- **An ESC gets out of an unfinished string (a C# bug).** `Terminal/KeyParser.cs:264-283`: in a
+  DCS or APC string, an ESC not followed by `\` is dropped and the string goes on, so ESC P
+  (Alt+Shift+P without the kitty protocol) swallows every key until CAN or SUB. The port drops
+  the string and reads the ESC and that byte as a new sequence, as OSC does; CAN and SUB still
+  abort. `:334-346`: a lone Esc after a string's ESC is never released, in DCS, APC or OSC; the
+  port gives Escape after the settle time and counts it as pending. No string ends without an
+  ESC. The keys oracle adjusts exactly these two cases (`Keys.cs`, by the parser's state). Pinned
+  by `an_escape_sequence_ends_an_unfinished_string`, `a_lone_esc_gets_out_of_a_string` and
+  `a_string_without_an_esc_waits_however_long` (`terminal/keys/tests.rs`). Decided by the
+  overseer.

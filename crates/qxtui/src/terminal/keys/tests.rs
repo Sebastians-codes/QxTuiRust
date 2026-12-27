@@ -447,3 +447,42 @@ fn overlong_numbers_do_not_wrap_round_to_small_ones() {
     assert_eq!((p.cell_pixels(), p.window_pixels()), ((0, 0), (0, 0)));
     assert_eq!(parser(b"\x1b[?4294968312;1$y").pixel_mouse_supported(), None);
 }
+
+// ---- strings cut off
+
+#[test]
+fn an_escape_sequence_ends_an_unfinished_string() {
+    // Alt+Shift+P and Alt+Underscore open DCS and APC
+    for open in ["\x1bP", "\x1b_", "\x1b]"] {
+        let bytes = format!("{open}abc\x1b[Bx");
+        assert_eq!(names(&bytes), [Key::Down, Key::Char], "{bytes:?}");
+    }
+    let mut p = parser(b"\x1bP>|half\x1b]11;rgb:0/0/0\x07");
+    assert_eq!(p.terminal_name(), None);
+    assert_eq!(p.background(), Some(Color::rgb(0, 0, 0)));
+    assert_eq!(p.read_key(), None);
+}
+
+#[test]
+fn a_lone_esc_gets_out_of_a_string() {
+    for open in ["\x1bP", "\x1b_", "\x1b]"] {
+        let mut p = parser(open.as_bytes());
+        p.feed(b"typed\x1b", 1000);
+        assert!(p.has_pending(), "{open:?}");
+        p.flush(1000 + ESC_SETTLE_MS - 1);
+        assert_eq!(p.read_key(), None);
+        p.flush(1000 + ESC_SETTLE_MS);
+        assert_eq!(p.read_key(), Some(KeyEvent::of(Key::Escape)), "{open:?}");
+        p.feed(b"q", 2000);
+        assert_eq!(p.read_key(), Some(KeyEvent::of_char('q')), "{open:?}");
+    }
+}
+
+#[test]
+fn a_string_without_an_esc_waits_however_long() {
+    let mut p = parser(b"\x1bP>|fo");
+    p.flush(1_000_000);
+    p.feed(b"ot\x1b\\", 1_000_000);
+    assert_eq!(p.terminal_name(), Some("foot"));
+    assert_eq!(p.read_key(), None);
+}

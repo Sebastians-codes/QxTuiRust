@@ -217,10 +217,11 @@ impl KeyParser {
         }
     }
 
-    /// End of a frame: a lone Esc pending for [`ESC_SETTLE_MS`] is the Esc key. A sequence cut
-    /// in the middle keeps waiting: resetting it would leak the rest as typed keys.
+    /// End of a frame: a lone Esc pending for [`ESC_SETTLE_MS`] is the Esc key, and ends a
+    /// DCS, APC or OSC string it arrived in. Any other sequence cut in the middle keeps
+    /// waiting: resetting it would leak the rest as typed keys.
     pub fn flush(&mut self, now: u64) {
-        if self.state == State::Esc && now.saturating_sub(self.esc_since) >= ESC_SETTLE_MS {
+        if self.has_pending() && now.saturating_sub(self.esc_since) >= ESC_SETTLE_MS {
             self.keys.push_back(KeyEvent::of(Key::Escape));
             self.state = State::Ground;
         }
@@ -228,7 +229,7 @@ impl KeyParser {
 
     /// Whether a lone Esc is waiting.
     pub fn has_pending(&self) -> bool {
-        self.state == State::Esc
+        matches!(self.state, State::Esc | State::DcsEsc | State::OscEsc)
     }
 
     pub fn has_keys(&self) -> bool {
@@ -374,25 +375,23 @@ impl KeyParser {
             State::Csi => self.csi(b),
             State::Dcs => match b {
                 0x18 | 0x1a => self.state = State::Ground, // CAN/SUB: the VT standard's abort
-                0x1b => self.state = State::DcsEsc,
+                0x1b => self.string_esc(State::DcsEsc, now),
                 _ => self.dcs.push(b),
             },
-            State::DcsEsc => {
-                self.state = match b {
-                    b'\\' => {
-                        self.finish_dcs();
-                        State::Ground
-                    }
-                    0x18 | 0x1a => State::Ground,
-                    _ => State::Dcs, // a lone ESC inside the string
-                };
-            }
+            State::DcsEsc => match b {
+                b'\\' => {
+                    self.finish_dcs();
+                    self.state = State::Ground;
+                }
+                0x18 | 0x1a => self.state = State::Ground,
+                _ => self.cut_off(b, now),
+            },
             State::Osc => match b {
                 0x07 => {
                     self.finish_osc();
                     self.state = State::Ground;
                 }
-                0x1b => self.state = State::OscEsc,
+                0x1b => self.string_esc(State::OscEsc, now),
                 0x18 | 0x1a => self.state = State::Ground,
                 _ => self.osc.push(b),
             },
@@ -401,9 +400,7 @@ impl KeyParser {
                     self.finish_osc();
                     self.state = State::Ground;
                 } else {
-                    // the string was cut off, and this ESC starts something new
-                    self.state = State::Esc;
-                    self.byte(b, now);
+                    self.cut_off(b, now);
                 }
             }
             State::Ss3 => {
@@ -416,6 +413,19 @@ impl KeyParser {
                 }
             }
         }
+    }
+
+    /// An ESC inside a string: its terminator, or the start of something else.
+    fn string_esc(&mut self, state: State, now: u64) {
+        self.state = state;
+        self.esc_since = now;
+    }
+
+    /// The string was cut off: it is dropped, and the ESC before `b` starts something new.
+    /// Holding on to it would swallow every key typed from then on.
+    fn cut_off(&mut self, b: u8, now: u64) {
+        self.state = State::Esc;
+        self.byte(b, now);
     }
 
     /// The byte after an ESC.
