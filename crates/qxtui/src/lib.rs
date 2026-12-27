@@ -2,6 +2,7 @@
 
 pub mod anim;
 pub mod color;
+pub mod core;
 pub mod geom;
 pub mod layout;
 pub mod render;

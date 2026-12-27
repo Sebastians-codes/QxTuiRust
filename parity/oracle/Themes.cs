@@ -1,0 +1,153 @@
+using System.Globalization;
+using System.Text;
+using QxTui.Core;
+using QxTui.Render;
+
+namespace Oracle;
+
+/// <summary>Themes: built role by role or read from a file, then asked everything.</summary>
+public static class Themes
+{
+    public static void Run(Script script, Reply reply)
+    {
+        var theme = Theme.Night;
+        foreach (var l in script.Lines)
+        {
+            switch (l.Verb)
+            {
+                case "base": theme = Named(l.Text())!; break;
+                case "role": theme = Role(theme, l.Int(), l.Int()); break;
+                case "syntax":
+                {
+                    var s = theme.Syntax ?? new SyntaxColors(1, 2, 3, 4, 5, 6, 7, 8);
+                    theme = theme with { Syntax = Set(s, l.Int(), l.Text()) };
+                    break;
+                }
+                case "plain": theme = theme with { Syntax = null }; break;
+                case "custom": theme = theme.With(l.Text(), l.Int()); break;
+                case "look":
+                    theme = theme with
+                    {
+                        CurrentRow = (RowMark)l.Int(),
+                        Scrollbar = (ScrollbarStyle)l.Int(),
+                        ShadowStyle = (ShadowStyle)l.Int(),
+                        Glyphs = l.Int() switch
+                        {
+                            0 => ControlGlyphs.Classic,
+                            1 => ControlGlyphs.Shapes,
+                            _ => new ControlGlyphs(l.Text(), l.Text(), l.Text(), l.Text()),
+                        },
+                    };
+                    break;
+                case "dump": reply.Add(Dump(theme)); break;
+                case "write": reply.Add(ThemeFile.Write(theme, l.More ? l.Text() : null)); break;
+                case "parse":
+                {
+                    string json = l.Text(), fallback = l.Text();
+                    var mine = Theme.NightRgb with { Accent = Color.Rgb(1, 2, 3) };
+                    var r = ThemeFile.Parse(json, n => n == "mine" ? mine : null, fallback == "-" ? null : Named(fallback));
+                    // the parser's own words for what is wrong are not the port's
+                    var problems = r.Problems.Select(p => p.StartsWith("not JSON: ", StringComparison.Ordinal) ? "not JSON" : p);
+                    reply.Add(string.Join("\n", problems));
+                    reply.Add($"{Or(r.Name)}|{Or(r.Base)}|{(r.Theme is null ? "none" : "theme")}");
+                    if (r.Theme is { } t) theme = t;
+                    break;
+                }
+                case "color":
+                {
+                    bool ok = ThemeFile.TryParseColor(l.Text(), out int c);
+                    reply.Add(ok ? c.ToString(CultureInfo.InvariantCulture) : "no");
+                    break;
+                }
+                case "format": reply.Add(ThemeFile.Format(l.Int())); break;
+                default: throw new InvalidOperationException(l.Verb);
+            }
+        }
+    }
+
+    private static string Or(string? s) => s is null ? "-" : $"[{s}]";
+
+    private static Theme? Named(string name) => ThemeFile.BuiltIn(name);
+
+    private static Theme Role(Theme t, int role, int c) => role switch
+    {
+        0 => t with { Border = c },
+        1 => t with { Title = c },
+        2 => t with { Text = c },
+        3 => t with { Dim = c },
+        4 => t with { Faint = c },
+        5 => t with { Accent = c },
+        6 => t with { Success = c },
+        7 => t with { Warning = c },
+        8 => t with { Danger = c },
+        9 => t with { PanelBg = c },
+        10 => t with { Field = c },
+        _ => t with { Shadow = c },
+    };
+
+    private static SyntaxColors Set(SyntaxColors s, int which, string word)
+    {
+        int? v = word == "-" ? null : int.Parse(word, CultureInfo.InvariantCulture);
+        return which switch
+        {
+            0 => s with { Keyword = v ?? -1 },
+            1 => s with { Function = v ?? -1 },
+            2 => s with { String = v ?? -1 },
+            3 => s with { Number = v ?? -1 },
+            4 => s with { Comment = v ?? -1 },
+            5 => s with { Type = v ?? -1 },
+            6 => s with { Property = v ?? -1 },
+            7 => s with { Variable = v ?? -1 },
+            8 => s with { Constant = v },
+            9 => s with { Directive = v },
+            10 => s with { Escape = v },
+            11 => s with { Tag = v },
+            12 => s with { Attribute = v },
+            13 => s with { Heading = v },
+            14 => s with { Operator = v },
+            15 => s with { Punctuation = v },
+            16 => s with { DocComment = v },
+            17 => s with { Marker = v },
+            18 => s with { Link = v },
+            19 => s with { Inserted = v },
+            20 => s with { Deleted = v },
+            21 => s with { Control = v },
+            22 => s with { Jump = v },
+            23 => s with { Brackets = v is { } b ? [b, b + 1, b + 2] : null },
+            _ => s with { ItalicComments = v is > 0 },
+        };
+    }
+
+    private static string Dump(Theme t)
+    {
+        var b = new StringBuilder();
+        foreach (ThemeRole role in Enum.GetValues<ThemeRole>()) b.Append(t.Get(role)).Append(' ');
+        b.Append($"| {t.Field?.ToString() ?? "-"} {t.Shadow?.ToString() ?? "-"} {(int)t.CurrentRow} {(int)t.Scrollbar} {(int)t.ShadowStyle} {(int)t.KeyHints} ");
+        b.Append($"{t.Glyphs.CheckOn} {t.Glyphs.CheckOff} {t.Glyphs.RadioOn} {t.Glyphs.RadioOff} |");
+        foreach (var (k, v) in (t.Custom ?? new Dictionary<string, int>()).OrderBy(p => p.Key, StringComparer.Ordinal))
+            b.Append($" {k}={v}");
+        b.Append(" |");
+        foreach (TokenKind kind in Enum.GetValues<TokenKind>())
+        {
+            b.Append(' ').Append(t.SyntaxColor(kind));
+            if (t.Syntax is { } s) b.Append('/').Append((int)s.Style(kind));
+            if (SyntaxColors.Bold(kind)) b.Append('b');
+        }
+        if (t.Syntax is { } syntax)
+            foreach (int depth in (int[])[int.MinValue, -5, -1, 0, 1, 2, 3, 4, 7, int.MaxValue])
+                b.Append(" d").Append(syntax.Bracket(depth));
+        b.Append(" |");
+        for (int state = 0; state < 16; state++)
+        {
+            var c = t.Control((WidgetState)state, (ThemeRole)(state % 11), (ThemeRole)((state * 7 + 3) % 11));
+            b.Append($" {c.Fg},{c.Bg},{c.Border}");
+        }
+        foreach (bool current in (bool[])[false, true])
+        {
+            var (fg, bg, bar) = t.RowColors(current, 99);
+            b.Append($" {fg},{bg},{(bar ? 1 : 0)}");
+        }
+        b.Append(' ').Append(t.Get("git.add", ThemeRole.Title));
+        return b.ToString();
+    }
+}

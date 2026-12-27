@@ -18,7 +18,7 @@ C# paths are under `parity/.ref/src/QxTui` after `make oracle`; tests under
 | Terminal/TerminalCaps, TerminalSequences | terminal/{caps,sequences} | caps | done |
 | Render/Syntax, SyntaxLines | text/syntax | syntax | — |
 | Render/Markdown, LineDiff, Core/Fuzzy | text/{markdown,diff,fuzzy} | text tools | — |
-| Core/Theme, ThemeFile | core/theme | theme | — |
+| Core/Theme, ThemeFile | core/theme | theme | done |
 | Render/KeyHints, StatusLine, HalfBlockSurface, Sparkline, Bar, RingHistory | render/… | painters | — |
 
 Of Layout/Dsl nothing is carried over: a `Style` literal does what its setters do, and its

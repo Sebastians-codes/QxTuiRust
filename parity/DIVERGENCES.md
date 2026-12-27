@@ -146,3 +146,13 @@ and the diff may send it again. The port has no such leftover.
 
 Pinned by `nothing_is_left_behind_under_a_tab_or_a_pad` (render/buffer.rs); the buffer parity test
 reads `Low` only after a high surrogate (parity/oracle/Buffer.cs).
+
+## Theme files
+
+- **A comment before a colon** (`Core/ThemeFile.cs:64`). The files allow comments, but .NET's
+  reader refuses one between a name and its colon and the whole theme is lost. The port reads it.
+  Pinned by `a_comment_may_stand_before_a_colon`.
+- **Half a surrogate pair** (`Core/ThemeFile.cs:64`). A `\ud800` alone in a string throws out of
+  `Parse`. The port reads it as U+FFFD. Pinned by
+  `a_string_with_half_a_character_is_read_not_refused`.
+- **Why a file is not JSON** is said in the port's words; only the leading `not JSON: ` is the same.

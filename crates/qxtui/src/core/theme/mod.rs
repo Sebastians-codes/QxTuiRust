@@ -1,0 +1,371 @@
+//! Named colour roles: widgets say what they paint, never a palette index, so a theme switch
+//! recolours the whole app.
+
+pub mod file;
+mod json;
+#[cfg(test)]
+mod tests;
+
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::ops::BitOr;
+
+use crate::color::Color;
+use crate::render::key_hints::KeyHintStyle;
+use crate::text::syntax::{SyntaxColors, TokenKind};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeRole {
+    Border,
+    Title,
+    Text,
+    Dim,
+    Faint,
+    Accent,
+    Success,
+    Warning,
+    Danger,
+    PanelBg,
+    /// The background of a text field: [`Theme::field`], or the panel's.
+    Field,
+}
+
+/// How a list popup marks its current row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RowMark {
+    /// Filled with the accent colour, dark text on top.
+    #[default]
+    Fill,
+    /// Accent text and a bar in the first column, for looks that paint no backgrounds.
+    Bar,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShadowStyle {
+    /// Two columns down the right side and a row along the bottom, darkened by half.
+    #[default]
+    Block,
+    /// An edge half a cell deep, the same over every background.
+    Soft,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScrollbarStyle {
+    /// A thin track and a braille thumb that moves in quarter rows. Paints no backgrounds.
+    #[default]
+    Braille,
+    /// A filled gutter and a solid thumb that moves in eighths of a row.
+    Solid,
+}
+
+/// The marks of checkboxes and radio buttons: which characters look right depends on the font.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlGlyphs {
+    pub check_on: Cow<'static, str>,
+    pub check_off: Cow<'static, str>,
+    pub radio_on: Cow<'static, str>,
+    pub radio_off: Cow<'static, str>,
+}
+
+impl ControlGlyphs {
+    /// In every font.
+    pub const CLASSIC: Self = Self::new("[x]", "[ ]", "(•)", "( )");
+    /// Geometric shapes, one cell each.
+    pub const SHAPES: Self = Self::new("■", "□", "●", "○");
+
+    const fn new(a: &'static str, b: &'static str, c: &'static str, d: &'static str) -> Self {
+        Self {
+            check_on: Cow::Borrowed(a),
+            check_off: Cow::Borrowed(b),
+            radio_on: Cow::Borrowed(c),
+            radio_off: Cow::Borrowed(d),
+        }
+    }
+}
+
+/// What a control is doing right now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WidgetState(u8);
+
+impl WidgetState {
+    pub const NONE: Self = Self(0);
+    pub const HOVERED: Self = Self(1);
+    pub const FOCUSED: Self = Self(2);
+    pub const PRESSED: Self = Self(4);
+    pub const DISABLED: Self = Self(8);
+
+    pub const fn from_bits(bits: u8) -> Self {
+        Self(bits)
+    }
+
+    /// Whether any of `other` holds.
+    pub const fn has(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+}
+
+impl BitOr for WidgetState {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+/// Text, background and border of a control in one state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ControlColors {
+    pub fg: Color,
+    pub bg: Color,
+    pub border: Color,
+}
+
+/// A list popup row's colours. `bar`: the caller draws [`Theme::ROW_BAR_GLYPH`] in the accent
+/// colour in the row's first column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowColors {
+    pub fg: Color,
+    pub bg: Color,
+    pub bar: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Theme {
+    pub border: Color,
+    pub title: Color,
+    pub text: Color,
+    pub dim: Color,
+    pub faint: Color,
+    pub accent: Color,
+    pub success: Color,
+    pub warning: Color,
+    pub danger: Color,
+    pub panel_bg: Color,
+    /// Unset: derived from the roles, see [`Theme::syntax_color`].
+    pub syntax: Option<SyntaxColors>,
+    pub scrollbar: ScrollbarStyle,
+    pub glyphs: ControlGlyphs,
+    /// The background of text fields. Unset: the panel's.
+    pub field: Option<Color>,
+    /// What an overlay's shadow darkens toward. Unset: black, and cells with the terminal's own
+    /// background keep it, since it may be see-through.
+    pub shadow: Option<Color>,
+    pub shadow_style: ShadowStyle,
+    pub current_row: RowMark,
+    pub key_hints: KeyHintStyle,
+    /// Colours of the app's own, by name.
+    pub custom: BTreeMap<String, Color>,
+}
+
+const fn p(index: u8) -> Color {
+    Color::palette(index)
+}
+
+const fn rgb(hex: u32) -> Color {
+    Color::rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+impl Theme {
+    /// Greys and a few stable accents: terminal themes remap the colour cube at will but leave
+    /// greys alone. The default.
+    pub const NIGHT: Theme = {
+        // purple keywords, blue calls, green strings, orange numbers, teal types
+        let mut code =
+            SyntaxColors::new([p(141), p(75), p(114), p(215), p(243), p(80), p(176), p(221)], &[]);
+        code.operator = Some(p(117));
+        code.punctuation = Some(p(247));
+        code.doc_comment = Some(p(66));
+        code.marker = Some(p(221));
+        Theme::new(
+            [p(238), p(39), p(250), p(244), p(236), p(45), p(42), p(214), p(196), p(233)],
+            Some(code),
+        )
+    };
+
+    /// Grey only.
+    pub const MONO: Theme = {
+        let mut code = SyntaxColors::new(
+            [p(255), p(253), p(248), p(252), p(242), p(254), p(250), p(252)],
+            &[p(255), p(250), p(246)],
+        );
+        code.operator = Some(p(250));
+        code.punctuation = Some(p(245));
+        code.doc_comment = Some(p(246));
+        code.marker = Some(p(255));
+        Theme::new(
+            [p(238), p(255), p(250), p(244), p(236), p(252), p(248), p(252), p(255), p(233)],
+            Some(code),
+        )
+    };
+
+    /// Night in exact 24-bit hues, whatever the terminal's palette says.
+    pub const NIGHT_RGB: Theme = {
+        let mut code = SyntaxColors::new(
+            [
+                rgb(0xbb9af7),
+                rgb(0x7aa2f7),
+                rgb(0x9ece6a),
+                rgb(0xff9e64),
+                rgb(0x6b7394),
+                rgb(0x73daca),
+                rgb(0xc0a8e8),
+                rgb(0xe0af68),
+            ],
+            &[rgb(0xffc777), rgb(0xbb9af7), rgb(0x7dcfff), rgb(0x9ece6a)],
+        );
+        code.escape = Some(rgb(0x89ddff));
+        code.operator = Some(rgb(0x89ddff));
+        code.punctuation = Some(rgb(0x9aa5ce));
+        code.doc_comment = Some(rgb(0x6f9a8a));
+        code.marker = Some(rgb(0xffc777));
+        code.link = Some(rgb(0x7dcfff));
+        code.italic_comments = true;
+        let mut theme = Theme::new(
+            [
+                rgb(0x464646),
+                rgb(0x00afff),
+                rgb(0xdcdcdc),
+                rgb(0x969696),
+                rgb(0x303030),
+                rgb(0x00afff),
+                rgb(0x00d75f),
+                rgb(0xffaf00),
+                rgb(0xff3c3c),
+                rgb(0x121212),
+            ],
+            Some(code),
+        );
+        theme.field = Some(rgb(0x202020));
+        theme
+    };
+
+    /// The glyph a [`RowMark::Bar`] row starts with.
+    pub const ROW_BAR_GLYPH: &'static str = "▌";
+
+    /// A theme of these ten colours, in the order of the fields, and code colours.
+    pub const fn new(roles: [Color; 10], syntax: Option<SyntaxColors>) -> Theme {
+        let [border, title, text, dim, faint, accent, success, warning, danger, panel_bg] = roles;
+        Theme {
+            border,
+            title,
+            text,
+            dim,
+            faint,
+            accent,
+            success,
+            warning,
+            danger,
+            panel_bg,
+            syntax,
+            scrollbar: ScrollbarStyle::Braille,
+            glyphs: ControlGlyphs::CLASSIC,
+            field: None,
+            shadow: None,
+            shadow_style: ShadowStyle::Block,
+            current_row: RowMark::Fill,
+            key_hints: KeyHintStyle::Text,
+            custom: BTreeMap::new(),
+        }
+    }
+
+    /// The colour a kind of token is painted in: one set by name, else from
+    /// [`Theme::syntax`], else from the theme's own roles.
+    pub fn syntax_color(&self, kind: TokenKind) -> Color {
+        use TokenKind as K;
+        if kind == K::Text {
+            return self.text;
+        }
+        if let Some(&named) = self.custom.get(kind.role()) {
+            return named;
+        }
+        let syntax = self.syntax.as_ref();
+        // jumps fall back to the control keywords, and those to the keywords, however each was set
+        if kind == K::Jump && syntax.and_then(|s| s.jump).is_none() {
+            return self.syntax_color(K::Control);
+        }
+        if kind == K::Control && syntax.and_then(|s| s.control).is_none() {
+            return self.syntax_color(K::Keyword);
+        }
+        if let Some(set) = syntax.and_then(|s| s.of(kind)).filter(|c| !c.is_default()) {
+            return set;
+        }
+        match kind {
+            K::Inserted => self.success,
+            K::Deleted => self.danger,
+            K::Operator | K::Punctuation => self.text,
+            _ if syntax.is_some() => self.text,
+            K::Keyword | K::Control | K::Jump | K::Directive | K::Tag | K::Heading => self.accent,
+            K::Function | K::Link => self.title,
+            K::String => self.success,
+            K::Number | K::Constant | K::Escape | K::Marker => self.warning,
+            K::Comment | K::DocComment => self.dim,
+            // nine roles leave no hue for types, members and variables
+            _ => self.text,
+        }
+    }
+
+    pub fn get(&self, role: ThemeRole) -> Color {
+        match role {
+            ThemeRole::Border => self.border,
+            ThemeRole::Title => self.title,
+            ThemeRole::Text => self.text,
+            ThemeRole::Dim => self.dim,
+            ThemeRole::Faint => self.faint,
+            ThemeRole::Accent => self.accent,
+            ThemeRole::Success => self.success,
+            ThemeRole::Warning => self.warning,
+            ThemeRole::Danger => self.danger,
+            ThemeRole::PanelBg => self.panel_bg,
+            ThemeRole::Field => self.field.unwrap_or(self.panel_bg),
+        }
+    }
+
+    /// A named colour, or `fallback`'s where this theme does not define it.
+    pub fn named(&self, role: &str, fallback: ThemeRole) -> Color {
+        self.custom.get(role).copied().unwrap_or_else(|| self.get(fallback))
+    }
+
+    /// This theme with one more named colour, or a new value for it.
+    #[must_use]
+    pub fn with(mut self, role: &str, color: Color) -> Theme {
+        self.custom.insert(role.to_owned(), color);
+        self
+    }
+
+    /// The colours of a control in a state, the same for every control. `accent` is the
+    /// control's own (danger for a delete button), `surface` what it sits on.
+    pub fn control(
+        &self,
+        state: WidgetState,
+        accent: ThemeRole,
+        surface: ThemeRole,
+    ) -> ControlColors {
+        let bg = self.get(surface);
+        let of = |fg, bg, border| ControlColors { fg, bg, border };
+        if state.has(WidgetState::DISABLED) {
+            of(self.dim, bg, self.faint)
+        } else if state.has(WidgetState::PRESSED) {
+            of(p(232), self.get(accent), self.get(accent))
+        } else if state.has(WidgetState::FOCUSED | WidgetState::HOVERED) {
+            of(self.title, bg, self.get(accent))
+        } else {
+            of(self.text, bg, self.border)
+        }
+    }
+
+    /// A list popup row's colours; `idle` is the text colour of the rows not current.
+    pub fn row_colors(&self, current: bool, idle: Color) -> RowColors {
+        let of = |fg, bg, bar| RowColors { fg, bg, bar };
+        match self.current_row {
+            _ if !current => of(idle, self.panel_bg, false),
+            RowMark::Bar => of(self.accent, self.panel_bg, true),
+            RowMark::Fill => of(p(232), self.accent, false),
+        }
+    }
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Theme::NIGHT
+    }
+}

@@ -3,6 +3,7 @@
 
 pub mod buffer;
 pub mod cell;
+pub mod key_hints;
 mod marks;
 pub mod width;
 
