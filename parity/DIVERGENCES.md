@@ -163,3 +163,13 @@ reads `Low` only after a high surrogate (parity/oracle/Buffer.cs).
   too, even for `"italicComments": false`. The port keeps what was painted. Pinned by
   `italics_or_no_brackets_leave_the_code_colours_as_they_were`.
 - **Why a file is not JSON** is said in the port's words; only the leading `not JSON: ` is the same.
+
+## Text and painters
+
+- **Wrapped text** (`Render/TextWrap.cs`, `WrapParagraph`). It breaks between any two characters
+  with a width, so a flag or a joined emoji is split over two lines, and it counts a blank one
+  column (U+3000 takes two, a tab up to eight) and each emoji of a joined one. The port moves
+  whole grapheme clusters and counts what the buffer paints. Pinned by
+  `a_character_as_seen_is_never_split`, `a_tab_counts_as_far_as_it_reaches` and
+  `a_wide_space_counts_both_its_columns`; the text parity test skips the texts where the two
+  count differently or the C# breaks inside a cluster.
