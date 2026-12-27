@@ -8,6 +8,7 @@ use super::TokenKind;
 use super::language::{self, Language, Mode, is_control_word, is_jump_word};
 use super::patterns;
 use crate::text::chars::{Class, class, to_lower};
+use crate::text::find;
 
 /// A coloured run of a line, in bytes. Text between tokens stays plain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,6 +166,21 @@ fn matches_at(line: &str, i: usize, text: &str) -> bool {
     })
 }
 
+/// Where `marker` first is in `text`. The standard library's substring search sets itself up
+/// for long needles and texts; these are a few bytes in a line.
+fn find_marker(text: &str, marker: &str) -> Option<usize> {
+    let (text, marker) = (text.as_bytes(), marker.as_bytes());
+    let Some(&first) = marker.first() else { return Some(0) };
+    let mut from = 0;
+    while let Some(at) = find::either(&text[from..], first, first) {
+        if text[from + at..].starts_with(marker) {
+            return Some(from + at);
+        }
+        from += at + 1;
+    }
+    None
+}
+
 /// Whether `c` is one of `set`'s characters: nearly all are ASCII, which is a byte.
 fn has(set: &str, c: char) -> bool {
     match u8::try_from(c) {
@@ -275,7 +291,7 @@ fn annotate(line: &str, tokens: &mut Vec<Token>) {
                 carve(tokens, token.start + m.start, m.len(), TokenKind::Marker)
             });
         }
-        if text.contains("://") {
+        if find_marker(text, "://").is_some() {
             patterns::urls(text, |m| {
                 carve(tokens, token.start + m.start, m.len(), TokenKind::Link)
             });
@@ -1150,7 +1166,7 @@ fn finish_block(
         return i;
     };
     let from = (i + skip).min(end);
-    let close = line.get(from..end).and_then(|rest| rest.find(&open.close));
+    let close = line.get(from..end).and_then(|rest| find_marker(rest, &open.close));
     let to = close.map_or(end, |at| from + at + open.close.len());
     push(tokens, i, to - i, open.kind);
     if close.is_some() {
