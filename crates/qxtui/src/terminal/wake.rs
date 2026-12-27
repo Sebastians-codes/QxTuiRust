@@ -30,6 +30,18 @@ impl Waker {
     }
 }
 
+/// What a descriptor polled for input has to say.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Answer {
+    #[default]
+    Nothing,
+    /// Input or its end.
+    Input,
+    /// An error alone, after which a read might wait, or no descriptor at all. Every further
+    /// poll answers the same at once: it must not be polled again.
+    Broken,
+}
+
 /// The waiting side.
 pub(super) struct Wake {
     pipe: OwnedFd,
@@ -51,12 +63,12 @@ impl Wake {
 
     /// Sleeps until a wake, until one of `others` can be read, or until `limit` passes. A
     /// signal ends the wait too.
-    /// Says which of `others` have something to read, or have ended.
+    /// Says what each of `others` had to say.
     pub(super) fn wait(
         &self,
         others: [Option<BorrowedFd<'_>>; 2],
         limit: Option<Duration>,
-    ) -> [bool; 2] {
+    ) -> [Answer; 2] {
         let limit = limit.map(|limit| Timespec {
             tv_sec: limit.as_secs().try_into().unwrap_or(i64::MAX),
             tv_nsec: limit.subsec_nanos().into(),
@@ -68,13 +80,15 @@ impl Wake {
             fds[n] = PollFd::from_borrowed_fd(other, PollFlags::IN);
             n += 1;
         }
-        let mut ready = [false; 2];
+        let mut answers = [Answer::Nothing; 2];
         if poll(&mut fds[..n], limit.as_ref()).is_err() {
-            return ready;
+            return answers;
         }
-        let mut answered = fds[1..n].iter().map(has_input);
-        for (ready, other) in ready.iter_mut().zip(others) {
-            *ready = other.is_some() && answered.next() == Some(true);
+        let mut polled = fds[1..n].iter().map(answer);
+        for (slot, other) in answers.iter_mut().zip(others) {
+            if other.is_some() {
+                *slot = polled.next().unwrap_or_default();
+            }
         }
         if fds[0].revents().contains(PollFlags::IN) {
             // Read first, forget after: a wake in between writes nothing and is served by
@@ -84,18 +98,43 @@ impl Wake {
             // a swap, to see what was written before the wake
             self.waker.0.pending.swap(false, Ordering::SeqCst);
         }
-        ready
+        answers
     }
 }
 
-/// Input or its end; not an error alone, after which a read might wait.
-fn has_input(fd: &PollFd<'_>) -> bool {
-    fd.revents().intersects(PollFlags::IN | PollFlags::HUP)
+fn answer(fd: &PollFd<'_>) -> Answer {
+    let events = fd.revents();
+    if events.intersects(PollFlags::IN | PollFlags::HUP) {
+        Answer::Input
+    } else if events.intersects(PollFlags::ERR | PollFlags::NVAL) {
+        Answer::Broken
+    } else {
+        Answer::Nothing
+    }
 }
 
-/// Whether `fd` has something to read, or has ended, right now.
-pub(super) fn readable(fd: BorrowedFd<'_>) -> bool {
+/// What `fd` has to say right now.
+pub(super) fn look(fd: BorrowedFd<'_>) -> Answer {
     let mut fds = [PollFd::from_borrowed_fd(fd, PollFlags::IN)];
     let now = Timespec { tv_sec: 0, tv_nsec: 0 };
-    poll(&mut fds, Some(&now)).is_ok() && has_input(&fds[0])
+    match poll(&mut fds, Some(&now)) {
+        Ok(_) => answer(&fds[0]),
+        Err(_) => Answer::Nothing,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The write end of a pipe nobody reads: polled for input it answers an error alone.
+    #[test]
+    fn an_error_alone_is_broken_and_not_input() {
+        let (read, write) = rustix::pipe::pipe().unwrap();
+        assert_eq!(look(write.as_fd()), Answer::Nothing);
+        drop(read);
+        assert_eq!(look(write.as_fd()), Answer::Broken);
+        let wake = Wake::new().unwrap();
+        assert_eq!(wake.wait([Some(write.as_fd()), None], None), [Answer::Broken, Answer::Nothing]);
+    }
 }

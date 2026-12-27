@@ -15,6 +15,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::Waker;
+use super::sequences::CUT;
 
 /// Frames go out in pieces this big, so that a resize can cut a stale one short.
 const CHUNK: usize = 64 * 1024;
@@ -22,9 +23,6 @@ const CHUNK: usize = 64 * 1024;
 /// The largest frame the loop writes itself: a bigger one would hold it up for longer than
 /// waking the thread does.
 const DIRECT: usize = 4 * 1024;
-
-/// Ends an escape sequence cut in half, then the synchronized update the frame opened.
-const CUT: &[u8] = b"\x18\x1b[?2026l";
 
 #[derive(Default)]
 struct State {

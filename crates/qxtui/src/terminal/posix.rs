@@ -14,7 +14,7 @@ use rustix::io::Errno;
 use rustix::termios::{OptionalActions, Termios, tcgetattr, tcgetwinsize, tcsetattr};
 
 use super::restore::Gate;
-use super::wake::{Wake, readable};
+use super::wake::{Answer, Wake, look};
 use super::winch::Resizes;
 use super::{Terminal, Waker, restore, sequences};
 use crate::geom::Size;
@@ -31,7 +31,8 @@ pub struct PosixTerminal {
     paused: bool,
     /// The last wait found input: the next read need not ask again.
     ready: bool,
-    /// The far end is gone: there is nothing more to read, and polling it would never sleep.
+    /// The far end is gone or the descriptor is of no use: there is nothing more to read, and
+    /// polling it would never sleep.
     hung: bool,
     /// The entry for the panic hook, while entered.
     entered: Option<u64>,
@@ -112,10 +113,11 @@ impl Terminal for PosixTerminal {
 
     fn exit(&mut self, keep_screen: bool) -> io::Result<()> {
         let bytes = if keep_screen { sequences::EXIT_MODES } else { sequences::EXIT };
-        // after a panic the terminal has been put back already
-        let written = self.gate.write(|| self.tty.write_all(bytes)).unwrap_or(Ok(()));
-        // the mode is put back also when the sequences could not be written
-        tcsetattr(&self.tty, OptionalActions::Drain, &self.mode)?;
+        // never the waiting descriptor: a full or stopped terminal must not hold up an exit
+        let written = self.reopen().and_then(|tty| self.gate.leave(&tty, bytes));
+        // the mode is put back also when the sequences could not be written, and without
+        // waiting for output that may never drain
+        tcsetattr(&self.tty, OptionalActions::Now, &self.mode)?;
         self.forget();
         written
     }
@@ -130,12 +132,20 @@ impl Terminal for PosixTerminal {
     }
 
     fn read(&mut self, into: &mut [u8]) -> usize {
-        if self.paused
-            || self.hung
-            || into.is_empty()
-            || !(std::mem::take(&mut self.ready) || readable(self.tty.as_fd()))
-        {
+        if self.paused || self.hung || into.is_empty() {
             return 0;
+        }
+        let answer = match std::mem::take(&mut self.ready) {
+            true => Answer::Input,
+            false => look(self.tty.as_fd()),
+        };
+        match answer {
+            Answer::Nothing => return 0,
+            Answer::Broken => {
+                self.hung = true;
+                return 0;
+            }
+            Answer::Input => {}
         }
         match rustix::io::read(&self.tty, into) {
             Ok(n @ 1..) => n,
@@ -149,7 +159,9 @@ impl Terminal for PosixTerminal {
 
     fn wait(&mut self, limit: Option<Duration>) {
         let input = (!self.paused && !self.hung).then(|| self.tty.as_fd());
-        [self.ready, _] = self.wake.wait([input, Some(self.resizes.fd())], limit);
+        let [input, _] = self.wake.wait([input, Some(self.resizes.fd())], limit);
+        self.ready = input == Answer::Input;
+        self.hung |= input == Answer::Broken;
     }
 
     fn waker(&self) -> Waker {

@@ -211,7 +211,7 @@ extern "C" fn on_resize(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::terminal::wake::readable;
+    use crate::terminal::wake::{Answer, look};
     use std::sync::MutexGuard;
 
     /// The signal and its handler belong to the whole process: one test at a time.
@@ -246,7 +246,7 @@ pub(super) mod tests {
         resize_signal();
         // SAFETY: the same.
         assert_eq!(unsafe { *errno() }, 77);
-        assert!(one.pending() && readable(one.fd()));
+        assert!(one.pending() && look(one.fd()) == Answer::Input);
         assert!(one.take() && two.take());
         assert!(!one.pending() && !one.take(), "once");
         assert_eq!(EARLIER.load(Ordering::SeqCst), 1);
@@ -270,6 +270,6 @@ pub(super) mod tests {
         }
         drop(one);
         let mut next = Resizes::listen().unwrap();
-        assert!(!next.pending() && !next.take() && !readable(next.fd()));
+        assert!(!next.pending() && !next.take() && look(next.fd()) == Answer::Nothing);
     }
 }

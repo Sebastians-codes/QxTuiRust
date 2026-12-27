@@ -20,6 +20,9 @@ pub const ENTER: &[u8] = concat!(
 )
 .as_bytes();
 
+/// Ends an escape sequence cut in half, then the synchronized update a frame opened.
+pub(super) const CUT: &[u8] = b"\x18\x1b[?2026l";
+
 /// Every mode [`ENTER`] turned on, off again; the screen stays.
 pub const EXIT_MODES: &[u8] = concat!(
     "\x1b[<u",     // kitty keyboard flags popped (if an app pushed them)

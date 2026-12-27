@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use super::wake::{Wake, readable};
+use super::wake::{Answer, Wake, look};
 use super::{Identity, Terminal, Waker, sequences};
 use crate::geom::Size;
 
@@ -83,7 +83,8 @@ impl StreamHandle {
     }
 
     /// Calls `call` once, when the far end is found gone, on the thread that found it; at
-    /// once if it is gone already.
+    /// once if it is gone already. That thread can be the frame loop's own, holding the
+    /// presenter's lock: `call` must not wait for the frame loop, nor call the presenter.
     pub fn on_closed(&self, call: impl FnOnce() + Send + 'static) {
         let mut slot = self.0.on_closed.lock().unwrap_or_else(PoisonError::into_inner);
         if self.0.closed() {
@@ -176,8 +177,17 @@ impl Terminal for StreamTerminal {
         if self.suspended || into.is_empty() || self.shared.input_closed.load(Ordering::SeqCst) {
             return 0;
         }
-        if !(std::mem::take(&mut self.ready) || readable(self.input.as_fd())) {
-            return 0;
+        let answer = match std::mem::take(&mut self.ready) {
+            true => Answer::Input,
+            false => look(self.input.as_fd()),
+        };
+        match answer {
+            Answer::Nothing => return 0,
+            Answer::Broken => {
+                self.shared.close(&self.shared.input_closed);
+                return 0;
+            }
+            Answer::Input => {}
         }
         match rustix::io::read(&self.input, into) {
             Ok(n @ 1..) => n,
@@ -193,7 +203,11 @@ impl Terminal for StreamTerminal {
         // an ended input is always readable: waiting on it would spin
         let input = (!self.suspended && !self.shared.input_closed.load(Ordering::SeqCst))
             .then(|| self.input.as_fd());
-        [self.ready, _] = self.wake.wait([input, None], limit);
+        let [input, _] = self.wake.wait([input, None], limit);
+        self.ready = input == Answer::Input;
+        if input == Answer::Broken {
+            self.shared.close(&self.shared.input_closed);
+        }
     }
 
     fn waker(&self) -> Waker {
@@ -426,5 +440,74 @@ mod tests {
         let terminal = StreamTerminal::new(ours.into(), Failing, size).unwrap();
         terminal.writer().write_all(b"").unwrap();
         assert!(!terminal.closed());
+    }
+
+    #[test]
+    fn an_input_that_only_errs_is_closed_and_waited_on_no_more() {
+        for waited in [true, false] {
+            let (read_end, write_end) = rustix::pipe::pipe().unwrap();
+            drop(read_end);
+            let size = Size { w: 20, h: 5 };
+            let mut terminal = StreamTerminal::new(write_end, io::sink(), size).unwrap();
+            let handle = terminal.handle();
+            let calls = counting(&handle);
+            if waited {
+                terminal.wait(None);
+            } else {
+                assert_eq!(read(&mut terminal), b"");
+            }
+            assert!(handle.input_closed(), "waited: {waited}");
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            // the closing's own wake ends one wait
+            terminal.wait(Some(Duration::from_millis(1)));
+            let before = std::time::Instant::now();
+            terminal.wait(Some(Duration::from_millis(20)));
+            assert!(before.elapsed() >= Duration::from_millis(20));
+        }
+    }
+
+    /// Answers each write from a script, keeping what it took.
+    struct Scripted {
+        answers: std::vec::IntoIter<io::Result<usize>>,
+        taken: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl Write for Scripted {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let n = self.answers.next().expect("one write too many")?;
+            self.taken.lock().unwrap().extend_from_slice(&bytes[..n]);
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_direct_way_takes_what_there_is_room_for_and_a_failure_closes() {
+        let (mut terminal, _far) = pair();
+        assert!(terminal.direct_writer().is_none(), "none until one is given");
+        let taken = Arc::new(Mutex::new(Vec::new()));
+        let answers = vec![
+            Ok(2),
+            Err(io::ErrorKind::WouldBlock.into()),
+            Err(io::ErrorKind::Interrupted.into()),
+            Err(io::ErrorKind::BrokenPipe.into()),
+        ];
+        terminal.set_direct(Scripted { answers: answers.into_iter(), taken: taken.clone() });
+        let handle = terminal.handle();
+        let calls = counting(&handle);
+        let mut direct = terminal.direct_writer().unwrap();
+        assert_eq!(direct.write(b"frame").unwrap(), 2);
+        assert_eq!(direct.write(b"ame").unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(direct.write(b"ame").unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert!(!terminal.closed());
+        // then it closes, and takes everything and writes nothing
+        assert_eq!(direct.write(b"ame").unwrap(), 3);
+        assert!(handle.output_closed() && !handle.input_closed());
+        assert_eq!(terminal.direct_writer().unwrap().write(b"more").unwrap(), 4);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(*taken.lock().unwrap(), b"fr");
     }
 }

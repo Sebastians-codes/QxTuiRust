@@ -11,7 +11,7 @@ use qxtui::geom::Size;
 use qxtui::terminal::{PosixTerminal, Presenter, Terminal, restore, sequences};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
-use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
+use rustix::termios::{Action, LocalModes, Winsize, tcflow, tcgetattr, tcsetwinsize};
 
 fn alone() -> MutexGuard<'static, ()> {
     static ALONE: Mutex<()> = Mutex::new(());
@@ -255,4 +255,59 @@ fn a_panic_puts_the_mode_back_though_the_terminal_takes_nothing() {
     while !stuck.is_finished() {
         emulator.read();
     }
+}
+
+/// Runs `leave` on another thread: a terminal that takes nothing must not hold it up.
+fn left_in_time<T: Send + 'static>(leave: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, left) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(leave());
+    });
+    left.recv_timeout(Duration::from_secs(3)).expect("leaving never finished")
+}
+
+#[test]
+fn an_exit_puts_the_mode_back_though_a_write_is_stuck_in_a_full_terminal() {
+    let _alone = alone();
+    let emulator = Emulator::new(SIZE);
+    let mut terminal = PosixTerminal::at(&emulator.path).unwrap();
+    terminal.enter().unwrap();
+    let mut direct = terminal.direct_writer().unwrap();
+    while direct.write(&[b'x'; 4096]).is_ok() {}
+    let mut writer = terminal.writer();
+    let stuck = std::thread::spawn(move || {
+        let _ = writer.write_all(&[b'y'; 1 << 16]);
+        writer
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    let (mut terminal, left) = left_in_time(move || {
+        let left = terminal.exit(false);
+        (terminal, left)
+    });
+    assert_eq!(left.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+    assert!(!emulator.raw());
+    // reading lets the writer go, and nothing more of its may follow
+    while !stuck.is_finished() {
+        emulator.read();
+    }
+    assert!(stuck.join().unwrap().write_all(b"late frame").is_err());
+    emulator.read();
+    // and it can be taken over again
+    terminal.enter().unwrap();
+    assert!(!terminal.closed());
+    assert_eq!(emulator.read(), sequences::ENTER);
+}
+
+#[test]
+fn a_drop_puts_the_mode_back_though_the_terminal_is_stopped() {
+    let _alone = alone();
+    let emulator = Emulator::new(SIZE);
+    let mut terminal = PosixTerminal::at(&emulator.path).unwrap();
+    terminal.enter().unwrap();
+    // as after ^S: nothing more goes out, and a write that waits never returns
+    let same = std::fs::File::options().read(true).write(true).open(&emulator.path).unwrap();
+    tcflow(&same, Action::OOff).unwrap();
+    left_in_time(move || drop(terminal));
+    assert!(!emulator.raw());
+    tcflow(&same, Action::OOn).unwrap();
 }
