@@ -170,13 +170,24 @@ pub(super) fn rgb_both(out: &mut Vec<u8>, fg: Color, bg: Color) {
     s.end(Some(b'm'));
 }
 
+#[inline]
 pub(super) fn char(out: &mut Vec<u8>, c: char) {
     if c.is_ascii() {
         out.push(c as u8);
     } else {
-        let mut bytes = [0; 4];
-        let end = out.len() + c.encode_utf8(&mut bytes).len();
-        out.extend_from_slice(&bytes);
+        // the bytes are put together in a register: read back from a buffer they were just
+        // written to, one by one, they stall the loop
+        let code = u32::from(c);
+        let tail = |shift: u32| 0x80 | ((code >> shift) & 0x3F);
+        let (bytes, n) = if code < 0x800 {
+            (0xC0 | (code >> 6) | tail(0) << 8, 2)
+        } else if code < 0x1_0000 {
+            (0xE0 | (code >> 12) | tail(6) << 8 | tail(0) << 16, 3)
+        } else {
+            (0xF0 | (code >> 18) | tail(12) << 8 | tail(6) << 16 | tail(0) << 24, 4)
+        };
+        let end = out.len() + n;
+        out.extend_from_slice(&bytes.to_le_bytes());
         out.truncate(end);
     }
 }
@@ -184,6 +195,17 @@ pub(super) fn char(out: &mut Vec<u8>, c: char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_character_is_written_as_utf8() {
+        let mut out = Vec::new();
+        for c in '\0'..=char::MAX {
+            out.clear();
+            out.push(b'x');
+            char(&mut out, c);
+            assert_eq!(out[1..], *c.encode_utf8(&mut [0; 4]).as_bytes(), "{c:?}");
+        }
+    }
 
     #[test]
     fn colours_are_written_as_the_standard_library_writes_them() {

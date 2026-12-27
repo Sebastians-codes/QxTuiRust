@@ -276,7 +276,8 @@ impl CellBuffer {
         let mut chars = text.chars();
         loop {
             // printable ASCII, which text mostly is, has a column each and nothing to ask
-            if !joined && cx >= low && cx < end {
+            let ascii = chars.as_str().as_bytes().first().is_some_and(u8::is_ascii);
+            if ascii && !joined && cx >= low && cx < end {
                 let rest = chars.as_str();
                 let cells = &mut self.cells[at + cx as usize..at + end as usize];
                 let was_pad = cells[0].is_pad();

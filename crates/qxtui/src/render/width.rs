@@ -5,6 +5,7 @@ use super::marks::MARKS;
 
 /// The columns `c` takes: 0 (a mark, a joiner, a selector), 1 or 2 (East Asian wide, most
 /// emoji).
+#[inline]
 pub fn of(c: char) -> i32 {
     let cp = u32::from(c);
     // nothing below the first combining diacritic is anything but one column
@@ -15,6 +16,12 @@ pub fn of(c: char) -> i32 {
     if matches!(cp, 0x3041..=0x3096 | 0x30A0..=0x30FF | 0x4E00..=0x9FFF) {
         return 2;
     }
+    of_other(c)
+}
+
+/// The rest of [`of`], out of line: what comes before is answered in the caller's loop.
+fn of_other(c: char) -> i32 {
+    let cp = u32::from(c);
     // the fixed ranges miss most marks (Hebrew points, Arabic harakat, Devanagari signs,
     // kitty's placeholder diacritics…), which then took a column instead of sitting on the
     // letter before

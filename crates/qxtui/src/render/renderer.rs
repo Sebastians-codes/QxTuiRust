@@ -641,7 +641,10 @@ impl Frame<'_> {
             while x < right {
                 let i = x as usize;
                 let mut cell = row[i];
-                if cell.is_pad() {
+                // a right half is stepped over with its character, so one met here has lost it,
+                // or belongs to a character that was not written. Asked of the row: a byte read
+                // back from the copy just made stalls the loop
+                if row[i].is_pad() {
                     if x > 0 && is_wide(&row[i - 1]) {
                         x += 1;
                         continue;
@@ -768,7 +771,7 @@ impl Frame<'_> {
                         }
                     }
                 }
-                x += 1;
+                x += 1 + i32::from(next_is_pad);
                 // a repeat is looked for from each cell, so with REP they go one at a time
                 if ch.is_ascii()
                     && !self.use_rep
@@ -902,6 +905,7 @@ fn measures_oddly(c: char, next_is_pad: bool) -> bool {
 
 /// Brings the pen to these colours and styles, sending only what changes (a moving picture
 /// changes one colour far more often than both), and answers what it then holds.
+#[inline(always)]
 fn set_ink<'a>(
     out: &mut Vec<u8>,
     held: &'a mut Option<Ink>,
