@@ -323,7 +323,13 @@ impl Layout {
             into.push(id);
         }
         for &child in self.children(id) {
-            self.collect_changed(child, into);
+            // most are leaves, settled without a call
+            let node = self.node(child);
+            if !node.children.is_empty() {
+                self.collect_changed(child, into);
+            } else if node.changed {
+                into.push(child);
+            }
         }
     }
 
@@ -492,9 +498,9 @@ impl Layout {
         let mut offset = lead;
         let mut gap_index = 0;
         for i in 0..n {
-            let child = self.child(at, i);
             let id = self.nodes[at].children[i];
-            let s = self.nodes[child].style;
+            let child = id.index as usize;
+            let s = &self.nodes[child].style;
             if s.collapsed {
                 continue;
             }
