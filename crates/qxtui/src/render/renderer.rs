@@ -10,6 +10,7 @@ use super::scan;
 use super::writer::{self, BLOCK, Block, Sink};
 use super::{Caret, Cell, CellBuffer, Style, image, width};
 use crate::{Color, Rect};
+use std::ops::Range;
 use std::sync::{Mutex, PoisonError};
 
 #[cfg(test)]
@@ -257,10 +258,11 @@ impl Renderer {
         self.scan_all = false;
         self.damage.clear();
         let (width, height) = (self.width, self.height);
+        let split = if self.relative_rows { 1 } else { self.threads };
         let Changes { cells: dirty_cells, too_many: mut full_repaint, passed_over } = if unknown {
             Changes { cells: back.cells().len(), too_many: true, passed_over: false }
         } else {
-            self.diff(back, scanned_all)
+            self.diff(back, scanned_all, split)
         };
         // too many scattered changes for rects of their own: the screen is one rect, but
         // unchanged cells inside are jumped over (a moving scene changes every row, yet much
@@ -327,7 +329,6 @@ impl Renderer {
             erased,
             rows: only_written.then(|| back.row_dirty()),
         };
-        let split = if self.relative_rows { 1 } else { self.threads };
         // half of it is remembered if this panics
         self.resync = true;
         if full_repaint {
@@ -417,59 +418,38 @@ impl Renderer {
     }
 
     /// The changed runs of the rows written, merged into `self.damage`.
-    fn diff(&mut self, back: &CellBuffer, scan_all: bool) -> Changes {
+    fn diff(&mut self, back: &CellBuffer, scan_all: bool, split: usize) -> Changes {
         let width = self.width as usize;
-        let mut changes = Changes { cells: 0, too_many: false, passed_over: false };
         let marks = back.row_dirty();
         let next = |y| if scan_all { y } else { scan::next_marked(marks, y) };
+        let compared = Compared { new: back.cells(), old: &self.prev, width };
+        let damage = &mut self.damage;
+        let mut changes = Changes { cells: 0, too_many: false, passed_over: false };
+        let mut looked_at = 0;
         let mut y = next(0);
-        while y < marks.len() {
-            let row = y * width..(y + 1) * width;
-            let (new, old) = (&back.cells()[row.clone()], &self.prev[row]);
-            let mut x = 0;
-            while x < width {
-                x += scan::equal_run(&new[x..], &old[x..]);
-                if x >= width {
-                    break;
-                }
-                // two emoji that count as the same are sent from their pads; beside a pad
-                // that stayed, another emoji's, the change is the lead's own
-                if same(&new[x], &old[x])
-                    && (new[x] == old[x]
-                        || new.get(x + 1).is_none_or(|next| !next.is_pad() || *next != old[x + 1]))
-                {
-                    changes.passed_over = true;
-                    x += 1;
-                    continue;
-                }
-                let run = x;
-                x += 1;
-                loop {
-                    x += scan::changed_run(&new[x..], &old[x..]);
-                    if x >= width || same(&new[x], &old[x]) {
-                        break;
-                    }
-                    x += 1;
-                }
-                changes.cells += x - run;
-                // cells beside the run that look different for it: a wide character that
-                // lost its right half, and a right half that lost its character
-                let lost_pad =
-                    run > 0 && old[run].is_pad() && !new[run].is_pad() && is_wide(&new[run - 1]);
-                let from = run - usize::from(lost_pad);
-                if x < width && new[x].is_pad() && is_wide(&old[x - 1]) && !is_wide(&new[x - 1]) {
-                    x += 1;
-                }
-                self.damage.push(DamageRect::new(from as i32, y as i32, (x - from) as i32, 1));
-                if self.damage.len() > MAX_DIRTY_RUNS {
-                    self.damage.clear();
-                    changes.too_many = true;
-                    return changes;
-                }
+        while y < marks.len() && !changes.too_many {
+            // most frames that change all over have shown it by now
+            if looked_at >= PARALLEL_CELLS
+                && (marks.len() - y) * width >= PARALLEL_CELLS
+                && split > 1
+            {
+                compared.on_threads(y, &next, damage, &mut changes, split, &mut self.bands);
+                break;
             }
+            looked_at += width;
+            changes.passed_over |= compared.row(y, |run, cells| {
+                changes.cells += cells;
+                damage.push(run);
+                changes.too_many = damage.len() > MAX_DIRTY_RUNS;
+                !changes.too_many
+            });
             y = next(y + 1);
         }
-        coalesce(&mut self.damage);
+        if changes.too_many {
+            damage.clear();
+        } else {
+            coalesce(damage);
+        }
         changes
     }
 
@@ -500,6 +480,109 @@ struct Changes {
     too_many: bool,
     /// Some cells differ, yet are shown as they are: they are in no rect.
     passed_over: bool,
+}
+
+/// A frame and the one before it.
+#[derive(Clone, Copy)]
+struct Compared<'a> {
+    new: &'a [Cell],
+    old: &'a [Cell],
+    width: usize,
+}
+
+impl Compared<'_> {
+    /// Gives `found` each changed run of a row, and how many cells differ in it, until it
+    /// answers false. Answers whether cells were passed over, see [`Changes`].
+    fn row(self, y: usize, mut found: impl FnMut(DamageRect, usize) -> bool) -> bool {
+        let row = y * self.width..(y + 1) * self.width;
+        let (new, old) = (&self.new[row.clone()], &self.old[row]);
+        let width = new.len();
+        let mut passed_over = false;
+        let mut x = 0;
+        while x < width {
+            x += scan::equal_run(&new[x..], &old[x..]);
+            if x >= width {
+                break;
+            }
+            // two emoji that count as the same are sent from their pads; beside a pad
+            // that stayed, another emoji's, the change is the lead's own
+            if same(&new[x], &old[x])
+                && (new[x] == old[x]
+                    || new.get(x + 1).is_none_or(|next| !next.is_pad() || *next != old[x + 1]))
+            {
+                passed_over = true;
+                x += 1;
+                continue;
+            }
+            let run = x;
+            x += 1;
+            loop {
+                x += scan::changed_run(&new[x..], &old[x..]);
+                if x >= width || same(&new[x], &old[x]) {
+                    break;
+                }
+                x += 1;
+            }
+            let cells = x - run;
+            // cells beside the run that look different for it: a wide character that
+            // lost its right half, and a right half that lost its character
+            let lost_pad =
+                run > 0 && old[run].is_pad() && !new[run].is_pad() && is_wide(&new[run - 1]);
+            let from = run - usize::from(lost_pad);
+            if x < width && new[x].is_pad() && is_wide(&old[x - 1]) && !is_wide(&new[x - 1]) {
+                x += 1;
+            }
+            let rect = DamageRect::new(from as i32, y as i32, (x - from) as i32, 1);
+            if !found(rect, cells) {
+                break;
+            }
+        }
+        passed_over
+    }
+
+    /// The rest of a diff, from row `from` on: the bands find their own runs, which are then
+    /// taken in row order up to where one thread would have stopped.
+    fn on_threads(
+        self,
+        from: usize,
+        next: &(impl Fn(usize) -> usize + Sync),
+        damage: &mut Vec<DamageRect>,
+        changes: &mut Changes,
+        threads: usize,
+        kept: &mut Bands,
+    ) {
+        let height = self.new.len() / self.width;
+        let bands = band_count(threads, height);
+        let (pool, slots) = kept.first(bands);
+        pool.run(bands, &|b| {
+            let mut band = slots[b].lock().unwrap_or_else(PoisonError::into_inner);
+            let Band { runs, passed_over, .. } = &mut *band;
+            runs.clear();
+            *passed_over = false;
+            // the rows this thread writes too: they are in its cache then
+            let rows = band_rows(height, b, bands);
+            let mut y = next(rows.start.max(from));
+            while y < rows.end && runs.len() <= MAX_DIRTY_RUNS {
+                *passed_over |= self.row(y, |run, cells| {
+                    runs.push((run, cells as u32));
+                    runs.len() <= MAX_DIRTY_RUNS
+                });
+                y = next(y + 1);
+            }
+        });
+        for band in slots {
+            let band = band.get_mut().unwrap_or_else(PoisonError::into_inner);
+            changes.passed_over |= band.passed_over;
+            for &(run, cells) in &band.runs {
+                changes.cells += cells as usize;
+                damage.push(run);
+                if damage.len() > MAX_DIRTY_RUNS {
+                    changes.too_many = true;
+                    return;
+                }
+            }
+        }
+    }
 }
 
 /// Makes `old` equal to `new`, writing only near the cells that differ.
@@ -551,6 +634,34 @@ struct Bands {
 struct Band {
     out: Vec<u8>,
     block: Block,
+    /// The changed runs of its rows, with the cells that differ in each.
+    runs: Vec<(DamageRect, u32)>,
+    passed_over: bool,
+}
+
+impl Bands {
+    /// The threads, and what so many bands keep.
+    fn first(&mut self, bands: usize) -> (&mut Pool, &mut [Mutex<Band>]) {
+        if self.out.len() < bands {
+            self.out.resize_with(bands, || {
+                Mutex::new(Band {
+                    out: Vec::with_capacity(64 * 1024),
+                    block: [0; BLOCK],
+                    runs: Vec::with_capacity(MAX_DIRTY_RUNS + 1),
+                    passed_over: false,
+                })
+            });
+        }
+        (&mut self.pool, &mut self.out[..bands])
+    }
+}
+
+fn band_count(threads: usize, rows: usize) -> usize {
+    threads.min(rows / 8).clamp(1, MAX_BANDS)
+}
+
+fn band_rows(rows: usize, band: usize, bands: usize) -> Range<usize> {
+    rows * band / bands..rows * (band + 1) / bands
 }
 
 /// Appends what the bands wrote, in their order. A moving picture is megabytes: each thread
@@ -646,34 +757,31 @@ impl Frame<'_> {
         if cells < PARALLEL_CELLS || rect.h < 16 || threads < 2 {
             return self.serialize_rect(out, pen, rect, prev);
         }
-        let bands = threads.min(rect.h as usize / 8).clamp(1, MAX_BANDS);
-        let top = |band: usize| rect.h * band as i32 / bands as i32;
-        if kept.out.len() < bands {
-            kept.out.resize_with(bands, || {
-                Mutex::new(Band { out: Vec::with_capacity(64 * 1024), block: [0; BLOCK] })
-            });
-        }
-        let slots = &kept.out[..bands];
+        let height = rect.h as usize;
+        let bands = band_count(threads, height);
+        let (pool, slots) = kept.first(bands);
         let mut rest = prev;
         let prev: [_; MAX_BANDS] = std::array::from_fn(|b| {
-            let rows = if b < bands { top(b + 1) - top(b) } else { 0 };
-            let (own, below) = std::mem::take(&mut rest).split_at_mut(rows as usize * w);
+            let rows = if b < bands { band_rows(height, b, bands).len() } else { 0 };
+            let (own, below) = std::mem::take(&mut rest).split_at_mut(rows * w);
             rest = below;
             Mutex::new(own)
         });
-        kept.pool.run(bands, &|b| {
+        pool.run(bands, &|b| {
             // nothing else locks what is a band's own while it is written
             let mut prev = prev[b].lock().unwrap_or_else(PoisonError::into_inner);
             let mut slot = slots[b].lock().unwrap_or_else(PoisonError::into_inner);
-            let Band { out, block } = &mut *slot;
+            let Band { out, block, .. } = &mut *slot;
             out.clear();
             let mut out = Sink::new(out, block);
-            let part = DamageRect::new(rect.x, rect.y + top(b), rect.w, top(b + 1) - top(b));
+            let rows = band_rows(height, b, bands);
+            let part =
+                DamageRect::new(rect.x, rect.y + rows.start as i32, rect.w, rows.len() as i32);
             self.serialize_rect(&mut out, &mut Pen::default(), part, &mut prev);
             out.flush();
         });
         let before = out.len();
-        join(out.whole(), &mut kept.pool, &mut kept.out[..bands]);
+        join(out.whole(), pool, slots);
         // The terminal's pen is whatever the last band left. Its cursor is low if any band
         // wrote, which the frame must still know to park it.
         let low = out.len() > before || pen.y.is_some_and(|y| y > 0);
