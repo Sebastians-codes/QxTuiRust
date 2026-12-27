@@ -17,6 +17,9 @@ use crate::{Rect, Size};
 
 mod input;
 mod mouse;
+mod resize;
+
+pub use resize::Resizable;
 
 /// The application: its state, and the one place its messages arrive.
 pub trait App: Sized + 'static {
@@ -143,6 +146,7 @@ struct Slot<A: App> {
     children: Vec<u32>,
     parent: u32,
     generation: u32,
+    resizable: Resizable,
     flags: u8,
     /// Its place in the paint order.
     pos: u32,
@@ -406,6 +410,7 @@ impl<A: App> Ui<A> {
                 slot.widget = Some(widget);
                 slot.flags = LIVE | DIRTY;
                 slot.node = layout;
+                slot.resizable = Resizable::No;
                 index
             }
             None => {
@@ -416,6 +421,7 @@ impl<A: App> Ui<A> {
                     children: Vec::new(),
                     parent: NONE,
                     generation: 0,
+                    resizable: Resizable::No,
                     flags: LIVE | DIRTY,
                     pos: NONE,
                     node: layout,
@@ -490,6 +496,7 @@ impl<A: App> Ui<A> {
             // nor may a gesture go on into it
             self.store.hovered.take_if(|held| *held == id);
             self.store.pressed.take_if(|held| *held == id);
+            self.mouse.resizing.take_if(|resize| resize.id == id);
             leaving.push(id);
         }
         // `leaving` has parents first

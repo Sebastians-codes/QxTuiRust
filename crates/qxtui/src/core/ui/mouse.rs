@@ -23,8 +23,16 @@ pub(super) struct Mouse {
     /// Set by a right press on a widget that takes the button, until the next right press.
     right_taken: bool,
     /// A right press of the library's own, waiting for its release.
-    right: Option<WidgetId>,
+    right: Option<RightPress>,
+    pub(super) resizing: Option<resize::Resize>,
     ctrl_wheel_until: Duration,
+}
+
+/// What the right button went down on: it resizes once the pointer leaves that cell.
+struct RightPress {
+    at: Point,
+    resize: Option<WidgetId>,
+    moved: bool,
 }
 
 impl Default for Mouse {
@@ -36,6 +44,7 @@ impl Default for Mouse {
             double_click: DOUBLE_CLICK,
             right_taken: false,
             right: None,
+            resizing: None,
             ctrl_wheel_until: Duration::ZERO,
         }
     }
@@ -121,13 +130,26 @@ impl<A: App> Ui<A> {
         if event.button == 2 && kind == Press {
             self.mouse.right_taken = self.climb(target, |ui, id| ui.flags(id).takes_right_button);
         }
+        // a resize owns every motion and release, whatever button they name: terminals
+        // differ in how they report a drag
+        if let Some(mut resize) = self.mouse.resizing.take() {
+            match kind {
+                Motion => {
+                    self.apply_resize(&mut resize, Point::new(event.x, event.y));
+                    self.mouse.resizing = Some(resize);
+                    return;
+                }
+                Release if event.button < EXTRA_BUTTONS => {
+                    self.end_resize(resize);
+                    self.mouse.right = None;
+                    return;
+                }
+                _ => self.mouse.resizing = Some(resize),
+            }
+        }
         // the right button is the library's own unless a widget under it takes it
         if event.button == 2 && !self.mouse.right_taken {
-            match kind {
-                Press => self.mouse.right = target,
-                Release => self.mouse.right = None,
-                _ => {}
-            }
+            self.right_button(target, event);
             return;
         }
 
@@ -178,6 +200,30 @@ impl<A: App> Ui<A> {
         }
     }
 
+    fn right_button(&mut self, target: Option<WidgetId>, event: &MouseEvent) {
+        let at = Point::new(event.x, event.y);
+        match event.kind {
+            MouseKind::Press => {
+                let resize = target.and_then(|id| self.resize_owner(id, at));
+                self.mouse.right = target.map(|_| RightPress { at, resize, moved: false });
+            }
+            MouseKind::Motion => {
+                let Some(press) = &mut self.mouse.right else { return };
+                if press.moved || press.at == at {
+                    return;
+                }
+                press.moved = true;
+                let (from, owner) = (press.at, press.resize);
+                if let Some(mut resize) = owner.and_then(|id| self.begin_resize(id, from)) {
+                    self.apply_resize(&mut resize, at);
+                    self.mouse.resizing = Some(resize);
+                }
+            }
+            MouseKind::Release => self.mouse.right = None,
+            _ => {}
+        }
+    }
+
     fn climb(&mut self, from: Option<WidgetId>, f: impl Fn(&Self, WidgetId) -> bool) -> bool {
         let mut at = from;
         while let Some(id) = at {
@@ -206,6 +252,9 @@ impl<A: App> Ui<A> {
     /// The button is up but its release never came: a held widget is told so, without a click.
     fn drop_stale(&mut self, app: &mut A, event: &MouseEvent) {
         self.mouse.right = None;
+        if let Some(resize) = self.mouse.resizing.take() {
+            self.end_resize(resize);
+        }
         if let Some(held) = self.release_pressed() {
             let release = MouseEvent {
                 kind: MouseKind::Release,

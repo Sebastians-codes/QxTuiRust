@@ -318,3 +318,64 @@ fn the_app_may_keep_an_event_and_a_widget_that_left_holds_nothing() {
     rig.ui.remove(a);
     assert_eq!((rig.pressed(), rig.ui.store.hovered), (None, None));
 }
+
+/// Sends one right drag from the first cell to the second.
+fn drag(rig: &mut Rig, from: (i32, i32), to: (i32, i32)) {
+    rig.press(2, from.0, from.1);
+    rig.motion(2, to.0, to.1);
+    rig.release(2, to.0, to.1);
+    rig.frame();
+}
+
+#[test]
+fn a_right_drag_moves_the_edge_nearest_the_grab() {
+    let (mut rig, a, b) = Rig::two(Flags::default());
+    rig.ui.set_resizable(a, Resizable::Both);
+    // nothing until it may
+    drag(&mut rig, (14, 1), (12, 1));
+    assert_eq!(rig.ui.rect(b).w, 10);
+    // right of the middle: to the left is narrower, and the growing neighbour takes the rest
+    drag(&mut rig, (8, 1), (4, 1));
+    assert_eq!((rig.ui.rect(a).w, rig.ui.rect(b).x, rig.ui.rect(b).w), (6, 6, 14));
+    // left of the middle: to the left is wider
+    drag(&mut rig, (1, 1), (0, 1));
+    assert_eq!(rig.ui.rect(a).w, 7);
+}
+
+#[test]
+fn an_axis_that_may_not_be_resized_keeps_stretching() {
+    let (mut rig, a, _) = Rig::two(Flags::default());
+    rig.ui.set_resizable(a, Resizable::Width);
+    drag(&mut rig, (8, 3), (6, 0));
+    assert_eq!((rig.ui.rect(a).w, rig.ui.rect(a).h), (8, 4));
+    assert_eq!(rig.ui.style(a).unwrap().height, None);
+}
+
+#[test]
+fn the_resize_is_the_nearest_resizable_widgets_and_a_fixed_neighbour_gives_way() {
+    let (mut rig, a, b) = Rig::two(Flags::default());
+    let style = rig.ui.style_mut(b).unwrap();
+    (style.grow, style.width) = (0.0, Some(10));
+    let log = rig.app.log.clone();
+    let inner = Pad { name: 'i', log, flags: Flags::default(), takes: false };
+    let inner = rig.ui.add(a, inner);
+    rig.ui.style_mut(inner).unwrap().grow = 1.0;
+    rig.ui.style_mut(a).unwrap().grow = 0.0;
+    rig.ui.style_mut(a).unwrap().width = Some(10);
+    rig.frame();
+    rig.ui.set_resizable(a, Resizable::Width);
+    drag(&mut rig, (8, 1), (11, 1));
+    assert_eq!((rig.ui.rect(a).w, rig.ui.rect(b).w), (13, 7));
+}
+
+#[test]
+fn a_resize_cut_off_by_a_lost_release_ends_where_it_stands() {
+    let (mut rig, a, _) = Rig::two(Flags::default());
+    rig.ui.set_resizable(a, Resizable::Width);
+    rig.press(2, 8, 1);
+    rig.motion(2, 6, 1);
+    // a motion with no button: the release is lost
+    rig.motion(3, 2, 1);
+    rig.frame();
+    assert_eq!(rig.ui.rect(a).w, 8);
+}
