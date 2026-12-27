@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use parity::{Line, Oracle, Reply, Rng, Script, assert_same};
+use parity::{Line, Oracle, Reply, Rng, Script, assert_same, wraps_in_csharp};
 use qxtui::terminal::keys::{ESC_SETTLE_MS, KeyParser};
 
 fn bool_(b: bool) -> &'static str {
@@ -393,6 +393,9 @@ fn short_streams_whole_and_cut_at_every_place() {
     let mut script = Script::new("keys");
     for _ in 0..2_000 {
         let data = stream(&mut rng, 3);
+        if wraps_in_csharp(&data) {
+            continue;
+        }
         let alt = i32::from(rng.one_in(3));
         // a cut of 0 is the stream whole
         let step = if data.len() > 60 { 7 } else { 1 };
@@ -421,8 +424,12 @@ fn long_sessions_read_in_pieces() {
     let mut rng = Rng::new(4);
     let mut script = Script::new("keys");
     for _ in 0..3_000 {
-        script.push(format!("new {}", i32::from(rng.one_in(3))));
+        let alt = i32::from(rng.one_in(3));
         let data = stream(&mut rng, 25);
+        if wraps_in_csharp(&data) {
+            continue;
+        }
+        script.push(format!("new {alt}"));
         let mut rest = &data[..];
         let mut now = 0;
         while !rest.is_empty() {

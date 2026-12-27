@@ -433,3 +433,17 @@ fn a_paste_comes_after_the_mouse_reports_before_it() {
     p.feed_as_keys(&text);
     assert_eq!(drain(&mut p).0, ['h', 'i', '[', 'A'].map(KeyEvent::of_char));
 }
+
+#[test]
+fn overlong_numbers_do_not_wrap_round_to_small_ones() {
+    // 2^32 + 3 would be Delete, 2^32 + 200 the start of a paste
+    assert_eq!(keys("\x1b[4294967299~"), []);
+    assert_eq!(keys("\x1b[4294967496~a"), [KeyEvent::of_char('a')]);
+
+    let ev = parser(b"\x1b[<0;4294967297;5M").read_mouse().unwrap();
+    assert_eq!((ev.x, ev.y), (i32::MAX - 1, 4));
+
+    let p = parser(b"\x1b[16;4294967306;20t\x1b[4;800;4294968896t");
+    assert_eq!((p.cell_pixels(), p.window_pixels()), ((0, 0), (0, 0)));
+    assert_eq!(parser(b"\x1b[?4294968312;1$y").pixel_mouse_supported(), None);
+}

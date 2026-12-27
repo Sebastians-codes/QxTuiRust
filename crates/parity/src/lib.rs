@@ -2,10 +2,12 @@
 //! oracle (the original code, parity/oracle), and compares the replies part by part.
 
 mod oracle;
+mod overflow;
 mod rng;
 mod script;
 
 pub use oracle::Oracle;
+pub use overflow::{cursor_report_wraps_in_csharp, wraps_in_csharp};
 pub use rng::Rng;
 pub use script::{Line, Script};
 

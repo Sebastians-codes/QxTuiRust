@@ -70,7 +70,11 @@ impl CprSniffer {
                     0x30..=0x3f => {
                         if b.is_ascii_digit() {
                             let n = if self.in_col { &mut self.col } else { &mut self.row };
-                            *n = n.wrapping_mul(10).wrapping_add(i32::from(b - b'0'));
+                            match n.checked_mul(10).and_then(|n| n.checked_add(i32::from(b - b'0')))
+                            {
+                                Some(more) => *n = more,
+                                None => self.shaped = false, // too long to be a position
+                            }
                         } else if b == b';' && !self.in_col {
                             self.in_col = true;
                         } else {
@@ -124,6 +128,16 @@ mod tests {
 
         b"\x1b[12;40R".iter().for_each(|&b| sniffer.feed(b, &mut pass)); // a real report
         assert_eq!(sniffer.result(), Some((12, 40)));
+    }
+
+    #[test]
+    fn a_report_with_an_overflowing_number_is_none() {
+        let mut sniffer = CprSniffer::new();
+        let mut pass = Vec::new();
+        let seq = b"\x1b[4294967297;5R";
+        seq.iter().for_each(|&b| sniffer.feed(b, &mut pass));
+        assert_eq!(sniffer.result(), None);
+        assert_eq!(pass, seq);
     }
 
     #[test]

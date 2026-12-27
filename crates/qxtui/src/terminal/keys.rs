@@ -626,7 +626,8 @@ impl KeyParser {
     }
 
     fn cell_size(&mut self, height_first: bool) {
-        let [_, a, b] = fields(self.params.get());
+        // a size too long to hold is no size
+        let [_, a, b] = fields(self.params.get()).map(Option::unwrap_or_default);
         let (w, h) = if height_first { (b, a) } else { (a, b) };
         if w > 0 && h > 0 {
             self.cell_pixels = (w, h);
@@ -634,7 +635,7 @@ impl KeyParser {
     }
 
     fn window_size(&mut self) {
-        let [_, h, w] = fields(self.params.get());
+        let [_, h, w] = fields(self.params.get()).map(Option::unwrap_or_default);
         if w > 0 && h > 0 {
             self.window_pixels = (w, h);
         }
@@ -646,7 +647,7 @@ impl KeyParser {
         if rest.is_empty() {
             return;
         }
-        let [mode, status, _] = fields(rest);
+        let [mode, status, _] = fields(rest).map(|n| n.unwrap_or(i32::MAX));
         // DECRPM status: 0 unknown, 1 set, 2 reset, 3 permanently set, 4 permanently reset
         let supported = matches!(status, 1..=3);
         match mode {
@@ -658,7 +659,7 @@ impl KeyParser {
 
     /// btn;x;y (SGR, 1-based coordinates).
     fn mouse_report(&mut self, last: u8) {
-        let [btn, x, y] = fields(self.params.get());
+        let [btn, x, y] = fields(self.params.get()).map(|n| n.unwrap_or(i32::MAX));
         let wheel = btn & 64 != 0 && last != b'm';
         let kind = if last == b'm' {
             MouseKind::Release
@@ -681,7 +682,7 @@ impl KeyParser {
             () if btn & 128 != 0 => 8 + (btn & 3),
             () => btn & 3,
         };
-        let (x, y) = (x.wrapping_sub(1), y.wrapping_sub(1));
+        let (x, y) = (x - 1, y - 1);
         self.mouse_in += 1;
         self.mouse.push_back(MouseEvent {
             x,
@@ -802,16 +803,19 @@ fn latin1(bytes: &[u8]) -> String {
     bytes.iter().copied().map(char::from).collect()
 }
 
+/// A number too long to hold stays at the top: wrapped round, it would read as a small one.
 fn push_digit(n: i32, digit: u8) -> i32 {
-    n.wrapping_mul(10).wrapping_add(i32::from(digit - b'0'))
+    n.saturating_mul(10).saturating_add(i32::from(digit - b'0'))
 }
 
-/// The first three numbers of a parameter list, split at anything that is no digit; 0 where
-/// there is none.
-fn fields(params: &[u8]) -> [i32; 3] {
-    let mut out = [0; 3];
+/// The first three numbers of a parameter list, split at anything that is no digit: 0 where
+/// there is none, `None` where it is too long to hold.
+fn fields(params: &[u8]) -> [Option<i32>; 3] {
+    let mut out = [Some(0); 3];
     for (slot, field) in out.iter_mut().zip(params.split(|b| !b.is_ascii_digit())) {
-        *slot = field.iter().fold(0, |n, &d| push_digit(n, d));
+        *slot = field
+            .iter()
+            .try_fold(0i32, |n, &d| n.checked_mul(10)?.checked_add(i32::from(d - b'0')));
     }
     out
 }

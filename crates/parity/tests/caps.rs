@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use parity::{Line, Oracle, Reply, Rng, Script, assert_same};
+use parity::{Line, Oracle, Reply, Rng, Script, assert_same, cursor_report_wraps_in_csharp};
 use qxtui::terminal::{CprSniffer, caps, sequences};
 
 fn opt(l: &mut Line) -> Option<String> {
@@ -156,7 +156,8 @@ fn cursor_reports_are_found_as_in_csharp() {
     let mut rng = Rng::new(6);
     let mut script = Script::new("caps");
     for _ in 0..5_000 {
-        script.push(format!("sniffer {}", i32::from(rng.one_in(2))));
+        let shapes = i32::from(rng.one_in(2));
+        let mut reads = Vec::new();
         for _ in 0..rng.range(1, 8) {
             let mut bytes = String::new();
             for _ in 0..rng.range(1, 6) {
@@ -180,6 +181,13 @@ fn cursor_reports_are_found_as_in_csharp() {
                     ),
                 };
             }
+            reads.push(bytes);
+        }
+        if cursor_report_wraps_in_csharp(reads.concat().as_bytes()) {
+            continue;
+        }
+        script.push(format!("sniffer {shapes}"));
+        for bytes in reads {
             let hex = bytes.bytes().fold(String::new(), |mut s, b| {
                 _ = write!(s, "{b:02x}");
                 s
