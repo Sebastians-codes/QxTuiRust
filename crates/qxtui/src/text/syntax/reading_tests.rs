@@ -3,8 +3,9 @@ use std::sync::Arc;
 use super::TokenKind::*;
 use super::highlight::tokenize_any_length;
 use super::{
-    Block, Highlighter, Language, Rule, START, TokenKind, c_like, embedded_in, for_name, for_path,
-    for_path_or_name, name_for_path, register, registered, tokenize, unregister,
+    Block, Highlighter, Interpolation, Language, Mode, Rule, START, TokenKind, c_like, embedded_in,
+    for_name, for_path, for_path_or_name, name_for_path, register, registered, tokenize,
+    unregister,
 };
 
 fn language(path: &str) -> Arc<Language> {
@@ -705,4 +706,57 @@ fn a_marker_may_begin_with_a_blank_or_a_letter() {
             "{line:?}"
         );
     }
+}
+
+#[test]
+fn an_empty_text_of_a_language_matches_nowhere() {
+    let line = "a = b // c /* d */ \"${e}\" <f>";
+    let modes = [
+        Mode::Code,
+        Mode::Markup,
+        Mode::Json,
+        Mode::Yaml,
+        Mode::Toml,
+        Mode::Markdown,
+        Mode::Css,
+        Mode::Diff,
+    ];
+    for mode in modes {
+        let plain = Language { mode, operators: true, ..c_like("a") };
+        let read = |language: &Language| lex_with(language, &[line, "```", line]);
+        let with = |change: &dyn Fn(&mut Language)| {
+            let mut language = plain.clone();
+            change(&mut language);
+            read(&language)
+        };
+        // as if it were not there
+        let empty_opener = with(&|l| l.blocks.insert(0, Block::new("", "", Comment)));
+        assert_eq!(empty_opener, read(&plain), "{mode:?}");
+        let empty_opener = with(&|l| l.blocks.insert(0, Block::new("", "*/", Comment)));
+        assert_eq!(empty_opener, read(&plain), "{mode:?}");
+        let comment = with(&|l| l.line_comments.insert(0, "".into()));
+        assert_eq!(comment, read(&plain), "{mode:?}");
+        let doc = with(&|l| l.doc_comments.insert(0, "".into()));
+        assert_eq!(doc, read(&plain), "{mode:?}");
+        let hole = with(&|l| l.interpolations = vec![Interpolation::new('"', "", "", "")]);
+        assert_eq!(hole, read(&plain), "{mode:?}");
+        // nor does it stand in the way of one after it
+        let good = Interpolation::new('"', "", "${", "}");
+        let alone = with(&|l| l.interpolations = vec![good.clone()]);
+        let empty = Interpolation::new('"', "", "", "}");
+        let behind = with(&|l| l.interpolations = vec![empty.clone(), good.clone()]);
+        assert_eq!(behind, alone, "{mode:?}");
+        // these only have to come to an end
+        with(&|l| l.interpolations = vec![Interpolation::new('"', "", "${", "")]);
+        with(&|l| l.blocks = vec![Block::new("/*", "", Comment)]);
+        with(&|l| l.blocks = vec![Block::new("```", "", Text)]);
+        with(&|l| (l.quotes, l.string_prefixes, l.directive_chars) = Default::default());
+    }
+}
+
+#[test]
+fn a_block_with_an_empty_closer_stays_open() {
+    let language = Language { blocks: vec![Block::new("/*", "", Comment)], ..c_like("a") };
+    let tokens = lex_with(&language, &["x /* y", "a */ z"]);
+    assert_eq!(tokens, [("/* y", Comment), ("a */ z", Comment)]);
 }

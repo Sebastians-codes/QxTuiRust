@@ -158,19 +158,22 @@ fn char_before(line: &str, i: usize) -> Option<char> {
     line[..i].chars().next_back()
 }
 
+/// Whether `text` stands at `i`. An empty text, which an application's language can give, is
+/// nowhere: found everywhere it would open blocks that take nothing, over and over.
 fn matches_at(line: &str, i: usize, text: &str) -> bool {
     // asked at every place of a line: the first byte turns most down before a call to compare
     line.as_bytes().get(i..).is_some_and(|rest| {
-        text.as_bytes().first().is_none_or(|first| rest.first() == Some(first))
-            && rest.starts_with(text.as_bytes())
+        text.as_bytes()
+            .first()
+            .is_some_and(|first| rest.first() == Some(first) && rest.starts_with(text.as_bytes()))
     })
 }
 
-/// Where `marker` first is in `text`. The standard library's substring search sets itself up
+/// Where `marker` first is in `text`; an empty one is nowhere. The standard library's substring search sets itself up
 /// for long needles and texts; these are a few bytes in a line.
 fn find_marker(text: &str, marker: &str) -> Option<usize> {
     let (text, marker) = (text.as_bytes(), marker.as_bytes());
-    let Some(&first) = marker.first() else { return Some(0) };
+    let &first = marker.first()?;
     let mut from = 0;
     while let Some(at) = find::either(&text[from..], first, first) {
         if text[from + at..].starts_with(marker) {
@@ -360,11 +363,10 @@ fn diff_line(line: &str, start: usize, tokens: &mut Vec<Token>) {
 fn starts(language: &Language) -> u128 {
     // one plain loop for each: chained iterators cost several times as much, on every line
     let mut bits = 0;
-    let mut marker = |marker: &str| match marker.as_bytes().first() {
-        // an empty marker is found everywhere
-        None => bits = u128::MAX,
-        Some(&b @ ..0x80) => bits |= 1 << b,
-        Some(_) => {}
+    let mut marker = |marker: &str| {
+        if let Some(&b @ ..0x80) = marker.as_bytes().first() {
+            bits |= 1 << b;
+        }
     };
     for block in &language.blocks {
         marker(&block.open);
@@ -698,6 +700,7 @@ fn scan_string(
     let verbatim = language.verbatim && prefix.contains('@');
     let interpolation = language.interpolations.iter().find(|p| {
         holes < MAX_HOLES
+            && !p.open.is_empty()
             && p.quote == q
             && (p.prefix.is_empty() || prefix.chars().any(|c| p.prefix.contains(c)))
     });
@@ -1096,7 +1099,7 @@ fn markdown_line(
     if *block >= EMBED_BASE
         && let Some((host, inner, mut inner_block)) = unembed(*block)
     {
-        if language.blocks.get(host).is_some_and(|f| trimmed.starts_with(&f.close)) {
+        if language.blocks.get(host).is_some_and(|f| matches_at(trimmed, 0, &f.close)) {
             *block = START;
             push(tokens, start, body.len(), TokenKind::String);
             return;
@@ -1107,13 +1110,13 @@ fn markdown_line(
     }
     let open = usize::try_from(*block).ok().and_then(|b| language.blocks.get(b));
     let opening = if open.is_none() {
-        language.blocks.iter().position(|f| trimmed.starts_with(&f.open))
+        language.blocks.iter().position(|f| matches_at(trimmed, 0, &f.open))
     } else {
         None
     };
     if let Some(fence) = open {
         // a fence: the whole line is code until the closing fence
-        if trimmed.starts_with(&fence.close) {
+        if matches_at(trimmed, 0, &fence.close) {
             *block = START;
         }
         push(tokens, start, body.len(), TokenKind::String);

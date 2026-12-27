@@ -260,6 +260,13 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   2000. The parity test passes over only such lines the C# left plain, and gives them nothing
   that opens a block. Pinned by `a_line_is_coloured_up_to_the_cut_however_long` and
   `a_comment_opened_in_a_long_line_carries_to_the_next`.
+- **An empty text of a language matches nowhere (a C# bug).** `Render/Syntax.cs`: `Matches`
+  finds an empty block opener everywhere and `FinishBlock` an empty closer at once, so a
+  block with both never gets past its place, and the highlighter loops for ever. Here an empty
+  opener, line comment or interpolation opener matches nowhere, and a block with an empty
+  closer stays open. The C# answers the last three without looping; no language it brings has
+  an empty one. Pinned by `an_empty_text_of_a_language_matches_nowhere` and
+  `a_block_with_an_empty_closer_stays_open` (`text/syntax/reading_tests.rs`).
 - **A rule is a function, not a regular expression.** The application brings what matches; the
   library has no regex engine, and so no 50 ms budget against a runaway pattern.
 
