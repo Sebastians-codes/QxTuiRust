@@ -122,6 +122,10 @@ impl<A: App> Ui<A> {
             hint: None,
         });
         self.invalidate(source);
+        // the pointer is the drag's now: what it was over is no longer under it
+        if let Some(left) = self.store.hovered.take() {
+            self.invalidate(left);
+        }
         self.tasks.push_back(Task::DragStarted);
         true
     }

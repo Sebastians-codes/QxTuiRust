@@ -29,11 +29,15 @@ namespace Oracle;
 /// external KEEP CODE    hands the terminal to a program that exits with CODE
 /// reattach
 /// break ID 0|1          probe ID's painting throws
+/// flags ID BITS         of a control, KIND 4 (see Control)
+/// resizable ID 0..3     no, width, height, both
+/// focus ID | blur | tabs 0|1
+/// input "bytes"         what the terminal sends, read by the next frame
 /// frame                 runs one
 /// </code>
 /// A frame answers three parts: what happened since the last one, one line each, ending with the
 /// next timer's time and whether anything animates; the bytes written since the last one; and the
-/// cells. Keys, mouse and paste are to come as further verbs.</summary>
+/// cells.</summary>
 internal static class Screens
 {
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_inbox")]
@@ -62,6 +66,7 @@ internal static class Screens
         private readonly Dictionary<int, IDisposable> _timers = [];
         private readonly Dictionary<int, TaskCompletionSource<string>> _jobs = [];
         private readonly StringBuilder _log = new();
+        private int _attaches;
 
         public World(int width, int height)
         {
@@ -77,6 +82,31 @@ internal static class Screens
             });
             App.OnMessage<EffectFault>(f => Say($"fault {f.Error.Message}"));
             App.WidgetError = (w, e) => Say($"widget error {Id(w)} {e.Message}");
+            App.KeyPreview = k =>
+            {
+                Say($"preview {Control.Told(k)}");
+                return k.Char == 'q';
+            };
+            App.OnKey = k =>
+            {
+                Say($"app key {Control.Told(k)}");
+                return true;
+            };
+            App.OnKeyRelease = k => Say($"app release {Control.Told(k)}");
+            App.OnPaste = text =>
+            {
+                Say($"paste {text}");
+                return text.StartsWith('y');
+            };
+            App.MousePreview = m =>
+            {
+                Say($"mouse preview {Control.Told(m)}");
+                return m.Button == 1;
+            };
+            App.CtrlWheel += turn => Say($"ctrl wheel {turn}");
+            App.FocusChanged += w => Say(w is null ? "focus -" : $"focus {Id(w)}");
+            // asking for pastes writes to the terminal, which is no part of a frame
+            _desk.Terminal.Written.ResetWrittenCount();
         }
 
         private App App => _desk.App;
@@ -107,6 +137,17 @@ internal static class Screens
                 {
                     var parent = _widgets[l.Int()];
                     var w = _widgets[l.Int()];
+                    int attach = _attaches++;
+                    // left out, and said so the port leaves it out too: a widget taken out
+                    // while hovered or pressed keeps looking so here when it comes back
+                    // (parity/DIVERGENCES.md)
+                    bool under = false;
+                    for (var up = parent; up is not null; up = up.Parent) under |= up == w;
+                    if (under || Stale(w))
+                    {
+                        Say($"not attached {attach}");
+                        break;
+                    }
                     w.Parent?.RemoveChild(w, dispose: false);
                     parent.AddChild(w);
                     break;
@@ -211,6 +252,24 @@ internal static class Screens
                     break;
                 }
                 case "reattach": App.Reattach(); break;
+                case "flags":
+                {
+                    var control = (Control)_widgets[l.Int()];
+                    control.Set(l.Int());
+                    break;
+                }
+                case "resizable":
+                {
+                    var w = _widgets[l.Int()];
+                    int axes = l.Int();
+                    w.Resizable = axes != 0;
+                    w.ResizeAxes = (ResizeAxis)axes;
+                    break;
+                }
+                case "focus": App.Focus(_widgets[l.Int()]); break;
+                case "blur": App.Focus(null); break;
+                case "tabs": App.TabCyclesFocus = l.Bool(); break;
+                case "input": _desk.Terminal.Input(Encoding.UTF8.GetBytes(l.Text())); break;
                 case "break":
                 {
                     var probe = (Probe)_widgets[l.Int()];
@@ -233,6 +292,8 @@ internal static class Screens
                 throw new TimeoutException("a job posted nothing");
         }
 
+        private static bool Stale(Widget w) => w.Hovered || w.Pressed || w.Children.Any(Stale);
+
         private void Add(Line l)
         {
             int id = l.Int(), parent = l.Int(), kind = l.Int();
@@ -244,6 +305,7 @@ internal static class Screens
             {
                 2 => new Label(() => _texts[id], fg, bg < 0 ? null : (ThemeRole)bg) { Inset = inset },
                 3 => new Probe(),
+                4 => new Control(id, Say, Id),
                 _ => new Container(),
             };
             if (kind != 2) w.Node.Direction = kind == 1 ? FlexDirection.Column : FlexDirection.Row;

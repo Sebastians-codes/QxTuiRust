@@ -178,6 +178,8 @@ impl<A: App> Ui<A> {
                 }
                 if flags.focusable {
                     self.set_focus(Some(id));
+                    // who hears of the focus hears of it before the press arrives
+                    self.settle(app);
                 }
             } else if kind == Release {
                 clicked = self.release_pressed();
@@ -276,7 +278,11 @@ impl<A: App> Ui<A> {
                 button: self.mouse.pressed_button,
                 ..*event
             };
-            self.mouse_to(app, held, &release);
+            // past `mouse_to`: a widget holding the press hears of its end even when it
+            // has been disabled meanwhile
+            if self.call(held, |w, ui| w.mouse(app, ui, held, &release)) == Some(true) {
+                self.invalidate(held);
+            }
         }
     }
 

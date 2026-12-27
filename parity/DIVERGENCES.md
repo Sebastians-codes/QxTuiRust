@@ -336,3 +336,10 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   since gets its new width then. The port does nothing off screen. The scripts leave detached
   subtrees as they are (`crates/parity/tests/screen.rs`).
   Test: `what_is_added_off_screen_asks_for_no_layout`. Put to the overseer.
+- **Taken out under the pointer** (`Core/App.cs`, the unmounting's `CheckFocus`, a C# bug). A
+  widget detached or moved while hovered or pressed is forgotten by the app but keeps its own
+  `Hovered` and `Pressed`, so when it is back it looks hovered or pressed for good. The port
+  clears both. The input scripts leave out only the `attach` of such a widget, or of one with
+  such a widget under it (`parity/oracle/Screens.cs`).
+  Test: `a_widget_taken_out_under_the_pointer_comes_back_neither_hovered_nor_pressed`. Agreed
+  by the overseer.

@@ -379,3 +379,18 @@ fn a_resize_cut_off_by_a_lost_release_ends_where_it_stands() {
     rig.frame();
     assert_eq!(rig.ui.rect(a).w, 8);
 }
+
+#[test]
+fn a_widget_taken_out_under_the_pointer_comes_back_neither_hovered_nor_pressed() {
+    let (mut rig, a, _) = Rig::two(GRAB);
+    rig.press(0, 2, 1);
+    rig.motion(0, 3, 1);
+    assert_eq!((rig.ui.store.hovered, rig.pressed()), (Some(a.raw()), Some(a.raw())));
+
+    let root = rig.ui.parent(a).unwrap();
+    rig.ui.detach(a);
+    rig.ui.attach(root, a);
+    rig.frame();
+
+    assert_eq!((rig.ui.store.hovered, rig.pressed()), (None, None));
+}

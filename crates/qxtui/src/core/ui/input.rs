@@ -115,7 +115,6 @@ impl<A: App> Ui<A> {
     fn route_key(&mut self, app: &mut A, key: &KeyEvent) {
         if key.kind == KeyKind::Release {
             if let Some(id) = self.focused()
-                && self.enabled(id)
                 && self.call(id, |w, ui| w.key_release(app, ui, id, key)) == Some(true)
             {
                 self.invalidate(id);
