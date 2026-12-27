@@ -45,17 +45,25 @@ struct Painted {
 }
 
 impl Painted {
+    /// Paints `c`; answers its own width.
+    #[inline]
+    fn push(&mut self, c: char) -> i32 {
+        let width = width::of(c);
+        if c == '\t' {
+            self.columns = (self.columns / 8).saturating_add(1).saturating_mul(8);
+        } else if c < ' ' || c == '\u{7F}' {
+            self.columns = self.columns.saturating_add(1);
+        } else if c == '\u{200D}' {
+            self.joined = true;
+        } else if width > 0 && !std::mem::take(&mut self.joined) {
+            self.columns = self.columns.saturating_add(width);
+        }
+        width
+    }
+
     fn after(mut self, text: &str) -> Self {
         for c in text.chars() {
-            if c == '\t' {
-                self.columns = (self.columns / 8).saturating_add(1).saturating_mul(8);
-            } else if c < ' ' || c == '\u{7F}' {
-                self.columns = self.columns.saturating_add(1);
-            } else if c == '\u{200D}' {
-                self.joined = true;
-            } else if width::of(c) > 0 && !std::mem::take(&mut self.joined) {
-                self.columns = self.columns.saturating_add(width::of(c));
-            }
+            self.push(c);
         }
         self
     }
@@ -73,48 +81,63 @@ fn clusters(mut text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// `text` without the blanks at its end.
-fn trimmed(text: &str) -> &str {
-    let (mut at, mut end) = (0, 0);
-    for cluster in clusters(text) {
-        at += cluster.len();
-        if !blank(cluster) {
-            end = at;
+/// What wrapping needs to know of a cluster.
+struct Step {
+    /// How far the line is painted with it.
+    painted: Painted,
+    blank: bool,
+    wide: bool,
+}
+
+impl Step {
+    #[inline]
+    fn of(cluster: &str, before: Painted) -> Self {
+        let mut step = Self { painted: before, blank: true, wide: false };
+        for c in cluster.chars() {
+            step.wide |= step.painted.push(c) >= 2;
+            step.blank &= c.is_whitespace();
         }
+        step
     }
-    &text[..end]
 }
 
 fn wrap_clusters<'a>(line: &'a str, max_width: i32, lines: &mut Vec<&'a str>) {
     let (mut start, mut at, mut used) = (0, 0, Painted::default());
-    // where the line may break
+    // the end of the last cluster that is no blank: where the line would be cut off
+    let mut shown = 0;
+    // where the line may break, and `shown` as it was there
     let mut candidate = None;
     let mut after_blank = false;
     while at < line.len() {
-        let cluster = &line[at..at + grapheme::first(&line[at..])];
-        let next = at + cluster.len();
-        let now = used.after(cluster);
+        let next = at + grapheme::first(&line[at..]);
+        let Step { painted: now, blank: is_blank, wide } = Step::of(&line[at..next], used);
         // a mark that takes no column still keeps the blanks before it from being cut off
         let shows_more = now.columns > used.columns || after_blank;
-        after_blank = blank(cluster);
-        if after_blank {
-            candidate = Some(next);
+        after_blank = is_blank;
+        if is_blank {
+            candidate = Some((next, shown));
         } else if shows_more && used.columns > 0 && now.columns > max_width {
-            let end = candidate.take().filter(|&end| end > start).unwrap_or(at);
-            lines.push(trimmed(&line[start..end]));
+            let (end, cut) =
+                candidate.take().filter(|&(end, _)| end > start).unwrap_or((at, shown));
+            lines.push(&line[start..cut.max(start)]);
             let skipped: usize =
                 clusters(&line[end..]).take_while(|c| blank(c)).map(str::len).sum();
             start = end + skipped;
             at = at.max(start);
+            // what is carried over has no blank in it
+            shown = at;
             used = Painted::default().after(&line[start..at]);
             continue;
-        } else if cluster.chars().any(|c| width::of(c) >= 2) {
-            candidate = Some(next);
+        } else if wide {
+            candidate = Some((next, next));
+        }
+        if !is_blank {
+            shown = next;
         }
         used = now;
         at = next;
     }
-    lines.push(trimmed(&line[start..]));
+    lines.push(&line[start..shown.max(start)]);
 }
 
 #[cfg(test)]

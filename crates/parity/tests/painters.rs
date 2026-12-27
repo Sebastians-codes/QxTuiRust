@@ -197,6 +197,12 @@ fn port(script: &Script) -> Reply {
     script.lines().iter().map(reply).collect()
 }
 
+/// A painter that measures its text paints a tab as one blank, the C# to the tab stop
+/// (parity/DIVERGENCES.md).
+fn untabbed(text: String) -> String {
+    text.replace('\t', " ")
+}
+
 const CHARS: &[char] = &[
     'a', 'b', 'K', ' ', ' ', '-', '…', 'é', '\u{301}', '\u{200D}', '\u{FE0F}', '\u{3000}', '你',
     '好', '😀', '👩', '🇸', '🇪', '𝓣',
@@ -346,7 +352,7 @@ impl Gen {
     fn boxed(&mut self) -> Option<String> {
         let (x, y) = (self.at(self.w), self.at(self.h));
         let (w, h) = (self.len(self.w), self.len(self.h));
-        let mut title = self.text(x.saturating_add(2), 8);
+        let mut title = untabbed(self.text(x.saturating_add(2), 8));
         // the C# measures a title in UTF-16 units (parity/DIVERGENCES.md)
         let units = title.encode_utf16().count() as i32;
         if (w > units + 4) != (w - 4 > width::of_text(&title)) {
@@ -386,7 +392,7 @@ impl Gen {
             let count = self.rng.below(5);
             line += &format!(" {count}");
             for _ in 0..count {
-                let text = self.text(column, 14);
+                let text = untabbed(self.text(column, 14));
                 let (fg, bg) = (self.color(), self.color());
                 let (bold, priority) = (self.rng.below(2), self.rng.below(4));
                 let (shrink, min) = (self.rng.below(2), self.rng.range(-1, 9));
@@ -437,7 +443,7 @@ impl Gen {
             8 | 9 => {
                 let (x, y) = (self.at(self.w), self.at(self.h));
                 let clip = self.clip();
-                let hint = self.hint(x);
+                let hint = untabbed(self.hint(x));
                 let style = self.rng.below(2);
                 let (fg, bg, cap) = (self.color(), self.color(), self.color());
                 let hint = Script::quote(&hint);

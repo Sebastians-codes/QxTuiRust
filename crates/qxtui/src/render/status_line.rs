@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::cmp::Reverse;
 
+use super::chars::one_line;
 use super::{Cell, CellBuffer, TextStyle, text, width};
 use crate::{Color, Rect};
 
@@ -100,7 +101,7 @@ impl<'a> StatusLine<'a> {
             let own = |c: Color, line| if c.is_default() { line } else { c };
             let style =
                 TextStyle { fg: own(item.fg, self.fg), bg: own(item.bg, self.bg), bold: item.bold };
-            buf.write_text_clipped(clip, x, y, text, style);
+            buf.write_text_clipped(clip, x, y, &one_line(text), style);
             x = x.saturating_add(width::of_text(text));
         }
         x
@@ -228,12 +229,27 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_is_one_blank_of_a_piece() {
+        let left = [item("a\tb", 1)];
+        let right = [item("cd", 1)];
+        let line = StatusLine { left: &left, right: &right, ..StatusLine::default() };
+        let mut buf = CellBuffer::new(6, 1);
+        assert_eq!(line.paint(&mut buf, Rect::new(0, 0, 6, 1), 0, 0, 6), 1);
+        let row: String = buf.cells().iter().map(Cell::ch).collect();
+        assert_eq!(row, "a b cd");
+    }
+
+    #[test]
     fn the_background_stays_within_the_line_and_the_clip() {
         let bg = Color::palette(4);
         let line = StatusLine { bg, ..StatusLine::default() };
         let mut buf = CellBuffer::new(12, 3);
         line.paint(&mut buf, Rect::new(4, 0, 8, 1), 1, 0, 6);
         line.paint(&mut buf, Rect::new(0, 0, 12, 1), 0, 2, 6);
+        // wholly left of its clip: nothing filled, the row not dirty
+        buf.clear_dirty();
+        line.paint(&mut buf, Rect::new(8, 1, 4, 1), 0, 1, 6);
+        assert!(!buf.row_dirty()[1]);
         let filled: Vec<usize> = (0..36).filter(|&i| buf.cells()[i].bg == bg).collect();
         assert_eq!(filled, [4, 5, 6]);
     }

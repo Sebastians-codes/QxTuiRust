@@ -2,7 +2,7 @@
 //! `ctrl+shift+l` becomes Ctrl+⇧+L, `ctrl+k ctrl+left` two steps, Ctrl+K then Ctrl+←. Steps
 //! are apart by blanks, the keys in a step by `+`.
 
-use super::chars::{lower, number, upper};
+use super::chars::{lower, number, one_line, upper};
 use super::{CellBuffer, TextStyle, width};
 use crate::{Color, Rect};
 
@@ -132,13 +132,19 @@ pub fn draw(
 ) -> i32 {
     let look = |bg| TextStyle { fg: colors.fg, bg, bold: false };
     if style == KeyHintStyle::Text {
-        buf.write_text_clipped(clip, x, y, hint, look(colors.bg));
+        buf.write_text_clipped(clip, x, y, &one_line(hint), look(colors.bg));
         return width::of_text(hint);
     }
     let mut taken = 0_i32;
     for (i, cap) in caps(hint).enumerate() {
         taken = taken.saturating_add(i32::from(i > 0));
-        buf.write_text_clipped(clip, x.saturating_add(taken), y, &cap, look(colors.cap_bg));
+        buf.write_text_clipped(
+            clip,
+            x.saturating_add(taken),
+            y,
+            &one_line(&cap),
+            look(colors.cap_bg),
+        );
         taken = taken.saturating_add(width::of_text(&cap));
     }
     taken
@@ -157,6 +163,7 @@ pub fn cap_color(text: Color, surface: Color, on_fill: bool) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::Cell;
 
     #[test]
     fn shortcuts_are_named_for_reading_whatever_way_they_were_written() {
@@ -184,5 +191,16 @@ mod tests {
         assert_eq!(columns("Ctrl+P", KeyHintStyle::Text), 6);
         assert_eq!(columns("ctrl+p", KeyHintStyle::Caps), 8);
         assert_eq!(columns("ctrl+k ctrl+p", KeyHintStyle::Caps), 8 + 1 + 8);
+    }
+
+    #[test]
+    fn a_tab_is_one_blank_of_a_hint() {
+        for style in [KeyHintStyle::Text, KeyHintStyle::Caps] {
+            let mut buf = CellBuffer::new(12, 1);
+            let clip = Rect::new(0, 0, 12, 1);
+            let taken = draw(&mut buf, clip, 0, 0, "a\tb", style, HintColors::default());
+            assert_eq!(taken, columns("a\tb", style));
+            assert!(buf.cells()[taken as usize..].iter().all(|c| *c == Cell::EMPTY), "{style:?}");
+        }
     }
 }

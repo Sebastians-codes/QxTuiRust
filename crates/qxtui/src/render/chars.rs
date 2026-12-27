@@ -1,6 +1,8 @@
 //! Letters and numbers read as names in theme files and shortcuts are: culture-free, one
 //! character for one.
 
+use std::borrow::Cow;
+
 /// A number as a theme file may write it: blanks around it and NULs after it are let be, and
 /// in decimal it may have a sign.
 pub(crate) fn number(text: &str, radix: u32) -> Option<i64> {
@@ -37,4 +39,10 @@ pub(crate) fn upper(c: char) -> char {
         (Some(one), None) => one,
         _ => c,
     }
+}
+
+/// A line of text as a painter that measures it first writes it: a tab is one blank, so the
+/// columns it takes are the one counted.
+pub(crate) fn one_line(text: &str) -> Cow<'_, str> {
+    if text.contains('\t') { Cow::Owned(text.replace('\t', " ")) } else { Cow::Borrowed(text) }
 }
