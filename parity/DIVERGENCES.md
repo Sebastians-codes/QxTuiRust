@@ -163,3 +163,16 @@ reads `Low` only after a high surrogate (parity/oracle/Buffer.cs).
   too, even for `"italicComments": false`. The port keeps what was painted. Pinned by
   `italics_or_no_brackets_leave_the_code_colours_as_they_were`.
 - **Why a file is not JSON** is said in the port's words; only the leading `not JSON: ` is the same.
+
+## Fuzzy matching
+
+- **A fuzzy match with wide gaps is a match (a C# bug).** `Core/Fuzzy.cs:71`: a term whose
+  score is negative returns as `s < 0`, "no match", so "ab" misses an a and a b 40 characters
+  apart, though `IsMatch` promises every letter in order. The port matches it and counts that
+  term as 0. The fuzzy oracle marks exactly these ("lost"), and the test asks the port for a
+  match. Pinned by `letters_far_apart_still_match` (`text/fuzzy.rs`).
+- **An emoji in a fuzzy query is found only as itself (a C# bug).** `Core/Fuzzy.cs:89`: UTF-16
+  halves match on their own, so 😀 is found in 😁 followed by 🈀. The port takes half an
+  emoji only beside its other half. The parity scripts leave out texts holding a character that
+  shares a half with one of the query's. Pinned by
+  `an_emoji_is_not_found_in_the_halves_of_two_others`.

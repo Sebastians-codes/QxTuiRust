@@ -1,0 +1,47 @@
+//! What a character is, by its Unicode general category. Std's `is_uppercase`,
+//! `is_alphabetic` and `is_numeric` go by wider properties, which would class marks and
+//! number signs differently in scores and highlighting.
+//!
+//! The units are UTF-16's, so half of a character past U+FFFF is `Other` and has no case.
+
+mod table;
+
+/// Ordered so that letters and digits come before [`Class::Space`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    Upper,
+    Lower,
+    /// A letter without case, or in title case.
+    Letter,
+    /// A decimal digit.
+    Digit,
+    Space,
+    Other,
+}
+
+pub fn class(unit: u16) -> Class {
+    match u8::try_from(unit) {
+        Ok(b @ ..0x80) => match b {
+            b'a'..=b'z' => Class::Lower,
+            b'A'..=b'Z' => Class::Upper,
+            b'0'..=b'9' => Class::Digit,
+            b'\t'..=b'\r' | b' ' => Class::Space,
+            _ => Class::Other,
+        },
+        // the runs start at U+0080, so every unit from there falls in one
+        _ => table::RUNS[table::RUNS.partition_point(|&(start, _)| start <= unit) - 1].1,
+    }
+}
+
+/// The unit in lower case, itself where it has none.
+pub fn to_lower(unit: u16) -> u16 {
+    if unit < 0x80 {
+        return u16::from((unit as u8).to_ascii_lowercase());
+    }
+    let Some(c) = char::from_u32(u32::from(unit)) else { return unit };
+    let mut lower = c.to_lowercase();
+    match (lower.next(), lower.next()) {
+        (Some(l), None) => u16::try_from(u32::from(l)).unwrap_or(unit),
+        _ => unit,
+    }
+}
