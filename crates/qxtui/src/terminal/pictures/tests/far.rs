@@ -43,6 +43,9 @@ pub struct Manner {
     pub zemes: Zemes,
     /// It answers no question at all.
     pub silent: bool,
+    /// New pixels for an image that is there mean nothing to it: it neither takes nor answers
+    /// them.
+    pub only_whole: bool,
 }
 
 /// Something that goes wrong.
@@ -63,6 +66,8 @@ pub enum Fault {
     Hide,
     /// The next images sent as text or files are refused.
     Lose,
+    /// The next image sent as text or files is taken, and the answer gets lost.
+    Swallow,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,7 +103,7 @@ impl Write for Written {
 }
 
 pub struct Far {
-    manner: Manner,
+    pub manner: Manner,
     written: Written,
     unread: Vec<u8>,
     pub presenter: Presenter,
@@ -109,6 +114,9 @@ pub struct Far {
     /// The command being sent in pieces: its head and the text so far.
     pieces: Option<(String, String)>,
     lose: u32,
+    swallow: bool,
+    /// The images that came the kitty way, each by the letter of its command.
+    pub images: String,
     server: Option<Server>,
 }
 
@@ -136,6 +144,8 @@ impl Far {
             store,
             pieces: None,
             lose: 0,
+            swallow: false,
+            images: String::new(),
             server,
         }
     }
@@ -149,10 +159,11 @@ impl Far {
     }
 
     pub fn fail(&mut self, fault: Fault) {
-        if fault == Fault::Lose {
-            self.lose = 2;
-        } else if let Some(server) = &self.server {
-            server.orders.send(fault).unwrap();
+        match (fault, &self.server) {
+            (Fault::Lose, _) => self.lose = 2,
+            (Fault::Swallow, _) => self.swallow = true,
+            (_, Some(server)) => server.orders.send(fault).unwrap(),
+            _ => {}
         }
     }
 
@@ -252,7 +263,15 @@ impl Far {
             return;
         }
         let id: u32 = value(&head, "i").unwrap().parse().unwrap();
-        let quiet = value(&head, "q") == Some("2");
+        let mut quiet = value(&head, "q") == Some("2");
+        let action = value(&head, "a").unwrap();
+        if matches!(action, "t" | "T" | "f") {
+            self.images.push_str(action);
+            if action == "f" && self.manner.only_whole {
+                return;
+            }
+            quiet |= std::mem::take(&mut self.swallow);
+        }
         let done = self.command(&head, &text, id);
         if !quiet {
             let word = if done.is_some() { "OK" } else { "ENODATA:no" };
@@ -298,7 +317,12 @@ impl Far {
                 if action == "f" {
                     // pixels in place of an image's that is there
                     assert_eq!((value(head, "r"), value(head, "X")), (Some("1"), Some("1")));
-                    let image = store.images.get_mut(&id).filter(|image| image.0 == size)?;
+                    let image = store.images.get_mut(&id)?;
+                    if image.0 != size {
+                        let what = format!("pixels of {size:?} for an image of {:?}", image.0);
+                        store.broken.push(what);
+                        return None;
+                    }
                     image.1 = rgba;
                     return Some(());
                 }
@@ -547,7 +571,7 @@ impl Serving {
                     self.say(&next(id, p.frame), &[]);
                 }
             }
-            Fault::Move | Fault::Unwatched | Fault::Lose => {}
+            Fault::Move | Fault::Unwatched | Fault::Lose | Fault::Swallow => {}
         }
     }
 
@@ -661,6 +685,9 @@ impl Serving {
                 return self.broken(format!("changed {x},{y} {rw}x{rh} of {w}x{h}"));
             }
         }
+        if rects > 0 && p.shown.is_none() {
+            return self.broken(format!("generation {generation} begins with a part of a frame"));
+        }
         let bytes = memory.bytes().to_vec();
         let stride = bytes.len() / h as usize;
         // only what is said to have changed is looked at, as a terminal does that uploads
@@ -668,7 +695,7 @@ impl Serving {
         let mut store = self.store.lock().unwrap();
         let (size, rgba) =
             store.shared.entry(id).or_insert_with(|| (p.size, vec![0; (w * h * 4) as usize]));
-        let whole = rects == 0 || *size != p.size || p.shown.is_none();
+        let whole = rects == 0;
         if *size != p.size {
             (*size, *rgba) = (p.size, vec![0; (w * h * 4) as usize]);
         }

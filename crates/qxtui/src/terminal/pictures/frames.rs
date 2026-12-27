@@ -92,7 +92,9 @@ impl Frames {
         true
     }
 
-    /// Sleeps until a frame is worth drawing, at most for `limit`.
+    /// Sleeps until a frame is worth drawing, at most for `limit`. Here and in
+    /// [`Frames::begin`] it is noticed that a terminal lost the last frame, which then goes
+    /// there again: worth a call now and then while nothing new is drawn.
     pub fn wait(&mut self, limit: Duration) -> Wait {
         let end = Instant::now().checked_add(limit);
         loop {

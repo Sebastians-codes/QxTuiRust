@@ -28,6 +28,10 @@ const BLOCKS: Size = Size::new(640, 360);
 /// The buffers of a ring made here.
 const RING: usize = 3;
 
+/// So many refusals in a row, or one try without any answer, and the terminal is not asked to
+/// put new pixels in an image's place again.
+const GIVEN_UP: u8 = 2;
+
 /// How a picture gets to the screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Way {
@@ -232,8 +236,8 @@ pub struct State {
     link: Option<Link>,
     /// Something could not be sent over the link.
     link_broken: bool,
-    /// How often in a row the terminal did not take pixels for an image it has; from the
-    /// second on images are always sent whole.
+    /// How often in a row the terminal did not take pixels for an image it has; from
+    /// `GIVEN_UP` on images are always sent whole.
     not_replaced: u8,
 
     pictures: HashMap<u32, Picture>,
@@ -874,7 +878,23 @@ impl State {
             let sent = p.sending.pop_front().expect("just seen");
             p.spare.extend(sent.file);
             p.known = None;
-            self.not_replaced += u8::from(sent.again && self.not_replaced < 2);
+            if sent.again {
+                // it doesn't know how to put pixels in an image's place: the others that did
+                // no more than that are lost as well
+                self.not_replaced = GIVEN_UP;
+                let newest = p.sending.back().is_none_or(|sent| sent.again);
+                for sent in std::mem::take(&mut p.sending) {
+                    if sent.again {
+                        p.spare.extend(sent.file);
+                    } else {
+                        p.sending.push_back(sent);
+                    }
+                }
+                if newest {
+                    p.unsent = true;
+                    self.jobs.push_back(id);
+                }
+            }
             self.stirred = true;
         }
         let rested = p.resized.map(|at| at + REST);
@@ -1019,7 +1039,9 @@ impl State {
             self.choose_for(id);
             return;
         };
-        let again = p.known == Some(size) && body.replaces() && self.not_replaced < 2;
+        // one of another size may be on its way, and be there when this one arrives
+        let fits = p.known == Some(size) && p.sending.iter().all(|sent| sent.size == size);
+        let again = fits && body.replaces() && self.not_replaced < GIVEN_UP;
         let image = Image { id, size, cells: p.cells, again };
         let queued = match &self.output {
             Some(output) if !self.away => output.submit(id as i32, kitty::send(&image, &body)),
@@ -1075,7 +1097,7 @@ impl State {
         }
         self.stirred = true;
         if ok {
-            if sent.again {
+            if sent.again && self.not_replaced < GIVEN_UP {
                 self.not_replaced = 0;
             }
             p.known = Some(sent.size);
@@ -1085,7 +1107,7 @@ impl State {
         }
         p.known = None;
         if sent.again {
-            self.not_replaced = (self.not_replaced + 1).min(2);
+            self.not_replaced = (self.not_replaced + 1).min(GIVEN_UP);
         } else {
             p.failures += 1;
             if p.failures > 1 {

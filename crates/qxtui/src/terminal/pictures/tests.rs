@@ -193,16 +193,22 @@ impl Video {
         drawn && self.stands(screen)
     }
 
-    fn stands(&self, screen: &mut Screen) -> bool {
+    fn stands(&mut self, screen: &mut Screen) -> bool {
         let last = self.last().unwrap();
-        screen.until(|screen| screen.shows(self.id, &last))
+        screen.until(|screen| {
+            // what a terminal lost without a word is noticed only by those who ask
+            if screen.far.manner.only_whole {
+                self.frames.wait(Duration::ZERO);
+            }
+            screen.shows(self.id, &last)
+        })
     }
 }
 
 const ALL: Ways = Ways { shared: true, files: true, text: true, blocks: true };
 
 fn manner(zemes: Zemes) -> Manner {
-    Manner { kitty: true, files: true, zemes, silent: false }
+    Manner { kitty: true, files: true, zemes, silent: false, only_whole: false }
 }
 
 /// The ways a picture can go, each with a terminal it goes that way in.
@@ -282,6 +288,42 @@ fn a_connection_that_leads_nowhere_costs_only_a_moment() {
     }
 }
 
+#[test]
+fn a_terminal_that_takes_only_whole_images_gets_them() {
+    let mut screen = Screen::new(Manner { only_whole: true, ..manner(Zemes::No) }, ALL);
+    let mut video = Video::new(&mut screen, Size::new(8, 8), Format::Bgrx);
+    let mut rng = Rng(5);
+    for n in 0..5 {
+        assert!(video.finish(&mut screen, &mut rng), "frame {n}");
+    }
+    // one try, and the same frame again
+    assert_eq!(screen.far.images, "TfTTTT");
+}
+
+/// The terminal has an image of another size than the last one it answered for.
+#[test]
+fn an_answer_that_gets_lost_spoils_no_later_image() {
+    let (one, other) = (Size::new(8, 8), Size::new(12, 5));
+    for patient in [false, true] {
+        let mut screen = Screen::new(manner(Zemes::No), ALL);
+        let mut video = Video::new(&mut screen, one, Format::Bgrx);
+        let mut rng = Rng(5);
+        assert!(video.finish(&mut screen, &mut rng));
+        video.frames.resize(other);
+        screen.far.fail(Fault::Swallow);
+        assert!(video.finish(&mut screen, &mut rng));
+        video.frames.resize(one);
+        assert!(screen.until(|_| {
+            let wait = video.frames.wait(Duration::ZERO);
+            video.frames.size() == one && (!patient || wait == Wait::Draw)
+        }));
+        assert!(video.draw(&mut rng));
+        assert!(video.stands(&mut screen), "{patient}");
+        assert_eq!(screen.far.images, "TTT", "{patient}");
+        assert_eq!(screen.far.broken(), [""; 0]);
+    }
+}
+
 /// Whatever fails at whatever time, by whichever way: in the end the terminal shows the last
 /// frame of every video, and every still.
 #[test]
@@ -303,11 +345,16 @@ fn scenario(seed: u64) {
     let mut rng = Rng((seed + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
     let rng = &mut rng;
     let zemes = [Zemes::No, Zemes::Here, Zemes::Elsewhere, Zemes::Elsewhere];
-    let mut manner = || Manner {
-        kitty: rng.next(4) > 0,
-        files: rng.next(2) > 0,
-        zemes: rng.of(&zemes),
-        silent: rng.next(10) == 0,
+    let mut manner = || {
+        let files = rng.next(2) > 0;
+        Manner {
+            kitty: rng.next(4) > 0,
+            files,
+            zemes: rng.of(&zemes),
+            silent: rng.next(10) == 0,
+            // as text it takes five seconds to be noticed
+            only_whole: files && rng.next(6) == 0,
+        }
     };
     let (first, second) = (manner(), manner());
     let size = |rng: &mut Rng| Size::new(1 + rng.next(40) as i32, 1 + rng.next(30) as i32);

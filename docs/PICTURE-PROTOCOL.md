@@ -185,7 +185,7 @@ Sent again with a new generation when the size or anything else changes.
 | 32 | 8 | when the program began the frame, in nanoseconds (§5.4); 0: not said |
 | 40 | 4 | n: rectangles that follow, 0 to 16 |
 | 44 | 4 | zero |
-| 48 | 16 n | what changed since the frame sent before: x, y, width, height, 4 bytes each. None: all of it |
+| 48 | 16 n | what changed since the frame sent before: x, y, width, height, 4 bytes each. None: all of it (T14) |
 
 **`Drop`, 0x0004**, 16 bytes: the picture is over, its buffers and its last frame can go. A picture
 told later under the same number is a new one, its generations and frames start anew.
@@ -344,7 +344,8 @@ to the terminal, `Free` gives it back.
   with a frame number not larger than the last; `Picture` with the number 0, a width or height of 0,
   or a generation not larger than the last one asked for.
 - **T14.** Rectangles are a hint. One that reaches outside the picture makes the whole frame count
-  as changed.
+  as changed. So does being the first frame of a generation, whatever it says: there is none before
+  it that its rectangles could be told against, and a program SHOULD name none.
 - **T15.** When a new generation becomes current, the terminal shows the last frame of the old one,
   scaled into the same cells, until the first of the new one is done. Nothing flickers.
 - **T16.** No picture may hold up another one, or the terminal's text, keys and other screens. That

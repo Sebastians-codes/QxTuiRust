@@ -62,7 +62,8 @@ struct Bench {
     handle: HeadlessHandle,
 }
 
-const PLAIN: Manner = Manner { kitty: false, files: false, zemes: Zemes::No, silent: false };
+const PLAIN: Manner =
+    Manner { kitty: false, files: false, zemes: Zemes::No, silent: false, only_whole: false };
 
 impl Bench {
     fn new(manner: Manner, wall: Wall) -> Self {

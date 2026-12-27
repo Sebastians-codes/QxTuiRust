@@ -45,8 +45,12 @@ pub const CHECKS: &[Check] = &[
     ("T12", "at most one buffer is kept", one_kept),
     ("T13", "frames of older buffers are ignored", older_ring),
     ("T13", "the current ring counts while a new one is asked for", ring_meanwhile),
-    ("T13", "a buffer that doesn't exist ends the connection", no_such_buffer),
-    ("T14", "rectangles outside the picture do no harm", wild_rectangles),
+    ("T13", "what can't come from two messages crossing ends the connection", impossible),
+    (
+        "T14",
+        "rectangles outside the picture do no harm (`show`: all of it changes)",
+        wild_rectangles,
+    ),
     ("T15", "the old frame stands until the new ring has one", unseen_resize),
     ("T23", "Next after a frame was shown", next),
     ("T24", "Hidden when its cells go, Next when they come back", hidden),
@@ -496,24 +500,67 @@ fn ring_meanwhile(b: &mut Bench) -> Found {
     Ok(if seen { String::new() } else { "nobody looks".into() })
 }
 
-fn no_such_buffer(b: &mut Bench) -> Found {
-    let mut reasons = Vec::new();
-    for what in ["buffer", "picture"] {
+fn impossible(b: &mut Bench) -> Found {
+    let ready = |id, generation, buffer, frame| wire::ready(id, generation, buffer, frame, &[]);
+    let small = |id, generation, w, h| Picture::new(id, generation, w, h).message();
+    // each comes after frame 5 in buffer 0 of generation 3
+    let wrong: [(&str, &dyn Fn(u32) -> Vec<u8>); 9] = [
+        ("a frame in a buffer there isn't", &|id| ready(id, 3, 8, 6)),
+        ("a frame of a picture there isn't", &|id| ready(id + 9999, 3, 1, 6)),
+        ("a frame of a generation never asked for", &|id| ready(id, 4, 1, 6)),
+        ("the same frame number again", &|id| ready(id, 3, 1, 5)),
+        ("a smaller frame number", &|id| ready(id, 3, 1, 4)),
+        ("a Picture with the number 0", &|_| small(0, 4, 8, 8)),
+        ("a Picture 0 wide", &|id| small(id, 4, 0, 8)),
+        ("a Picture 0 high", &|id| small(id, 4, 8, 0)),
+        ("a Picture of the same generation", &|id| small(id, 3, 8, 8)),
+    ];
+    for (what, message) in &wrong {
         let mut talk = b.talk()?;
-        let ring = b.picture(&mut talk, 2)?;
-        let (id, buffer) = if what == "buffer" { (ring.id, 8) } else { (ring.id + 9999, 0) };
-        talk.say(&wire::ready(id, 1, buffer, 1, &[]))?;
-        reasons.push(end_of(&talk.line).map_err(|e| format!("no such {what}: {e}"))?);
+        let id = b.id();
+        talk.ring(&Picture::new(id, 3, 64, 48))?;
+        talk.say(&ready(id, 3, 0, 5))?;
+        talk.say(&message(id))?;
+        match end_of(&talk.line).map_err(|e| format!("{what}: {e}"))? {
+            4 => {}
+            why => return Err(format!("{what}: End says {why}, not 4").into()),
+        }
     }
-    match reasons[..] {
-        [4, 4] => Ok(String::new()),
-        _ => Err(format!("End says {reasons:?}, not 4").into()),
+    let at_once = lent_twice(b)?;
+    let note = if at_once { "; a buffer comes back at once" } else { "" };
+    Ok(format!("{} of them{note}", wrong.len() + usize::from(!at_once)))
+}
+
+/// Sends a buffer a second time without waiting for its `Free`. Gives whether the terminal was
+/// so quick to give it back that this was no mistake.
+fn lent_twice(b: &mut Bench) -> Result<bool, No> {
+    let mut talk = b.talk()?;
+    let id = b.id();
+    talk.ring(&Picture::new(id, 1, 64, 48))?;
+    for frame in [1, 2] {
+        talk.say(&wire::ready(id, 1, 0, frame, &[]))?;
+    }
+    let mut at_once = false;
+    loop {
+        match talk.line.next(SOON)? {
+            Got::Said(Said::End { why: 4, .. }) => return Ok(false),
+            Got::Said(Said::End { why, .. }) => {
+                return Err(format!("a buffer sent twice: End says {why}, not 4").into());
+            }
+            // passed over, it was still the terminal's when the second came
+            Got::Said(Said::Free { frame: 1, passed_over: false, .. }) => at_once = true,
+            Got::Said(_) => {}
+            Got::Nothing if at_once => return Ok(true),
+            Got::Nothing => return Err("a buffer sent twice is taken".into()),
+            Got::HungUp => return Err("a buffer sent twice: it hung up without End".into()),
+        }
     }
 }
 
 fn wild_rectangles(b: &mut Bench) -> Found {
     let mut talk = b.talk()?;
     let mut ring = b.picture(&mut talk, 3)?;
+    talk.show(&mut ring, [120, 0, 120])?;
     let most = u32::MAX;
     let parts: [&[[u32; 4]]; 5] = [
         &[[60, 40, 100, 100]],

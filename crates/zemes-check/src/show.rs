@@ -71,8 +71,13 @@ pub fn show(tty: &mut Tty, to: &Address) -> Result<(), No> {
     tty.title(&format!("left Zemes, right kitty: {w} by {h}, one pixel to a pixel. Any key ends."));
     tty.place(ZEMES, 1, 2, COLS, ROWS);
     let mut ring = talk.ring(&Picture::new(ZEMES, 1, w, h))?;
-    draw(&mut ring, 0, 0);
-    let frame = talk.ready(&mut ring, 0)?;
+    // Grey first. Then the card is said to have changed in a part that reaches out of it, which
+    // means all of it (T14): a terminal that takes only the part leaves the rest grey.
+    let grey = talk.show(&mut ring, [128; 3])?;
+    let first = talk.shown(ZEMES, grey)?;
+    let buffer = talk.free(&mut ring)?;
+    draw(&mut ring, buffer, 0);
+    let frame = talk.ready_in(&mut ring, buffer, &[[w - 8, h - 8, 100, 100]])?;
 
     let pixels: Vec<u8> =
         (0..h).flat_map(|y| (0..w).flat_map(move |x| card(w, h, x, y, 0))).collect();
@@ -86,7 +91,7 @@ pub fn show(tty: &mut Tty, to: &Address) -> Result<(), No> {
         rest = behind;
     }
     tty.place(KITTY, COLS + 3, 2, COLS, ROWS);
-    if talk.shown(ZEMES, frame)?.is_none() {
+    if first.is_none() || talk.shown(ZEMES, frame)?.is_none() {
         tty.title("the terminal hasn't said that the left one was shown");
     }
     while tty.read(Duration::from_secs(1)).is_some_and(|keys| keys.is_empty()) {}
