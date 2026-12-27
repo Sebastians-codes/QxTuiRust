@@ -63,7 +63,10 @@ pub struct TreeView<K> {
     /// The scrollbar's thumb, while the button holds it.
     grab: Option<Grab>,
     /// The screen row the pointer was last seen on.
-    hover_row: i32,
+    /// The row the last paint lit under the pointer.
+    lit: Option<i32>,
+    /// The first row the last paint showed.
+    painted_offset: i32,
     /// The last row's detail, kept for its room.
     detail_text: String,
     pub show_scrollbar: bool,
@@ -96,7 +99,8 @@ impl<K: Clone + Eq + Hash + 'static> TreeView<K> {
             armed: None,
             collapse_to: None,
             grab: None,
-            hover_row: i32::MIN,
+            lit: None,
+            painted_offset: 0,
             detail_text: String::new(),
             show_scrollbar: true,
             mark_descendants: true,
@@ -165,7 +169,7 @@ impl<K: Clone + Eq + Hash + 'static> TreeView<K> {
 
     /// A new tree in place of the old: cursor, selection and scroll start over.
     pub fn set_root(&mut self, root: TreeItem<K>) {
-        self.model = Model::new(root, self.model.show_root());
+        self.model.replace(root);
         self.offset = 0;
     }
 
@@ -344,6 +348,16 @@ impl<K: Clone + Eq + Hash + 'static> TreeView<K> {
         true
     }
 
+    /// The row, counted from the top of the view, that a pointer at `at` lights.
+    fn lit_by(&self, rect: Rect, at: Point) -> Option<i32> {
+        let (x, y) = (at.x.wrapping_sub(rect.x), at.y.wrapping_sub(rect.y));
+        let content = (rect.w - i32::from(self.show_scrollbar)).max(1);
+        let total = i32::try_from(self.model.rows().len()).unwrap_or(i32::MAX);
+        let shown = rect.h.min(total.saturating_sub(self.offset));
+        (self.highlight_hover_row && (0..content).contains(&x) && (0..shown).contains(&y))
+            .then_some(y)
+    }
+
     fn scroll(&self, height: i32) -> Scroll {
         let total = i32::try_from(self.model.rows().len()).unwrap_or(i32::MAX);
         Scroll { offset: self.offset, visible: height, total }
@@ -468,11 +482,10 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
     }
 
     fn mouse(&mut self, cx: &mut Cx<'_, A, TreeEvent<K>>, event: &MouseEvent) -> bool {
-        if event.kind == MouseKind::Motion && event.y != self.hover_row {
-            self.hover_row = event.y;
-            if self.highlight_hover_row {
-                cx.ui.repaint();
-            }
+        if event.kind == MouseKind::Motion
+            && self.lit_by(cx.ui.rect(), Point::new(event.x, event.y)) != self.lit
+        {
+            cx.ui.repaint();
         }
         match event.kind {
             MouseKind::WheelUp => {
@@ -533,9 +546,8 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
 
     fn click_element(&self, _cx: &View<'_, A>, at: Point) -> u64 {
         let row = self.offset.checked_add(at.y).and_then(|row| usize::try_from(row).ok());
-        row.and_then(|row| self.model.rows().get(row)).map_or(u64::MAX, |&node| {
-            u64::from(self.model.node(node).generation) << 32 | u64::from(node)
-        })
+        row.and_then(|row| self.model.rows().get(row))
+            .map_or(u64::MAX, |&node| u64::from(self.model.node(node).serial))
     }
 
     fn double_click(&mut self, cx: &mut Cx<'_, A, TreeEvent<K>>, _at: Point) {
@@ -599,6 +611,8 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
         let total = i32::try_from(self.model.rows().len()).unwrap_or(i32::MAX);
         let content = (width - i32::from(self.show_scrollbar)).max(1);
         self.offset = self.offset.clamp(0, self.last_offset(height));
+        canvas.scroll_hint(self.offset - self.painted_offset);
+        self.painted_offset = self.offset;
         if total == 0
             && let Some(empty) = &self.empty_text
         {
@@ -625,7 +639,7 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             if inside.is_some_and(|folder| depth <= folder) {
                 inside = None;
             }
-            let selected = node.marked;
+            let selected = node.is_marked();
             let implied = !selected && inside.is_some();
             if selected && inside.is_none() && self.mark_descendants {
                 inside = Some(depth);
@@ -703,15 +717,12 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
         }
 
         // the row under the pointer, softly lit
-        if self.highlight_hover_row
-            && cx.hovered()
-            && let Some(pointer) = cx.pointer()
-        {
-            let rect = cx.rect();
-            let (x, y) = (pointer.x.wrapping_sub(rect.x), pointer.y.wrapping_sub(rect.y));
-            if (0..content).contains(&x) && (0..height.min(total - self.offset)).contains(&y) {
-                canvas.hover_band(Rect::new(0, y, content, 1));
-            }
+        self.lit = cx
+            .pointer()
+            .filter(|_| cx.hovered())
+            .and_then(|pointer| self.lit_by(cx.rect(), pointer));
+        if let Some(y) = self.lit {
+            canvas.hover_band(Rect::new(0, y, content, 1));
         }
 
         if self.show_scrollbar {

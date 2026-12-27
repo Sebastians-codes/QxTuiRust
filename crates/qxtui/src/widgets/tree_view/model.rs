@@ -73,9 +73,10 @@ pub(super) struct Node<K> {
     pub glyph: Option<String>,
     pub glyph_role: Option<ThemeRole>,
     pub expanded: bool,
-    pub marked: bool,
-    /// Which node of those its slot has held: a new one there is not the one before.
-    pub generation: u32,
+    /// Where it stands in the list of the selected, or `NONE`.
+    mark: u32,
+    /// Which node made by this tree it is: none before or after it has the same.
+    pub serial: u32,
     parent: u32,
     /// Below the root, which is at 0.
     level: i32,
@@ -83,6 +84,10 @@ pub(super) struct Node<K> {
 }
 
 impl<K> Node<K> {
+    pub fn is_marked(&self) -> bool {
+        self.mark != NONE
+    }
+
     pub fn has_children(&self) -> bool {
         !self.children.is_empty()
     }
@@ -96,7 +101,10 @@ pub(super) struct Model<K> {
     show_root: bool,
     cursor: u32,
     anchor: u32,
+    /// The selected, in no order.
     marked: Vec<u32>,
+    /// Nodes made so far, this tree and the ones it replaced.
+    made: u32,
     /// Where the cursor's row was last found.
     cursor_hint: Cell<usize>,
 }
@@ -105,6 +113,10 @@ const ROOT: u32 = 0;
 
 impl<K: Clone + Eq + Hash> Model<K> {
     pub fn new(root: TreeItem<K>, show_root: bool) -> Self {
+        Self::after(0, root, show_root)
+    }
+
+    fn after(made: u32, root: TreeItem<K>, show_root: bool) -> Self {
         let mut model = Self {
             nodes: Vec::new(),
             free: Vec::new(),
@@ -114,6 +126,7 @@ impl<K: Clone + Eq + Hash> Model<K> {
             cursor: NONE,
             anchor: NONE,
             marked: Vec::new(),
+            made,
             cursor_hint: Cell::new(0),
         };
         model.make(root, NONE, 0);
@@ -121,8 +134,10 @@ impl<K: Clone + Eq + Hash> Model<K> {
         model
     }
 
-    pub fn show_root(&self) -> bool {
-        self.show_root
+    /// Another tree in this one's place, cursor and selection starting over.
+    pub fn replace(&mut self, root: TreeItem<K>) {
+        let made = self.made;
+        *self = Self::after(made, root, self.show_root);
     }
 
     pub fn set_show_root(&mut self, show: bool) {
@@ -207,17 +222,17 @@ impl<K: Clone + Eq + Hash> Model<K> {
             glyph: item.glyph,
             glyph_role: item.glyph_role,
             expanded: item.expanded,
-            marked: false,
-            generation: 0,
+            mark: NONE,
+            serial: self.made,
             parent,
             level,
             children: Vec::new(),
         };
+        self.made = self.made.wrapping_add(1);
         let key = node.key.clone();
         let at = match self.free.pop() {
             Some(at) => {
-                let generation = self.nodes[at as usize].generation.wrapping_add(1);
-                self.nodes[at as usize] = Node { generation, ..node };
+                self.nodes[at as usize] = node;
                 at
             }
             None => {
@@ -327,7 +342,8 @@ impl<K: Clone + Eq + Hash> Model<K> {
         let hidden: Vec<u32> = self.rows.drain(block).collect();
         let mut took = false;
         for &at in &hidden {
-            took |= std::mem::take(&mut self.nodes[at as usize].marked);
+            took |= self.node(at).is_marked();
+            self.mark(at, false);
             if self.cursor == at {
                 self.cursor = node;
             }
@@ -335,11 +351,8 @@ impl<K: Clone + Eq + Hash> Model<K> {
                 self.anchor = node;
             }
         }
-        if took {
-            self.marked.retain(|&at| self.nodes[at as usize].marked);
-            if self.marked.is_empty() {
-                self.mark(node, true);
-            }
+        if took && self.marked.is_empty() {
+            self.mark(node, true);
         }
         true
     }
@@ -391,16 +404,12 @@ impl<K: Clone + Eq + Hash> Model<K> {
         let moved = |at: u32| at != NONE && self.under(at, top);
         let cursor = moved(self.cursor).then(|| self.stand_ins(self.cursor, top));
         let anchor = moved(self.anchor).then(|| self.stand_ins(self.anchor, top));
-        let mut kept = std::mem::take(&mut self.marked);
-        let mut marked = Vec::new();
-        kept.retain(|&at| {
-            let goes = self.under(at, top);
-            if goes {
-                marked.push(self.key(at).clone());
-            }
-            !goes
-        });
-        self.marked = kept;
+        let gone: Vec<u32> =
+            self.marked.iter().copied().filter(|&at| self.under(at, top)).collect();
+        let marked: Vec<K> = gone.iter().map(|&at| self.key(at).clone()).collect();
+        for at in gone {
+            self.mark(at, false);
+        }
 
         for old in std::mem::take(&mut self.nodes[top as usize].children) {
             self.release(old);
@@ -444,13 +453,19 @@ impl<K: Clone + Eq + Hash> Model<K> {
     }
 
     fn mark(&mut self, node: u32, marked: bool) {
-        if std::mem::replace(&mut self.nodes[node as usize].marked, marked) == marked {
+        let at = self.nodes[node as usize].mark;
+        if marked == (at != NONE) {
             return;
         }
         if marked {
+            self.nodes[node as usize].mark = u32::try_from(self.marked.len()).unwrap_or(NONE);
             self.marked.push(node);
         } else {
-            self.marked.retain(|&at| at != node);
+            self.nodes[node as usize].mark = NONE;
+            self.marked.swap_remove(at as usize);
+            if let Some(&moved) = self.marked.get(at as usize) {
+                self.nodes[moved as usize].mark = at;
+            }
         }
     }
 
@@ -461,7 +476,7 @@ impl<K: Clone + Eq + Hash> Model<K> {
     }
 
     pub fn is_marked(&self, key: &K) -> bool {
-        self.find(key).is_some_and(|node| self.node(node).marked)
+        self.find(key).is_some_and(|node| self.node(node).is_marked())
     }
 
     pub fn clear_selection(&mut self) {
@@ -471,7 +486,7 @@ impl<K: Clone + Eq + Hash> Model<K> {
 
     fn unmark_all(&mut self) {
         for at in self.marked.drain(..) {
-            self.nodes[at as usize].marked = false;
+            self.nodes[at as usize].mark = NONE;
         }
     }
 
@@ -527,7 +542,7 @@ impl<K: Clone + Eq + Hash> Model<K> {
     pub fn press_toggle(&mut self, row: usize) -> Option<u32> {
         let moved = self.move_to_row(row as i64, false);
         let node = *self.rows.get(row)?;
-        let marked = self.node(node).marked;
+        let marked = self.node(node).is_marked();
         self.mark(node, !marked);
         self.anchor = node;
         moved
@@ -550,7 +565,7 @@ impl<K: Clone + Eq + Hash> Model<K> {
     /// about to be dragged: `true`, and letting go without a drag selects it alone.
     pub fn press_plain(&mut self, row: usize) -> (Option<u32>, bool) {
         let Some(&node) = self.rows.get(row) else { return (None, false) };
-        let keep = self.node(node).marked && self.marked.len() > 1;
+        let keep = self.node(node).is_marked() && self.marked.len() > 1;
         if !keep {
             self.select_only(node);
         }
@@ -576,7 +591,7 @@ impl<K: Clone + Eq + Hash> Model<K> {
         let mut found = None;
         let mut at = self.node(node).parent;
         while at != NONE {
-            if self.node(at).marked {
+            if self.node(at).is_marked() {
                 found = Some(self.depth(at));
             }
             at = self.node(at).parent;
@@ -594,7 +609,7 @@ impl<K: Clone + Eq + Hash> Model<K> {
                     continue;
                 }
                 covered = None;
-                if node.marked {
+                if node.is_marked() {
                     roots.push(node.key.clone());
                     covered = Some(node.level);
                 }
@@ -614,7 +629,7 @@ impl<K: Clone + Eq + Hash> Model<K> {
         let mut seen = vec![false; self.nodes.len()];
         let mut stack = Vec::new();
         for &at in &self.rows {
-            if !self.node(at).marked {
+            if !self.node(at).is_marked() {
                 continue;
             }
             stack.push(at);

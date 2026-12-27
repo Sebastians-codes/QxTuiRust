@@ -472,3 +472,93 @@ fn a_row_dragged_onto_a_folder_is_told_of_with_where() {
         effect: DropEffect::Move,
     }));
 }
+
+fn motion(desk: &mut Desk, x: i32, y: i32) {
+    let event = MouseEvent {
+        x,
+        y,
+        button: 3,
+        kind: MouseKind::Motion,
+        px: -1,
+        py: -1,
+        shift: false,
+        ctrl: false,
+        alt: false,
+    };
+    desk.ui.dispatch_mouse(&mut desk.app, &event);
+    desk.frame();
+}
+
+fn lit(desk: &Desk, y: i32) -> bool {
+    !desk.ui.screen().get(0, y).unwrap().bg.is_default()
+}
+
+#[test]
+fn a_row_lights_when_the_pointer_comes_onto_it_from_the_scrollbar() {
+    let mut desk = Desk::new(TreeView::new(project()), 20, 6);
+    motion(&mut desk, 19, 3);
+    assert!(!lit(&desk, 3));
+    motion(&mut desk, 4, 3);
+    assert!(lit(&desk, 3));
+    motion(&mut desk, 19, 3);
+    assert!(!lit(&desk, 3));
+}
+
+#[test]
+fn a_row_lights_when_the_pointer_moves_along_it_after_a_resize() {
+    let mut desk = Desk::new(TreeView::new(project()), 20, 6);
+    motion(&mut desk, 15, 3);
+    assert!(lit(&desk, 3));
+    desk.ui.resize(10, 6);
+    desk.frame();
+    assert!(!lit(&desk, 3));
+    motion(&mut desk, 4, 3);
+    assert!(lit(&desk, 3));
+}
+
+#[test]
+fn a_click_after_a_new_root_is_a_first_click() {
+    let mut desk = Desk::new(TreeView::new(project()), 20, 6);
+    let press = |desk: &mut Desk| {
+        for kind in [MouseKind::Press, MouseKind::Release] {
+            let event = MouseEvent {
+                x: 4,
+                y: 2,
+                button: 0,
+                kind,
+                px: -1,
+                py: -1,
+                shift: false,
+                ctrl: false,
+                alt: false,
+            };
+            desk.ui.dispatch_mouse(&mut desk.app, &event);
+        }
+        desk.frame();
+    };
+    press(&mut desk);
+    desk.view().set_root(project());
+    desk.frame();
+    press(&mut desk);
+    let doubled = |desk: &Desk| {
+        desk.app.told.iter().filter(|told| matches!(told, TreeEvent::DoubleClicked(_))).count()
+    };
+    assert_eq!(doubled(&desk), 0);
+    press(&mut desk);
+    assert_eq!(doubled(&desk), 1);
+}
+
+#[test]
+fn scrolling_has_the_terminal_move_the_rows_it_keeps() {
+    let mut desk = Desk::new(TreeView::new(project()), 20, 4);
+    desk.ui.set_hardware_scroll(true);
+    let tree = desk.tree;
+    let scrolled = |desk: &mut Desk, rows: i32| {
+        let mut out = Vec::new();
+        desk.ui.with(&mut desk.app, tree, |view, cx| view.scroll_by(cx, rows));
+        desk.ui.frame(&mut desk.app, &mut out);
+        String::from_utf8(out).unwrap()
+    };
+    assert!(scrolled(&mut desk, 1).contains("\x1b[1S"));
+    assert!(scrolled(&mut desk, -1).contains("\x1b[1T"));
+}

@@ -395,6 +395,11 @@ selection and of closing a folder with selected nodes in it. Tests are in
 - **The mark on what a selected folder holds** is there when the folder is scrolled above the
   view, and under a selected folder inside a selected folder. The C# drops it in both. Test:
   `a_selected_folder_above_the_view_marks_the_rows_under_it`.
+- **The row under the pointer lights up however the pointer got there.** The C# paints again
+  only when the pointer's row number changes (`Core/Widget.cs:615`, a C# bug), so a pointer that
+  comes onto a row from the scrollbar beside it, or moves along it after a resize, lights
+  nothing. Tests: `a_row_lights_when_the_pointer_comes_onto_it_from_the_scrollbar`,
+  `a_row_lights_when_the_pointer_moves_along_it_after_a_resize`.
 - **A used key paints the tree again**, as a used key or mouse event does every widget here. The
   C# paints only what changed, so a row lit under a pointer that the wheel has since taken
   elsewhere stays lit there longer. The input scripts light no row; the mouse script does. Test:

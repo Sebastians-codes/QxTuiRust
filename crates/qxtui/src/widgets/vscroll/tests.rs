@@ -61,7 +61,8 @@ fn drawn(total: i32, style: ScrollbarStyle) -> CellBuffer {
     let mut buffer = CellBuffer::new(3, 8);
     let theme = Theme::default();
     let area = Rect::new(0, 0, 3, 8);
-    let mut canvas = Canvas::new(&mut buffer, area, area, &theme);
+    let mut hint = None;
+    let mut canvas = Canvas::new(&mut buffer, area, area, &theme, &mut hint);
     draw(
         &mut canvas,
         1,

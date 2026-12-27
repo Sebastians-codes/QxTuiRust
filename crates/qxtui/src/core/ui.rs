@@ -848,6 +848,12 @@ impl<A: App> Ui<A> {
         self.size
     }
 
+    /// Lets the terminal scroll what a widget says has moved, where it is as wide as the
+    /// screen: only for a terminal known to do it cleanly.
+    pub fn set_hardware_scroll(&mut self, on: bool) {
+        self.renderer.hardware_scroll = on;
+    }
+
     /// The terminal's size, which the next frame takes on. Below one cell counts as one.
     pub fn resize(&mut self, width: i32, height: i32) {
         self.size = Size::new(width.max(1), height.max(1));
@@ -1202,11 +1208,15 @@ impl<A: App> Ui<A> {
             let intact = slot.flags & HELD != 0 && slot.painted == (area, ui.epoch);
             let clip = if slot.parent == NONE { rect } else { area };
             let before = ui.base.set_clip(clip);
-            let mut canvas = Canvas::new(&mut ui.base, rect, clip, &ui.store.theme);
+            let mut hint = None;
+            let mut canvas = Canvas::new(&mut ui.base, rect, clip, &ui.store.theme, &mut hint);
             let view =
                 View { app, store: &ui.store, slot: index, now, intact, watches: true.into() };
             widget.paint(&view, &mut canvas);
             ui.base.set_clip(before);
+            if let Some((rect, delta)) = hint {
+                ui.renderer.scroll_hint(rect, delta);
+            }
             if off {
                 dim(&mut ui.base, area, &ui.store.theme);
             }

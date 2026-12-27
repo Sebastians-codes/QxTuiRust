@@ -12,21 +12,38 @@ pub struct Canvas<'a> {
     rect: Rect,
     clip: Rect,
     theme: &'a Theme,
+    hint: &'a mut Option<(Rect, i32)>,
 }
 
 impl<'a> Canvas<'a> {
     /// `rect` is the widget's place in the buffer and `clip` what of it shows, less when a
     /// parent cuts it off. Text keeps to `clip`; the rest is held by the buffer's own clip,
     /// which whoever paints a widget sets to the same.
-    pub fn new(buf: &'a mut CellBuffer, rect: Rect, clip: Rect, theme: &'a Theme) -> Self {
-        Self { buf, rect, clip, theme }
+    /// What [`Canvas::scroll_hint`] says is left in `hint`, for the renderer.
+    pub fn new(
+        buf: &'a mut CellBuffer,
+        rect: Rect,
+        clip: Rect,
+        theme: &'a Theme,
+        hint: &'a mut Option<(Rect, i32)>,
+    ) -> Self {
+        Self { buf, rect, clip, theme, hint }
     }
 
     /// This canvas with text also kept inside `area`: a widget's inside, when it has a margin.
     pub fn clipped(&mut self, area: Rect) -> Canvas<'_> {
         let at = Rect::new(self.screen_x(area.x), self.screen_y(area.y), area.w, area.h);
         let clip = self.clip.intersect(at);
-        Canvas { buf: &mut *self.buf, rect: self.rect, clip, theme: self.theme }
+        let (buf, hint) = (&mut *self.buf, &mut *self.hint);
+        Canvas { buf, rect: self.rect, clip, theme: self.theme, hint }
+    }
+
+    /// Says that the widget holds what it held at its last paint, moved `delta` rows
+    /// (positive: up), so that the terminal may scroll it rather than be sent it again.
+    pub fn scroll_hint(&mut self, delta: i32) {
+        if delta != 0 {
+            *self.hint = Some((self.rect, delta));
+        }
     }
 
     pub fn width(&self) -> i32 {
