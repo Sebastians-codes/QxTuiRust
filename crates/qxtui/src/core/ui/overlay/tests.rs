@@ -1173,3 +1173,29 @@ fn a_dimming_modal_opened_before_the_first_frame_leaves_nothing_to_send() {
     ui.frame(&mut app, &mut out);
     assert!(out.is_empty() && !ui.animating());
 }
+
+#[test]
+fn what_an_overlay_leaves_unpainted_does_not_show_the_one_before() {
+    let (mut rig, _) = Rig::new(20, 10);
+    let first = rig.ui.open(Fill::new('#'));
+    rig.frame();
+    rig.ui.close(first);
+    rig.frame();
+    // paints nothing
+    rig.ui.open(Rows { log: Rc::default(), count: 0, scrolls: false });
+    rig.frame();
+    assert_eq!((rig.count('#'), rig.count('T')), (0, 0));
+}
+
+#[test]
+fn what_shrinks_inside_an_overlay_leaves_nothing_of_itself() {
+    let (mut rig, _) = Rig::new(20, 10);
+    let open = rig.ui.open(Container::column());
+    let child = rig.ui.add(open, Fill::new('#'));
+    rig.ui.style_mut(child).unwrap().height = Some(4);
+    rig.frame();
+    assert_eq!(rig.count('#'), 80);
+    rig.ui.style_mut(child).unwrap().height = Some(1);
+    rig.frame();
+    assert_eq!(rig.count('#'), 20);
+}

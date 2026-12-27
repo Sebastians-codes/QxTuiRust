@@ -114,13 +114,47 @@ pub(super) struct Overlays {
     rows: Vec<bool>,
     /// The layers or what they cover changed, whether or not a widget painted.
     pub(super) changed: bool,
+    /// A box or a body moved: the overlays are to be laid out, whatever the base needs.
+    relayout: bool,
     /// Widgets taken out with [`Ui::hide`], to show again.
     pub(super) hidden: Vec<WidgetId>,
     // kept for their capacity
     rects: Vec<Rect>,
+    /// Buffers of layers that left, for the ones to come: a screen of cells is too much to
+    /// allocate each time something opens.
+    spare: Vec<CellBuffer>,
 }
 
 impl Overlays {
+    /// A blank buffer of `size` with no row marked.
+    fn blank(&mut self, size: Size) -> CellBuffer {
+        let Some(mut buf) = self.spare.pop() else {
+            let mut buf = CellBuffer::new(size.w, size.h);
+            buf.clear_dirty();
+            return buf;
+        };
+        if (buf.width(), buf.height()) == (size.w, size.h) {
+            buf.blank_written();
+        } else {
+            buf.resize(size.w, size.h, false);
+            buf.clear_dirty();
+        }
+        buf
+    }
+
+    /// Keeps a buffer for later: two cover one closing while the next opens.
+    fn keep(&mut self, buf: CellBuffer) {
+        if self.spare.len() < 2 {
+            self.spare.push(buf);
+        }
+    }
+
+    /// Where the overlays start in the paint order, when they were laid out on their own.
+    pub(super) fn take_relayout(&mut self) -> Option<usize> {
+        let relayout = std::mem::take(&mut self.relayout);
+        self.layers.first().filter(|_| relayout).map(|layer| layer.start)
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.layers.is_empty()
     }
@@ -208,11 +242,18 @@ impl Overlays {
             self.changed = true;
         }
         let ghosts = self.ghosts.len();
-        self.ghosts.retain_mut(|ghost| {
+        let mut at = 0;
+        while at < self.ghosts.len() {
+            let ghost = &mut self.ghosts[at];
             let t = progress(ghost.closed, exit);
             ghost.reveal = ghost.from + (0.0 - ghost.from) * Easing::InQuad.apply(t);
-            t < 1.0
-        });
+            if t < 1.0 {
+                at += 1;
+            } else {
+                let gone = self.ghosts.remove(at);
+                self.keep(gone.buf);
+            }
+        }
         self.changed |= ghosts > 0;
     }
 }
@@ -365,12 +406,13 @@ impl<A: App> Ui<A> {
         let size = self.size;
         let what = self.overlay_of(index);
         let animates = self.overlays.settings.animate && what.animates;
+        let buf = self.overlays.blank(size);
         self.overlays.layers.push(Layer {
             root: index,
             what,
             owner: owner.filter(|&o| self.store.find(o).is_some()),
             focus_before: self.focused(),
-            buf: CellBuffer::new(size.w, size.h),
+            buf,
             opened: animates.then(|| self.clock.now()),
             reveal: if animates { 0.0 } else { 1.0 },
             boxed: None,
@@ -390,9 +432,10 @@ impl<A: App> Ui<A> {
     /// The drag's ghost goes in front of every overlay there is.
     pub(super) fn open_drag_layer(&mut self) {
         let animate = self.overlays.settings.animate;
+        let buf = self.overlays.blank(self.size);
         self.overlays.drag = Some(DragLayer {
             serial: self.drag_serial,
-            buf: CellBuffer::new(self.size.w, self.size.h),
+            buf,
             opened: animate.then(|| self.clock.now()),
             reveal: if animate { 0.0 } else { 1.0 },
         });
@@ -409,12 +452,14 @@ impl<A: App> Ui<A> {
         self.overlays.changed = true;
         self.needs_layout = true;
         if !self.overlays.settings.animate {
+            self.overlays.keep(layer.buf);
             return;
         }
         let mut rects = Vec::new();
         // painted apart, so the last frame's cells stay what folds
-        let mut unused = CellBuffer::new(self.size.w, self.size.h);
+        let mut unused = self.overlays.blank(self.size);
         self.paint_drag_ghost(drag, &mut unused, &mut rects);
+        self.overlays.keep(unused);
         let shadow = self.shadows_under(&rects);
         let from = if layer.opened.take().is_some() { layer.reveal } else { 1.0 };
         let closed = self.clock.now();
@@ -451,6 +496,8 @@ impl<A: App> Ui<A> {
                 from,
                 reveal: from,
             });
+        } else {
+            self.overlays.keep(layer.buf);
         }
         self.overlays.changed = true;
         if !is_tip {
@@ -537,10 +584,10 @@ impl<A: App> Ui<A> {
                 (layer.boxed, layer.body) = (boxed, body);
                 self.overlays.changed = true;
                 self.mark(slot as usize);
-                self.needs_layout = true;
+                self.overlays.relayout = true;
             }
         }
-        if !self.needs_layout {
+        if !self.needs_layout && !self.overlays.relayout {
             return;
         }
         let screen = Rect::new(0, 0, self.size.w, self.size.h);
@@ -565,7 +612,8 @@ impl<A: App> Ui<A> {
 
     /// Puts together the cells to send: nothing to do while the base's own are those, else
     /// the base with the overlays laid over it. Only the rows that can differ are redone.
-    pub(super) fn compose(&mut self) {
+    /// `changed`: whether the overlays may look different from the last frame's.
+    pub(super) fn compose(&mut self, changed: bool) {
         let Ui { overlays, base, size, .. } = self;
         if overlays.layers.is_empty() && overlays.ghosts.is_empty() && overlays.drag.is_none() {
             if std::mem::take(&mut overlays.live) {
@@ -583,13 +631,32 @@ impl<A: App> Ui<A> {
             back.resize(size.w, size.h, false);
             overlays.live = false;
         }
-        let width = size.w as usize;
         overlays.rows.resize(size.h as usize, false);
+        // a ghost under a drag is painted as it is laid, so only without one is it known to
+        // be as it was
+        let apart = overlays.live
+            && !changed
+            && overlays.drag.is_none()
+            && overlays
+                .rows
+                .iter()
+                .zip(base.row_dirty())
+                .all(|(&covered, &dirty)| !(covered && dirty));
+        if apart {
+            // what changed lies beside the overlays: they are still on the last frame's cells
+            for y in 0..size.h as usize {
+                if base.row_dirty()[y] {
+                    back.copy_row(base, y);
+                    back.mark_row(y as i32);
+                }
+            }
+            base.clear_dirty();
+            return;
+        }
         // taken back to the base: the rows it painted and the rows overlays covered
         for y in 0..size.h as usize {
             if !overlays.live || base.row_dirty()[y] || overlays.rows[y] {
-                let row = y * width..(y + 1) * width;
-                back.cells_mut()[row.clone()].copy_from_slice(&base.cells()[row]);
+                back.copy_row(base, y);
                 if overlays.live || base.row_dirty()[y] {
                     back.mark_row(y as i32);
                 }

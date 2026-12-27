@@ -1042,9 +1042,13 @@ impl<A: App> Ui<A> {
         // after the order, so that a widget new in this frame is asked in it
         self.check_watches(app);
         self.arrange_overlays(app);
-        let laid_out = self.needs_layout;
-        if laid_out {
+        let relayout = self.overlays.take_relayout();
+        let laid_out = self.needs_layout || relayout.is_some();
+        if self.needs_layout {
             self.lay_out(app);
+        } else if let Some(first) = relayout {
+            // the base is where it was: a window dragged over it costs it nothing
+            self.take_rects(first);
         }
         let painted = self.paint(app);
         let mut result = RenderResult::default();
@@ -1052,8 +1056,8 @@ impl<A: App> Ui<A> {
             if settled {
                 self.renderer.request_clear();
             }
-            self.overlays.changed = false;
-            self.compose();
+            let changed = std::mem::take(&mut self.overlays.changed);
+            self.compose(changed);
             let cells = self.overlays.composed().unwrap_or(&mut self.base);
             result = self.renderer.render(cells, out, false);
         }
@@ -1148,8 +1152,14 @@ impl<A: App> Ui<A> {
             self.layout.compute(root, self.size.w, self.size.h, &mut content);
         }
 
+        self.take_rects(0);
+    }
+
+    /// Takes the last pass's rects to the widgets from `first` in the paint order on, and
+    /// blanks what they left.
+    fn take_rects(&mut self, first: usize) {
         self.moved.clear();
-        for &index in &self.order {
+        for &index in &self.order[first..] {
             let slot = &mut self.store.slots[index as usize];
             if !self.layout.changed(slot.node) {
                 continue;
@@ -1163,7 +1173,14 @@ impl<A: App> Ui<A> {
             let to = self.store.slots[index as usize].rect;
             self.mark(index as usize);
             if from != to {
-                vacate(&mut self.vacated, from, self.size);
+                match self.layer_holding(self.store.id(index)) {
+                    None => vacate(&mut self.vacated, from, self.size),
+                    // the layer's own cells, which all of it paints again
+                    Some(layer) => {
+                        self.overlays.buf_mut(layer).fill_rect(from, Cell::EMPTY);
+                        self.mark(self.overlays.root(layer) as usize);
+                    }
+                }
                 if self.store.slots[index as usize].flags & SEEN != 0 {
                     let id = self.store.id(index);
                     self.tasks.push_back(Task::Resized(id, from, to));
@@ -1250,7 +1267,10 @@ impl<A: App> Ui<A> {
             let clip = if slot.parent == NONE { rect } else { area };
             let layer = ui.layer_holding(id);
             let cells = match layer {
-                Some(layer) => ui.overlays.buf_mut(layer),
+                Some(layer) => {
+                    ui.overlays.changed = true;
+                    ui.overlays.buf_mut(layer)
+                }
                 None => &mut ui.base,
             };
             let before = cells.set_clip(clip);
