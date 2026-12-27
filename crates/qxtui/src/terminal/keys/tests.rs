@@ -423,6 +423,21 @@ fn probe_replies_are_read_and_forgotten() {
 }
 
 #[test]
+fn a_paste_is_the_same_however_the_bytes_were_cut() {
+    let all = "\x1b[200~a~b~~\x1b[201\x1b[20~201~räk\x1b[201~x".as_bytes();
+    for cut in 0..=all.len() {
+        for second in cut..=all.len() {
+            let mut p = KeyParser::new();
+            for part in [&all[..cut], &all[cut..second], &all[second..]] {
+                p.feed(part, 0);
+            }
+            assert_eq!(p.read_paste().as_deref(), Some("a~b~~\x1b[201\x1b[20~201~räk"), "{cut}");
+            assert_eq!(p.read_key(), Some(KeyEvent::of_char('x')), "{cut} {second}");
+        }
+    }
+}
+
+#[test]
 fn a_paste_comes_after_the_mouse_reports_before_it() {
     let mut p = parser(b"\x1b[<0;3;4M\x1b[200~hi\x1b[A\x1b[201~");
     assert_eq!(p.read_paste(), None);
