@@ -602,6 +602,23 @@ impl KeyParser {
             57441 | 57447 => KeyEvent::of(Key::Shift), // left, right
             57442 | 57448 => KeyEvent::of(Key::Ctrl),
             57443 | 57449 => KeyEvent::of(Key::Alt),
+            // the number pad: the protocol gives its keys codes of their own
+            57414 => KeyEvent::of(Key::Enter),
+            57417 => KeyEvent::of(Key::Left),
+            57418 => KeyEvent::of(Key::Right),
+            57419 => KeyEvent::of(Key::Up),
+            57420 => KeyEvent::of(Key::Down),
+            57421 => KeyEvent::of(Key::PageUp),
+            57422 => KeyEvent::of(Key::PageDown),
+            57423 => KeyEvent::of(Key::Home),
+            57424 => KeyEvent::of(Key::End),
+            57425 => KeyEvent::of(Key::Insert),
+            57426 => KeyEvent::of(Key::Delete),
+            57399..=57416 => {
+                let own = number_pad_char(code);
+                let ch = printable(typed).unwrap_or(own);
+                KeyEvent { base: own, ..KeyEvent::of_char(ch) }
+            }
             _ if letter && ctrl => KeyEvent::of_char(char::from(code as u8 - b'a' + 1)),
             _ => {
                 let Some(own) = printable(code) else {
@@ -615,7 +632,7 @@ impl KeyParser {
         };
         let base = match printable(code) {
             Some(c) if ev.key == Key::Char => c,
-            _ => '\0',
+            _ => ev.base,
         };
         self.keys.push_back(KeyEvent { shift, ctrl, alt, kind, base, ..ev });
     }
@@ -669,7 +686,8 @@ impl KeyParser {
 
     /// btn;x;y (SGR, 1-based coordinates).
     fn mouse_report(&mut self, last: u8) {
-        let [btn, x, y] = fields(self.params.get()).map(|n| n.unwrap_or(i32::MAX));
+        // a number too long to hold says nothing about button or place
+        let [Some(btn), Some(x), Some(y)] = fields(self.params.get()) else { return };
         let wheel = btn & 64 != 0 && last != b'm';
         let kind = if last == b'm' {
             MouseKind::Release
@@ -816,6 +834,12 @@ fn latin1(bytes: &[u8]) -> String {
 /// A number too long to hold stays at the top: wrapped round, it would read as a small one.
 fn push_digit(n: i32, digit: u8) -> i32 {
     n.saturating_mul(10).saturating_add(i32::from(digit - b'0'))
+}
+
+/// The character on a number pad key that types one (57399 to 57416 but Enter, 57414).
+fn number_pad_char(code: i32) -> char {
+    const CHARS: &[u8; 18] = b"0123456789./*-+\r=,";
+    char::from(CHARS[(code - 57399) as usize])
 }
 
 /// The first three numbers of a parameter list, split at anything that is no digit: 0 where

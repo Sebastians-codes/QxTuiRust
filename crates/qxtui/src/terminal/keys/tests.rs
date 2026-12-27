@@ -440,8 +440,10 @@ fn overlong_numbers_do_not_wrap_round_to_small_ones() {
     assert_eq!(keys("\x1b[4294967299~"), []);
     assert_eq!(keys("\x1b[4294967496~a"), [KeyEvent::of_char('a')]);
 
-    let ev = parser(b"\x1b[<0;4294967297;5M").read_mouse().unwrap();
-    assert_eq!((ev.x, ev.y), (i32::MAX - 1, 4));
+    for report in ["99999999999;5;5", "0;4294967297;5", "0;5;4294967297"] {
+        let report = format!("\x1b[<{report}M");
+        assert_eq!(parser(report.as_bytes()).read_mouse(), None, "{report:?}");
+    }
 
     let p = parser(b"\x1b[16;4294967306;20t\x1b[4;800;4294968896t");
     assert_eq!((p.cell_pixels(), p.window_pixels()), ((0, 0), (0, 0)));
@@ -485,4 +487,123 @@ fn a_string_without_an_esc_waits_however_long() {
     p.feed(b"ot\x1b\\", 1_000_000);
     assert_eq!(p.terminal_name(), Some("foot"));
     assert_eq!(p.read_key(), None);
+}
+
+// ---- the number pad under the kitty protocol
+
+#[test]
+fn number_pad_keys_that_type_give_their_character() {
+    let pad = [
+        (57399, '0'),
+        (57400, '1'),
+        (57401, '2'),
+        (57402, '3'),
+        (57403, '4'),
+        (57404, '5'),
+        (57405, '6'),
+        (57406, '7'),
+        (57407, '8'),
+        (57408, '9'),
+        (57409, '.'),
+        (57410, '/'),
+        (57411, '*'),
+        (57412, '-'),
+        (57413, '+'),
+        (57415, '='),
+        (57416, ','),
+    ];
+    for (code, own) in pad {
+        let sent = only(&format!("\x1b[{code}u"));
+        assert_eq!(sent, KeyEvent { base: own, ..KeyEvent::of_char(own) }, "{code}");
+        // the text the terminal sent wins: a locale's decimal comma, say
+        let typed = only(&format!("\x1b[{code};1;1643u"));
+        assert_eq!(typed, KeyEvent { base: own, ..KeyEvent::of_char('\u{66b}') }, "{code}");
+    }
+}
+
+#[test]
+fn number_pad_keys_that_do_not_type_are_the_main_keys() {
+    let pad = [
+        (57414, Key::Enter),
+        (57417, Key::Left),
+        (57418, Key::Right),
+        (57419, Key::Up),
+        (57420, Key::Down),
+        (57421, Key::PageUp),
+        (57422, Key::PageDown),
+        (57423, Key::Home),
+        (57424, Key::End),
+        (57425, Key::Insert),
+        (57426, Key::Delete),
+    ];
+    for (code, key) in pad {
+        assert_eq!(only(&format!("\x1b[{code}u")), KeyEvent::of(key), "{code}");
+    }
+}
+
+#[test]
+fn number_pad_keys_carry_modifiers_and_events() {
+    let ev = only("\x1b[57400;6:3u");
+    assert_eq!(
+        (ev.ch, ev.shift, ev.ctrl, ev.alt, ev.kind),
+        ('1', true, true, false, KeyKind::Release)
+    );
+    let ev = only("\x1b[57419;3:2u");
+    assert_eq!((ev.key, ev.alt, ev.kind), (Key::Up, true, KeyKind::Repeat));
+    // xterm's modifyOtherKeys form of the same
+    let ev = only("\x1b[27;5;57414~");
+    assert_eq!((ev.key, ev.ctrl), (Key::Enter, true));
+    // its neighbour on the protocol's list is still not ours
+    assert_eq!(keys("\x1b[57427u\x1b[57398u"), []);
+}
+
+// ---- mouse reports
+
+fn mouse(bytes: &str) -> Vec<MouseEvent> {
+    drain(&mut parser(bytes.as_bytes())).1
+}
+
+fn at(x: i32, y: i32, button: i32, kind: MouseKind) -> MouseEvent {
+    MouseEvent { x, y, button, kind, px: x, py: y, shift: false, ctrl: false, alt: false }
+}
+
+#[test]
+fn sgr_press_and_release_are_zero_based() {
+    let events = mouse("\x1b[<0;15;7M\x1b[<0;15;7m");
+    assert_eq!(events, [at(14, 6, 0, MouseKind::Press), at(14, 6, 0, MouseKind::Release)]);
+}
+
+#[test]
+fn extra_buttons_keep_their_number() {
+    // 128 is button 8 (back), 129 is 9 (forward), +32 a drag holding it, +8 Alt
+    let events = mouse("\x1b[<128;2;2M\x1b[<129;2;2M\x1b[<160;3;2M\x1b[<128;3;2m\x1b[<136;2;2M");
+    let got: Vec<_> = events.iter().map(|e| (e.button, e.kind, e.alt)).collect();
+    assert_eq!(
+        got,
+        [
+            (8, MouseKind::Press, false),
+            (9, MouseKind::Press, false),
+            (8, MouseKind::Motion, false),
+            (8, MouseKind::Release, false),
+            (8, MouseKind::Press, true),
+        ]
+    );
+}
+
+#[test]
+fn the_motion_bit_is_read() {
+    assert_eq!(mouse("\x1b[<35;3;4M"), [at(2, 3, 3, MouseKind::Motion)]);
+}
+
+#[test]
+fn mouse_and_keys_interleave() {
+    let (keys, mouse) = drain(&mut parser(b"a\x1b[<0;2;2Mb\x1b[C"));
+    assert_eq!(mouse, [at(1, 1, 0, MouseKind::Press)]);
+    assert_eq!(keys, [KeyEvent::of_char('a'), KeyEvent::of_char('b'), KeyEvent::of(Key::Right)]);
+}
+
+#[test]
+fn wheel_directions() {
+    let events = mouse("\x1b[<64;5;5M\x1b[<65;9;9M");
+    assert_eq!(events, [at(4, 4, 0, MouseKind::WheelUp), at(8, 8, 0, MouseKind::WheelDown)]);
 }

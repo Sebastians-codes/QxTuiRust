@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use parity::{Line, Oracle, Reply, Rng, Script, assert_same, wraps_in_csharp};
+use parity::{Line, Oracle, Reply, Rng, Script, assert_same, keys_differ_from_csharp};
 use qxtui::terminal::keys::{ESC_SETTLE_MS, KeyParser};
 
 fn bool_(b: bool) -> &'static str {
@@ -144,8 +144,9 @@ fn num(rng: &mut Rng) -> String {
 /// edges, emoji.
 fn code(rng: &mut Rng) -> String {
     match rng.below(8) {
-        0 => (*rng
-            .pick(&[8, 9, 13, 27, 31, 32, 127, 128, 57441, 57442, 57443, 57447, 57448, 57449]))
+        0 => (*rng.pick(&[
+            8, 9, 13, 27, 31, 32, 127, 128, 57398, 57427, 57441, 57442, 57443, 57447, 57448, 57449,
+        ]))
         .to_string(),
         1 => rng.range(i32::from(b'a') - 2, i32::from(b'z') + 3).to_string(),
         2 => (*rng.pick(&[
@@ -356,7 +357,12 @@ fn fragment(rng: &mut Rng, out: &mut Vec<u8>) {
 fn stream(rng: &mut Rng, most: i32) -> Vec<u8> {
     let mut out = Vec::new();
     for _ in 0..rng.range(1, most + 1) {
+        let start = out.len();
         fragment(rng, &mut out);
+        // left out alone, so the rest of a long session is still compared
+        if keys_differ_from_csharp(&out[start..]) {
+            out.truncate(start);
+        }
     }
     if rng.one_in(8) {
         // cut anywhere, or with a byte knocked over
@@ -393,7 +399,7 @@ fn short_streams_whole_and_cut_at_every_place() {
     let mut script = Script::new("keys");
     for _ in 0..2_000 {
         let data = stream(&mut rng, 3);
-        if wraps_in_csharp(&data) {
+        if keys_differ_from_csharp(&data) {
             continue;
         }
         let alt = i32::from(rng.one_in(3));
@@ -426,7 +432,7 @@ fn long_sessions_read_in_pieces() {
     for _ in 0..3_000 {
         let alt = i32::from(rng.one_in(3));
         let data = stream(&mut rng, 25);
-        if wraps_in_csharp(&data) {
+        if keys_differ_from_csharp(&data) {
             continue;
         }
         script.push(format!("new {alt}"));

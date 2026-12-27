@@ -11,12 +11,19 @@ An entry: what differs, why, the test that pins it, who agreed.
   (`terminal/keys/tests.rs`). Agreed by the overseer.
 - **Overlong numbers don't wrap round (a C# bug).** `Terminal/KeyParser.cs:200` (first CSI
   parameter), `:575` and `:640` (cell and window size), `:614` (mode report), `:664` (mouse) and
-  `Terminal/CprSniffer.cs:55` add digits with unchecked `int`, so `CSI 4294967299 ~` is Delete
-  and row 4294967297 is row 1. The port stops a key parameter or mouse coordinate at `i32::MAX`,
-  and takes a size or cursor report with such a number as none. The parity scripts leave out exactly the streams where C# wraps
-  (`wraps_in_csharp`, `cursor_report_wraps_in_csharp`). Pinned by `overlong_numbers_do_not_wrap_round_to_small_ones`
-  (`terminal/keys/tests.rs`) and `a_report_with_an_overflowing_number_is_none`
-  (`terminal/cpr.rs`).
+  `Terminal/CprSniffer.cs:55` add digits with unchecked `int`, so `CSI 4294967299 ~` is Delete.
+  The port stops a first parameter at `i32::MAX`, and drops a size, cursor or mouse report with
+  such a number. The parity scripts leave out what the C# wraps and reads, by final byte
+  (`crates/parity/src/differs.rs`): `~` and `t` on the first parameter; `t`, `$y`, mouse and
+  cursor reports on the fields they read. Overlong modifiers and kitty numbers are compared.
+  Pinned by `overlong_numbers_do_not_wrap_round_to_small_ones` (`terminal/keys/tests.rs`) and
+  `a_report_with_an_overflowing_number_is_none` (`terminal/cpr.rs`).
+- **The kitty number pad types (a C# bug).** `Terminal/KeyParser.cs:402-420`: the protocol's
+  codes 57399 to 57426 are past the surrogates and fall to "not ours", so the pad is dead. The
+  port gives the digits and `. / * - + = ,` as characters (the text the terminal sent, else the
+  key's own, which is also the base), and Enter, the arrows, PageUp, PageDown, Home, End,
+  Insert and Delete as those keys. The parity scripts leave out exactly those codes. Pinned by
+  the `number_pad_keys_…` tests (`terminal/keys/tests.rs`). Decided by the overseer.
 - **An ESC gets out of an unfinished string (a C# bug).** `Terminal/KeyParser.cs:264-283`: in a
   DCS or APC string, an ESC not followed by `\` is dropped and the string goes on, so ESC P
   (Alt+Shift+P without the kitty protocol) swallows every key until CAN or SUB. The port drops
