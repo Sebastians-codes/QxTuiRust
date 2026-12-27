@@ -92,8 +92,8 @@ impl Cell {
 
     /// Makes this cell the right half of `wide`; colours and style stay.
     ///
-    /// A pad remembers the low half of a character past U+FFFF: two such pads differ, so the
-    /// diff sees the same cells change as the C# does.
+    /// A pad remembers the low UTF-16 half of a character past U+FFFF, so the pads of two
+    /// such characters differ.
     pub const fn set_pad(&mut self, wide: char) {
         let cp = wide as u32;
         let low = if cp > 0xFFFF { 0xDC00 | (cp & 0x3FF) } else { 0 };

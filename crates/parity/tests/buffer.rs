@@ -160,6 +160,59 @@ const CHARS: &[char] = &[
 const MARKS: &[char] = &['\u{301}', '\u{592}', '\u{200D}', '\u{FE0F}', '\u{1F3FD}', '\u{1D185}'];
 const CONTROLS: &[char] = &['\t', '\t', '\r', '\n', '\u{1}', '\u{1B}', '\u{7F}'];
 
+/// The text with each tab the C# gets wrong, left of column 0 and not at a stop, written as the
+/// control characters that reach the stop: from there both sides go on the same
+/// (parity/DIVERGENCES.md).
+fn csharp_tabs(x: i32, text: &str) -> String {
+    let mut cx = x;
+    let mut joined = false;
+    let mut out = String::new();
+    for c in text.chars() {
+        if cx < 0 && c == '\t' {
+            let stop = (cx.div_euclid(8) + 1) * 8;
+            if cx.rem_euclid(8) == 0 {
+                out.push(c);
+            } else {
+                out.extend((cx..stop).map(|_| '\r'));
+            }
+            cx = stop;
+            continue;
+        }
+        out.push(c);
+        if cx < 0 {
+            if c < ' ' || c == '\u{7F}' {
+                cx += 1;
+            } else if c == '\u{200D}' {
+                joined = true;
+            } else if width::of(c) > 0 && !std::mem::take(&mut joined) {
+                cx += width::of(c);
+            }
+        }
+    }
+    out
+}
+
+/// Whether the C# throws on this text written at column i32::MAX, on a row it may paint: the
+/// first character that takes a column is a printable or a control, not a tab
+/// (parity/DIVERGENCES.md).
+fn csharp_throws_at_the_largest_column(text: &str) -> bool {
+    let mut joined = false;
+    for c in text.chars() {
+        if c == '\t' {
+            return false;
+        }
+        if c < ' ' || c == '\u{7F}' {
+            return true;
+        }
+        if c == '\u{200D}' {
+            joined = true;
+        } else if width::of(c) > 0 && !std::mem::take(&mut joined) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Whether the C# call, with no buffer clip, would write a tab or control character left of
 /// column 0: it lands in the row above, or throws on row 0 (parity/DIVERGENCES.md).
 fn csharp_writes_left_of_zero(clip_x: i32, end: i32, x: i32, text: &str) -> bool {
@@ -167,7 +220,7 @@ fn csharp_writes_left_of_zero(clip_x: i32, end: i32, x: i32, text: &str) -> bool
     let mut joined = false;
     for c in text.chars() {
         if c == '\t' {
-            let stop = (cx / 8 + 1) * 8;
+            let stop = (cx / 8 + 1).saturating_mul(8);
             if cx < clip_x {
                 cx = stop.min(clip_x);
             }
@@ -182,14 +235,14 @@ fn csharp_writes_left_of_zero(clip_x: i32, end: i32, x: i32, text: &str) -> bool
             if cx < 0 && cx >= clip_x && cx < end {
                 return true;
             }
-            cx += 1;
+            cx = cx.saturating_add(1);
         } else if c == '\u{200D}' {
             joined = true;
         } else if width::of(c) > 0 && !std::mem::take(&mut joined) {
             if cx >= 0 && cx >= clip_x {
                 break; // from here on, nothing is left of column 0
             }
-            cx += width::of(c);
+            cx = cx.saturating_add(width::of(c));
         }
     }
     false
@@ -269,22 +322,40 @@ impl Gen {
             .collect()
     }
 
+    /// Whether a text write inside `clip` gets as far as painting row `y`.
+    fn paints_row(&mut self, n: usize, clip: Rect, y: i32) -> bool {
+        let buffer = &mut self.clips[n];
+        let mut top = clip.y;
+        let mut bottom = clip.bottom();
+        if buffer.is_clipped() {
+            // setting a clip answers the one before it
+            let set = buffer.set_clip(clip);
+            buffer.set_clip(set);
+            top = top.max(set.y);
+            bottom = bottom.min(set.bottom());
+            if clip.right().min(set.right()) <= clip.x.max(set.x) || bottom <= top {
+                return false;
+            }
+        }
+        (0..self.size[n].1).contains(&y) && y >= top && y < bottom
+    }
+
     fn op(&mut self, n: usize) -> String {
         let (w, h) = self.size[n];
         match self.rng.below(24) {
             0..=6 => {
-                let text = self.text();
+                let mut text = self.text();
                 // mostly on a row the buffer has, inside a clip that holds it
                 let mut x = self.at(w);
-                // the C# column overflows there and it throws (parity/DIVERGENCES.md)
-                if x == i32::MAX && !text.is_empty() {
-                    x = 1_000_000;
-                }
                 let y = if self.rng.one_in(8) { self.at(h) } else { self.rng.below(h) };
                 let style = format!("{} {} {}", self.color(), self.color(), self.rng.below(2));
-                let text_word = Script::quote(&text).to_string();
+                text = csharp_tabs(x, &text);
+                let throws = x == i32::MAX && csharp_throws_at_the_largest_column(&text);
                 if self.rng.one_in(3) {
-                    return format!("plain {n} {x} {y} {text_word} {style}");
+                    if throws && self.paints_row(n, Rect::new(0, 0, w, h), y) {
+                        x = 1_000_000;
+                    }
+                    return format!("plain {n} {x} {y} {} {style}", Script::quote(&text));
                 }
                 let mut clip_x = if self.rng.one_in(2) { 0 } else { self.at(w) };
                 let (clip_y, clip_w, clip_h) = if self.rng.one_in(2) {
@@ -302,7 +373,11 @@ impl Gen {
                 {
                     clip_x = 0;
                 }
-                format!("text {n} {clip_x} {clip_y} {clip_w} {clip_h} {x} {y} {text_word} {style}")
+                if throws && self.paints_row(n, Rect::new(clip_x, clip_y, clip_w, clip_h), y) {
+                    x = 1_000_000;
+                }
+                let text = Script::quote(&text);
+                format!("text {n} {clip_x} {clip_y} {clip_w} {clip_h} {x} {y} {text} {style}")
             }
             7 | 8 => format!("put {n} {} {} {}", self.at(w), self.at(h), self.cell()),
             9..=11 => format!("fill {n} {} {}", self.rect(n), self.cell()),

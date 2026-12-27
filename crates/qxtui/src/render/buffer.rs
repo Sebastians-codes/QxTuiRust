@@ -275,7 +275,7 @@ impl CellBuffer {
         let mut first = None;
         for c in text.chars() {
             if c == '\t' {
-                let stop = (cx / 8).wrapping_add(1).wrapping_mul(8);
+                let stop = cx.div_euclid(8).wrapping_add(1).wrapping_mul(8);
                 if cx < low {
                     cx = stop.min(low);
                 }
@@ -317,7 +317,7 @@ impl CellBuffer {
                 continue;
             }
             if cx < low {
-                cx += w;
+                cx = cx.saturating_add(w);
                 continue;
             }
             if cx.saturating_add(w) > end {
@@ -602,19 +602,52 @@ mod tests {
 
     #[test]
     fn a_tab_or_control_left_of_column_0_paints_nothing_there() {
+        // text, the column it starts at, the columns it paints
+        let cases: [(&str, i32, &[usize]); 6] = [
+            ("\t", -3, &[]),
+            ("\r\t", -2, &[]),
+            ("\r\r\r", -1, &[0, 1]),
+            ("\u{7F}\n\r", -2, &[0]),
+            ("\ta", -3, &[0]),
+            ("\t\t", -3, &[0, 1, 2, 3]),
+        ];
         // a caller clip that starts left of the buffer, on the first row and on a later one
         for y in [0, 1] {
-            for (text, x) in [("\t", -3), ("\r", -1), ("\u{7F}\n", -2)] {
+            for (text, x, columns) in cases {
                 let mut b = CellBuffer::new(4, 2);
                 let clip = Rect::new(-5, 0, 20, 2);
                 let written = b.write_text_clipped(clip, x, y, text, fg(5));
                 let painted: Vec<usize> = (0..8).filter(|&i| b.cells()[i] != Cell::EMPTY).collect();
-                // what a tab or control covers from column 0 on is painted, on its own row
-                let row = y as usize * 4;
-                assert!(painted.iter().all(|&i| i >= row && i < row + 4), "{text:?} row {y}");
-                assert_eq!(written as usize, painted.len(), "{text:?} row {y}");
+                let want: Vec<usize> = columns.iter().map(|c| y as usize * 4 + c).collect();
+                assert_eq!(painted, want, "{text:?} row {y}");
+                assert_eq!(written as usize, want.len(), "{text:?} row {y}");
             }
         }
+    }
+
+    #[test]
+    fn a_tab_left_of_column_0_stops_at_a_column_divisible_by_8() {
+        for (text, x, column) in [
+            ("\tZ", -1, Some(0)),
+            ("\tZ", -3, Some(0)),
+            ("\tZ", -7, Some(0)),
+            // the stop is column -8, where nothing shows
+            ("\tZ", -9, None),
+            ("\t\tZ", -9, Some(0)),
+        ] {
+            let mut b = CellBuffer::new(10, 1);
+            b.write_text(x, 0, text, TextStyle::default());
+            let at = b.cells().iter().position(|c| c.ch() == 'Z');
+            assert_eq!(at, column, "{text:?} at {x}");
+        }
+    }
+
+    #[test]
+    fn a_wide_character_skipped_at_the_largest_column_does_not_overflow() {
+        let mut b = CellBuffer::new(4, 1);
+        let clip = Rect::new(i32::MAX, 0, 1, 1);
+        assert_eq!(b.write_text_clipped(clip, i32::MAX - 1, 0, "\u{4F60}a", fg(5)), 0);
+        assert!(b.cells().iter().all(|&c| c == Cell::EMPTY));
     }
 
     #[test]

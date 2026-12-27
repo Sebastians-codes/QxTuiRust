@@ -11,6 +11,16 @@ end of the row above (on row 0 it throws). A bug in the C#: the port drops the c
 Pinned by `a_tab_or_control_left_of_column_0_paints_nothing_there` (render/buffer.rs); the buffer
 parity test changes exactly those calls (`csharp_writes_left_of_zero`). Agreed by the overseer.
 
+## A tab left of column 0 stops at a column divisible by 8
+
+`Render/CellBuffer.cs:293`: `(cx / 8 + 1) * 8` rounds toward zero, so from a negative column that
+is not itself a stop the tab ends 8 columns too far right, and the text after it (scrolled left)
+jumps. A bug in the C#.
+
+Pinned by `a_tab_left_of_column_0_stops_at_a_column_divisible_by_8` (render/buffer.rs); the buffer
+parity test writes exactly those tabs as the control characters that reach the right stop
+(`csharp_tabs`).
+
 ## Lone surrogates
 
 The C# takes any UTF-16 text and writes `?` for half a surrogate pair
@@ -41,8 +51,9 @@ writes such text at column 1000000 instead.
 
 `Render/CellBuffer.cs:300`, `:323`, `:359`: tabs, control characters and a wide character's pad
 are written over a cell without clearing `Low`, so the low half of an earlier narrow character
-past U+FFFF can stay behind. Nothing reads it, but the C# compares it: such a cell differs from
-one that looks the same, and the diff may send it again. The port has no such leftover.
+past U+FFFF can stay behind. Its drawing never reads it (`Testing/Bench.cs:238` and `:276`, which hash and
+compare a screen, do), but the C# compares it: such a cell differs from one that looks the same,
+and the diff may send it again. The port has no such leftover.
 
 Pinned by `nothing_is_left_behind_under_a_tab_or_a_pad` (render/buffer.rs); the buffer parity test
 reads `Low` only after a high surrogate (parity/oracle/Buffer.cs).
