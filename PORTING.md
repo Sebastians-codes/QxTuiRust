@@ -10,7 +10,7 @@ C# paths are under `parity/.ref/src/QxTui` after `make oracle`; tests under
 | Core/Color | color | color | done (no C# unit tests for it) |
 | Layout/Primitives | geom | — | done (plain data) |
 | Render/Cell | render/cell | through render | done |
-| Render/CellBuffer, RenderClip, UnicodeWidth, Text, TextWrap, Box | render/{buffer,width,text,wrap,frame} | width, buffer, text | wip: buffer and width done |
+| Render/CellBuffer, RenderClip, UnicodeWidth, Text, TextWrap, Box | render/{buffer,width,text,wrap,frame} | width, buffer, text | done (Box is render/frame) |
 | Render/Renderer, SpanWriter, DamageRect, KittyPlaceholder, Caret | render/{renderer,writer,damage,image,caret} | render | done |
 | Layout/LayoutNode, Placement, Dsl | layout | layout | done |
 | Animation/*, Reactive/Signal, Core/SmoothedSampler | anim, signal | anim | done |
@@ -21,7 +21,7 @@ C# paths are under `parity/.ref/src/QxTui` after `make oracle`; tests under
 | Render/LineDiff | text/diff | diff | done |
 | Render/Markdown | text/markdown | markdown | done |
 | Core/Theme, ThemeFile | core/theme | theme | done |
-| Render/KeyHints, StatusLine, HalfBlockSurface, Sparkline, Bar, RingHistory | render/… | painters | — |
+| Render/KeyHints, StatusLine, HalfBlockSurface, Sparkline, Bar, RingHistory | render/… | painters | done (the menu test comes with the menus) |
 
 Of Layout/Dsl nothing is carried over: a `Style` literal does what its setters do, and its
 `Compose` helpers build widgets, so they come with those.

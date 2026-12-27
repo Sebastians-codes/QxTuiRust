@@ -11,10 +11,18 @@ pub fn of(c: char) -> i32 {
     if cp < 0x300 {
         return 1;
     }
+    // ideographs and kana, the commonest of the wide
+    if matches!(cp, 0x3041..=0x3096 | 0x30A0..=0x30FF | 0x4E00..=0x9FFF) {
+        return 2;
+    }
     // the fixed ranges miss most marks (Hebrew points, Arabic harakat, Devanagari signs,
     // kitty's placeholder diacritics…), which then took a column instead of sitting on the
     // letter before
-    if is_zero_width(cp) || (cp >= 0x483 && is_combining(c)) {
+    // no marks among the emoji and symbols of the second plane's blocks
+    if is_zero_width(cp)
+        || ((0x483..0x1F000).contains(&cp) && is_combining(c))
+        || (cp >= 0x20000 && is_combining(c))
+    {
         return 0;
     }
     if cp >= 0x1F000 {

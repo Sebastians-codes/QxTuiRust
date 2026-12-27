@@ -793,13 +793,13 @@ fn is_empty_tail(c: &Cell) -> bool {
     c.is_blank() && c.style().without(BOLD) == Style::NONE && c.bg.is_default()
 }
 
-/// The character to send for the cell at `i`: half a surrogate pair's worth of a character,
-/// its pad gone, is a `?`.
+/// The character to send for the cell at `i`. An emoji with any right half beside it, its own
+/// or what a move left there of another, has its two columns and is drawn as itself; with none
+/// there is no room for it, and it is a `?`.
 fn shown(row: &[Cell], i: usize) -> char {
     let ch = row[i].ch();
-    let orphaned = ch > '\u{FFFF}'
-        && width::of(ch) == 2
-        && row.get(i + 1).is_none_or(|next| next.pad_low() == 0);
+    let orphaned =
+        ch > '\u{FFFF}' && width::of(ch) == 2 && !row.get(i + 1).is_some_and(Cell::is_pad);
     if orphaned { '?' } else { ch }
 }
 

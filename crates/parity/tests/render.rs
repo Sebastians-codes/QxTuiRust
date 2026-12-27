@@ -79,33 +79,45 @@ fn noise(b: &mut CellBuffer, seed: u64, percent: i32) {
     }
 }
 
-/// The characters of every emoji the buffer holds with another's right half (a move can cut
-/// through two): the C# draws the two halves joined into a third, the port the left one's
-/// (parity/DIVERGENCES.md). Each pair's left and joined character.
-fn halves(b: &CellBuffer) -> Vec<char> {
+/// An emoji the port draws where the C# draws something else: its left half stands beside the
+/// right half of another wide character, as a move through part of the rows leaves them. The C#
+/// joins another emoji's half into a third character and has a `?` for any other
+/// (parity/DIVERGENCES.md). Each as the port's character and the C#'s.
+fn halves(b: &CellBuffer) -> Vec<(char, char)> {
     let mut found = Vec::new();
     for row in b.cells().chunks_exact(b.width() as usize) {
         for pair in row.windows(2) {
             let (lead, low) = (pair[0].ch(), pair[1].pad_low());
             let wide = lead > '\u{FFFF}' && width::of(lead) == 2;
             let own = 0xDC00 | (u32::from(lead) & 0x3FF) as u16;
-            if wide && low != 0 && low != own {
+            if wide && pair[1].is_pad() && low != own {
                 let high = (u32::from(lead) - 0x1_0000) >> 10;
                 let joined = 0x1_0000 + (high << 10 | u32::from(low) & 0x3FF);
-                found.extend([lead, char::from_u32(joined).expect("past U+FFFF")]);
+                let joined = char::from_u32(joined).expect("past U+FFFF");
+                found.push((lead, if low == 0 { '?' } else { joined }));
             }
         }
     }
     found
 }
 
-/// The port's reply, and what to allow for in comparing each part.
+/// What a part of the reply holds, and what to allow for in comparing it.
+enum Part {
+    /// A frame's bytes. `may_park`: it may park the cursor where the C# forgets to, after bands.
+    Frame {
+        halves: Vec<(char, char)>,
+        may_park: bool,
+    },
+    /// The numbers of the frame before them, the first of them its length.
+    Numbers,
+    Lines {
+        halves: Vec<(char, char)>,
+    },
+}
+
 struct Answer {
     reply: Reply,
-    /// Characters that count as one and the same in this part.
-    alike: Vec<Vec<char>>,
-    /// The frame may park the cursor where the C# forgets to: after bands.
-    may_park: Vec<bool>,
+    parts: Vec<Part>,
 }
 
 fn port(script: &Script, cores: usize) -> Answer {
@@ -113,7 +125,7 @@ fn port(script: &Script, cores: usize) -> Answer {
     let mut snap = CellBuffer::new(1, 1);
     let mut r = Renderer::new(1, 1);
     let mut reply = Reply::new();
-    let (mut alike, mut may_park) = (Vec::new(), Vec::new());
+    let mut parts = Vec::new();
     for line in script.lines() {
         let mut l = Line::new(line);
         match l.verb() {
@@ -189,12 +201,11 @@ fn port(script: &Script, cores: usize) -> Answer {
             "resync" => r.resync(),
             "request_clear" => r.request_clear(),
             "render" => {
-                let pairs = halves(&back);
+                let halves = halves(&back);
                 let big =
                     cores > 1 && back.height() >= 16 && back.width() * back.height() >= 20_000;
-                let park = big && r.caret.is_none() && !r.relative_rows;
-                alike.extend([pairs, Vec::new()]);
-                may_park.extend([park, park]);
+                let may_park = big && r.caret.is_none() && !r.relative_rows;
+                parts.extend([Part::Frame { halves, may_park }, Part::Numbers]);
                 let mut out = Vec::new();
                 let res = r.render(&mut back, &mut out, l.bool());
                 reply.push(out);
@@ -212,8 +223,7 @@ fn port(script: &Script, cores: usize) -> Answer {
                 );
             }
             "lines" => {
-                alike.push(halves(&back));
-                may_park.push(false);
+                parts.push(Part::Lines { halves: halves(&back) });
                 let mut out = Vec::new();
                 write_lines(&back, &mut out, l.bool());
                 reply.push(out);
@@ -221,28 +231,63 @@ fn port(script: &Script, cores: usize) -> Answer {
             other => panic!("no such line: {other}"),
         }
     }
-    Answer { reply, alike, may_park }
+    Answer { reply, parts }
 }
 
-/// `part` with every character of `alike` written as one stand-in.
-fn blurred(part: &[u8], alike: &[char]) -> Vec<u8> {
-    if alike.is_empty() {
-        return part.to_vec();
+/// Writes the C#'s character over the port's emoji wherever the two differ by one of `halves`;
+/// answers how many bytes shorter that made `ours`.
+fn allow_halves(theirs: &[u8], ours: &mut Vec<u8>, halves: &[(char, char)]) -> usize {
+    if halves.is_empty() {
+        return 0;
     }
-    String::from_utf8_lossy(part).replace(|c| alike.contains(&c), "\u{FFFD}").into_bytes()
+    let their_text = String::from_utf8_lossy(theirs);
+    let mut their_chars = their_text.chars();
+    let mut allowed = String::new();
+    for mine in String::from_utf8_lossy(ours).chars() {
+        match their_chars.next() {
+            Some(c) if c != mine && halves.contains(&(mine, c)) => allowed.push(c),
+            _ => allowed.push(mine),
+        }
+    }
+    let saved = ours.len() - allowed.len();
+    *ours = allowed.into_bytes();
+    saved
 }
 
 const PARK: &[u8] = b"\x1b[1;1H";
 const SYNC_END: &[u8] = b"\x1b[?2026l";
+const HIDE: &[u8] = b"\x1b[?25l";
 
-/// Takes the port's parking out of a frame the C# didn't park; answers whether it did.
+/// Whether a frame wrote or erased any cell, past what it says before and after them.
+fn wrote_cells(frame: &[u8]) -> bool {
+    let mut bytes = frame.iter();
+    while let Some(&b) = bytes.next() {
+        if b != 0x1b {
+            return true;
+        }
+        // a CSI: `[`, then parameters up to the final byte
+        bytes.next();
+        if bytes.find(|b| (0x40..=0x7e).contains(*b)) == Some(&b'K') {
+            return true;
+        }
+    }
+    false
+}
+
+/// Takes the port's parking out of a frame the C# didn't park; answers whether it did. Parking
+/// stays in a frame that wrote no cell, where it is the port's mistake.
 fn unpark(theirs: &[u8], ours: &mut Vec<u8>) -> bool {
-    let end = if ours.ends_with(SYNC_END) { SYNC_END.len() } else { 0 };
-    let at = ours.len().saturating_sub(end + PARK.len());
-    let parked =
-        ours[at..].starts_with(PARK) && !theirs[..theirs.len().saturating_sub(end)].ends_with(PARK);
+    // what may follow the parking: the caret's hiding, and the end of the synchronized frame
+    let body = |frame: &[u8]| {
+        let frame = frame.strip_suffix(SYNC_END).unwrap_or(frame);
+        frame.strip_suffix(HIDE).unwrap_or(frame).len()
+    };
+    let (their_end, our_end) = (body(theirs), body(ours));
+    let parked = wrote_cells(theirs)
+        && ours[..our_end].ends_with(PARK)
+        && !theirs[..their_end].ends_with(PARK);
     if parked {
-        ours.drain(at..at + PARK.len());
+        ours.drain(our_end - PARK.len()..our_end);
     }
     parked
 }
@@ -430,6 +475,14 @@ impl Gen {
             g.script.push("adopt");
             g.script.push("render 0");
             g.script.push("render 1");
+            // nothing changed: no cell to write, no cursor to park
+            g.script.push("render 0");
+            // a frame that draws and hides the caret
+            g.script.push("caret 1 1 0 0");
+            g.script.push("render 0");
+            g.script.push("nocaret");
+            g.script.push(format!("noise {} 30", seed + 1));
+            g.script.push("render 0");
         } else {
             for _ in 0..12 {
                 g.frame();
@@ -450,22 +503,30 @@ fn check(oracle: &mut Oracle, script: &Script, cores: usize) -> usize {
     let want = oracle.ask(script);
     let mut got = port(script, cores);
     let mut unparked = 0;
-    for (i, theirs) in want.iter().enumerate().take(got.reply.len()) {
-        // a frame is followed by its numbers, the first of them its length
-        if got.may_park[i] && i % 2 == 0 && unpark(theirs, &mut got.reply[i]) {
-            let numbers = String::from_utf8_lossy(&got.reply[i + 1]).into_owned();
-            let (bytes, rest) = numbers.split_once(' ').expect("numbers");
-            let bytes = bytes.parse::<usize>().expect("a length") - PARK.len();
-            got.reply[i + 1] = format!("{bytes} {rest}").into_bytes();
-            unparked += 1;
+    // how much longer the last frame was in the port than in what is compared
+    let mut extra = 0;
+    for ((theirs, ours), part) in want.iter().zip(&mut got.reply).zip(&got.parts) {
+        match part {
+            Part::Frame { halves, may_park } => {
+                extra = allow_halves(theirs, ours, halves);
+                if *may_park && unpark(theirs, ours) {
+                    extra += PARK.len();
+                    unparked += 1;
+                }
+            }
+            Part::Numbers if extra > 0 => {
+                let numbers = String::from_utf8_lossy(ours).into_owned();
+                let (bytes, rest) = numbers.split_once(' ').expect("numbers");
+                let bytes = bytes.parse::<usize>().expect("a length") - extra;
+                *ours = format!("{bytes} {rest}").into_bytes();
+            }
+            Part::Numbers => {}
+            Part::Lines { halves } => {
+                allow_halves(theirs, ours, halves);
+            }
         }
     }
-    let blur = |reply: &Reply| -> Reply {
-        let alike = |i: usize| got.alike.get(i).map_or(&[][..], Vec::as_slice);
-        reply.iter().enumerate().map(|(i, part)| blurred(part, alike(i))).collect()
-    };
-    let (want, ours) = (blur(&want), blur(&got.reply));
-    parity::assert_replies(script, &want, &ours);
+    parity::assert_replies(script, &want, &got.reply);
     unparked
 }
 

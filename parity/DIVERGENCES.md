@@ -165,12 +165,15 @@ parking.
 
 Pinned by `a_frame_written_in_bands_parks_the_cursor` (render/renderer/tests.rs).
 
-### Halves of two emoji side by side draw the left one
+### Half an emoji beside half of another wide character draws the emoji
 
-A move through part of the rows can leave one emoji's left half beside another's right half.
-`Render/Renderer.cs:754` (frames) and `:847` (plain lines) join the two UTF-16 halves into a
-third character nobody wrote. The port draws the left one's. Parity counts the two characters
-as one only in a frame whose buffer holds such a pair.
+A move through part of the rows can leave an emoji's left half beside another wide character's
+right half. `Render/Renderer.cs:754` (frames) and `:847` (plain lines) take whatever stands there
+for the emoji's low half: another emoji's makes a third character nobody wrote, a CJK
+character's (or any other pad) a `?`. The port draws the emoji whose left half it is, whatever
+right half stands beside it; with none there it is a `?` on both sides. Parity accepts exactly
+the C#'s character for the port's emoji, only in a frame whose buffer holds such a pair, and
+counts the three bytes a `?` is shorter.
 
 Pinned by `an_emoji_beside_anothers_right_half_is_drawn_as_itself` (render/renderer/tests.rs).
 
@@ -241,6 +244,31 @@ Pinned by `an_emoji_beside_anothers_right_half_is_drawn_as_itself` (render/rende
   `a_character_as_seen_is_never_split`, `a_tab_counts_as_far_as_it_reaches` and
   `a_wide_space_counts_both_its_columns`; the text parity test skips the texts where the two
   count differently or the C# breaks inside a cluster.
+- **A tab in a box title, a status piece or a key hint** (`Render/Box.cs`, `StatusLine.cs`,
+  `KeyHints.cs`). It is counted one column and painted to the next tab stop, over the corner
+  or the other side. The port paints one blank. Pinned by `a_tab_is_one_blank_of_a_title`,
+  `…_of_a_piece` and `…_of_a_hint`; the painters test puts no tab in these.
+- **A wide title on a box** (`Render/Box.cs:53`). Whether the title fits is asked of its UTF-16
+  length, so one of wide characters overwrites the corner. The port asks its columns. Pinned by
+  `a_wide_title_that_would_cover_the_corner_is_left_out`; the painters test gives no title the
+  two measures disagree on.
+- **A border over half a wide character** (`Render/Box.cs`, `Set`). The other half is left
+  standing, a broken character beside the edge. The port clears it, as text writing does.
+  Pinned by `a_wide_character_the_edge_cuts_is_cleared_whole`; the painters test draws no box
+  that cuts one.
+- **A shortcut ending in a joining `+`** (`Render/KeyHints.cs:31`), as in `ctrl+`, throws. The
+  port drops the `+`. Pinned by `a_plus_at_the_end_joins_nothing`.
+- **A status line starting left of its clip, or on a row outside it** (`Render/StatusLine.cs:32`).
+  The background is filled past the line's end, and outside the clip's rows. The port fills where
+  line and clip meet. Pinned by `the_background_stays_within_the_line_and_the_clip`; the
+  painters test puts no line wholly left of its clip.
+- **A half block surface partly off screen** (`Render/HalfBlockSurface.cs:111`) throws at the
+  first lit cell outside, and one of negative size throws when made (line 42). The port paints
+  what is on screen, and nothing. Pinned by `a_surface_partly_off_screen_paints_what_is_on_it`.
+- **A bar of negative width** (`Render/Bar.cs:9`) throws. The port paints nothing. Pinned by
+  `a_width_below_nothing_paints_nothing`.
+- **A history of capacity 0** (`Render/RingHistory.cs:21`) throws on the first push. The port's
+  keeps nothing. Pinned by `every_push_is_counted`.
 
 ## Markdown
 
