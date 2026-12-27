@@ -710,7 +710,7 @@ fn a_marker_may_begin_with_a_blank_or_a_letter() {
 
 #[test]
 fn an_empty_text_of_a_language_matches_nowhere() {
-    let line = "a = b // c /* d */ \"${e}\" <f>";
+    let line = "a = \"${e}\" <f> b // c /* d */";
     let modes = [
         Mode::Code,
         Mode::Markup,
