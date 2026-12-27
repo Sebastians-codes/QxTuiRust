@@ -139,12 +139,14 @@ fn is_letter_or_digit(c: char) -> bool {
     is_letter(c) || is_digit(c)
 }
 
+// code is mostly ASCII, where the classes are ranges
+
 fn is_word_start(c: char) -> bool {
-    is_letter(c) || c == '_'
+    if c.is_ascii() { c.is_ascii_alphabetic() || c == '_' } else { is_letter(c) }
 }
 
 fn is_word_char(c: char) -> bool {
-    is_letter_or_digit(c) || c == '_'
+    if c.is_ascii() { c.is_ascii_alphanumeric() || c == '_' } else { is_letter_or_digit(c) }
 }
 
 fn char_at(line: &str, i: usize) -> Option<char> {
@@ -160,7 +162,14 @@ fn matches_at(line: &str, i: usize, text: &str) -> bool {
 }
 
 fn word_end(line: &str, i: usize) -> usize {
-    line[i..].find(|c| !is_word_char(c)).map_or(line.len(), |n| i + n)
+    let bytes = &line.as_bytes()[i..];
+    let plain = bytes.iter().position(|&b| !(b.is_ascii_alphanumeric() || b == b'_'));
+    let Some(plain) = plain else { return line.len() };
+    let at = i + plain;
+    if bytes[plain].is_ascii() {
+        return at;
+    }
+    line[at..].find(|c| !is_word_char(c)).map_or(line.len(), |n| at + n)
 }
 
 // ---- rules of an application's own -----------------------------------
@@ -1114,6 +1123,10 @@ fn line_comment_at(language: &Language, line: &str, i: usize, start: usize) -> b
 
 /// SCREAMING_SNAKE or ALLCAPS, two characters or more: a constant or a macro.
 fn is_constant(word: &str) -> bool {
+    // most words are turned down by their first letters
+    if word.bytes().take(2).any(|b| b.is_ascii_lowercase()) {
+        return false;
+    }
     let mut any_letter = false;
     for c in word.chars() {
         if class(unit(c)) == Class::Lower {
