@@ -562,3 +562,40 @@ fn scrolling_has_the_terminal_move_the_rows_it_keeps() {
     assert!(scrolled(&mut desk, 1).contains("\x1b[1S"));
     assert!(scrolled(&mut desk, -1).contains("\x1b[1T"));
 }
+
+#[test]
+fn what_a_press_began_ends_with_the_tree_it_was_in() {
+    let mut desk = Desk::new(TreeView::new(letters()).without_root(), 20, 10);
+    desk.view().select_nodes([&"a1", &"b"]);
+    desk.frame();
+    // on one of several selected: the release would leave it alone selected
+    desk.send(MouseKind::Press, 4, 3, false, false);
+    desk.view().set_root(letters());
+    desk.send(MouseKind::Release, 4, 3, false, false);
+    assert_eq!(desk.view().selected_roots(), ["a"]);
+
+    let tall = || folder("r", ["a", "b", "c", "d", "e", "f", "g", "h"].map(leaf));
+    let mut desk = Desk::new(TreeView::new(tall()).without_root(), 10, 4);
+    desk.send(MouseKind::Press, 9, 0, false, false);
+    desk.view().set_root(tall());
+    desk.send(MouseKind::Motion, 9, 3, false, false);
+    assert_eq!(desk.view().offset(), 0);
+}
+
+#[test]
+fn the_selected_roots_leave_out_what_lies_inside_another_of_them() {
+    let mut desk = Desk::new(TreeView::new(letters()).without_root(), 20, 10);
+    desk.view().select_nodes([&"a", &"a1", &"c1"]);
+    assert_eq!(desk.view().selected_roots(), ["a", "c1"]);
+}
+
+#[test]
+fn a_press_on_the_scrollbar_column_selects_nothing_when_all_rows_fit() {
+    let mut desk = Desk::new(TreeView::new(letters()).without_root(), 20, 10);
+    desk.send(MouseKind::Press, 19, 3, false, false);
+    desk.send(MouseKind::Motion, 19, 6, false, false);
+    desk.send(MouseKind::Release, 19, 6, false, false);
+    assert_eq!(desk.view().selected(), Some(&"a"));
+    assert_eq!(desk.view().offset(), 0);
+    assert!(desk.app.told.is_empty());
+}

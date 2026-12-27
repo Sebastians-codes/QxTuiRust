@@ -62,7 +62,6 @@ pub struct TreeView<K> {
     collapse_to: Option<K>,
     /// The scrollbar's thumb, while the button holds it.
     grab: Option<Grab>,
-    /// The screen row the pointer was last seen on.
     /// The row the last paint lit under the pointer.
     lit: Option<i32>,
     /// The first row the last paint showed.
@@ -171,6 +170,11 @@ impl<K: Clone + Eq + Hash + 'static> TreeView<K> {
     pub fn set_root(&mut self, root: TreeItem<K>) {
         self.model.replace(root);
         self.offset = 0;
+        // what a press or a drag began belongs to the old tree, whose keys the new one may share
+        self.collapse_to = None;
+        self.armed = None;
+        self.drop = None;
+        self.grab = None;
     }
 
     /// The children of `key` from now on. The cursor and the selection stay on their keys; one
