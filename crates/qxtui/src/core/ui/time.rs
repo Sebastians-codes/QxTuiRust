@@ -24,6 +24,7 @@ pub(super) struct Timer<A: App> {
 enum To<A: App> {
     Widget(WidgetId, u32),
     App(Box<dyn FnMut() -> A::Msg>),
+    Value(Box<dyn FnMut(f32) -> A::Msg>),
 }
 
 impl<A: App> Ui<A> {
@@ -39,6 +40,20 @@ impl<A: App> Ui<A> {
     /// Hands `update` what `message` makes, once, `delay` from now.
     pub fn after(&mut self, delay: Duration, message: impl FnMut() -> A::Msg + 'static) -> AnimId {
         self.list(delay, true, To::App(Box::new(message)))
+    }
+
+    /// Takes a value from `from` to `to`, handing `update` what `message` makes of each step.
+    pub fn animate(
+        &mut self,
+        from: f32,
+        to: f32,
+        transition: Transition,
+        message: impl FnMut(f32) -> A::Msg + 'static,
+    ) -> AnimId {
+        let place = self.free_place();
+        let id = self.timers.animate(from, to, transition, Due::Listed(place as u32));
+        self.put(place, Timer { id, once: false, to: To::Value(Box::new(message)) });
+        id
     }
 
     /// Stops a timer or a transition; nothing for one that has ended.
@@ -62,14 +77,21 @@ impl<A: App> Ui<A> {
     }
 
     fn list(&mut self, interval: Duration, once: bool, to: To<A>) -> AnimId {
-        let place = self.listed.iter().position(Option::is_none).unwrap_or(self.listed.len());
+        let place = self.free_place();
         let id = self.timers.every(interval, Due::Listed(place as u32));
-        let timer = Some(Timer { id, once, to });
-        match self.listed.get_mut(place) {
-            Some(free) => *free = timer,
-            None => self.listed.push(timer),
-        }
+        self.put(place, Timer { id, once, to });
         id
+    }
+
+    fn free_place(&self) -> usize {
+        self.listed.iter().position(Option::is_none).unwrap_or(self.listed.len())
+    }
+
+    fn put(&mut self, place: usize, timer: Timer<A>) {
+        match self.listed.get_mut(place) {
+            Some(free) => *free = Some(timer),
+            None => self.listed.push(Some(timer)),
+        }
     }
 
     /// Ends what belongs to widgets that are gone.
@@ -123,12 +145,22 @@ impl<A: App> Ui<A> {
                         let msg = message();
                         // back before `update`, which may cancel it
                         if !once {
-                            self.listed[place as usize] =
-                                Some(Timer { id, once, to: To::App(message) });
+                            self.put(place as usize, Timer { id, once, to: To::App(message) });
                         }
                         self.update(app, msg);
                     }
+                    To::Value(_) => {}
                 }
+            }
+            (Due::Listed(place), Step::Value(value)) => {
+                let ending = self.timers.ending();
+                let Some(mut timer) = self.listed[place as usize].take() else { return };
+                let To::Value(message) = &mut timer.to else { return };
+                let msg = message(value);
+                if !ending {
+                    self.put(place as usize, timer);
+                }
+                self.update(app, msg);
             }
             _ => {}
         }

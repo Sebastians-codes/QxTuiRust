@@ -176,3 +176,19 @@ fn a_widgets_job_answers_it_and_is_given_up_with_it() {
     assert_eq!(heard(b.pass(MS))[1..], ["found received by a"]);
     assert_eq!(ran.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+fn the_apps_transition_hands_update_its_values_and_frees_its_place_when_done() {
+    let (mut b, _) = probes(['a']);
+    let transition = Transition { duration: 100 * MS, ..Transition::default() };
+    b.ui.animate(0.0, 10.0, transition, |value| format!("at {value}"));
+    assert!(b.ui.animating());
+    assert_eq!(heard(b.pass(50 * MS)), ["update at 5"]);
+    assert_eq!(heard(b.pass(50 * MS)), ["update at 10"]);
+    assert!(!b.ui.animating());
+    assert_eq!(b.pass(50 * MS), Vec::<String>::new());
+
+    let second = b.ui.animate(0.0, 1.0, transition, |value| format!("then {value}"));
+    b.ui.cancel(second);
+    assert_eq!(b.pass(100 * MS), Vec::<String>::new());
+}
