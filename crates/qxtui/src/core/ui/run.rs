@@ -27,8 +27,6 @@ pub(super) struct Host {
     pacer: Option<FramePacer>,
     out: Vec<u8>,
     frames: u64,
-    /// The modes asked for beyond what entering turns on, to ask for again.
-    modes: Vec<&'static [u8]>,
     /// The keyboard protocol flags pushed on the terminal; 0 for none.
     pub(super) flags: u8,
     /// Set by the first frame: the protocol keeps its flags per screen, so none are pushed
@@ -98,10 +96,10 @@ impl<A: App> Ui<A> {
             pacer: FramePacer::new(60.0),
             out: Vec::new(),
             frames: 0,
-            modes: Vec::new(),
             flags: 0,
             framed: false,
         }));
+        self.submit_modes();
         self.find_clipboard(local);
         Ok(())
     }
@@ -248,10 +246,30 @@ impl<A: App> Ui<A> {
 
     /// Asks the terminal for a mode by its sequence, now and each time it is entered again.
     pub fn ask_mode(&mut self, on: &'static [u8]) {
-        let Some(host) = &mut self.host else { return };
-        if !host.modes.contains(&on) {
-            host.modes.push(on);
-            host.presenter.submit_control(on);
+        if !self.modes.contains(&on) {
+            self.modes.push(on);
+            if let Some(host) = &mut self.host {
+                host.presenter.submit_control(on);
+            }
+        }
+    }
+
+    /// Takes back a mode [`Ui::ask_mode`] asked for.
+    pub(super) fn drop_mode(&mut self, on: &[u8], off: &[u8]) {
+        let asked = self.modes.len();
+        self.modes.retain(|&mode| mode != on);
+        if self.modes.len() < asked
+            && let Some(host) = &mut self.host
+        {
+            host.presenter.submit_control(off);
+        }
+    }
+
+    fn submit_modes(&mut self) {
+        if let Some(host) = &mut self.host {
+            for on in &self.modes {
+                host.presenter.submit_control(on);
+            }
         }
     }
 
@@ -298,10 +316,8 @@ impl<A: App> Ui<A> {
         if let Some(host) = &mut self.host {
             _ = host.terminal.enter();
             host.presenter.pause_graphics(false);
-            for on in &host.modes {
-                host.presenter.submit_control(on);
-            }
         }
+        self.submit_modes();
         self.ask_keyboard(true);
         // keys went up while the terminal was away
         self.release_keys();

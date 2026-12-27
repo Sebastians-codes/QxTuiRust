@@ -40,6 +40,7 @@ is designed before this starts.
 | Widgets/{Container, Label} | widgets/{container,label} | ui | done |
 | The whole screen, driven by a script (`parity/oracle/Screens.cs`) | core/ui | screen | wip: cells, bytes, resize, keys, mouse, paste, timers, messages, jobs, external programs, reattach, held keys |
 | Core/KeyboardState (`app.Keys`): held keys, and their releases when the terminal is handed on | core/{keyboard,ui} | screen | done; `TerminalFocused`, `TerminalFocusChanged` to come |
+| Core/Clipboard, copying a selection, pastes into the focused input | core/{clipboard,ui} | clipboard | done; the "copied N characters" toast comes with the toasts, the input's own selection and paste with TextField, pastes into an open picker or finder with those; Windows left out |
 
 ## 3. Widgets (after 2)
 

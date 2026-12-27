@@ -3,6 +3,9 @@
 use super::*;
 use crate::terminal::{Key, KeyEvent, KeyKind};
 
+const PASTE_ON: &[u8] = b"\x1b[?2004h";
+const PASTE_OFF: &[u8] = b"\x1b[?2004l";
+
 impl<A: App> Ui<A> {
     /// The widget with the keyboard.
     pub fn focused(&self) -> Option<WidgetId> {
@@ -133,15 +136,20 @@ impl<A: App> Ui<A> {
         {
             return;
         }
-        // select-all, as a control character or as a letter with Ctrl
-        let all =
-            key.key == Key::Char && (key.ch == '\u{1}' || key.ctrl && matches!(key.ch, 'a' | 'A'));
-        if all
+        // copy and select-all, as control characters or as letters with Ctrl
+        if key.key == Key::Char
             && let Some(id) = self.focused()
-            && self.call(id, |w, ui| w.select_all(app, ui, id)) == Some(true)
         {
-            self.invalidate(id);
-            return;
+            let is = |control: char, letter: char| {
+                key.ch == control || key.ctrl && key.ch.eq_ignore_ascii_case(&letter)
+            };
+            if is('\u{3}', 'c') && self.copy_selection(id) {
+                return;
+            }
+            if is('\u{1}', 'a') && self.call(id, |w, ui| w.select_all(app, ui, id)) == Some(true) {
+                self.invalidate(id);
+                return;
+            }
         }
         self.with_app(app, |app, ui| app.on_key(ui, key));
     }
@@ -176,9 +184,29 @@ impl<A: App> Ui<A> {
     /// typed as keys.
     pub fn dispatch_paste(&mut self, app: &mut A, text: &str) -> bool {
         self.settle(app);
-        let taken = self.with_app(app, |app, ui| app.on_paste(ui, text));
+        let mut taken = self.with_app(app, |app, ui| app.on_paste(ui, text));
         self.settle(app);
+        if !taken && self.paste_into_inputs {
+            taken = self.paste_into_focused(app, text);
+        }
         taken
+    }
+
+    /// Pasted text for the focused widget; `false` when none has the keyboard or it takes no
+    /// pastes, so that [`App::on_paste`] can try this first and keep what is left.
+    pub fn paste_into_focused(&mut self, app: &mut A, text: &str) -> bool {
+        self.focused().is_some_and(|id| self.send_paste(app, id, text))
+    }
+
+    /// Has pastes arrive whole in the focused input, so that their line ends submit nothing.
+    /// Off from the start: a paste is then typed as keys.
+    pub fn paste_into_inputs(&mut self, on: bool) {
+        self.paste_into_inputs = on;
+        if on {
+            self.ask_mode(PASTE_ON);
+        } else {
+            self.drop_mode(PASTE_ON, PASTE_OFF);
+        }
     }
 
     /// Pasted text for one widget; `true` when it takes pastes and used this one.

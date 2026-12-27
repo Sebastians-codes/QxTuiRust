@@ -62,4 +62,13 @@ impl<A: App> Ui<A> {
             None => self.clipboard.system.as_ref()?.read(),
         }
     }
+
+    /// Copies what `id` has selected; `false` when that is nothing.
+    pub(super) fn copy_selection(&mut self, id: WidgetId) -> bool {
+        let widget = self.store.find(id).and_then(|i| self.store.slots[i].widget.as_deref());
+        let text = widget.and_then(|w| w.selected_text()).filter(|text| !text.is_empty());
+        let Some(text) = text.map(str::to_owned) else { return false };
+        self.copy(&text);
+        true
+    }
 }

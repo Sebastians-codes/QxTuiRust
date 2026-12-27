@@ -293,6 +293,10 @@ pub struct Ui<A: App> {
     /// From a drag's start to its end, whether it is at home or handed to a handler.
     dragging: bool,
     clipboard: clipboard::Clipboard,
+    /// The modes asked for beyond what entering a terminal turns on.
+    modes: Vec<&'static [u8]>,
+    /// Whether a paste nobody else takes goes to the focused widget.
+    paste_into_inputs: bool,
 
     /// A resize the next frame has to take on.
     resized: bool,
@@ -423,6 +427,8 @@ impl<A: App> Ui<A> {
             mouse: mouse::Mouse::default(),
             dragging: false,
             clipboard: clipboard::Clipboard::default(),
+            modes: Vec::new(),
+            paste_into_inputs: false,
             resized: false,
             base: CellBuffer::new(width, height),
             renderer: Renderer::new(width, height),
