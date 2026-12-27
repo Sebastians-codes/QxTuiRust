@@ -633,6 +633,30 @@ fn nothing_in_a_hole_or_a_script_passes_its_end() {
 }
 
 #[test]
+fn no_word_passes_the_end_of_a_hole_closed_by_a_letter() {
+    let language = Language {
+        interpolations: vec![Interpolation::new('"', "", "{", "a")],
+        variable_prefixes: "$@".into(),
+        symbols: true,
+        lifetimes: true,
+        directive_chars: "#".into(),
+        ..c_like("a")
+    };
+    // an identifier, a lifetime, a variable of each kind, a symbol, a directive
+    for word in ["Xa", "''xa", "$xa", "@@xa", ":xa", " #xa", "éXa"] {
+        let line = format!("\"{{{word}}}\" y");
+        let tokens = lex_with(&language, &[&line]);
+        let mut end = 0;
+        for (text, _) in &tokens {
+            let at = text.as_ptr() as usize - line.as_ptr() as usize;
+            assert!(at >= end, "overlap in {line:?}: {tokens:?}");
+            end = at + text.len();
+        }
+        has(&tokens, "a", TokenKind::Escape);
+    }
+}
+
+#[test]
 fn a_character_past_the_first_plane_is_never_cut_in_half() {
     let t = lex("a.cs", &["\"\\😀\" x"]);
     has(&t, "\\😀", Escape);
@@ -799,7 +823,13 @@ fn a_fence_after_two_others_reads_the_language_it_names() {
 fn a_fence_with_an_empty_closer_stays_open() {
     let mut own = (*language("a.md")).clone();
     own.blocks = vec![Block::new("~~~", "", TokenKind::String)];
-    let tokens = lex_with(&own, &["~~~", "x", "*b*"]);
-    assert_eq!(tokens.iter().map(|(text, _)| *text).collect::<Vec<_>>(), ["~~~", "x", "*b*"]);
-    assert!(tokens.iter().all(|&(_, kind)| kind == TokenKind::String), "{tokens:?}");
+    // as it is, and with a language of its own to read the lines, as strings for the fence
+    for opener in ["~~~", "~~~cs"] {
+        let tokens = lex_with(&own, &[opener, "\"x\"", "\"b\""]);
+        assert_eq!(
+            tokens.iter().map(|(text, _)| *text).collect::<Vec<_>>(),
+            [opener, "\"x\"", "\"b\""]
+        );
+        assert!(tokens.iter().all(|&(_, kind)| kind == TokenKind::String), "{tokens:?}");
+    }
 }

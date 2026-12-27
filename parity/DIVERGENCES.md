@@ -246,7 +246,8 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   `Render/Syntax.cs:1516` (`FinishBlock`) and `VariableEnd` take no end: a `/*` in a hole or
   in a `<script>` closed on the same line, or a `${` or `$(` whose closer comes later, runs
   past it, giving tokens that lie over each other. The port stops them at the end. Pinned by
-  `nothing_in_a_hole_or_a_script_passes_its_end` (`text/syntax/reading_tests.rs`).
+  `nothing_in_a_hole_or_a_script_passes_its_end` (`text/syntax/reading_tests.rs`) and
+  `no_word_passes_the_end_of_a_hole_closed_by_a_letter`.
 - **A character past U+FFFF is never cut in half (C# bugs).** `Render/Syntax.cs:1161`
   (`EscapeLength`) and `SyntaxLines.cs` (the cut at `MaxColumns`) count UTF-16 units and can
   end a token between a pair's halves; a Rust `'😀'` is read as a lifetime
