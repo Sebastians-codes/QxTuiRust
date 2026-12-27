@@ -214,3 +214,21 @@ reads `Low` only after a high surrogate (parity/oracle/Buffer.cs).
   `a_character_as_seen_is_never_split`, `a_tab_counts_as_far_as_it_reaches` and
   `a_wide_space_counts_both_its_columns`; the text parity test skips the texts where the two
   count differently or the C# breaks inside a cluster.
+
+## Markdown
+
+- A heading's closing hashes count only after a space (a C# bug). `Render/Markdown.cs:67`, the
+  heading pattern, takes any hashes off the end, so `## Notes on C#` reads "Notes on C".
+  Pinned by `text::markdown::tests`; parity scripts glue no hashes to a heading.
+- A cluster wider than a code block's room goes on a line of its own (a C# bug).
+  `Render/Markdown.cs:737-747` starts new lines for it for ever: a flag in a code block laid
+  out at width 4 hangs the app. Pinned by `text::markdown::tests`; parity scripts put flags
+  only where they fit.
+- Links and emphasis nest at most 32 deep, further marks are text (a C# bug).
+  `Render/Markdown.cs` recurses once per level, so a long run of `[` kills the process with a
+  stack overflow. Pinned by `text::markdown::tests`; parity scripts stay far below it.
+- Painting stays inside the layout's width and the clip (a C# bug). `Render/Markdown.cs:860`
+  fills a code block's background from `clip.X` for the whole width even when the text starts
+  left of it, so it runs past the text's right edge, and neither it nor the style loop at 887
+  looks at the clip's rows. Pinned by `core::markdown`; parity passes over only cells outside
+  the clip or past the width, and only where the port left them alone.

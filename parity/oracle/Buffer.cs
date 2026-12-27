@@ -86,7 +86,7 @@ internal static class Buffers
         return c;
     }
 
-    private static string Dump(CellBuffer b)
+    internal static string Dump(CellBuffer b)
     {
         var s = new StringBuilder();
         s.Append($"{b.Width}x{b.Height} clipped {(b.Clipped ? 1 : 0)} rows ");

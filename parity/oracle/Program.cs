@@ -25,6 +25,7 @@ var modules = new Dictionary<string, Action<Script, Reply>>
     ["diff"] = LineDiffs.Run,
     ["syntax"] = Syntaxes.Run,
     ["text"] = Texts.Run,
+    ["markdown"] = Markdowns.Run,
 };
 
 if (args.Length > 0 && args[0] == "bench") return Bench.Run(args[1..]);
