@@ -18,7 +18,8 @@ C# paths are under `parity/.ref/src/QxTui` after `make oracle`; tests under
 | Terminal/TerminalCaps, TerminalSequences | terminal/{caps,sequences} | caps | done |
 | Render/Syntax, SyntaxLines | text/syntax | syntax | — |
 | Core/Fuzzy | text/{fuzzy,chars} | fuzzy, chars | done |
-| Render/Markdown, LineDiff | text/{markdown,diff} | text tools | — |
+| Render/LineDiff | text/diff | diff | done |
+| Render/Markdown | text/markdown | markdown | — |
 | Core/Theme, ThemeFile | core/theme | theme | done |
 | Render/KeyHints, StatusLine, HalfBlockSurface, Sparkline, Bar, RingHistory | render/… | painters | — |
 
