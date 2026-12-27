@@ -2,10 +2,17 @@
 //! bring a terminal from one to the other. Knows nothing of layout, widgets or a real terminal.
 
 pub mod buffer;
+mod caret;
 pub mod cell;
+pub mod damage;
+pub mod image;
 pub mod key_hints;
 mod marks;
+pub mod renderer;
 pub mod width;
+mod writer;
 
 pub use buffer::{CellBuffer, TextStyle};
+pub use caret::{Caret, CaretShape};
 pub use cell::{Cell, Style};
+pub use renderer::{RenderResult, Renderer, write_lines};
