@@ -556,11 +556,14 @@ impl Frame<'_> {
             }
             band(0, &mut first[0]);
         });
+        let before = out.len();
         for part in &band_out[..bands] {
             out.extend_from_slice(part);
         }
-        // the terminal's pen is whatever the last band left
-        *pen = Pen::default();
+        // The terminal's pen is whatever the last band left. Its cursor is low if any band
+        // wrote, which the frame must still know to park it.
+        let low = out.len() > before || pen.y.is_some_and(|y| y > 0);
+        *pen = Pen { y: low.then_some(rect.bottom() - 1), ..Pen::default() };
     }
 
     /// Puts the cursor at (x, y) with the shortest sequence that is certain.

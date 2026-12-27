@@ -29,7 +29,9 @@ impl DamageRect {
 
     pub fn union(self, o: Self) -> Self {
         let (x, y) = (self.x.min(o.x), self.y.min(o.y));
-        Self::new(x, y, self.right().max(o.right()) - x, self.bottom().max(o.bottom()) - y)
+        let right = self.right().max(o.right());
+        let bottom = self.bottom().max(o.bottom());
+        Self::new(x, y, right.saturating_sub(x), bottom.saturating_sub(y))
     }
 }
 
@@ -78,6 +80,12 @@ mod tests {
 
     const fn rect(x: i32, y: i32, w: i32, h: i32) -> DamageRect {
         DamageRect::new(x, y, w, h)
+    }
+
+    #[test]
+    fn a_union_past_the_ends_of_i32_stops_there() {
+        let far = rect(-5, -5, i32::MAX, i32::MAX).union(rect(i32::MAX - 1, i32::MAX - 1, 9, 9));
+        assert_eq!(far, rect(-5, -5, i32::MAX, i32::MAX));
     }
 
     #[test]

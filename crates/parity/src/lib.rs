@@ -23,8 +23,16 @@ pub type Reply = Vec<Vec<u8>>;
 #[track_caller]
 pub fn assert_same(oracle: &mut Oracle, script: &Script, port: impl Fn(&Script) -> Reply) {
     let want = oracle.ask(script);
-    let got = port(script);
-    for (i, (w, g)) in want.iter().zip(&got).enumerate() {
+    assert_replies(script, &want, &port(script));
+}
+
+/// Fails at the first part of the two replies that differs.
+///
+/// # Panics
+/// When the replies differ.
+#[track_caller]
+pub fn assert_replies(script: &Script, want: &Reply, got: &Reply) {
+    for (i, (w, g)) in want.iter().zip(got).enumerate() {
         if w != g {
             let at = w.iter().zip(g).position(|(a, b)| a != b).unwrap_or(w.len().min(g.len()));
             panic!(

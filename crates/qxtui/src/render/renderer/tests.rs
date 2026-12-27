@@ -955,3 +955,30 @@ fn frames_in_bands_show_the_buffer(threads: usize) {
         shows(&screen, &back, &format!("frame {n}"));
     }
 }
+
+#[test]
+fn a_frame_written_in_bands_parks_the_cursor() {
+    for threads in [1, 8] {
+        let mut back = CellBuffer::new(320, 120);
+        let mut r = renderer(320, 120);
+        r.threads = threads;
+        fill(&mut back, 0, 0, 320, 120, plain_cell('a', ink(1), NONE));
+        assert!(frame(&mut r, &mut back).ends_with("\x1b[1;1H"), "{threads} threads");
+        back.mark_all_dirty();
+        assert_eq!(frame(&mut r, &mut back), "", "{threads} threads, nothing changed");
+    }
+}
+
+#[test]
+fn an_emoji_beside_anothers_right_half_is_drawn_as_itself() {
+    let mut back = CellBuffer::new(4, 2);
+    text(&mut back, 0, 0, "\u{1F600}", NONE, NONE);
+    text(&mut back, 0, 1, "\u{1F916}", NONE, NONE);
+    // the right half alone moves up: the lower emoji's pad beside the upper one's lead
+    back.move_rows(Rect::new(1, 0, 3, 2), 1);
+    let drawn = frame(&mut renderer(4, 2), &mut back);
+    assert!(drawn.contains('\u{1F600}') && !drawn.contains('\u{1F516}'), "{drawn:?}");
+    let mut lines = Vec::new();
+    write_lines(&back, &mut lines, false);
+    assert!(String::from_utf8(lines).expect("UTF-8").starts_with("\u{1F600}\n"));
+}

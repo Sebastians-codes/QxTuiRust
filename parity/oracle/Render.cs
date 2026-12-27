@@ -9,7 +9,7 @@ namespace Oracle;
 /// what the renderer says of it; "lines" the buffer as plain lines; everything else, nothing.</summary>
 internal static class Renders
 {
-    private static readonly string[] Glyphs = [" ", " ", "a", "a", "b", "▀", "█", "中", "😀", "𝓣", "⠿", "é", "─"];
+    private static readonly string[] Glyphs = [" ", " ", "a", "a", "b", "▀", "█", "中", "😀", "😁", "🎉", "𝓣", "⠿", "é", "─"];
 
     private static readonly int[] Colours =
         [-1, -1, 0, 7, 42, 255, QxTui.Core.Color.Rgb(1, 2, 3), QxTui.Core.Color.Rgb(255, 0, 0), QxTui.Core.Color.Rgb(9, 9, 9)];

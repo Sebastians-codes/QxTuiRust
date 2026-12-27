@@ -28,6 +28,20 @@ public static class Bench
             long t = Stopwatch.GetTimestamp();
             var wrote = step(warm + i);
             times[i] = Stopwatch.GetTimestamp() - t;
+            // neither side's parking of the cursor counts: after bands the port parks and the
+            // C# doesn't (parity/DIVERGENCES.md)
+            var end = "\e[?2026l"u8;
+            var park = "\e[1;1H"u8;
+            bool synced = wrote.EndsWith(end);
+            var body = synced ? wrote[..^end.Length] : wrote;
+            if (body.EndsWith(park))
+            {
+                body = body[..^park.Length];
+                bytes += body.Length + (synced ? end.Length : 0);
+                foreach (byte b in body) hash = (hash ^ b) * 0x100000001b3;
+                if (synced) foreach (byte b in end) hash = (hash ^ b) * 0x100000001b3;
+                continue;
+            }
             bytes += wrote.Length;
             foreach (byte b in wrote) hash = (hash ^ b) * 0x100000001b3;
         }
