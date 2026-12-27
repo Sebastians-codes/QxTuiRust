@@ -46,7 +46,7 @@ Nothing depends upward or sideways except on geom and color.
 
 - Scenes live twice, the same: `parity/oracle/Bench.cs` (and files beside it) and
   `crates/parity/src/bench/`. Both hash their output; a scene counts only when the hashes agree.
-- `make perf` runs both and prints C#, Rust and the ratio per scene. Slower than C# on any scene
+- `make perf` (made in T1) runs both and prints C#, Rust and the ratio per scene. Slower than C# on any scene
   is a failure, not a note.
 - Port first, with the C# version's own shortcuts (its comments say what each one bought), then
   measure, then improve. Keep an improvement only when `make perf` shows it. No speed claims
