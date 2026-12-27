@@ -2,6 +2,7 @@
 //! what they wrote: a scene only counts when the hashes agree.
 
 mod input;
+mod latency;
 mod layout;
 mod paint;
 mod render;
@@ -28,6 +29,7 @@ pub fn scenes() -> Vec<(String, Build)> {
         layout::scenes(),
         time::scenes(),
         input::scenes(),
+        latency::scenes(),
         theme::scenes(),
         text::scenes(),
     ] {

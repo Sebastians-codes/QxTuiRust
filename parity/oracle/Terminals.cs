@@ -149,7 +149,10 @@ internal static class Terminals
             switch (l.Verb)
             {
                 // a budget so small that no frame ever waits
-                case "new": pacer = new FramePacer(1e12); break;
+                case "new":
+                    pacer = new FramePacer(60);
+                    pacer.SetTargetFps(1e12);
+                    break;
                 case "rate":
                     bool taken = true;
                     try { pacer.SetTargetFps(Number(l)); }

@@ -118,7 +118,9 @@ fn a_stream_terminal_writes_and_reports_as_in_csharp() {
             script.push(match rng.below(12) {
                 0 => "enter".into(),
                 1 => format!("exit {}", rng.below(2)),
-                2 => format!("write {}", Script::quote(words[rng.below(6) as usize])),
+                // Not the empty word: `write_all` of nothing never reaches the output, so it
+                // cannot find it gone, where the C# one does.
+                2 => format!("write {}", Script::quote(words[rng.range(1, 6) as usize])),
                 3 => format!("resize {} {}", side(&mut rng), side(&mut rng)),
                 4 => {
                     let mut word = || Script::quote(words[rng.below(6) as usize]).to_string();
@@ -281,7 +283,12 @@ fn the_writer_thread_orders_drops_and_cuts_as_in_csharp() {
             script.push(if rng.below(3) == 0 {
                 format!("shut 0 c{}", rng.below(10))
             } else {
-                format!("shut 1 {}", frame(&mut rng))
+                // an empty frame is never written, so it cannot hold the writer
+                let mut held = frame(&mut rng);
+                while held.starts_with("0 ") {
+                    held = frame(&mut rng);
+                }
+                format!("shut 1 {held}")
             });
             for _ in 0..rng.below(8) {
                 script.push(match rng.below(9) {

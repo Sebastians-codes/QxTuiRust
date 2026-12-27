@@ -16,6 +16,7 @@ C# paths are under `parity/.ref/src/QxTui` after `make oracle`; tests under
 | Animation/*, Reactive/Signal, Core/SmoothedSampler | anim, signal | anim | done |
 | Terminal/KeyParser, MouseEvent, CprSniffer | terminal/{keys,mouse,cpr} | keys, caps | done |
 | Terminal/TerminalCaps, TerminalSequences | terminal/{caps,sequences} | caps | done |
+| Terminal/{ITerminal, PosixTerminal, StreamTerminal, HeadlessTerminal, FramePresenter}, Render/FramePacer | terminal/{posix,stream,headless,presenter}, render/pacer | stream, presenter, pacer | done (the C# cases that drive an `App` come with it) |
 | Render/Syntax, SyntaxLines | text/syntax | syntax | done |
 | Core/Fuzzy | text/{fuzzy,chars} | fuzzy, chars | done |
 | Render/LineDiff | text/diff | diff | done |
@@ -28,7 +29,6 @@ Of Layout/Dsl nothing is carried over: a `Style` literal does what its setters d
 
 ## 2. The app (after 1's renderer, layout and keys)
 
-Terminal/{ITerminal, PosixTerminal, FramePresenter, StreamTerminal}, Render/FramePacer,
 Core/{App, AppHost, CoreScheduler, Widget, Canvas, KeyboardState, DragDrop, menus, tooltips,
 Clipboard, FileWatcher, DesktopNotify}, Testing/Bench. How widgets are owned and talk to the app
 is designed before this starts.
