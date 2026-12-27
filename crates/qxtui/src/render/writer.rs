@@ -152,6 +152,15 @@ pub(super) fn color(out: &mut Vec<u8>, kind: &[u8; 2], c: Color) {
     }
 }
 
+/// One 24-bit colour and nothing else new: text changing colour along a line.
+pub(super) fn rgb_alone(out: &mut Vec<u8>, kind: &[u8; 2], c: Color) {
+    let mut s = Sequence::new(out, b"\x1b[");
+    s.text(kind);
+    s.text(b";2;");
+    s.rgb(c);
+    s.end(Some(b'm'));
+}
+
 /// Both colours 24-bit and both new: the whole SGR at once (an animated picture).
 pub(super) fn rgb_both(out: &mut Vec<u8>, fg: Color, bg: Color) {
     let mut s = Sequence::new(out, b"\x1b[38;2;");
@@ -185,8 +194,10 @@ mod tests {
             color(&mut out, b"58", fg);
             color(&mut out, b"38", Color::palette(n));
             rgb_both(&mut out, fg, bg);
+            rgb_alone(&mut out, b"48", bg);
             let (a, b) = (parts(fg), parts(bg));
-            let expected = format!("x58;2;{a}38;5;{n}\x1b[38;2;{a};48;2;{b}m");
+            let both = format!("\x1b[38;2;{a};48;2;{b}m");
+            let expected = format!("x58;2;{a}38;5;{n}{both}\x1b[48;2;{b}m");
             assert_eq!(String::from_utf8(out), Ok(expected));
         }
     }

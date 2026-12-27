@@ -917,6 +917,8 @@ fn set_ink<'a>(
                 if style == ink.style && fg != ink.fg && bg != ink.bg && fg.is_rgb() && bg.is_rgb()
                 {
                     writer::rgb_both(out, fg, bg);
+                } else if style == ink.style && bg == ink.bg && fg.is_rgb() {
+                    writer::rgb_alone(out, b"38", fg);
                 } else {
                     changed_sgr(out, *ink, fg, bg, style);
                 }

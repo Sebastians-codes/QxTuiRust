@@ -222,7 +222,7 @@ impl CellBuffer {
         for row in y0 as usize..y1 as usize {
             let at = row * width;
             let was_pad = self.cells[at + x0].is_pad();
-            self.cells[at + x0..at + x1].fill(cell);
+            fill(&mut self.cells[at + x0..at + x1], cell);
             self.row_dirty[row] = true;
             if !cell.is_pad() {
                 self.heal_span(row, x0, x1, was_pad);
@@ -430,6 +430,16 @@ impl CellBuffer {
             self.blank(at + x1);
         }
     }
+}
+
+/// `slice::fill` four cells a turn: it stores one a turn, and the loop is then what a fill
+/// costs.
+fn fill(cells: &mut [Cell], cell: Cell) {
+    let (blocks, rest) = cells.as_chunks_mut::<4>();
+    for block in blocks {
+        *block = [cell; 4];
+    }
+    rest.fill(cell);
 }
 
 /// Whether the cell is the left half of a wide character (its pad follows).
