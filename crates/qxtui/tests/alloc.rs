@@ -6,6 +6,7 @@ use std::cell::Cell;
 use qxtui::Rect;
 use qxtui::render::CellBuffer;
 use qxtui::render::status_line::{StatusItem, StatusLine};
+use qxtui::text::syntax::{SyntaxLines, for_name};
 
 struct Counting;
 
@@ -56,5 +57,23 @@ fn a_status_line_that_fits_is_painted_without_allocating() {
             line.paint(&mut buf, clip, 0, 0, 40);
         }
     });
+    assert_eq!(made, 0);
+}
+
+#[test]
+fn typing_inside_a_word_is_highlighted_without_allocating() {
+    let mut doc: Vec<String> = (0..100).map(|i| format!("int line{i} = {i}; // row")).collect();
+    let mut lines = SyntaxLines::new(for_name("cs"), doc.len());
+    lines.ensure(100, |i| &doc[i]);
+    // the two versions of the line: the same tokens, one letter apart
+    let versions = ["int xy5 = 5;", "int xz5 = 5;"];
+    let mut made = 0;
+    for round in 0..4 {
+        versions[round % 2].clone_into(&mut doc[5]);
+        made = allocations(|| {
+            lines.edit(5, 0, 0);
+            lines.ensure(100, |i| &doc[i]);
+        });
+    }
     assert_eq!(made, 0);
 }

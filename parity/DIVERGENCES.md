@@ -210,6 +210,47 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   `italics_or_no_brackets_leave_the_code_colours_as_they_were`.
 - **Why a file is not JSON** is said in the port's words; only the leading `not JSON: ` is the same.
 
+## Fuzzy matching
+
+- **A fuzzy match with wide gaps is a match (a C# bug).** `Core/Fuzzy.cs:71`: a term whose
+  score is negative returns as `s < 0`, "no match", so "ab" misses an a and a b 40 characters
+  apart, though `IsMatch` promises every letter in order. The port matches it and counts that
+  term as 0. The fuzzy oracle marks exactly these ("lost"), and the test asks the port for a
+  match. Pinned by `letters_far_apart_still_match` (`text/fuzzy.rs`).
+- **An emoji in a fuzzy query is found only as itself (a C# bug).** `Core/Fuzzy.cs:89`: UTF-16
+  halves match on their own, so 😀 is found in 😁 followed by 🈀. The port takes half an
+  emoji only beside its other half. The parity scripts leave out texts holding a character that
+  shares a half with one of the query's. Pinned by
+  `an_emoji_is_not_found_in_the_halves_of_two_others`.
+
+## Highlighting
+
+- **Nothing in an interpolation hole or a script passes its end (C# bugs).**
+  `Render/Syntax.cs:1516` (`FinishBlock`) and `VariableEnd` take no end: a `/*` in a hole or
+  in a `<script>` closed on the same line, or a `${` or `$(` whose closer comes later, runs
+  past it, giving tokens that lie over each other. The port stops them at the end. Pinned by
+  `nothing_in_a_hole_or_a_script_passes_its_end` (`text/syntax/reading_tests.rs`).
+- **A character past U+FFFF is never cut in half (C# bugs).** `Render/Syntax.cs:1161`
+  (`EscapeLength`) and `SyntaxLines.cs` (the cut at `MaxColumns`) count UTF-16 units and can
+  end a token between a pair's halves; a Rust `'😀'` is read as a lifetime
+  (`Render/Syntax.cs:902`), its halves being two characters. The port takes whole characters.
+  The parity test passes over only lines whose C# tokens overlap or split a pair, or that hold
+  such a literal, and still asks for the same state after them. Pinned by
+  `a_character_past_the_first_plane_is_never_cut_in_half` and
+  `the_cut_at_max_columns_takes_no_half_character` (`text/syntax/lines.rs`).
+- **Lines can be added to an empty text (a C# bug).** `Render/SyntaxLines.cs:237`: `Edit` with
+  `added > 0` on a text of no lines inserts past the end of its list and throws. Pinned by
+  `lines_typed_into_an_empty_text_are_taken`.
+- **A long line is coloured up to `MaxColumns` (a C# bug).** `Render/SyntaxLines.cs:18`
+  promises it, but the cut line goes to `Tokenize`, which gives nothing above 2000 units
+  (`Render/Syntax.cs:697`) and leaves the block state, so a `/*` in such a line is missed
+  below it too. The port colours every cut line; a direct `tokenize` or `highlight` keeps the
+  2000. The parity test passes over only such lines the C# left plain, and gives them nothing
+  that opens a block. Pinned by `a_line_is_coloured_up_to_the_cut_however_long` and
+  `a_comment_opened_in_a_long_line_carries_to_the_next`.
+- **A rule is a function, not a regular expression.** The application brings what matches; the
+  library has no regex engine, and so no 50 ms budget against a runaway pattern.
+
 ## Text and painters
 
 - **Wrapped text** (`Render/TextWrap.cs`, `WrapParagraph`). It breaks between any two characters
@@ -244,3 +285,21 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   `a_width_below_nothing_paints_nothing`.
 - **A history of capacity 0** (`Render/RingHistory.cs:21`) throws on the first push. The port's
   keeps nothing. Pinned by `every_push_is_counted`.
+
+## Markdown
+
+- A heading's closing hashes count only after a space (a C# bug). `Render/Markdown.cs:67`, the
+  heading pattern, takes any hashes off the end, so `## Notes on C#` reads "Notes on C".
+  Pinned by `text::markdown::tests`; parity scripts glue no hashes to a heading.
+- A cluster wider than a code block's room goes on a line of its own (a C# bug).
+  `Render/Markdown.cs:737-747` starts new lines for it for ever: a flag in a code block laid
+  out at width 4 hangs the app. Pinned by `text::markdown::tests`; parity scripts put flags
+  only where they fit.
+- Links and emphasis nest at most 32 deep, further marks are text (a C# bug).
+  `Render/Markdown.cs` recurses once per level, so a long run of `[` kills the process with a
+  stack overflow. Pinned by `text::markdown::tests`; parity scripts stay far below it.
+- Painting stays inside the layout's width and the clip (a C# bug). `Render/Markdown.cs:860`
+  fills a code block's background from `clip.X` for the whole width even when the text starts
+  left of it, so it runs past the text's right edge, and neither it nor the style loop at 887
+  looks at the clip's rows. Pinned by `core::markdown`; parity passes over only cells outside
+  the clip or past the width, and only where the port left them alone.
