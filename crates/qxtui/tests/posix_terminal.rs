@@ -243,7 +243,13 @@ fn a_panic_puts_the_mode_back_though_the_terminal_takes_nothing() {
     std::thread::spawn(move || {
         let _ = done.send(std::thread::spawn(|| panic!("elsewhere")).join().is_err());
     });
-    assert_eq!(ended.recv_timeout(Duration::from_secs(3)), Ok(true), "the hook never finished");
+    let ended = ended.recv_timeout(Duration::from_secs(3));
+    if ended.is_err() {
+        // dropping it would write to the full terminal, and the test would hang, not fail
+        std::mem::forget(terminal);
+        panic!("the hook never finished");
+    }
+    assert_eq!(ended, Ok(true));
     assert!(!emulator.raw());
     // reading lets the writer go
     while !stuck.is_finished() {
