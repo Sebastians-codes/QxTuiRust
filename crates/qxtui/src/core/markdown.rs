@@ -116,7 +116,7 @@ mod tests {
 
     #[test]
     fn each_kind_gets_its_look() {
-        let theme = Theme::NIGHT;
+        let theme = Theme::NIGHT_RGB;
         let buffer = painted("# Head\n\n**b** *i* `c` [l](u) ~~s~~", 30, 3, &theme);
         assert_eq!(cell(&buffer, 0, 0).fg, theme.title);
         assert!(cell(&buffer, 0, 0).style().has(Style::BOLD));
@@ -132,8 +132,11 @@ mod tests {
 
     #[test]
     fn fenced_code_is_highlighted_with_blocks_carried_across_lines() {
-        let theme = Theme::NIGHT;
+        let theme = Theme::NIGHT_RGB;
         let text = "text\n```rust\nfn main() { /* a\nb */ let x = 1; }\n```\nafter";
+        let layout = parse(text).layout(40);
+        assert_eq!(layout.lines()[2].text(), "  fn main() { /* a");
+        assert_eq!(layout.lines().last().map(|line| line.text()).as_deref(), Some("after"));
         let buffer = painted(text, 40, 8, &theme);
         assert_eq!(cell(&buffer, 2, 2).fg, theme.syntax_color(TokenKind::Keyword));
         assert_eq!(cell(&buffer, 2, 3).fg, theme.syntax_color(TokenKind::Comment));
