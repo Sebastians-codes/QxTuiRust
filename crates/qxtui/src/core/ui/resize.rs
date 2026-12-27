@@ -24,10 +24,9 @@ impl Resizable {
     }
 }
 
-/// A resize under way.
+/// A resize under way: of a widget layout sizes, or of an overlay's own box.
 pub(super) struct Resize {
     pub(super) id: WidgetId,
-    how: Resizable,
     /// The pointer's cell at the last step.
     from: Point,
     size: Size,
@@ -37,6 +36,9 @@ pub(super) struct Resize {
     /// What the style said before: given back to the axes that may not be resized.
     style: (Option<i32>, Option<i32>),
     applied: bool,
+    /// It is the widget's [`Widget::resize_box`], kept about its centre.
+    boxed: bool,
+    centre: Point,
 }
 
 impl<A: App> Ui<A> {
@@ -47,13 +49,25 @@ impl<A: App> Ui<A> {
         }
     }
 
+    /// The box a widget resizes itself, rather than the rect layout gave it.
+    fn own_box(&self, app: &A, index: usize) -> Option<Rect> {
+        let widget = self.store.slots[index].widget.as_deref()?;
+        widget.resize_box(&self.view_of(app, index as u32, self.clock.now()))
+    }
+
     /// The nearest widget at or around `from` that may be resized.
-    pub(super) fn resize_owner(&self, from: WidgetId, at: Point) -> Option<WidgetId> {
+    pub(super) fn resize_owner(&self, app: &A, from: WidgetId, at: Point) -> Option<WidgetId> {
         let mut next = Some(from);
         while let Some(id) = next {
-            let slot = &self.store.slots[self.store.find(id)?];
+            let index = self.store.find(id)?;
+            let slot = &self.store.slots[index];
             if slot.resizable != Resizable::No {
-                return slot.rect.contains(at.x, at.y).then_some(id);
+                // an overlay's rect is the whole screen: only its own box can be taken hold of
+                let rect = match self.overlays.layer_of(index as u32) {
+                    Some(_) => self.own_box(app, index)?,
+                    None => slot.rect,
+                };
+                return rect.contains(at.x, at.y).then_some(id);
             }
             next = self.parent(id);
         }
@@ -61,16 +75,33 @@ impl<A: App> Ui<A> {
     }
 
     /// Takes hold of the widget where the right button went down.
-    pub(super) fn begin_resize(&mut self, id: WidgetId, at: Point) -> Option<Resize> {
+    pub(super) fn begin_resize(&mut self, app: &A, id: WidgetId, at: Point) -> Option<Resize> {
         let index = self.store.find(id)?;
+        let own = self.own_box(app, index);
         let slot = &self.store.slots[index];
-        let (node, rect, how) = (slot.node, slot.rect, slot.resizable);
+        let (node, how) = (slot.node, slot.resizable);
+        let rect = own.unwrap_or(slot.rect);
+        let centre = Point::new(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        let sign = |grab: i32, centre: i32| if grab >= centre { 1 } else { -1 };
+        let mut resize = Resize {
+            id,
+            from: at,
+            size: Size::new(rect.w, rect.h),
+            sign: Point::new(sign(at.x, centre.x), sign(at.y, centre.y)),
+            style: (None, None),
+            applied: false,
+            boxed: own.is_some(),
+            centre,
+        };
+        if resize.boxed {
+            return Some(resize);
+        }
         let parent_row = self
             .layout
             .parent(node)
             .is_some_and(|p| self.layout.style(p).direction == Direction::Row);
         let style = self.layout.style_mut(node);
-        let before = (style.width, style.height);
+        resize.style = (style.width, style.height);
         // only the axes that may change are pinned: a pinned one would stop stretching
         if how.width() {
             style.width = Some(rect.w);
@@ -83,24 +114,17 @@ impl<A: App> Ui<A> {
             style.grow = 0.0;
         }
         self.needs_layout = true;
-        let centre = Point::new(rect.x + rect.w / 2, rect.y + rect.h / 2);
-        let sign = |grab: i32, centre: i32| if grab >= centre { 1 } else { -1 };
-        Some(Resize {
-            id,
-            how,
-            from: at,
-            size: Size::new(rect.w, rect.h),
-            sign: Point::new(sign(at.x, centre.x), sign(at.y, centre.y)),
-            style: before,
-            applied: false,
-        })
+        Some(resize)
     }
 
-    pub(super) fn apply_resize(&mut self, resize: &mut Resize, to: Point) {
+    pub(super) fn apply_resize(&mut self, app: &mut A, resize: &mut Resize, to: Point) {
         let Some(index) = self.store.find(resize.id) else { return };
         let moved = |size: i32, sign: i32, to: i32, from: i32| {
             size.saturating_add(sign.saturating_mul(to.saturating_sub(from))).max(1)
         };
+        if resize.boxed {
+            return self.resize_box_to(app, resize, to);
+        }
         let size = Size::new(
             moved(resize.size.w, resize.sign.x, to.x, resize.from.x),
             moved(resize.size.h, resize.sign.y, to.y, resize.from.y),
@@ -112,9 +136,10 @@ impl<A: App> Ui<A> {
         resize.size = size;
         resize.applied = true;
         let slot = &self.store.slots[index];
-        let (node, rect) = (slot.node, slot.rect);
-        let dw = if resize.how.width() { size.w - rect.w } else { 0 };
-        let dh = if resize.how.height() { size.h - rect.h } else { 0 };
+        // the axes as they are now: a handler may have changed them since the grab
+        let (node, rect, how) = (slot.node, slot.rect, slot.resizable);
+        let dw = if how.width() { size.w - rect.w } else { 0 };
+        let dh = if how.height() { size.h - rect.h } else { 0 };
         let style = self.layout.style_mut(node);
         if dw != 0 {
             style.width = Some(size.w);
@@ -124,6 +149,25 @@ impl<A: App> Ui<A> {
         }
         self.absorb(node, dw, dh);
         self.needs_layout = true;
+    }
+
+    /// A box kept about its centre: the edge on the pointer's side stays with the pointer
+    /// and the other mirrors it, so it grows by twice the way the pointer got further from
+    /// the centre of the box it took hold of.
+    fn resize_box_to(&mut self, app: &mut A, resize: &mut Resize, to: Point) {
+        let grown = |size: i32, centre: i32, to: i32, from: i32| {
+            let further = to.saturating_sub(centre).saturating_abs()
+                - from.saturating_sub(centre).saturating_abs();
+            size.saturating_add(further.saturating_mul(2)).max(1)
+        };
+        // `size`, `from` and `centre` stay those of the grab
+        let size = Size::new(
+            grown(resize.size.w, resize.centre.x, to.x, resize.from.x),
+            grown(resize.size.h, resize.centre.y, to.y, resize.from.y),
+        );
+        let id = resize.id;
+        self.call(id, |w, ui| w.set_box_size(app, ui, id, size));
+        self.invalidate(id);
     }
 
     /// Moves as little else as possible: the fixed neighbour gives up what a widget takes
@@ -166,13 +210,17 @@ impl<A: App> Ui<A> {
     }
 
     pub(super) fn end_resize(&mut self, resize: Resize) {
+        if resize.boxed {
+            return;
+        }
         let Some(index) = self.store.find(resize.id) else { return };
-        let node = self.store.slots[index].node;
+        let slot = &self.store.slots[index];
+        let (node, how) = (slot.node, slot.resizable);
         let style = self.layout.style_mut(node);
-        if !resize.how.width() {
+        if !how.width() {
             style.width = resize.style.0;
         }
-        if !resize.how.height() {
+        if !how.height() {
             style.height = resize.style.1;
         }
         self.needs_layout = true;

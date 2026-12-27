@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use crate::core::canvas::Canvas;
 use crate::core::theme::Theme;
-use crate::core::ui::{App, Id, Store, Ui, WidgetId};
+use crate::core::ui::{App, Id, MenuItem, Overlay, Store, Ui, WidgetId};
 use crate::core::{Drag, DropEffect};
 use crate::layout::Style;
 use crate::terminal::{KeyEvent, MouseEvent};
@@ -25,6 +25,8 @@ pub struct Flags {
     /// The right button on it, or on something in it, comes to [`Widget::mouse`] as the other
     /// buttons do and is nothing of the library's.
     pub takes_right_button: bool,
+    /// The pointer resting on it is [`Widget::rested`].
+    pub rests: bool,
 }
 
 /// A thing on screen. The [`Ui`] owns it; the app holds its [`Id`].
@@ -162,6 +164,67 @@ pub trait Widget<A: App>: Any {
     /// Layout gave it another place than the one it had.
     fn resized(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _from: Rect, _to: Rect) {}
 
+    /// What it is while open over the screen, see [`Ui::open`].
+    fn overlay(&self) -> Overlay {
+        Overlay::default()
+    }
+
+    /// The box it takes of `screen` while open over it, when not all of it: what is laid over
+    /// what is below, casts the shadow and owns a press.
+    fn overlay_box(&self, _cx: &View<'_, A>, _screen: Rect) -> Option<Rect> {
+        None
+    }
+
+    /// Where its first child goes while open over `screen`, when the widget places it rather
+    /// than the layout.
+    fn body_rect(&self, _cx: &View<'_, A>, _screen: Rect) -> Option<Rect> {
+        None
+    }
+
+    /// Whether a press on a cell may bring its overlay to the front.
+    fn raises_on_press(&self, _cx: &View<'_, A>, _x: i32, _y: i32) -> bool {
+        true
+    }
+
+    /// The box a right drag resizes, mirrored about its centre, when it is not the widget's
+    /// rect that layout sizes.
+    fn resize_box(&self, _cx: &View<'_, A>) -> Option<Rect> {
+        None
+    }
+
+    /// A right drag gives [`Widget::resize_box`] this size.
+    fn set_box_size(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _size: Size) {}
+
+    /// What of it the pointer is over, at a cell; `None` over empty room. A tooltip shows and
+    /// goes with it.
+    fn hover_item(&self, _cx: &View<'_, A>, _x: i32, _y: i32) -> Option<u64> {
+        Some(0)
+    }
+
+    /// The hint for a [`Widget::hover_item`], in place of the one set with
+    /// [`Ui::set_tooltip`].
+    fn tooltip(&self, _cx: &View<'_, A>, _item: u64) -> Option<String> {
+        None
+    }
+
+    /// The pointer has rested on it, at `at` from its top left; asked for with
+    /// [`Flags::rests`].
+    fn rested(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _at: Point) {}
+
+    /// The pointer moved on from what it rested on, to `next`.
+    fn unrested(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _next: WidgetId) {}
+
+    /// The menu a right click at `at` opens where none was set with [`Ui::set_menu`];
+    /// empty for none, and the widget above is asked.
+    fn menu(&self, _cx: &View<'_, A>, _at: Point) -> Vec<MenuItem<A::Msg>> {
+        Vec::new()
+    }
+
+    /// Whether the wheel has something to scroll in it: a tooltip goes when it turns.
+    fn scrollable(&self, _cx: &View<'_, A>) -> bool {
+        false
+    }
+
     /// The part of the screen its children may paint in, when not all of it: what a view that
     /// scrolls them answers.
     fn child_clip(&self, _rect: Rect) -> Option<Rect> {
@@ -227,6 +290,18 @@ pub(crate) trait Erased<A: App>: Any {
     fn detached(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId);
     fn resized(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, from: Rect, to: Rect);
     fn child_clip(&self, rect: Rect) -> Option<Rect>;
+    fn overlay(&self) -> Overlay;
+    fn overlay_box(&self, view: &View<'_, A>, screen: Rect) -> Option<Rect>;
+    fn body_rect(&self, view: &View<'_, A>, screen: Rect) -> Option<Rect>;
+    fn raises_on_press(&self, view: &View<'_, A>, x: i32, y: i32) -> bool;
+    fn resize_box(&self, view: &View<'_, A>) -> Option<Rect>;
+    fn set_box_size(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, size: Size);
+    fn hover_item(&self, view: &View<'_, A>, x: i32, y: i32) -> Option<u64>;
+    fn tooltip(&self, view: &View<'_, A>, item: u64) -> Option<String>;
+    fn rested(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, at: Point);
+    fn unrested(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, next: WidgetId);
+    fn menu(&self, view: &View<'_, A>, at: Point) -> Vec<MenuItem<A::Msg>>;
+    fn scrollable(&self, view: &View<'_, A>) -> bool;
 }
 
 impl<A: App, W: Widget<A>> Erased<A> for W {
@@ -366,6 +441,54 @@ impl<A: App, W: Widget<A>> Erased<A> for W {
     fn child_clip(&self, rect: Rect) -> Option<Rect> {
         Widget::child_clip(self, rect)
     }
+
+    fn overlay(&self) -> Overlay {
+        Widget::overlay(self)
+    }
+
+    fn overlay_box(&self, view: &View<'_, A>, screen: Rect) -> Option<Rect> {
+        Widget::overlay_box(self, view, screen)
+    }
+
+    fn body_rect(&self, view: &View<'_, A>, screen: Rect) -> Option<Rect> {
+        Widget::body_rect(self, view, screen)
+    }
+
+    fn raises_on_press(&self, view: &View<'_, A>, x: i32, y: i32) -> bool {
+        Widget::raises_on_press(self, view, x, y)
+    }
+
+    fn resize_box(&self, view: &View<'_, A>) -> Option<Rect> {
+        Widget::resize_box(self, view)
+    }
+
+    fn set_box_size(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, size: Size) {
+        Widget::set_box_size(self, &mut Cx::new(app, ui, me), size);
+    }
+
+    fn hover_item(&self, view: &View<'_, A>, x: i32, y: i32) -> Option<u64> {
+        Widget::hover_item(self, view, x, y)
+    }
+
+    fn tooltip(&self, view: &View<'_, A>, item: u64) -> Option<String> {
+        Widget::tooltip(self, view, item)
+    }
+
+    fn rested(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, at: Point) {
+        Widget::rested(self, &mut Cx::new(app, ui, me), at);
+    }
+
+    fn unrested(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, next: WidgetId) {
+        Widget::unrested(self, &mut Cx::new(app, ui, me), next);
+    }
+
+    fn menu(&self, view: &View<'_, A>, at: Point) -> Vec<MenuItem<A::Msg>> {
+        Widget::menu(self, view, at)
+    }
+
+    fn scrollable(&self, view: &View<'_, A>) -> bool {
+        Widget::scrollable(self, view)
+    }
 }
 
 /// What a widget reads while it is measured, painted or watched: nothing can change.
@@ -416,6 +539,12 @@ impl<'a, A: App> View<'a, A> {
 
     /// Whether the widget or one under it has the keyboard: frames light up around the
     /// focused part.
+    /// Whether overlays keep their boxes to the top of the screen, see
+    /// [`OverlaySettings::at_top`](crate::core::OverlaySettings).
+    pub fn overlays_at_top(&self) -> bool {
+        self.store.overlays_at_top
+    }
+
     pub fn has_focus_within(&self) -> bool {
         self.store.focus.is_some_and(|id| self.store.within(id, self.slot))
     }
@@ -467,6 +596,12 @@ impl<A: App, E: 'static> Tree<'_, A, E> {
 
     pub fn rect(&self) -> Rect {
         self.ui.rect_of(self.me)
+    }
+
+    /// [`Ui::open`], for an overlay that belongs to this widget: what it says is offered
+    /// here first, and it closes when the widget leaves.
+    pub fn open<M, P: Place<A, M>>(&mut self, widget: P) -> Id<P::Widget> {
+        self.ui.open_for(Some(self.me), widget)
     }
 }
 

@@ -1,0 +1,89 @@
+using QxTui.Core;
+using QxTui.Widgets;
+
+namespace Oracle;
+
+/// <summary>Frames with an overlay over the wide tree of <see cref="BenchWidgets"/>. The same in
+/// crates/parity/src/bench/overlays.rs.</summary>
+internal static class BenchOverlays
+{
+    private static readonly string[] Words = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta"];
+
+    public static Dictionary<string, Func<Step>> Scenes()
+    {
+        var scenes = new Dictionary<string, Func<Step>>();
+        foreach (var (width, height, suffix) in new[] { (200, 60, ""), (600, 180, "-600x180"), (1920, 540, "-1920x540") })
+        {
+            void Add(string what, Func<BenchWidgets.State, Action<int>> open) =>
+                scenes[$"overlay-{what}{suffix}"] = () => Of(width, height, open);
+
+            Add("still", s =>
+            {
+                s.App.PushOverlay(Box(dim: true));
+                return _ => { };
+            });
+            // a floating window over a screen that changes
+            Add("over", s =>
+            {
+                s.App.PushOverlay(Box(dim: false));
+                return frame => s.Texts[s.One] = Words[frame % Words.Length];
+            });
+            // a modal hides what changes
+            Add("under", s =>
+            {
+                s.App.PushOverlay(Box(dim: true));
+                return frame => s.Texts[s.One] = Words[frame % Words.Length];
+            });
+            Add("move", s =>
+            {
+                var box = Box(dim: false);
+                s.App.PushOverlay(box);
+                return frame => box.OffsetX = frame % 40 - 20;
+            });
+            Add("open", s =>
+            {
+                Modal? box = null;
+                s.App.OverlayShadows = true;
+                return _ =>
+                {
+                    if (box is null) s.App.PushOverlay(box = Box(dim: false));
+                    else
+                    {
+                        s.App.PopOverlay(box);
+                        box = null;
+                    }
+                };
+            });
+            Add("menu", s =>
+            {
+                var items = Enumerable.Range(0, 30).Select(i => new MenuItem($"item {i}", Msg: i, Hint: "ctrl+x")).ToArray();
+                s.App.PushOverlay(new ContextMenuPopup(items, 10, 5));
+                return _ =>
+                {
+                    foreach (byte b in "\x1b[B"u8) s.Term.Input.Enqueue(b);
+                };
+            });
+        }
+        return scenes;
+    }
+
+    private static Modal Box(bool dim)
+    {
+        string[] lines = ["Delete the three files you selected?", "They go to the trash and can be taken back."];
+        return new Modal("confirm", () => lines, dim: dim, chips: [new ChipAction("delete"), new ChipAction("cancel")]);
+    }
+
+    private static Step Of(int width, int height, Func<BenchWidgets.State, Action<int>> open)
+    {
+        var s = BenchWidgets.Build(false, width, height);
+        var change = open(s);
+        s.App.RunFrame();
+        return frame =>
+        {
+            s.Term.Written.ResetWrittenCount();
+            change(frame);
+            s.App.RunFrame();
+            return s.Term.Written.WrittenSpan;
+        };
+    }
+}

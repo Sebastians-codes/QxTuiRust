@@ -383,6 +383,22 @@ impl Layout {
         self.layout_children(at, content);
     }
 
+    /// [`Layout::place`] even when the rect is the one it had: for when what is under it may
+    /// have changed.
+    pub fn fill(&mut self, id: NodeId, rect: Rect, content: &mut impl Content) {
+        self.stalled = false;
+        self.node(id);
+        let at = id.index as usize;
+        self.set_rect(at, rect);
+        self.layout_children(at, content);
+    }
+
+    /// Puts a node at a rect and leaves its children to be placed one by one.
+    pub fn pin(&mut self, id: NodeId, rect: Rect) {
+        self.node(id);
+        self.set_rect(id.index as usize, rect);
+    }
+
     /// How tall the node wants to be at a width: its own height, else what its children add up
     /// to, else its natural size. What a scroll view gives its content.
     pub fn natural_height(&self, id: NodeId, width: i32, content: &mut impl Content) -> i32 {

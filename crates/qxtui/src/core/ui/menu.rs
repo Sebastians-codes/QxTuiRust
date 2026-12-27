@@ -1,0 +1,453 @@
+//! The context menu: a floating list, with submenus, that takes every key while open.
+
+use super::*;
+use crate::core::canvas::Canvas;
+use crate::core::widget::{Cx, View, Widget};
+use crate::render::frame::BoxStyle;
+use crate::render::key_hints::{self, HintColors};
+use crate::render::text::ellipsize;
+use crate::render::{TextStyle, width};
+use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
+use crate::{Color, Point};
+
+/// One row of a [`ContextMenu`].
+#[derive(Debug)]
+pub struct MenuItem<M> {
+    pub label: String,
+    /// Given to [`App::update`] when the row is picked, once the menu is gone.
+    pub msg: Option<M>,
+    /// A disabled row is never highlighted or picked.
+    pub enabled: bool,
+    /// The shortcut shown at the right; [`MenuItem::key`] when there is none.
+    pub hint: Option<String>,
+    /// Typing it while the menu is open picks the row.
+    pub key: Option<char>,
+    /// Rows of a menu that opens beside this one, marked "›": on hover, a click, Enter or →.
+    pub submenu: Option<Vec<MenuItem<M>>>,
+    /// A rule between groups of rows.
+    pub separator: bool,
+}
+
+impl<M> MenuItem<M> {
+    pub fn new(label: impl Into<String>, msg: M) -> Self {
+        Self { msg: Some(msg), ..Self::plain(label.into()) }
+    }
+
+    pub fn separator() -> Self {
+        Self { enabled: false, separator: true, ..Self::plain(String::new()) }
+    }
+
+    pub fn sub(label: impl Into<String>, items: Vec<MenuItem<M>>) -> Self {
+        Self { submenu: Some(items), ..Self::plain(label.into()) }
+    }
+
+    fn plain(label: String) -> Self {
+        Self {
+            label,
+            msg: None,
+            enabled: true,
+            hint: None,
+            key: None,
+            submenu: None,
+            separator: false,
+        }
+    }
+}
+
+/// What a menu asks of the one it opened from as it goes, giving its rows back.
+struct SubmenuClosed<M> {
+    row: usize,
+    items: Vec<MenuItem<M>>,
+}
+
+/// Where a submenu came from.
+struct Parent {
+    menu: WidgetId,
+    row: usize,
+    /// Without room on the right it opens left of this column.
+    flip_to: i32,
+}
+
+type OtherKeys<A> = Box<dyn FnMut(&mut A, &mut Ui<A>, &KeyEvent)>;
+
+/// A floating menu at a point, opened by a right click ([`Ui::set_menu`], [`Widget::menu`]) or
+/// with [`Ui::open`]. It says `()` when it goes, whatever closed it.
+pub struct ContextMenu<A: App> {
+    items: Vec<MenuItem<A::Msg>>,
+    at: Point,
+    /// Shown in the top border.
+    pub title: String,
+    /// In the middle of the screen instead of at its point.
+    pub centered: bool,
+    /// Off: a list to read and click, with no highlighted row.
+    pub selectable: bool,
+    /// The most rows shown at once; `None`: as many as the screen holds. The rest scroll.
+    pub max_rows: Option<usize>,
+    /// Keys it has no use for itself (all but the arrows, Enter and Esc; with `selectable`
+    /// off all but Esc) close it and go here.
+    pub other_keys: Option<OtherKeys<A>>,
+    cursor: usize,
+    scroll: usize,
+    parent: Option<Parent>,
+    /// The submenu open beside it, and its row.
+    child: Option<(WidgetId, usize)>,
+}
+
+impl<A: App> ContextMenu<A> {
+    pub fn new(items: Vec<MenuItem<A::Msg>>, at: Point) -> Self {
+        let cursor = items.iter().position(|item| item.enabled).unwrap_or(0);
+        Self {
+            items,
+            at,
+            title: String::new(),
+            centered: false,
+            selectable: true,
+            max_rows: None,
+            other_keys: None,
+            cursor,
+            scroll: 0,
+            parent: None,
+            child: None,
+        }
+    }
+
+    pub fn items(&self) -> &[MenuItem<A::Msg>] {
+        &self.items
+    }
+
+    /// The highlighted row, which Enter picks.
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    /// Highlights a row, or the next enabled one after it: to reopen a menu where the user
+    /// was.
+    pub fn set_cursor(&mut self, row: usize) {
+        let row = row.min(self.items.len().saturating_sub(1));
+        if let Some(row) = self.enabled_from(row) {
+            self.cursor = row;
+        }
+    }
+
+    pub fn submenu(&self) -> Option<WidgetId> {
+        self.child.map(|(menu, _)| menu)
+    }
+
+    fn enabled_from(&self, from: usize) -> Option<usize> {
+        (from..self.items.len()).find(|&i| self.items[i].enabled)
+    }
+
+    fn enabled_before(&self, before: usize) -> Option<usize> {
+        (0..before.min(self.items.len())).rfind(|&i| self.items[i].enabled)
+    }
+
+    fn hint_of(item: &MenuItem<A::Msg>) -> Option<std::borrow::Cow<'_, str>> {
+        match (&item.hint, item.key) {
+            (Some(hint), _) => Some(hint.as_str().into()),
+            (None, Some(key)) => Some(key.to_string().into()),
+            (None, None) => None,
+        }
+    }
+
+    fn menu_rect(&self, style: key_hints::KeyHintStyle, screen: Rect) -> Rect {
+        let mut w = width::of_text(&self.title).saturating_add(6).max(8);
+        for item in &self.items {
+            let hint = Self::hint_of(item).map_or(0, |h| key_hints::columns(&h, style) + 3);
+            let arrow = if item.submenu.is_some() { 3 } else { 0 };
+            let row = width::of_text(&item.label).saturating_add(hint).saturating_add(arrow);
+            w = w.max(row.saturating_add(4));
+        }
+        let w = w.min(screen.w.saturating_sub(2).max(1));
+        let rows = self.items.len().min(self.max_rows.unwrap_or(usize::MAX));
+        let h = (rows as i32).saturating_add(2).min(screen.h.max(1));
+        let mut x = self.at.x;
+        if let Some(parent) = &self.parent
+            && x.saturating_add(w) > screen.w
+            && parent.flip_to.saturating_sub(w) >= 0
+        {
+            x = parent.flip_to - w;
+        }
+        let (x, y) =
+            if self.centered { ((screen.w - w) / 2, (screen.h - h) / 2) } else { (x, self.at.y) };
+        Rect::new(x.clamp(0, (screen.w - w).max(0)), y.clamp(0, (screen.h - h).max(0)), w, h)
+    }
+
+    /// The rows in sight in a box of this height.
+    fn rows(boxed: Rect) -> usize {
+        (boxed.h - 2).max(1) as usize
+    }
+
+    fn keep_cursor_shown(&mut self, rows: usize) {
+        if self.cursor < self.scroll {
+            self.scroll = self.cursor;
+        } else if self.cursor >= self.scroll + rows {
+            self.scroll = self.cursor + 1 - rows;
+        }
+        self.scroll = self.scroll.min(self.items.len().saturating_sub(rows));
+    }
+
+    fn boxed(&self, cx: &Cx<'_, A, ()>) -> Rect {
+        let size = cx.ui.size();
+        self.menu_rect(cx.ui.theme().key_hints, Rect::new(0, 0, size.w, size.h))
+    }
+
+    fn open_child(&mut self, cx: &mut Cx<'_, A, ()>, row: usize) {
+        if !self.items[row].enabled || self.child.is_some_and(|(_, open)| open == row) {
+            return;
+        }
+        if self.items[row].submenu.as_ref().is_none_or(Vec::is_empty) {
+            return;
+        }
+        self.close_child(cx);
+        let boxed = self.boxed(cx);
+        // the rows go to the submenu while it is open; the emptied list still marks the row
+        let items = std::mem::take(self.items[row].submenu.as_mut().expect("just seen"));
+        let at = Point::new(boxed.right() - 1, boxed.y + (row as i32 - self.scroll as i32));
+        let mut child = ContextMenu::new(items, at);
+        child.parent = Some(Parent { menu: cx.ui.me(), row, flip_to: boxed.x + 1 });
+        let child = cx.ui.open(child);
+        self.child = Some((child.into(), row));
+        cx.ui.repaint();
+    }
+
+    fn close_child(&mut self, cx: &mut Cx<'_, A, ()>) {
+        if let Some((child, _)) = self.child.take() {
+            cx.ui.close(child);
+            cx.ui.repaint();
+        }
+    }
+
+    /// Closes this menu and those it opened from.
+    fn close_chain(&self, cx: &mut Cx<'_, A, ()>) {
+        let mut top = cx.ui.me();
+        // the first of the chain is the one none of them owns
+        while let Some(owner) = cx.ui.submenu_of(top) {
+            top = owner;
+        }
+        cx.ui.close(top);
+    }
+
+    fn pick(&mut self, cx: &mut Cx<'_, A, ()>, row: usize) {
+        if !self.items.get(row).is_some_and(|item| item.enabled) {
+            return;
+        }
+        if self.items[row].submenu.is_some() {
+            return self.open_child(cx, row);
+        }
+        let msg = self.items[row].msg.take();
+        // gone before the app hears of it: what it does may open something
+        self.close_chain(cx);
+        // behind what closing it said
+        if let Some(msg) = msg {
+            cx.ui.after(msg);
+        }
+    }
+}
+
+impl<A: App> Widget<A> for ContextMenu<A> {
+    type Event = ();
+
+    fn overlay(&self) -> Overlay {
+        Overlay { outside_closes: true, ..Overlay::default() }
+    }
+
+    fn overlay_box(&self, cx: &View<'_, A>, screen: Rect) -> Option<Rect> {
+        Some(self.menu_rect(cx.theme().key_hints, screen))
+    }
+
+    fn hit_test(&self, cx: &View<'_, A>, x: i32, y: i32) -> bool {
+        // its rect is the whole screen
+        self.menu_rect(cx.theme().key_hints, cx.rect()).contains(x, y)
+    }
+
+    fn prepare(&mut self, cx: &mut Cx<'_, A, ()>) {
+        if self.selectable {
+            let rows = Self::rows(self.boxed(cx));
+            self.keep_cursor_shown(rows);
+        }
+    }
+
+    fn paint(&mut self, cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
+        let theme = canvas.theme();
+        let (text, faint, dim, border, panel) =
+            (theme.text, theme.faint, theme.dim, theme.border, theme.panel_bg);
+        let b = self.menu_rect(theme.key_hints, cx.rect());
+        for y in b.y..b.bottom() {
+            for x in b.x..b.right() {
+                if let Some(cell) = canvas.cell(x, y) {
+                    *cell = Cell::new(' ', text, panel);
+                }
+            }
+        }
+        canvas.frame(b, &BoxStyle::ROUNDED, None, Some(&self.title), None);
+        let rows = (b.h - 2).max(0) as usize;
+        let mark = TextStyle { fg: dim, bg: panel, bold: false };
+        if self.scroll > 0 {
+            canvas.text(b.right() - 3, b.y, "▴", mark);
+        }
+        if self.scroll + rows < self.items.len() {
+            canvas.text(b.right() - 3, b.bottom() - 1, "▾", mark);
+        }
+        let shown = self.items.iter().enumerate().skip(self.scroll).take(rows);
+        for (row, (i, item)) in shown.enumerate() {
+            let y = b.y + 1 + row as i32;
+            if item.separator {
+                let rule = TextStyle { fg: border, bg: panel, bold: false };
+                canvas.text(b.x, y, "├", rule);
+                for x in b.x + 1..b.right() - 1 {
+                    canvas.text(x, y, "─", rule);
+                }
+                canvas.text((b.right() - 1).max(b.x + 1), y, "┤", rule);
+                continue;
+            }
+            // the row a submenu opened from stays lit while the submenu is open
+            let open = self.child.is_some_and(|(_, at)| at == i);
+            let current = self.selectable && (i == self.cursor || open) && item.enabled;
+            let colors = cx.theme().row_colors(current, if item.enabled { text } else { faint });
+            // the whole row is the fill, not just its label and its hint
+            let fill = current && !colors.bar;
+            if fill {
+                for x in b.x + 1..b.right() - 1 {
+                    if let Some(cell) = canvas.cell(x, y) {
+                        *cell = Cell::new(' ', colors.fg, colors.bg);
+                    }
+                }
+            }
+            let look = TextStyle { fg: colors.fg, bg: colors.bg, bold: current };
+            let lead = if colors.bar { Theme::ROW_BAR_GLYPH } else { " " };
+            let mut x = b.x + 1;
+            x += canvas.text(x, y, lead, look);
+            x += canvas.text(x, y, &ellipsize(&item.label, b.w - 3), look);
+            canvas.text(x, y, " ", look);
+            let quiet = if fill { colors.fg } else { dim };
+            if item.submenu.is_some() {
+                let arrow = TextStyle { fg: quiet, bg: colors.bg, bold: false };
+                canvas.text(b.right() - 3, y, "›", arrow);
+                continue;
+            }
+            let Some(hint) = Self::hint_of(item) else { continue };
+            let at = b.right() - 2 - key_hints::columns(&hint, cx.theme().key_hints);
+            if at > b.x + 1 + width::of_text(&item.label) {
+                let colors = HintColors {
+                    fg: if fill { Color::palette(232) } else { dim },
+                    bg: colors.bg,
+                    cap_bg: key_hints::cap_color(text, colors.bg, fill),
+                };
+                canvas.key_hint(at, y, &hint, colors);
+            }
+        }
+    }
+
+    fn key(&mut self, cx: &mut Cx<'_, A, ()>, key: &KeyEvent) -> bool {
+        let walks = matches!(key.key, Key::Up | Key::Down | Key::Enter);
+        if self.other_keys.is_some() && key.key != Key::Escape && !(self.selectable && walks) {
+            let mut other = self.other_keys.take().expect("just seen");
+            let me = cx.ui.me();
+            cx.ui.close(me);
+            other(cx.app, &mut cx.ui, key);
+            self.other_keys = Some(other);
+            return true;
+        }
+        match key.key {
+            // back to the menu it opened from
+            Key::Left if self.parent.is_some() => {
+                let me = cx.ui.me();
+                cx.ui.close(me);
+            }
+            Key::Right if self.items.get(self.cursor).is_some_and(|i| i.submenu.is_some()) => {
+                self.open_child(cx, self.cursor);
+            }
+            Key::Escape => {
+                let me = cx.ui.me();
+                cx.ui.close(me);
+            }
+            Key::Up | Key::Down => {
+                let next = match key.key {
+                    Key::Up => self.enabled_before(self.cursor),
+                    _ => self.enabled_from(self.cursor + 1),
+                };
+                self.cursor = next.unwrap_or(self.cursor);
+                let rows = Self::rows(self.boxed(cx));
+                self.keep_cursor_shown(rows);
+            }
+            Key::Enter | Key::Space => self.pick(cx, self.cursor),
+            Key::Char => {
+                let row = self.items.iter().position(|i| i.enabled && i.key == Some(key.ch));
+                if let Some(row) = row {
+                    self.pick(cx, row);
+                }
+            }
+            _ => {}
+        }
+        // nothing gets past an open menu
+        true
+    }
+
+    fn mouse(&mut self, cx: &mut Cx<'_, A, ()>, event: &MouseEvent) -> bool {
+        let b = self.boxed(cx);
+        let rows = Self::rows(b);
+        let inside = b.contains(event.x, event.y);
+        if matches!(event.kind, MouseKind::WheelDown | MouseKind::WheelUp) && inside {
+            let last = self.items.len().saturating_sub(rows);
+            self.scroll = match event.kind {
+                MouseKind::WheelDown => (self.scroll + 3).min(last),
+                _ => self.scroll.saturating_sub(3).min(last),
+            };
+            // the highlight comes along, so it stays in sight
+            let next = if self.cursor < self.scroll {
+                self.enabled_from(self.scroll)
+            } else if self.cursor >= self.scroll + rows {
+                self.enabled_before(self.scroll + rows)
+            } else {
+                None
+            };
+            self.cursor = next.unwrap_or(self.cursor);
+            return true;
+        }
+        let row = event.y.wrapping_sub(b.y).wrapping_sub(1);
+        let row = (0..rows as i32).contains(&row).then(|| self.scroll + row as usize);
+        let row = row.filter(|&i| i < self.items.len());
+        match (event.kind, row) {
+            (MouseKind::Motion, Some(i))
+                if self.selectable && self.items[i].enabled && i != self.cursor =>
+            {
+                self.cursor = i;
+                // resting on a row with a submenu opens it; on another row the open one goes
+                if self.items[i].submenu.is_some() {
+                    self.open_child(cx, i);
+                } else {
+                    self.close_child(cx);
+                }
+                true
+            }
+            (MouseKind::Release, Some(i)) => {
+                self.pick(cx, i);
+                true
+            }
+            (kind, _) => kind != MouseKind::Press || inside,
+        }
+    }
+
+    fn asked(&mut self, cx: &mut Cx<'_, A, ()>, question: &mut dyn Any) -> bool {
+        if let Some(closed) = question.downcast_mut::<SubmenuClosed<A::Msg>>() {
+            if let Some(submenu) = self.items.get_mut(closed.row).and_then(|i| i.submenu.as_mut()) {
+                *submenu = std::mem::take(&mut closed.items);
+            }
+            if self.child.is_some_and(|(_, row)| row == closed.row) {
+                self.child = None;
+            }
+            cx.ui.repaint();
+            return true;
+        }
+        false
+    }
+
+    fn detached(&mut self, cx: &mut Cx<'_, A, ()>) {
+        if let Some(parent) = &self.parent {
+            let mut closed =
+                SubmenuClosed { row: parent.row, items: std::mem::take(&mut self.items) };
+            cx.ui.ask(cx.app, parent.menu, &mut closed);
+        }
+        cx.ui.emit(());
+    }
+}

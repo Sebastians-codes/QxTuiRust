@@ -51,7 +51,12 @@ impl Widget<Quiet> for Box_ {
             MouseKind::Release => self.from = None,
             MouseKind::Motion if self.from.is_some_and(|from| from != at) => {
                 self.from = None;
-                let data = DragData { payload: Box::new(self.name), label: "one".into(), count: 1 };
+                let data = DragData {
+                    payload: Box::new(self.name),
+                    label: "one".into(),
+                    count: 1,
+                    lift: None,
+                };
                 let me = cx.ui.me();
                 assert!(cx.ui.begin_drag(me, data, at));
                 return true;
@@ -177,9 +182,24 @@ fn a_target_that_leaves_is_forgotten_and_one_drag_runs_at_a_time() {
     let mut rig = Rig::new();
     rig.pick_up();
     rig.send(MouseKind::Motion, 0, 14, false);
-    let data = DragData { payload: Box::new(()), label: String::new(), count: 1 };
+    let data = DragData { payload: Box::new(()), label: String::new(), count: 1, lift: None };
     let a = rig.a;
     assert!(!rig.ui.begin_drag(a, data, Point::new(0, 0)));
     rig.ui.remove(rig.b);
     assert_eq!(rig.ui.drag().unwrap().target(), None);
+}
+
+#[test]
+fn a_drag_cancelled_makes_room_for_the_next_at_once() {
+    let mut rig = Rig::new();
+    rig.pick_up();
+    rig.send(MouseKind::Motion, 0, 14, false);
+    let data = DragData { payload: Box::new(()), label: String::new(), count: 1, lift: None };
+    rig.ui.cancel_drag();
+    let a = rig.a;
+    assert!(rig.ui.begin_drag(a, data, Point::new(0, 0)));
+    // the next event tells of the first one's end, and the second runs on
+    let told = rig.send(MouseKind::Motion, 0, 15, false);
+    assert!(told.starts_with(&["leave b".into(), "ended None".into()]), "{told:?}");
+    assert!(rig.ui.drag().is_some());
 }
