@@ -104,7 +104,10 @@ pub(super) fn char(out: &mut Vec<u8>, c: char) {
     if c.is_ascii() {
         out.push(c as u8);
     } else {
-        out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+        let mut bytes = [0; 4];
+        let end = out.len() + c.encode_utf8(&mut bytes).len();
+        out.extend_from_slice(&bytes);
+        out.truncate(end);
     }
 }
 

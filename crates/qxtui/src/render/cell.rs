@@ -155,6 +155,21 @@ impl Cell {
         Some((at >> PLACE_COL_BITS, at & ((1 << PLACE_COL_BITS) - 1)))
     }
 
+    /// A character below U+1100, not an image's cell or half of a wide one: what nearly
+    /// every cell is, told by one comparison.
+    pub(super) const fn is_simple(&self) -> bool {
+        self.glyph & (CHAR | PLACE | PAD) < 0x1100
+    }
+
+    /// `==` without a branch per field, for the loops that compare whole screens.
+    pub(super) const fn equals(&self, o: &Cell) -> bool {
+        (self.fg.raw() ^ o.fg.raw()
+            | self.bg.raw() ^ o.bg.raw()
+            | self.underline.raw() ^ o.underline.raw())
+            == 0
+            && self.glyph == o.glyph
+    }
+
     /// A plain blank: no image, no half of a wide character (its style may still draw a line).
     pub const fn is_blank(&self) -> bool {
         self.glyph & (CHAR | PLACE | PAD) == ' ' as u32

@@ -902,11 +902,18 @@ fn the_terminal_shows_every_fuzzed_frame() {
 
 #[test]
 fn big_frames_in_parallel_bands_show_exactly_the_buffer() {
+    // none, two, more than one a core, and more than the rows allow
+    for threads in [1, 2, 4, 64] {
+        frames_in_bands_show_the_buffer(threads);
+    }
+}
+
+fn frames_in_bands_show_the_buffer(threads: usize) {
     let (w, h) = (320, 120);
     let mut back = CellBuffer::new(w, h);
     let mut r = Renderer::new(w, h);
     r.use_rep = true;
-    r.threads = 4;
+    r.threads = threads;
     let mut screen = TerminalScreen::new(w, h);
     let mut rng = Rng(11);
     for n in 0..10u8 {

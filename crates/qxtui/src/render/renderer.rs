@@ -410,7 +410,7 @@ impl Renderer {
             }
             let mut x = 0;
             while x < width {
-                x += new[x..].iter().zip(&old[x..]).take_while(|(a, b)| a == b).count();
+                x += new[x..].iter().zip(&old[x..]).take_while(|(a, b)| a.equals(b)).count();
                 if x >= width {
                     break;
                 }
@@ -538,12 +538,16 @@ impl Frame<'_> {
         if band_out.len() < bands {
             band_out.resize_with(bands, || Vec::with_capacity(64 * 1024));
         }
-        let band = |b: usize, out: &mut Vec<u8>| {
+        let band = |b: usize, slot: &mut Vec<u8>| {
+            // written from a local: the slots' lengths share cache lines, and every push
+            // on one core would take the line from the others
+            let mut out = std::mem::take(slot);
             out.clear();
             let y0 = rect.y + rect.h * b as i32 / bands as i32;
             let y1 = rect.y + rect.h * (b as i32 + 1) / bands as i32;
             let part = DamageRect::new(rect.x, y0, rect.w, y1 - y0);
-            self.serialize_rect(out, &mut Pen::default(), part, skip_unchanged, rows);
+            self.serialize_rect(&mut out, &mut Pen::default(), part, skip_unchanged, rows);
+            *slot = out;
         };
         std::thread::scope(|scope| {
             let (first, rest) = band_out[..bands].split_at_mut(1);
@@ -632,13 +636,11 @@ impl Frame<'_> {
                     break;
                 }
 
-                if skip_unchanged && plain(&cell) && cell == prev[i] && settled(row, prev, i) {
+                if skip_unchanged && plain(&cell) && cell.equals(&prev[i]) && settled(row, prev, i)
+                {
+                    // the cells after it need no `settled`: their left neighbour is unchanged
                     let mut end = i + 1;
-                    while end < right as usize
-                        && plain(&row[end])
-                        && row[end] == prev[end]
-                        && settled(row, prev, end)
-                    {
+                    while end < right as usize && row[end].equals(&prev[end]) && plain(&row[end]) {
                         end += 1;
                     }
                     let end = end as i32;
@@ -809,9 +811,13 @@ fn settled(row: &[Cell], prev: &[Cell], x: usize) -> bool {
 /// A one-column cell with nothing special about it: safe to jump over. Wide characters and
 /// those past the Basic Multilingual Plane are always sent whole.
 fn plain(c: &Cell) -> bool {
+    c.is_simple() || plain_past_latin(c)
+}
+
+fn plain_past_latin(c: &Cell) -> bool {
     !c.is_pad()
         && (c.place().is_some()
-            || matches!(c.ch(), '\0'..'\u{1100}' | '\u{2500}'..='\u{259F}' | '\u{2800}'..='\u{28FF}'))
+            || matches!(c.ch(), '\u{2500}'..='\u{259F}' | '\u{2800}'..='\u{28FF}'))
 }
 
 /// Whether a terminal might give this character another width than we did: emoji, anything
