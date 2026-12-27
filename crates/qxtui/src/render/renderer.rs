@@ -700,14 +700,13 @@ impl Frame<'_> {
                     ),
                     _ => (cell.fg, cell.style()),
                 };
-                let mut ink = set_ink(out, pen.ink, fg, cell.bg, style);
+                let ink = set_ink(out, &mut pen.ink, fg, cell.bg, style);
                 // the underline's colour only where a line is drawn, so an underlined word
                 // costs one change, not two
                 if style.has(UNDERLINES) && cell.underline != ink.underline {
                     underline_color(out, cell.underline);
                     ink.underline = cell.underline;
                 }
-                pen.ink = Some(ink);
 
                 if let Some((image_row, col)) = cell.place() {
                     // a cell that goes on the run just written (same image and row, the next
@@ -771,7 +770,11 @@ impl Frame<'_> {
                 }
                 x += 1;
                 // a repeat is looked for from each cell, so with REP they go one at a time
-                if ch.is_ascii() && !self.use_rep && pen.x == Some(x) {
+                if ch.is_ascii()
+                    && !self.use_rep
+                    && pen.x == Some(x)
+                    && let Some(ink) = &pen.ink
+                {
                     let (from, to) = (x as usize, right.min(content_end) as usize);
                     let unchanged = skip_unchanged.then(|| &prev[from..to.max(from)]);
                     x += characters(out, ink, &row[from..to.max(from)], unchanged) as i32;
@@ -820,7 +823,7 @@ impl Frame<'_> {
         let (fg, style) = pen.ink.map_or((Color::DEFAULT, Style::NONE), |ink| {
             (ink.fg, Style::from_bits(ink.style.bits() & KEEP_ON_BLANK.bits()))
         });
-        pen.ink = Some(set_ink(out, pen.ink, fg, bg, style));
+        set_ink(out, &mut pen.ink, fg, bg, style);
         out.extend_from_slice(b"\x1b[K");
     }
 }
@@ -828,7 +831,7 @@ impl Frame<'_> {
 /// Sends the characters of the cells from the front that need nothing else: printable ASCII
 /// that the pen is already right for, and changed since `prev`, where that is given. Answers
 /// how many. Text is mostly such runs, and the loop around them has far more to ask.
-fn characters(out: &mut Vec<u8>, pen: Ink, row: &[Cell], prev: Option<&[Cell]>) -> usize {
+fn characters(out: &mut Vec<u8>, pen: &Ink, row: &[Cell], prev: Option<&[Cell]>) -> usize {
     let lined = pen.style.has(UNDERLINES);
     let fits = |cell: &Cell| {
         cell.fg == pen.fg
@@ -899,19 +902,33 @@ fn measures_oddly(c: char, next_is_pad: bool) -> bool {
 
 /// Brings the pen to these colours and styles, sending only what changes (a moving picture
 /// changes one colour far more often than both), and answers what it then holds.
-fn set_ink(out: &mut Vec<u8>, held: Option<Ink>, fg: Color, bg: Color, style: Style) -> Ink {
-    let Some(ink) = held else {
-        full_sgr(out, fg, bg, style);
-        return Ink { fg, bg, style, underline: Color::DEFAULT };
-    };
-    if (fg, bg, style) != (ink.fg, ink.bg, ink.style) {
-        if style == ink.style && fg != ink.fg && bg != ink.bg && fg.is_rgb() && bg.is_rgb() {
-            writer::rgb_both(out, fg, bg);
-        } else {
-            changed_sgr(out, ink, fg, bg, style);
+fn set_ink<'a>(
+    out: &mut Vec<u8>,
+    held: &'a mut Option<Ink>,
+    fg: Color,
+    bg: Color,
+    style: Style,
+) -> &'a mut Ink {
+    // changed where it lies: handed back by value, it is stored in words and read back in
+    // pairs, and the processor waits for that on every cell of a moving picture
+    match held {
+        Some(ink) => {
+            if (fg, bg, style) != (ink.fg, ink.bg, ink.style) {
+                if style == ink.style && fg != ink.fg && bg != ink.bg && fg.is_rgb() && bg.is_rgb()
+                {
+                    writer::rgb_both(out, fg, bg);
+                } else {
+                    changed_sgr(out, *ink, fg, bg, style);
+                }
+                (ink.fg, ink.bg, ink.style) = (fg, bg, style);
+            }
+            ink
+        }
+        None => {
+            full_sgr(out, fg, bg, style);
+            held.insert(Ink { fg, bg, style, underline: Color::DEFAULT })
         }
     }
-    Ink { fg, bg, style, ..ink }
 }
 
 fn underline_code(style: Style) -> &'static [u8] {
@@ -1023,7 +1040,7 @@ pub fn write_lines(back: &CellBuffer, out: &mut Vec<u8>, color: bool) {
     for row in back.cells().chunks_exact(back.width() as usize) {
         let end = row.iter().rposition(|c| !is_empty_tail(c)).map_or(0, |i| i + 1);
         // each line starts on the default pen, so one in default colours has no escape
-        let mut ink = Ink::PLAIN;
+        let mut held = Some(Ink::PLAIN);
         for (x, cell) in row[..end].iter().enumerate() {
             let mut cell = *cell;
             if cell.is_pad() {
@@ -1034,12 +1051,14 @@ pub fn write_lines(back: &CellBuffer, out: &mut Vec<u8>, color: bool) {
             }
             if color {
                 let (fg, style) = if cell.is_blank() {
-                    let kept = ink.style.bits() & KEEP_ON_BLANK.bits();
-                    (ink.fg, Style::from_bits(kept | cell.style().without(KEEP_ON_BLANK).bits()))
+                    let (last_fg, last) =
+                        held.map_or((Color::DEFAULT, Style::NONE), |ink| (ink.fg, ink.style));
+                    let kept = last.bits() & KEEP_ON_BLANK.bits();
+                    (last_fg, Style::from_bits(kept | cell.style().without(KEEP_ON_BLANK).bits()))
                 } else {
                     (cell.fg, cell.style())
                 };
-                ink = set_ink(out, Some(ink), fg, cell.bg, style);
+                let ink = set_ink(out, &mut held, fg, cell.bg, style);
                 if style.has(UNDERLINES) && cell.underline != ink.underline {
                     underline_color(out, cell.underline);
                     ink.underline = cell.underline;
@@ -1052,7 +1071,7 @@ pub fn write_lines(back: &CellBuffer, out: &mut Vec<u8>, color: bool) {
                 None => writer::char(out, shown(row, x)),
             }
         }
-        if ink != Ink::PLAIN {
+        if held != Some(Ink::PLAIN) {
             out.extend_from_slice(b"\x1b[0m");
         }
         out.push(b'\n');
