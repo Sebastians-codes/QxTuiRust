@@ -231,7 +231,11 @@ impl KeyParser {
         _ = rest.read_until(b'~', &mut self.paste);
         if self.paste.ends_with(PASTE_END) {
             let body = &self.paste[..self.paste.len() - PASTE_END.len()];
-            let text = String::from_utf8_lossy(body).into_owned();
+            // the lossy decoder goes byte by byte, and nearly every paste is sound
+            let text = match std::str::from_utf8(body) {
+                Ok(text) => text.to_owned(),
+                Err(_) => String::from_utf8_lossy(body).into_owned(),
+            };
             self.pastes.push_back((text, self.mouse_in));
             self.paste.clear();
             self.state = State::Ground;
