@@ -618,13 +618,7 @@ impl Frame<'_> {
         } else {
             match pen.x {
                 Some(at) if pen.y == Some(y) && x > at => writer::csi_count(out, x - at, b'C'),
-                _ => {
-                    out.extend_from_slice(b"\x1b[");
-                    writer::int(out, y + 1);
-                    out.push(b';');
-                    writer::int(out, x + 1);
-                    out.push(b'H');
-                }
+                _ => writer::cup(out, y + 1, x + 1),
             }
         }
         (pen.x, pen.y) = (Some(x), Some(y));

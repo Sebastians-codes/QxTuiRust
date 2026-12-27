@@ -70,6 +70,23 @@ pub(super) fn csi_count(out: &mut Vec<u8>, n: i32, f: u8) {
     out.push(f);
 }
 
+/// CUP: the cursor to `row` and `column`, both from 1. A moving cursor is said before every wide
+/// character, so the sequence is one write; a screen past 999 cells takes the long way.
+pub(super) fn cup(out: &mut Vec<u8>, row: i32, column: i32) {
+    if !(0..1000).contains(&row) || !(0..1000).contains(&column) {
+        out.extend_from_slice(b"\x1b[");
+        int(out, row);
+        out.push(b';');
+        int(out, column);
+        out.push(b'H');
+        return;
+    }
+    let mut s = Sequence::new(out, b"\x1b[");
+    s.number(row as usize);
+    s.number(column as usize);
+    s.end(Some(b'H'));
+}
+
 /// A colour component with the `;` after it, and how long the two are.
 const COMPONENT: [([u8; 4], u8); 256] = {
     let mut table = [([b';'; 4], 0); 256];
@@ -115,13 +132,27 @@ impl<'a> Sequence<'a> {
         self.len += N;
     }
 
+    /// A number below 1000 with the `;` after it.
+    #[inline(always)]
+    fn number(&mut self, n: usize) {
+        if n < 256 {
+            let (text, len) = &COMPONENT[n];
+            self.out[self.len..self.len + 4].copy_from_slice(text);
+            self.len += usize::from(*len);
+        } else {
+            let entry = SMALL[n];
+            let digits = usize::from(entry[3]);
+            self.out[self.len..self.len + 3].copy_from_slice(&entry[..3]);
+            self.out[self.len + digits] = b';';
+            self.len += digits + 1;
+        }
+    }
+
     /// `r;g;b;`
     #[inline(always)]
     fn rgb(&mut self, c: Color) {
         for part in [c.r(), c.g(), c.b()] {
-            let (text, len) = &COMPONENT[usize::from(part)];
-            self.out[self.len..self.len + 4].copy_from_slice(text);
-            self.len += usize::from(*len);
+            self.number(usize::from(part));
         }
     }
 
@@ -204,6 +235,17 @@ mod tests {
             out.push(b'x');
             char(&mut out, c);
             assert_eq!(out[1..], *c.encode_utf8(&mut [0; 4]).as_bytes(), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn cursor_positions_are_written_as_the_standard_library_writes_them() {
+        for n in -2..1200 {
+            for (row, column) in [(n, 1), (1, n), (n, 999 - n)] {
+                let mut out = vec![b'x'];
+                cup(&mut out, row, column);
+                assert_eq!(String::from_utf8(out), Ok(format!("x\x1b[{row};{column}H")));
+            }
         }
     }
 
