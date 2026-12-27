@@ -358,15 +358,19 @@ fn diff_line(line: &str, start: usize, tokens: &mut Vec<Token>) {
 /// The ASCII bytes, as bits, that a comment, a string, a variable or a directive of the language
 /// can begin with.
 fn starts(language: &Language) -> u128 {
-    let markers = language.blocks.iter().map(|b| &b.open).chain(&language.line_comments);
+    // one plain loop for each: chained iterators cost several times as much, on every line
     let mut bits = 0;
-    for marker in markers {
-        match marker.as_bytes().first() {
-            // an empty marker is found everywhere
-            None => return u128::MAX,
-            Some(&b @ ..0x80) => bits |= 1 << b,
-            Some(_) => {}
-        }
+    let mut marker = |marker: &str| match marker.as_bytes().first() {
+        // an empty marker is found everywhere
+        None => bits = u128::MAX,
+        Some(&b @ ..0x80) => bits |= 1 << b,
+        Some(_) => {}
+    };
+    for block in &language.blocks {
+        marker(&block.open);
+    }
+    for comment in &language.line_comments {
+        marker(comment);
     }
     let sets = [
         &language.string_prefixes,
@@ -374,9 +378,16 @@ fn starts(language: &Language) -> u128 {
         &language.variable_prefixes,
         &language.directive_chars,
     ];
-    let own = [language.lifetimes.then_some(b'\''), language.symbols.then_some(b':')];
-    let set_bytes = sets.iter().flat_map(|set| set.bytes()).filter(u8::is_ascii);
-    set_bytes.chain(own.into_iter().flatten()).fold(bits, |bits, b| bits | 1 << b)
+    for set in sets {
+        for b in set.bytes() {
+            if b.is_ascii() {
+                bits |= 1 << b;
+            }
+        }
+    }
+    bits |= u128::from(language.lifetimes) << b'\'';
+    bits |= u128::from(language.symbols) << b':';
+    bits
 }
 
 /// Reads `line[start..end]` as code. No token passes `end`: what follows belongs to whoever
