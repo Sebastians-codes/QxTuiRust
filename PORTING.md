@@ -35,6 +35,9 @@ is designed before this starts.
 
 ## 3. Widgets (after 2)
 
+`widgets/line_edit` is the editing half of Widgets/TextField, drawn by no one yet; parity
+`lineedit`.
+
 First those xidian and Edi use, then the rest.
 
 Plasma brings its allocation case with it: a steady frame makes none (`PlasmaTests.cs:175`), in
