@@ -22,6 +22,9 @@ pub const START: i32 = -1;
 
 /// Lines longer than this, in UTF-16 units, get no tokens from a direct call: minified files are not worth a frame.
 const MAX_LINE: usize = 2000;
+/// How deep holes nest: each level is a recursion. A level takes at least two characters, so a
+/// line of [`MAX_LINE`] never gets here.
+const MAX_HOLES: usize = 1000;
 
 /// The tokens of a line from `start` on, written into `into` (cleared first) in order. `block`
 /// carries an open multi-line construct to the next line; start it at [`START`].
@@ -63,7 +66,7 @@ fn scan(line: &str, start: usize, language: &Language, block: &mut i32, tokens: 
         Mode::Markdown => markdown_line(line, start, language, block, tokens),
         Mode::Diff => diff_line(line, start, tokens),
         mode => {
-            code(line, start, line.len(), language, block, tokens);
+            code(line, start, line.len(), language, block, tokens, 0);
             match mode {
                 Mode::Json => json_keys(line, tokens),
                 Mode::Yaml => yaml_keys(line, start, tokens),
@@ -324,6 +327,7 @@ fn code(
     language: &Language,
     block: &mut i32,
     tokens: &mut Vec<Token>,
+    holes: usize,
 ) {
     let mut i = start;
     let mut naming = false; // the last word was a definer: the next one is a function's name
@@ -362,11 +366,11 @@ fn code(
             push(tokens, i, end - i, if doc { TokenKind::DocComment } else { TokenKind::Comment });
             break;
         } else if let Some(quote) = string_start(line, i, start, end, language) {
-            i = scan_string(line, i, quote, end, language, tokens);
+            i = scan_string(line, i, quote, end, language, tokens, holes);
         } else if language.quotes.contains(c) {
-            i = scan_string(line, i, i, end, language, tokens);
+            i = scan_string(line, i, i, end, language, tokens, holes);
         } else if c == '\'' && language.lifetimes {
-            i = char_or_lifetime(line, i, end, language, tokens);
+            i = char_or_lifetime(line, i, end, language, tokens, holes);
         } else if language.variable_prefixes.contains(c)
             && let Some(to) = variable_end(line, i, end)
         {
@@ -589,12 +593,15 @@ fn scan_string(
     end: usize,
     language: &Language,
     tokens: &mut Vec<Token>,
+    holes: usize,
 ) -> usize {
     let Some(q) = char_at(line, quote) else { return end };
     let prefix = &line[from..quote];
     let verbatim = language.verbatim && prefix.contains('@');
     let interpolation = language.interpolations.iter().find(|p| {
-        p.quote == q && (p.prefix.is_empty() || prefix.chars().any(|c| p.prefix.contains(c)))
+        holes < MAX_HOLES
+            && p.quote == q
+            && (p.prefix.is_empty() || prefix.chars().any(|c| p.prefix.contains(c)))
     });
     let mut out = Segments { tokens, from };
     let mut i = quote + q.len_utf8();
@@ -623,7 +630,7 @@ fn scan_string(
                 let close = hole_end(line, inner, end, &hole.close);
                 out.mark(i, hole.open.len(), TokenKind::Escape);
                 let mut ignored = START;
-                code(line, inner, close, language, &mut ignored, out.tokens);
+                code(line, inner, close, language, &mut ignored, out.tokens, holes + 1);
                 i = end;
                 if close < end && close + hole.close.len() <= end {
                     push(out.tokens, close, hole.close.len(), TokenKind::Escape);
@@ -712,13 +719,14 @@ fn char_or_lifetime(
     end: usize,
     language: &Language,
     tokens: &mut Vec<Token>,
+    holes: usize,
 ) -> usize {
     let is_char = char_at(line, i + 1).is_some_and(|first| {
         let after = i + 1 + first.len_utf8();
         after < end && (first == '\\' || char_at(line, after) == Some('\''))
     });
     if is_char {
-        return scan_string(line, i, i, end, language, tokens);
+        return scan_string(line, i, i, end, language, tokens, holes);
     }
     let to = word_end(line, i + 1);
     push(tokens, i, (to - i).max(1), TokenKind::Type);
@@ -870,7 +878,7 @@ fn markup(line: &str, start: usize, language: &Language, block: &mut i32, tokens
                 *block = embed(host, &inner, inner_block);
                 return;
             };
-            code(line, start, close, &inner, &mut inner_block, tokens);
+            code(line, start, close, &inner, &mut inner_block, tokens, 0);
             i = close;
         }
         *block = START;
@@ -945,7 +953,7 @@ fn markup(line: &str, start: usize, language: &Language, block: &mut i32, tokens
                     if host == 0 { &language::JAVASCRIPT } else { &language::CSS };
                 let close = find_closer(line, i, host);
                 let mut inner_block = START;
-                code(line, i, close.unwrap_or(line.len()), inner, &mut inner_block, tokens);
+                code(line, i, close.unwrap_or(line.len()), inner, &mut inner_block, tokens, 0);
                 let Some(close) = close else {
                     *block = embed(host, inner, inner_block);
                     return;

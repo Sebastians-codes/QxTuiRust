@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
 use super::TokenKind::*;
+use super::highlight::tokenize_any_length;
 use super::{
-    Language, Rule, START, TokenKind, c_like, embedded_in, for_name, for_path, for_path_or_name,
-    register, registered, tokenize, unregister,
+    Highlighter, Language, Rule, START, TokenKind, c_like, embedded_in, for_name, for_path,
+    for_path_or_name, name_for_path, register, registered, tokenize, unregister,
 };
 
 fn language(path: &str) -> Arc<Language> {
@@ -636,4 +637,46 @@ fn a_character_past_the_first_plane_is_never_cut_in_half() {
     has(&t, "\\😀", Escape);
     sound("a.cs", "\"\\u12😀😀\"");
     has(&lex("a.rs", &["let c = '😀';"]), "'😀'", String);
+}
+
+#[test]
+fn the_highlighter_carries_blocks_across_lines_and_languages_have_names() {
+    let mut h = Highlighter::new(for_name("cs"));
+    assert_eq!(h.line("/* open")[0].kind, Comment);
+    assert_eq!(h.line("still */ int x = 1;")[0].kind, Comment);
+    assert_eq!(name_for_path("a/b/Table.cs"), "cs");
+    assert_eq!(name_for_path("docker/Dockerfile"), "Dockerfile");
+    assert_eq!(name_for_path("notes.txt"), "");
+    assert!(Highlighter::new(for_name("nope")).line("int x;").is_empty());
+    assert!(for_name("python").is_some());
+    assert!(Arc::ptr_eq(&for_name("rs").unwrap(), &for_name("rust").unwrap()));
+}
+
+#[test]
+fn a_path_or_a_name_finds_a_language() {
+    let same = |a: &str, b: &str| Arc::ptr_eq(&for_path_or_name(a).unwrap(), &for_name(b).unwrap());
+    assert!(same("src/App.cs", "cs"));
+    assert!(same("cs", "cs"));
+    assert!(same("python", "python"));
+    assert!(for_path_or_name("docker/Dockerfile").is_some());
+    assert!(for_path_or_name("notes.txt").is_none());
+    assert!(for_path_or_name("").is_none());
+}
+
+#[test]
+fn holes_nested_too_deep_stay_string_instead_of_overflowing_the_stack() {
+    let line = "`${".repeat(20_000);
+    let js = language("js");
+    // the stack a spawned thread gets
+    let tokens = std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let mut tokens = Vec::new();
+            tokenize_any_length(&line, 0, &js, &mut START.clone(), &mut tokens);
+            tokens
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(tokens.iter().filter(|t| t.kind == Escape).count(), 1000);
 }

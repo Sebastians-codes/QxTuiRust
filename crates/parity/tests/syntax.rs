@@ -157,7 +157,8 @@ fn write(out: &mut String, line: &str, tokens: &[Token]) {
 }
 
 /// What the port answers, and for each part the line whose tokens it holds.
-fn port(script: &Script) -> (Reply, Vec<String>) {
+/// The port's answers, and for each the line it read and whether its language has lifetimes.
+fn port(script: &Script) -> (Reply, Vec<(String, bool)>) {
     let mut language: Option<Arc<Language>> = None;
     let mut block = START;
     let mut tokens = Vec::new();
@@ -266,7 +267,7 @@ fn port(script: &Script) -> (Reply, Vec<String>) {
             _ = write!(out, "#{},{},{}", lines.len(), lines.valid(), lines.kept_lines());
         }
         reply.push(out.into_bytes());
-        texts.push(text);
+        texts.push((text, language.as_ref().is_some_and(|l| l.lifetimes)));
     }
     (reply, texts)
 }
@@ -314,10 +315,12 @@ fn compare(script: &Script) -> usize {
         let (w, g) = (String::from_utf8_lossy(w), String::from_utf8_lossy(g));
         // what follows the tokens (the state, the counts) must agree all the same
         let after = |s: &str| s.find(['|', '#']).map(|at| s[at..].to_owned());
-        let line = &texts[i];
+        let (line, lifetimes) = (&texts[i].0, texts[i].1);
         // SyntaxLines colours a line up to its cut; the C# gives one past 2000 units nothing
         let too_long = w.starts_with('#') && line.encode_utf16().count() > 2000;
-        if (too_long || broken(&w, line) || wide_char_literal(line)) && after(&w) == after(&g) {
+        if (too_long || broken(&w, line) || (lifetimes && wide_char_literal(line)))
+            && after(&w) == after(&g)
+        {
             passed += 1;
             continue;
         }
