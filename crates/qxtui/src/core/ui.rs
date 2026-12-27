@@ -3,31 +3,50 @@
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
 use std::marker::PhantomData;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use crate::anim::Clock;
+use crate::anim::{Clock, Scheduler};
 use crate::core::canvas::Canvas;
+use crate::core::jobs::message;
 use crate::core::theme::{Theme, ThemeRole};
 use crate::core::widget::{Cx, Erased, Flags, Node, Place, View, Widget};
 use crate::layout::{Content, Layout, NodeId, Style};
-use crate::render::{Cell, CellBuffer, RenderResult, Renderer, Style as CellStyle};
-use crate::terminal::{KeyEvent, MouseEvent};
+use crate::render::{Cell, CellBuffer, RenderResult, Renderer, Style as CellStyle, TextStyle};
+use crate::terminal::{KeyEvent, MouseEvent, restore};
 use crate::{Rect, Size};
 
 mod drag;
 mod input;
 mod mouse;
 mod resize;
+mod run;
+mod time;
+mod work;
 
 pub use drag::{Drag, DragData, DropEffect};
 pub use resize::Resizable;
+use time::{Due, Timer};
+pub use work::Sender;
 
 /// The application: its state, and the one place its messages arrive.
 pub trait App: Sized + 'static {
     type Msg: 'static;
 
     fn update(&mut self, ui: &mut Ui<Self>, msg: Self::Msg);
+
+    /// Whether a widget that panics is caught and told to [`App::widget_error`], in place of
+    /// ending the app. It needs a build that unwinds.
+    const CATCHES_WIDGET_ERRORS: bool = false;
+
+    /// The widget `id` panicked while it painted or handled input, saying `what`. One that
+    /// failed to paint shows that in its rect and is reported once until it has painted
+    /// again. Called in the middle of a frame: leave the tree alone.
+    fn widget_error(&mut self, _ui: &mut Ui<Self>, _id: WidgetId, _what: &str) {}
+
+    /// A job panicked, or no thread could be had for it: `what` it said.
+    fn fault(&mut self, _ui: &mut Ui<Self>, _what: String) {}
 
     /// Sees every key first, ahead of the focused widget; `true` keeps it.
     fn key_preview(&mut self, _ui: &mut Ui<Self>, _key: &KeyEvent) -> bool {
@@ -164,6 +183,8 @@ struct Slot<A: App> {
     limit: Rect,
     off: bool,
     painted_times: u64,
+    /// Its last paint panicked.
+    failed: bool,
 }
 
 pub(crate) struct Store<A: App> {
@@ -253,6 +274,10 @@ pub struct Ui<A: App> {
     /// The widgets whose `watch` is to be asked.
     watchers: Vec<u32>,
     tree_changed: bool,
+    /// How many updates have run.
+    updates: u32,
+    /// An update ran after the watches were asked: they are asked again at once.
+    ask_again: bool,
     needs_layout: bool,
 
     size: Size,
@@ -268,7 +293,23 @@ pub struct Ui<A: App> {
     /// Counts whatever may have overwritten painted cells behind their widgets' backs.
     epoch: u64,
     pass: u64,
-    clock: Clock,
+    /// Every transition and timer, and the clock the frames are timed by.
+    timers: Scheduler<Due>,
+    /// Stands in for `timers` while they tick, and is `None` then.
+    spare: Option<Scheduler<Due>>,
+    /// The app's timers and everything that fires once; [`Due::Listed`] names a place here.
+    listed: Vec<Option<Timer<A>>>,
+    work: work::Work<A>,
+    /// The terminal, once one is connected.
+    host: Option<Box<run::Host>>,
+    /// Runs external programs in place of the `Ui`.
+    runner: Option<run::Runner>,
+    quitting: bool,
+    /// Whether [`Ui::run`] wakes every 250 ms to ask the widgets on screen that have a
+    /// [`Widget::watch`], for values that another thread changes without a word.
+    pub live_poll: bool,
+    /// A change the writer had no room for yet: it goes with a later frame.
+    unsent: bool,
     settle_at: Option<Duration>,
 
     // kept for their capacity
@@ -364,6 +405,8 @@ impl<A: App> Ui<A> {
             dirty: Vec::new(),
             watchers: Vec::new(),
             tree_changed: false,
+            updates: 0,
+            ask_again: false,
             needs_layout: false,
             size: Size::new(width, height),
             tab_cycles: true,
@@ -374,7 +417,15 @@ impl<A: App> Ui<A> {
             renderer: Renderer::new(width, height),
             epoch: 0,
             pass: 0,
-            clock: Clock::default(),
+            timers: Scheduler::new(Clock::default()),
+            spare: Some(Scheduler::new(Clock::default())),
+            listed: Vec::new(),
+            work: work::Work::default(),
+            host: None,
+            runner: None,
+            quitting: false,
+            live_poll: true,
+            unsent: false,
             settle_at: None,
             stack: Vec::new(),
             moved: Vec::new(),
@@ -442,6 +493,7 @@ impl<A: App> Ui<A> {
                     limit: Rect::default(),
                     off: false,
                     painted_times: 0,
+                    failed: false,
                 });
                 index
             }
@@ -571,12 +623,15 @@ impl<A: App> Ui<A> {
             slot.rect = Rect::default();
             slot.watched = None;
             slot.painted_times = 0;
+            slot.failed = false;
             // a slot whose generation would start over is never used again
             if slot.generation < u32::MAX {
                 slot.generation += 1;
                 self.free.push(index);
             }
         }
+        self.forget_timers();
+        self.work.forget(&self.store);
     }
 
     fn unlink(&mut self, index: usize) {
@@ -848,11 +903,11 @@ impl<A: App> Ui<A> {
 
     /// The clock frames are timed by: a test sets a virtual one.
     pub fn set_clock(&mut self, clock: Clock) {
-        self.clock = clock;
+        self.timers.clock = clock;
     }
 
     pub fn clock_mut(&mut self) -> &mut Clock {
-        &mut self.clock
+        &mut self.timers.clock
     }
 
     // ---- what widgets say --------------------------------------------------------------
@@ -964,9 +1019,7 @@ impl<A: App> Ui<A> {
             slot.get_or_insert(connect);
         }
         if let Some(message) = message {
-            self.running += 1;
-            app.update(self, message);
-            self.running -= 1;
+            self.update(app, message);
         }
     }
 
@@ -981,22 +1034,27 @@ impl<A: App> Ui<A> {
     /// nothing when nothing changed.
     pub fn frame(&mut self, app: &mut A, out: &mut Vec<u8>) -> RenderResult {
         self.settle(app);
+        self.deliver_posted(app);
+        self.compose(app, out)
+    }
+
+    /// The rest of a frame, after what came from outside has been handled.
+    fn compose(&mut self, app: &mut A, out: &mut Vec<u8>) -> RenderResult {
         if std::mem::take(&mut self.resized) {
             // every cell starts over: keeping what overlaps would keep what widgets on their
             // way had painted over each other
-            self.base.resize(self.size.w, self.size.h, false);
-            self.renderer.resize(self.size.w, self.size.h);
-            self.settle_at = Some(self.clock.now() + RESIZE_SETTLE);
-            self.invalidate_all();
-            self.needs_layout = true;
+            self.take_size();
+            self.settle_at = Some(self.timers.clock.now() + RESIZE_SETTLE);
         }
-        let settled = self.settle_at.is_some_and(|at| self.clock.now() >= at);
+        let settled = self.settle_at.is_some_and(|at| self.timers.clock.now() >= at);
         if settled {
             self.settle_at = None;
         }
+        self.tick_timers(app);
         if self.tree_changed {
             self.rebuild_order();
         }
+        self.ask_again = false;
         // after the order, so that a widget new in this frame is asked in it
         self.check_watches(app);
         let laid_out = self.needs_layout;
@@ -1005,18 +1063,32 @@ impl<A: App> Ui<A> {
         }
         let painted = self.paint(app);
         let mut result = RenderResult::default();
-        if painted || laid_out || settled {
-            if settled {
-                self.renderer.request_clear();
-            }
-            result = self.renderer.render(&mut self.base, out, false);
+        if settled {
+            self.renderer.request_clear();
         }
+        if painted || laid_out || settled || self.unsent {
+            self.unsent = !self.host.as_ref().is_none_or(|host| host.make_way(&mut self.renderer));
+            if !self.unsent {
+                result = self.renderer.render(&mut self.base, out, false);
+            }
+        }
+        let updates = self.updates;
         self.settle(app);
+        self.ask_again = self.updates != updates && !self.watchers.is_empty();
         result
     }
 
+    /// Screen and renderer at the size there now is, with everything to be laid out and
+    /// painted again.
+    fn take_size(&mut self) {
+        self.base.resize(self.size.w, self.size.h, false);
+        self.renderer.resize(self.size.w, self.size.h);
+        self.invalidate_all();
+        self.needs_layout = true;
+    }
+
     fn check_watches(&mut self, app: &A) {
-        let now = self.clock.now();
+        let now = self.timers.clock.now();
         let mut kept = 0;
         for at in 0..self.watchers.len() {
             let index = self.watchers[at];
@@ -1046,6 +1118,14 @@ impl<A: App> Ui<A> {
             kept += 1;
         }
         self.watchers.truncate(kept);
+    }
+
+    /// Whether a widget that is on screen has a watch.
+    pub(super) fn watching(&self) -> bool {
+        let screen = Rect::new(0, 0, self.size.w, self.size.h);
+        self.watchers
+            .iter()
+            .any(|&at| !self.store.slots[at as usize].rect.intersect(screen).is_empty())
     }
 
     /// The paint order, the watchers and the dirty bits, from the tree as it now is.
@@ -1085,7 +1165,7 @@ impl<A: App> Ui<A> {
             return;
         }
         let root = self.store.slots[self.root as usize].node;
-        let now = self.clock.now();
+        let now = self.timers.clock.now();
         let mut content =
             Measure { store: &mut self.store, node_slots: &self.node_slots, app, now };
         self.layout.compute(root, self.size.w, self.size.h, &mut content);
@@ -1156,7 +1236,7 @@ impl<A: App> Ui<A> {
         let mut any = false;
         let mut from = 0;
         // one reading for the pass: it costs about as much as painting a label
-        let now = self.clock.now();
+        let now = self.timers.clock.now();
         while let Some(at) = next_bit(&self.dirty, from) {
             from = at + 1;
             self.dirty[at / 64] &= !(1 << (at % 64));
@@ -1190,20 +1270,28 @@ impl<A: App> Ui<A> {
             let mut canvas = Canvas::new(&mut ui.base, rect, clip, &ui.store.theme);
             let view =
                 View { app, store: &ui.store, slot: index, now, intact, watches: true.into() };
-            widget.paint(&view, &mut canvas);
+            let failed = guarded::<A, ()>(|| widget.paint(&view, &mut canvas)).err();
+            if let Some(what) = &failed {
+                paint_error(&mut canvas, widget.name(), what);
+            }
             ui.base.set_clip(before);
             if off {
                 dim(&mut ui.base, area, &ui.store.theme);
             }
-            Some((area, off))
+            Some((area, off, failed))
         });
-        let (Some(Some((area, off))), Some(i)) = (drawn, self.store.find(id)) else {
+        let (Some(Some((area, off, failed))), Some(i)) = (drawn, self.store.find(id)) else {
             return false;
         };
         let slot = &mut self.store.slots[i];
         slot.flags = slot.flags & !(DIRTY | HELD) | if off { 0 } else { HELD };
         slot.painted = (area, self.epoch);
         slot.painted_times += 1;
+        let first = failed.is_some() && !slot.failed;
+        slot.failed = failed.is_some();
+        if slot.failed {
+            slot.flags &= !HELD;
+        }
         // painting over its rect erased its children: they come later in the order
         for child in 0..self.store.slots[i].children.len() {
             let child = self.store.slots[i].children[child] as usize;
@@ -1212,8 +1300,55 @@ impl<A: App> Ui<A> {
                 self.mark(child);
             }
         }
+        if let Some(what) = failed
+            && first
+        {
+            self.widget_failed(app, id, &what);
+        }
         true
     }
+
+    /// Hands a widget input. One that panics is reported and has used it: nothing else
+    /// should act on what it took half.
+    fn input_to(
+        &mut self,
+        app: &mut A,
+        id: WidgetId,
+        f: impl FnOnce(&mut dyn Erased<A>, &mut A, &mut Self) -> bool,
+    ) -> bool {
+        match self.call(id, |w, ui| guarded::<A, _>(|| f(w, app, ui))) {
+            Some(Ok(used)) => used,
+            Some(Err(what)) => {
+                self.widget_failed(app, id, &what);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub(super) fn widget_failed(&mut self, app: &mut A, id: WidgetId, what: &str) {
+        self.running += 1;
+        app.widget_error(self, id, what);
+        self.running -= 1;
+    }
+}
+
+/// Runs a widget's `call`. With [`App::CATCHES_WIDGET_ERRORS`] a panic in it is answered
+/// with what it said.
+pub(super) fn guarded<A: App, R>(call: impl FnOnce() -> R) -> Result<R, String> {
+    if !A::CATCHES_WIDGET_ERRORS {
+        return Ok(call());
+    }
+    // what it half changed stays half changed
+    restore::catching(|| catch_unwind(AssertUnwindSafe(call))).map_err(|panic| message(&*panic))
+}
+
+/// What a widget that could not paint shows instead.
+fn paint_error(canvas: &mut Canvas<'_>, name: &str, what: &str) {
+    canvas.fill(crate::Color::DEFAULT);
+    let line = format!("! {name}: {what}");
+    let style = TextStyle { fg: canvas.color(ThemeRole::Danger), ..TextStyle::default() };
+    canvas.text_fit(0, 0, canvas.width(), &line, style);
 }
 
 /// The first set bit at or after `from`.

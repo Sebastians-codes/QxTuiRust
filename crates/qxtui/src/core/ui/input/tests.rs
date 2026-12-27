@@ -21,6 +21,12 @@ struct Keys {
 impl App for Keys {
     type Msg = ();
 
+    const CATCHES_WIDGET_ERRORS: bool = true;
+
+    fn widget_error(&mut self, _ui: &mut Ui<Self>, _id: WidgetId, what: &str) {
+        self.log.borrow_mut().push(format!("error {what}"));
+    }
+
     fn update(&mut self, _ui: &mut Ui<Self>, (): ()) {}
 
     fn key_preview(&mut self, _ui: &mut Ui<Self>, key: &KeyEvent) -> bool {
@@ -67,6 +73,8 @@ impl Widget<Keys> for Sink {
 
     fn key(&mut self, _cx: &mut Cx<'_, Keys, ()>, key: &KeyEvent) -> bool {
         self.log.borrow_mut().push(format!("key {} {}", self.name, key.ch));
+        // a sink handed '!' breaks
+        assert!(key.ch != '!', "broken");
         self.takes
     }
 
@@ -135,6 +143,19 @@ fn a_key_goes_to_the_preview_then_the_focused_widget_then_the_app() {
     assert!(rig.press(typed('b')).is_empty());
     rig.ui.get_mut(inner).unwrap().takes = true;
     assert_eq!(rig.press(typed('c')), ["key i c"]);
+}
+
+#[test]
+fn a_key_handler_that_panics_is_reported_and_keeps_the_key_from_the_app() {
+    let mut rig = Rig::new();
+    let root = rig.ui.root(Container::column());
+    let sink = rig.ui.add(root, rig.sink('i'));
+    rig.ui.focus(sink);
+    rig.frame();
+
+    assert_eq!(rig.press(typed('!')), ["key i !", "error broken"]);
+    // the widget is still there
+    assert_eq!(rig.press(typed('a')), ["key i a"]);
 }
 
 #[test]
