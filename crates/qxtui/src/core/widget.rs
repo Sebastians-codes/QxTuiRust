@@ -537,14 +537,14 @@ impl<'a, A: App> View<'a, A> {
         self.store.focus == Some(self.store.id(self.slot))
     }
 
-    /// Whether the widget or one under it has the keyboard: frames light up around the
-    /// focused part.
     /// Whether overlays keep their boxes to the top of the screen, see
     /// [`OverlaySettings::at_top`](crate::core::OverlaySettings).
     pub fn overlays_at_top(&self) -> bool {
         self.store.overlays_at_top
     }
 
+    /// Whether the widget or one under it has the keyboard: frames light up around the
+    /// focused part.
     pub fn has_focus_within(&self) -> bool {
         self.store.focus.is_some_and(|id| self.store.within(id, self.slot))
     }

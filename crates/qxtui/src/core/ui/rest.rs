@@ -32,8 +32,8 @@ pub(super) struct Rest<A: App> {
     item: Option<u64>,
     /// Where the pointer is.
     anchor: Point,
-    /// When the pointer will have rested, and on what.
-    /// The hint it gets then.
+    /// When the pointer will have rested, on what, on which item of it, and the hint it
+    /// gets then.
     due: Option<(Duration, WidgetId, u64, Option<String>)>,
     /// The item's hint has shown: not again until the pointer moves on.
     shown: bool,
@@ -273,11 +273,5 @@ impl<A: App> Ui<A> {
         let index = self.store.find(id).map(|i| i as u32);
         let index = index.expect("the widget that runs");
         f(&self.view_of(app, index, self.clock.now()))
-    }
-
-    /// The menu `menu` is a submenu of.
-    pub(crate) fn submenu_of(&self, menu: WidgetId) -> Option<WidgetId> {
-        let index = self.store.find(menu)?;
-        self.overlays.owner_of(index as u32)
     }
 }

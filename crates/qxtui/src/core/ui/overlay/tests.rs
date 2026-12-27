@@ -32,11 +32,12 @@ struct Fill {
     ch: char,
     paints: Rc<Kept<u32>>,
     clicks: Rc<Kept<u32>>,
+    doubles: Rc<Kept<u32>>,
 }
 
 impl Fill {
     fn new(ch: char) -> Self {
-        Self { ch, paints: Rc::default(), clicks: Rc::default() }
+        Self { ch, paints: Rc::default(), clicks: Rc::default(), doubles: Rc::default() }
     }
 }
 
@@ -64,6 +65,10 @@ impl Widget<Shell> for Fill {
 
     fn click(&mut self, _cx: &mut Cx<'_, Shell, ()>, _at: Point) {
         self.clicks.set(self.clicks.get() + 1);
+    }
+
+    fn double_click(&mut self, _cx: &mut Cx<'_, Shell, ()>, _at: Point) {
+        self.doubles.set(self.doubles.get() + 1);
     }
 }
 
@@ -132,7 +137,9 @@ impl Rig {
         ui.set_overlay_settings(OverlaySettings { animate: false, ..ui.overlay_settings() });
         let root = ui.root(Container::column());
         let base = Fill::new('T');
-        let seen = Fill { ch: 'T', paints: base.paints.clone(), clicks: base.clicks.clone() };
+        let (paints, clicks, doubles) =
+            (base.paints.clone(), base.clicks.clone(), base.doubles.clone());
+        let seen = Fill { ch: 'T', paints, clicks, doubles };
         let id = ui.add(root, base);
         ui.style_mut(id).unwrap().grow = 1.0;
         let (app, now, out) = (Shell::default(), Duration::ZERO, Vec::new());
@@ -1041,6 +1048,22 @@ fn the_wheel_drops_a_hint_that_is_still_to_come() {
     assert_eq!(rig.ui.overlay_count(), 0);
 }
 
+#[test]
+fn a_click_that_closes_a_box_comes_between_two_clicks_beside_it() {
+    let (mut rig, seen) = Rig::new(30, 10);
+    rig.step = Duration::from_millis(1);
+    rig.click(1, 9);
+    rig.open(floating("a", "line"));
+    rig.frame();
+    let (x, y) = rig.find(" x ").expect("a close button");
+    rig.click(x + 1, y);
+    assert_eq!(rig.ui.overlay_count(), 0);
+    rig.click(1, 9);
+    assert_eq!((seen.clicks.get(), seen.doubles.get()), (2, 0));
+    rig.click(1, 9);
+    assert_eq!(seen.doubles.get(), 1);
+}
+
 // ---- entrances and shadows ------------------------------------------------------------
 
 /// A 20x10 screen of `T` whose overlays open and close over time.
@@ -1109,6 +1132,19 @@ fn closing_while_opening_folds_from_where_it_was() {
     assert_eq!(rig.count('#'), shown);
     rig.later(400);
     assert_eq!(rig.count('#'), 0);
+}
+
+#[test]
+fn an_overlay_hidden_while_opening_starts_over_when_shown() {
+    let mut rig = animated();
+    let open = rig.ui.open(Fill::new('#'));
+    rig.later(0);
+    let first = rig.count('#');
+    rig.ui.hide(open);
+    rig.later(30);
+    assert!(rig.ui.show(open));
+    rig.later(0);
+    assert_eq!(rig.count('#'), first);
 }
 
 /// A card in the middle of a screen of one background, with shadows on.
@@ -1198,4 +1234,180 @@ fn what_shrinks_inside_an_overlay_leaves_nothing_of_itself() {
     rig.ui.style_mut(child).unwrap().height = Some(1);
     rig.frame();
     assert_eq!(rig.count('#'), 20);
+}
+
+// ---- shown again, and who opened what ---------------------------------------------------
+
+/// Opens a menu, or a modal, over the screen when clicked, and keeps what it opened.
+struct Opener {
+    modal: bool,
+    opened: Rc<Kept<Option<WidgetId>>>,
+}
+
+impl Styled for Opener {}
+
+impl Widget<Shell> for Opener {
+    type Event = ();
+
+    fn flags(&self) -> Flags {
+        Flags { clickable: true, ..Flags::default() }
+    }
+
+    fn paint(&mut self, _cx: &View<'_, Shell>, canvas: &mut Canvas<'_>) {
+        canvas.text(0, 0, "open", Default::default());
+    }
+
+    fn click(&mut self, cx: &mut Cx<'_, Shell, ()>, at: Point) {
+        let opened = if self.modal {
+            cx.ui.open(floating("own", "l")).into()
+        } else {
+            cx.ui.open(menu(vec![item("one")], at.x, at.y)).into()
+        };
+        self.opened.set(Some(opened));
+    }
+}
+
+fn opener(modal: bool) -> (Opener, Rc<Kept<Option<WidgetId>>>) {
+    let opened = Rc::default();
+    (Opener { modal, opened: Rc::clone(&opened) }, opened)
+}
+
+#[test]
+fn a_pick_closes_a_menu_a_widget_opened_and_nothing_else() {
+    let (mut rig, _) = Rig::new(30, 12);
+    let mut host = floating("host", "l");
+    host.body_rows = 3;
+    let host = rig.open(host);
+    let (widget, opened) = opener(false);
+    let widget = rig.ui.add(host, widget);
+    rig.ui.style_mut(widget).unwrap().height = Some(2);
+    rig.frame();
+    let at = rig.ui.rect(widget);
+    rig.click(at.x, at.y);
+    let menu = opened.get().expect("a menu");
+
+    rig.key(&KeyEvent::of(Key::Enter));
+
+    assert_eq!(rig.said(), ["one"]);
+    assert!(!rig.ui.is_open(menu));
+    assert!(rig.ui.is_open(host));
+}
+
+fn three_deep() -> ContextMenu<Shell> {
+    let third = MenuItem::sub("third", vec![item("deep")]);
+    menu(vec![MenuItem::sub("second", vec![third]), item("other")], 1, 1)
+}
+
+/// Opens the first row's submenu, and its first row's.
+fn walk_in(rig: &mut Rig) {
+    rig.key(&KeyEvent::of(Key::Right));
+    rig.key(&KeyEvent::of(Key::Right));
+}
+
+#[test]
+fn a_submenu_closed_with_one_open_beside_it_keeps_the_rows_of_both() {
+    let (mut rig, _) = Rig::new(40, 12);
+    let root = rig.ui.open(three_deep());
+    rig.frame();
+    walk_in(&mut rig);
+    assert!(rig.anywhere("deep"));
+    let second = rig.ui.get(root).unwrap().submenu().expect("open");
+
+    rig.ui.close(second);
+    rig.frame();
+    assert_eq!(rig.ui.overlay_count(), 1);
+    walk_in(&mut rig);
+
+    assert!(rig.anywhere("deep"), "{:?}", rig.said());
+    assert_eq!(rig.ui.overlay_count(), 3);
+}
+
+#[test]
+fn a_submenu_hidden_and_shown_again_has_its_rows() {
+    let (mut rig, _) = Rig::new(40, 12);
+    let root = rig.ui.open(three_deep());
+    rig.frame();
+    walk_in(&mut rig);
+    let second = rig.ui.get(root).unwrap().submenu().expect("open");
+
+    rig.ui.hide(second);
+    rig.frame();
+    assert_eq!(rig.ui.overlay_count(), 1);
+    assert!(rig.ui.show(second));
+    rig.frame();
+
+    assert!(rig.anywhere("third"));
+    assert_eq!(rig.ui.get(root).unwrap().submenu(), Some(second));
+    rig.key(&KeyEvent::of(Key::Right));
+    assert!(rig.anywhere("deep"));
+}
+
+#[test]
+fn a_menu_shown_again_and_closed_before_a_frame_leaves_no_trace() {
+    let (mut rig, _) = Rig::new(30, 7);
+    rig.ui.set_overlay_settings(OverlaySettings { animate: true, ..rig.ui.overlay_settings() });
+    let open = rig.menu(menu(vec![item("one")], 2, 1));
+    rig.ui.hide(open);
+    rig.frame();
+    rig.frame();
+    rig.step = Duration::ZERO;
+
+    rig.ui.show(open);
+    rig.ui.close(open);
+    rig.frame();
+
+    for y in 0..7 {
+        assert_eq!(rig.row(y), "T".repeat(30), "row {y}");
+    }
+}
+
+#[test]
+fn a_press_beside_a_menu_shown_again_closes_it_before_a_frame_too() {
+    let (mut rig, base) = Rig::new(40, 12);
+    let open = rig.menu(menu(vec![item("one")], 2, 1));
+    rig.ui.hide(open);
+    rig.frame();
+
+    rig.ui.show(open);
+    rig.click(35, 10);
+
+    assert!(!rig.ui.is_open(open));
+    assert_eq!(base.clicks.get(), 0);
+}
+
+#[test]
+fn what_a_widget_opened_stays_its_own_while_hidden() {
+    let (mut rig, _) = Rig::new(40, 12);
+    let top = rig.ui.parent(rig.under).unwrap();
+    let (widget, opened) = opener(true);
+    let widget = rig.ui.add(top, widget);
+    rig.ui.style_mut(widget).unwrap().height = Some(2);
+    rig.frame();
+    let at = rig.ui.rect(widget);
+    rig.click(at.x, at.y);
+    let modal = opened.get().expect("a modal");
+
+    // off the screen, it has nowhere to show what it opened
+    rig.ui.hide(modal);
+    rig.ui.detach(widget);
+    rig.frame();
+    assert!(!rig.ui.show(modal));
+    rig.ui.attach(top, widget);
+    assert!(rig.ui.show(modal));
+    rig.frame();
+
+    // and it goes with its opener, shown or hidden
+    rig.ui.remove(widget);
+    assert!(!rig.ui.is_open(modal));
+
+    let (widget, opened) = opener(true);
+    let widget = rig.ui.add(top, widget);
+    rig.ui.style_mut(widget).unwrap().height = Some(2);
+    rig.frame();
+    let at = rig.ui.rect(widget);
+    rig.click(at.x, at.y);
+    let modal = opened.get().expect("a modal");
+    rig.ui.hide(modal);
+    rig.ui.remove(widget);
+    assert!(!rig.ui.show(modal));
 }

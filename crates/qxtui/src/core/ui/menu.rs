@@ -54,16 +54,24 @@ impl<M> MenuItem<M> {
     }
 }
 
-/// What a menu asks of the one it opened from as it goes, giving its rows back.
+/// What a menu asks of one it opened from as it goes, giving its rows back.
 struct SubmenuClosed<M> {
+    /// The row of each menu on the way down from the one asked.
+    path: Vec<usize>,
+    items: Vec<MenuItem<M>>,
+}
+
+/// What a submenu shown again asks of the one it opened from, to have its rows again.
+struct SubmenuShown<M> {
+    menu: WidgetId,
     row: usize,
     items: Vec<MenuItem<M>>,
 }
 
 /// Where a submenu came from.
 struct Parent {
-    menu: WidgetId,
-    row: usize,
+    /// The menus it opened from and the row in each, the first one first.
+    chain: Vec<(WidgetId, usize)>,
     /// Without room on the right it opens left of this column.
     flip_to: i32,
 }
@@ -204,7 +212,9 @@ impl<A: App> ContextMenu<A> {
         let items = std::mem::take(self.items[row].submenu.as_mut().expect("just seen"));
         let at = Point::new(boxed.right() - 1, boxed.y + (row as i32 - self.scroll as i32));
         let mut child = ContextMenu::new(items, at);
-        child.parent = Some(Parent { menu: cx.ui.me(), row, flip_to: boxed.x + 1 });
+        let mut chain = self.parent.as_ref().map_or_else(Vec::new, |p| p.chain.clone());
+        chain.push((cx.ui.me(), row));
+        child.parent = Some(Parent { chain, flip_to: boxed.x + 1 });
         let child = cx.ui.open(child);
         self.child = Some((child.into(), row));
         cx.ui.repaint();
@@ -219,11 +229,10 @@ impl<A: App> ContextMenu<A> {
 
     /// Closes this menu and those it opened from.
     fn close_chain(&self, cx: &mut Cx<'_, A, ()>) {
-        let mut top = cx.ui.me();
-        // the first of the chain is the one none of them owns
-        while let Some(owner) = cx.ui.submenu_of(top) {
-            top = owner;
-        }
+        // not by who owns it: a widget, even an overlay, may have opened the first menu
+        let first = self.parent.as_ref().map(|p| p.chain[0].0);
+        let top = first.unwrap_or_else(|| cx.ui.me());
+        // the submenus belong to it, and go with it
         cx.ui.close(top);
     }
 
@@ -430,23 +439,58 @@ impl<A: App> Widget<A> for ContextMenu<A> {
 
     fn asked(&mut self, cx: &mut Cx<'_, A, ()>, question: &mut dyn Any) -> bool {
         if let Some(closed) = question.downcast_mut::<SubmenuClosed<A::Msg>>() {
-            if let Some(submenu) = self.items.get_mut(closed.row).and_then(|i| i.submenu.as_mut()) {
-                *submenu = std::mem::take(&mut closed.items);
+            let Some((&last, above)) = closed.path.split_last() else { return false };
+            let mut items = Some(&mut self.items);
+            for &row in above {
+                items = items.and_then(|i| i.get_mut(row)?.submenu.as_mut());
             }
-            if self.child.is_some_and(|(_, row)| row == closed.row) {
+            let Some(submenu) = items.and_then(|i| i.get_mut(last)?.submenu.as_mut()) else {
+                return false;
+            };
+            *submenu = std::mem::take(&mut closed.items);
+            if above.is_empty() && self.child.is_some_and(|(_, row)| row == last) {
                 self.child = None;
             }
             cx.ui.repaint();
             return true;
         }
+        if let Some(shown) = question.downcast_mut::<SubmenuShown<A::Msg>>() {
+            self.close_child(cx);
+            if let Some(submenu) = self.items.get_mut(shown.row).and_then(|i| i.submenu.as_mut()) {
+                shown.items = std::mem::take(submenu);
+                self.child = Some((shown.menu, shown.row));
+                cx.ui.repaint();
+            }
+            return true;
+        }
         false
     }
 
+    fn mounted(&mut self, cx: &mut Cx<'_, A, ()>) {
+        // shown again after `Ui::hide`: its rows are with the menu it opened from
+        let from = self.parent.as_ref().and_then(|p| p.chain.last());
+        if let Some(&(parent, row)) = from
+            && self.items.is_empty()
+        {
+            let mut shown = SubmenuShown { menu: cx.ui.me(), row, items: Vec::new() };
+            cx.ui.ask(cx.app, parent, &mut shown);
+            self.items = shown.items;
+        }
+    }
+
     fn detached(&mut self, cx: &mut Cx<'_, A, ()>) {
+        self.child = None;
         if let Some(parent) = &self.parent {
-            let mut closed =
-                SubmenuClosed { row: parent.row, items: std::mem::take(&mut self.items) };
-            cx.ui.ask(cx.app, parent.menu, &mut closed);
+            let items = std::mem::take(&mut self.items);
+            let mut closed = SubmenuClosed { path: Vec::new(), items };
+            // the nearest that still has the row: one gone at the same stroke has handed its
+            // own rows on already
+            for &(menu, row) in parent.chain.iter().rev() {
+                closed.path.insert(0, row);
+                if cx.ui.ask(cx.app, menu, &mut closed) {
+                    break;
+                }
+            }
         }
         cx.ui.emit(());
     }

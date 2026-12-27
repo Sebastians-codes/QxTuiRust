@@ -1,6 +1,7 @@
 //! Drag and drop between widgets: one gesture at a time, asked of what lies under the
 //! pointer at every step.
 
+use std::fmt::Write as _;
 use super::*;
 use crate::render::text::ellipsize;
 use crate::render::{TextStyle, width};
@@ -307,13 +308,14 @@ impl<A: App> Ui<A> {
         drag: &Drag,
         back: &mut CellBuffer,
         rects: &mut Vec<Rect>,
+        line: &mut String,
     ) {
         let theme = &self.store.theme;
         let screen = Rect::new(0, 0, back.width(), back.height());
         let (accent, raised) = (theme.accent, theme.panel_bg);
-        let badge =
-            if drag.count() > 1 { format!(" +{} ", drag.count() - 1) } else { String::new() };
-        let badge_w = width::of_text(&badge);
+        let more = drag.count() - 1;
+        // a space, the plus, the digits and a space
+        let badge_w = more.checked_ilog10().map_or(0, |log| log as i32 + 4);
         let at = drag.at;
         let (body, badge_at) = match &drag.lifted {
             Some(item) => {
@@ -339,17 +341,17 @@ impl<A: App> Ui<A> {
                 (body, Some(Point::new(body.right(), body.y)))
             }
             None => {
-                let text = format!(" ⧉ {}{badge}", drag.label());
-                let w = width::of_text(&text).min(screen.w.max(1));
+                line.clear();
+                _ = write!(line, " ⧉ {}", drag.label());
+                let w = (width::of_text(line) + badge_w).min(screen.w.max(1));
                 let mut x = at.x.saturating_add(2);
                 if x.saturating_add(w) > screen.w {
                     x = at.x.saturating_sub(w).saturating_sub(1).max(0);
                 }
                 let body = Rect::new(x, at.y.saturating_add(1), w, 1);
                 back.fill_rect(body, Cell::new(' ', theme.text, raised));
-                let label = format!(" ⧉ {}", drag.label());
                 let look = TextStyle { fg: theme.text, bg: raised, bold: false };
-                back.write_text_clipped(screen, x, body.y, &ellipsize(&label, w), look);
+                back.write_text_clipped(screen, x, body.y, &ellipsize(line, w), look);
                 rects.push(body);
                 (body, None)
             }
@@ -357,8 +359,10 @@ impl<A: App> Ui<A> {
         if let Some(to) = badge_at
             && badge_w > 0
         {
+            line.clear();
+            _ = write!(line, " +{more} ");
             let look = TextStyle { fg: Color::palette(232), bg: accent, bold: true };
-            back.write_text_clipped(screen, to.x, to.y, &badge, look);
+            back.write_text_clipped(screen, to.x, to.y, line, look);
             rects.push(Rect::new(to.x, to.y, badge_w, 1));
         }
         let hint = drag.hint.as_deref().filter(|h| !h.is_empty());
@@ -369,17 +373,18 @@ impl<A: App> Ui<A> {
             DropEffect::None => None,
         };
         if let Some(chip) = chip {
-            let chip = match hint {
-                Some(hint) => format!(" {chip} {hint} "),
-                None => format!(" {chip} "),
+            line.clear();
+            _ = match hint {
+                Some(hint) => write!(line, " {chip} {hint} "),
+                None => write!(line, " {chip} "),
             };
             // under the item, or above it at the bottom edge
             let y = if body.bottom() < screen.h { body.bottom() } else { body.y - 1 };
-            let room = (screen.w - width::of_text(&chip)).max(0);
+            let room = (screen.w - width::of_text(line)).max(0);
             let x = at.x.saturating_add(1).clamp(0, room);
             let look = TextStyle { fg: Color::palette(232), bg: accent, bold: false };
-            back.write_text_clipped(screen, x, y, &chip, look);
-            rects.push(Rect::new(x, y, width::of_text(&chip), 1));
+            back.write_text_clipped(screen, x, y, line, look);
+            rects.push(Rect::new(x, y, width::of_text(line), 1));
         }
     }
 

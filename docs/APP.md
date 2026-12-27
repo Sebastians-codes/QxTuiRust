@@ -263,13 +263,14 @@ All ported from `App.cs` as it is, rule for rule, since parity is whole screens:
   widget says in `overlay()`, its box in `overlay_box`, its body's place in `body_rect`.
   Closing puts focus back where it was. A dimming or clearing modal takes every key and freezes
   the painting below; a floating card passes on the keys it has no use for. A click beside an
-  overlay's box reaches what is under it. Entrance and exit animate as in the C#.
-  `ui.is_open(id)` is true from `open` to `close` or `hide`.
+  overlay's box reaches what is under it. Entrance and exit animate as in the C#. `ui.is_open(id)`
+  is true from `open` to `close` or `hide`.
 - **An overlay opened by a widget** (`cx.ui.open`: a text field's suggestions, a menu bar's
   menu, a submenu, a dropdown) belongs to it. What the overlay says is offered to the owner's
   `child` first and climbs from the owner, and it is closed when the owner leaves. One opened
   by the app (`ui.open`) has no owner; a widget that wants a dialog to outlive it says so in a
-  message and lets the app open it.
+  message and lets the app open it. Hiding keeps the owner: `show` answers false while the
+  owner is off screen, and destroying the owner destroys what it opened.
 - **Tooltips, context menus and toasts** are overlays the `Ui` opens itself.
 
 ## Layout and repaint

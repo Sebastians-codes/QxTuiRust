@@ -203,3 +203,17 @@ fn a_drag_cancelled_makes_room_for_the_next_at_once() {
     assert!(told.starts_with(&["leave b".into(), "ended None".into()]), "{told:?}");
     assert!(rig.ui.drag().is_some());
 }
+
+#[test]
+fn the_ghost_says_how_many_more_come_with_it() {
+    let mut rig = Rig::new();
+    rig.ui.set_overlay_settings(OverlaySettings { animate: false, ..rig.ui.overlay_settings() });
+    let lift = Some(Lift { area: Rect::new(0, 0, 3, 1), grab: Point::new(0, 0) });
+    let data = DragData { payload: Box::new(()), label: "a".into(), count: 11, lift };
+    let a = rig.a;
+    assert!(rig.ui.begin_drag(a, data, Point::new(2, 1)));
+    rig.ui.frame(&mut Quiet, &mut Vec::new());
+    let screen = rig.ui.screen();
+    let row: String = (0..20).map(|x| screen.get(x, 1).expect("on screen").ch()).collect();
+    assert!(row.contains(" +10 "), "{row:?}");
+}

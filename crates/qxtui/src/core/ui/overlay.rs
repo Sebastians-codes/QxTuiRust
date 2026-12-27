@@ -71,6 +71,9 @@ struct Layer {
     /// How far open it is, 1 when fully.
     reveal: f32,
     /// The box of the last frame, and where its body was put.
+    /// A frame has found its box. Until then its rect is nothing, or the one it had when
+    /// it was last on screen.
+    arranged: bool,
     boxed: Option<Rect>,
     body: Option<Rect>,
     /// Its widgets in the paint order.
@@ -85,6 +88,8 @@ struct Layer {
 struct DragLayer {
     serial: u32,
     buf: CellBuffer,
+    /// Where the ghost's words are put together, frame after frame.
+    line: String,
     opened: Option<Duration>,
     reveal: f32,
 }
@@ -116,8 +121,8 @@ pub(super) struct Overlays {
     pub(super) changed: bool,
     /// A box or a body moved: the overlays are to be laid out, whatever the base needs.
     relayout: bool,
-    /// Widgets taken out with [`Ui::hide`], to show again.
-    pub(super) hidden: Vec<WidgetId>,
+    /// Overlays taken off the screen and kept, to show again, and who had opened them.
+    pub(super) hidden: Vec<(WidgetId, Option<WidgetId>)>,
     // kept for their capacity
     rects: Vec<Rect>,
     /// Buffers of layers that left, for the ones to come: a screen of cells is too much to
@@ -297,25 +302,31 @@ impl<A: App> Ui<A> {
             return false;
         }
         let id = self.store.id(index as u32);
-        self.overlays.hidden.retain(|&h| h != id);
-        self.push_layer(index as u32, None);
+        let owner = self.overlays.hidden.iter().find(|h| h.0 == id).and_then(|h| h.1);
+        // what a widget opened is shown only while that widget is on screen
+        if owner.is_some_and(|o| !self.is_mounted(o)) {
+            return false;
+        }
+        self.overlays.hidden.retain(|h| h.0 != id);
+        self.push_layer(index as u32, owner);
         true
     }
 
     /// Closes an overlay and destroys its widgets.
     pub fn close(&mut self, id: impl Into<WidgetId>) {
         let id = id.into();
-        if self.is_open(id) || self.overlays.hidden.contains(&id) {
+        let kept = self.overlays.hidden.iter().any(|h| h.0 == id);
+        if self.is_open(id) || kept {
             self.remove(id);
         }
     }
 
-    /// Takes an overlay off the screen and keeps its widgets, to [`Ui::show`] again.
+    /// Takes an overlay off the screen and keeps its widgets, to [`Ui::show`] again. It
+    /// still belongs to the widget that opened it, and is closed when that one is.
     pub fn hide(&mut self, id: impl Into<WidgetId>) {
         let id = id.into();
         if self.is_open(id) {
             self.detach(id);
-            self.overlays.hidden.push(id);
         }
     }
 
@@ -415,6 +426,7 @@ impl<A: App> Ui<A> {
             buf,
             opened: animates.then(|| self.clock.now()),
             reveal: if animates { 0.0 } else { 1.0 },
+            arranged: false,
             boxed: None,
             body: None,
             start: 0,
@@ -436,6 +448,7 @@ impl<A: App> Ui<A> {
         self.overlays.drag = Some(DragLayer {
             serial: self.drag_serial,
             buf,
+            line: String::new(),
             opened: animate.then(|| self.clock.now()),
             reveal: if animate { 0.0 } else { 1.0 },
         });
@@ -458,7 +471,7 @@ impl<A: App> Ui<A> {
         let mut rects = Vec::new();
         // painted apart, so the last frame's cells stay what folds
         let mut unused = self.overlays.blank(self.size);
-        self.paint_drag_ghost(drag, &mut unused, &mut rects);
+        self.paint_drag_ghost(drag, &mut unused, &mut rects, &mut layer.line);
         self.overlays.keep(unused);
         let shadow = self.shadows_under(&rects);
         let from = if layer.opened.take().is_some() { layer.reveal } else { 1.0 };
@@ -478,11 +491,8 @@ impl<A: App> Ui<A> {
     pub(super) fn drop_layer(&mut self, slot: u32) -> Option<Option<WidgetId>> {
         let at = self.overlays.layer_of(slot)?;
         let animates = self.overlays.settings.animate && self.overlay_of(slot).animates;
-        let shadow = animates && {
-            let rects = self.painted_rects(slot);
-            self.casts_shadow(slot, &rects)
-        };
         let rects = animates.then(|| self.painted_rects(slot));
+        let shadow = rects.as_ref().is_some_and(|rects| self.casts_shadow(slot, rects));
         let is_tip = self.is_tip(slot);
         let layer = self.overlays.layers.remove(at);
         if let Some(rects) = rects {
@@ -509,15 +519,25 @@ impl<A: App> Ui<A> {
     /// Closes what the widgets that left had opened.
     pub(super) fn close_orphans(&mut self) {
         loop {
-            let orphan = self.overlays.layers.iter().find(|layer| {
-                layer.owner.is_some_and(|owner| {
-                    let found = self.store.find(owner);
-                    found.is_none_or(|i| self.store.slots[i].flags & MOUNTED == 0)
-                })
+            let orphan = self
+                .overlays
+                .layers
+                .iter()
+                .find(|layer| layer.owner.is_some_and(|owner| !self.is_mounted(owner)))
+                .map(|layer| self.store.id(layer.root));
+            // a hidden one stays while its opener is only off the screen
+            let orphan = orphan.or_else(|| {
+                let gone = |owner: WidgetId| self.store.find(owner).is_none();
+                let hidden = self.overlays.hidden.iter();
+                hidden.filter(|h| h.1.is_some_and(gone)).map(|h| h.0).next()
             });
-            let Some(root) = orphan.map(|l| l.root) else { return };
-            self.remove(self.store.id(root));
+            let Some(root) = orphan else { return };
+            self.remove(root);
         }
+    }
+
+    fn is_mounted(&self, id: WidgetId) -> bool {
+        self.store.find(id).is_some_and(|i| self.store.slots[i].flags & MOUNTED != 0)
     }
 
     /// The box an overlay takes of the screen; `None`: all of it.
@@ -530,7 +550,9 @@ impl<A: App> Ui<A> {
     /// Whether the cell is inside the overlay: a press beside is no press on it.
     pub(super) fn owns(&self, app: &A, layer: usize, at: Point) -> bool {
         let slot = self.overlays.root(layer);
-        match self.overlays.layers[layer].boxed {
+        let layer = &self.overlays.layers[layer];
+        match layer.boxed {
+            _ if !layer.arranged => false,
             Some(boxed) => boxed.contains(at.x, at.y) && self.hit_test(app, slot, at.x, at.y),
             None => self.store.slots[slot as usize].rect.contains(at.x, at.y),
         }
@@ -553,6 +575,10 @@ impl<A: App> Ui<A> {
         let Some(at) = self.overlays.layer_of(slot) else { return };
         let layer = &self.overlays.layers[at];
         let screen = self.store.slots[slot as usize].rect;
+        // it has painted nothing
+        if !layer.arranged {
+            return;
+        }
         if self.overlay_of(slot).blocks_base {
             rects.push(screen);
             return;
@@ -580,6 +606,7 @@ impl<A: App> Ui<A> {
             self.overlays.layers[at].what = self.overlay_of(slot);
             let (boxed, body) = (self.box_of(app, slot), self.body_of(app, slot));
             let layer = &mut self.overlays.layers[at];
+            layer.arranged = true;
             if (layer.boxed, layer.body) != (boxed, body) {
                 (layer.boxed, layer.body) = (boxed, body);
                 self.overlays.changed = true;
@@ -718,7 +745,7 @@ impl<A: App> Ui<A> {
     ) {
         let Some(drag) = &self.store.drag else { return };
         rects.clear();
-        self.paint_drag_ghost(drag, &mut layer.buf, rects);
+        self.paint_drag_ghost(drag, &mut layer.buf, rects, &mut layer.line);
         let shadow = self.shadows_under(rects);
         for &rect in rects.iter() {
             let shade = shadow.then_some(&self.store.theme);

@@ -11,9 +11,9 @@ use std::time::Duration;
 use parity::dump;
 use parity::{Line, Oracle, Reply, Rng, Script, assert_replies};
 use qxtui::core::canvas::Canvas;
-use qxtui::core::theme::ThemeRole;
+use qxtui::core::theme::{ShadowStyle, ThemeRole};
 use qxtui::core::{
-    App, ContextMenu, Id, MenuItem, Node, OverlaySettings, Resizable, Styled, Ui, View, Widget,
+    App, ContextMenu, Cx, Flags, Id, MenuItem, Node, OverlaySettings, Resizable, Styled, Ui, View, Widget,
     WidgetId,
 };
 use qxtui::layout::{Direction, Style};
@@ -49,6 +49,28 @@ impl Texts {
         // writing to a String cannot fail
         _ = writeln!(self.log, "{what}");
     }
+}
+
+/// Opens a menu where it is clicked, as an app's own widget would.
+struct Opener {
+    number: usize,
+}
+
+impl Widget<Texts> for Opener {
+    type Event = ();
+
+    fn flags(&self) -> Flags {
+        Flags { clickable: true, ..Flags::default() }
+    }
+
+    fn click(&mut self, cx: &mut Cx<'_, Texts, ()>, local: qxtui::Point) {
+        let rect = cx.ui.rect();
+        let at = qxtui::Point::new(rect.x + local.x, rect.y + local.y);
+        let rows = items(&cx.app.texts[self.number]);
+        cx.ui.open(ContextMenu::new(rows, at));
+    }
+
+    fn paint(&mut self, _cx: &View<'_, Texts>, _canvas: &mut Canvas<'_>) {}
 }
 
 /// Paints nothing; the widget the script's messages and timers are about.
@@ -151,6 +173,9 @@ fn add(
         let control = ui.add(parent, Node { widget: Control::new(new), style });
         controls.insert(new, control);
         control.raw()
+    } else if kind == 5 {
+        style.direction = Direction::Row;
+        ui.add(parent, Node { widget: Opener { number: new }, style }).raw()
     } else if kind == 3 {
         style.direction = Direction::Row;
         ui.add(parent, Node { widget: Probe, style }).raw()
@@ -357,6 +382,13 @@ fn port(script: &Script) -> Reply {
                 at_top: l.bool(),
                 ..ui.overlay_settings()
             }),
+            "shading" => {
+                let (soft, tinted) = (l.bool(), l.bool());
+                let mut theme = ui.theme().clone();
+                theme.shadow_style = if soft { ShadowStyle::Soft } else { ShadowStyle::Block };
+                theme.shadow = tinted.then_some(theme.border);
+                ui.set_theme(theme);
+            }
             "frame" => {
                 let mut out = Vec::new();
                 input(&mut ui, &mut app, &mut parser);
@@ -830,8 +862,13 @@ impl Gen {
         if (body > 0 || fit != "-1 -1") && self.rng.one_in(2) {
             let child = self.made.len();
             self.made.push(Made { parent: Some(id), label: false, gone: false, overlay: true });
-            _ = write!(script, "\nadd {child} {id} 4 -1 -1 0 0 0 0 -1 0 \"\"");
-            _ = write!(script, "\nflags {child} {}", self.rng.below(512));
+            if self.rng.one_in(3) {
+                let rows = Script::quote(&self.items()).to_string();
+                _ = write!(script, "\nadd {child} {id} 5 -1 -1 1 0 0 0 -1 0 {rows}");
+            } else {
+                _ = write!(script, "\nadd {child} {id} 4 -1 -1 0 0 0 0 -1 0 \"\"");
+                _ = write!(script, "\nflags {child} {}", self.rng.below(512));
+            }
             if self.rng.one_in(2) {
                 _ = write!(script, "\nfocus {child}");
             }
@@ -859,7 +896,18 @@ impl Gen {
         let opened: Vec<usize> = (0..self.made.len())
             .filter(|&i| self.made[i].overlay && self.made[i].parent.is_none())
             .collect();
-        Some(match self.rng.below(24) {
+        Some(match self.rng.below(26) {
+            24 => {
+                let id = self.made.len();
+                self.made.push(Made { parent: Some(0), label: true, gone: false, overlay: false });
+                let rows = Script::quote(&self.items()).to_string();
+                format!("add {id} 0 5 -1 -1 1 0 0 0 -1 0 {rows}\nframe")
+            }
+            25 => {
+                let at = self.cell();
+                let press = Self::said(&Self::report(at, 0, false));
+                format!("{press}\n{}\nframe", Self::said(&Self::report(at, 0, true)))
+            }
             0 => self.modal() + "\nframe",
             1 => {
                 let at = self.cell();
@@ -936,6 +984,10 @@ fn modals_menus_and_tooltips_look_and_answer_as_the_csharp_ones_do() {
             let (animate, shadows, at_top) =
                 (flag(&mut g), flag(&mut g), u8::from(g.rng.one_in(5)));
             script.push(format!("overlays {animate} {shadows} {at_top}"));
+            if shadows == 1 {
+                let (soft, tinted) = (flag(&mut g), flag(&mut g));
+                script.push(format!("shading {soft} {tinted}"));
+            }
             g.animate = animate == 1;
         }
         for _ in 0..g.rng.range(1, 5) {
@@ -943,9 +995,26 @@ fn modals_menus_and_tooltips_look_and_answer_as_the_csharp_ones_do() {
             push(&mut script, lines);
         }
         script.push("frame");
+        // the script's clock, and when each widget was last opened by it
+        let (mut now, mut opened) = (0, Vec::new());
         for _ in 0..24 {
             if let Some(lines) = g.overlay_step() {
+                opened.resize(g.made.len(), now);
                 for line in lines.split('\n') {
+                    if let Some(ms) = line.strip_prefix("tick ") {
+                        now += ms.parse::<u64>().expect("milliseconds");
+                    }
+                    if let Some(at) = line.strip_prefix("show ") {
+                        let at: usize = at.parse().expect("a widget");
+                        // shown again before its first entrance would have ended, one of the
+                        // C#'s comes back part open (DIVERGENCES, "Hidden while opening")
+                        if g.animate && now - opened[at] < 140 {
+                            script.push("tick 200");
+                            script.push("frame");
+                            now += 200;
+                        }
+                        opened[at] = now;
+                    }
                     script.push(line);
                     // one input to a frame: the C#'s overlays are nowhere until drawn once
                     // (DIVERGENCES, "Not there until it is drawn")

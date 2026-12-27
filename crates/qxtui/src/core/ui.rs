@@ -481,6 +481,10 @@ impl<A: App> Ui<A> {
 
     /// Puts a subtree on screen: every widget of it hears of it and paints from nothing.
     fn mount(&mut self, top: u32) {
+        if !self.overlays.hidden.is_empty() {
+            let id = self.store.id(top);
+            self.overlays.hidden.retain(|h| h.0 != id);
+        }
         self.stack.clear();
         self.stack.push(top);
         while let Some(index) = self.stack.pop() {
@@ -576,7 +580,9 @@ impl<A: App> Ui<A> {
         let Some(index) = self.store.find(id.into()) else { return };
         let parent = self.store.slots[index].parent;
         // what a closing overlay says still finds who opened it
-        let owner = self.overlays.owner_of(index as u32);
+        let id = self.store.id(index as u32);
+        let kept = self.overlays.hidden.iter().find(|h| h.0 == id).and_then(|h| h.1);
+        let owner = self.overlays.owner_of(index as u32).or(kept);
         self.unmount(index);
         self.unlink(index);
         self.layout.remove(self.store.slots[index].node);
@@ -590,7 +596,7 @@ impl<A: App> Ui<A> {
             let slot = &mut self.store.slots[index as usize];
             doomed.extend(slot.children.drain(..).map(|child| (child, Some(id))));
             self.rest.forget(id);
-            self.overlays.hidden.retain(|&hidden| hidden != id);
+            self.overlays.hidden.retain(|h| h.0 != id);
             let widget = slot.widget.take();
             let connect = slot.connect.take();
             self.buried.insert(id, Buried { widget, connect, parent });
@@ -606,6 +612,8 @@ impl<A: App> Ui<A> {
                 self.free.push(index);
             }
         }
+        // an opener that was off the screen leaves what it had hidden
+        self.close_orphans();
     }
 
     fn unlink(&mut self, index: usize) {
@@ -621,6 +629,11 @@ impl<A: App> Ui<A> {
     /// Takes a widget out of the tree and keeps it, to [`Ui::attach`] again.
     pub fn detach(&mut self, id: impl Into<WidgetId>) {
         let Some(index) = self.store.find(id.into()) else { return };
+        // an overlay is kept as one, and stays its opener's
+        if self.overlays.layer_of(index as u32).is_some() {
+            let kept = (self.store.id(index as u32), self.overlays.owner_of(index as u32));
+            self.overlays.hidden.push(kept);
+        }
         self.unmount(index);
         self.unlink(index);
         if self.root == index as u32 {

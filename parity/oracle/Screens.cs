@@ -66,6 +66,34 @@ internal static class Screens
         }
     }
 
+    /// <summary>Opens a menu where it is clicked, as an app's own widget would.</summary>
+    private sealed class Opener : Widget
+    {
+        private readonly Func<MenuItem[]> _items;
+
+        public Opener(Func<MenuItem[]> items)
+        {
+            _items = items;
+            Clickable = true;
+        }
+
+        private ContextMenuPopup? _menu;
+
+        public override void OnClick(Point local)
+        {
+            _menu = new ContextMenuPopup(_items(), Rect.X + local.X, Rect.Y + local.Y, "");
+            App?.PushOverlay(_menu);
+        }
+
+        // as the port has it: what a widget opened goes when the widget does
+        public override void OnDetach()
+        {
+            if (_menu is { } menu) App?.PopOverlay(menu);
+        }
+
+        public override void Render(CellBuffer buffer) { }
+    }
+
     private sealed class World : IDisposable
     {
         private readonly Desk _desk;
@@ -348,6 +376,16 @@ internal static class Screens
                     App.OverlaysAtTop = l.Bool();
                     App.RequestLayout();
                     break;
+                case "shading":
+                {
+                    bool soft = l.Bool(), tinted = l.Bool();
+                    App.Theme = App.Theme with
+                    {
+                        ShadowStyle = soft ? ShadowStyle.Soft : ShadowStyle.Block,
+                        Shadow = tinted ? App.Theme.Border : null,
+                    };
+                    break;
+                }
                 default: throw new ArgumentException(l.Verb);
             }
         }
@@ -432,6 +470,7 @@ internal static class Screens
                 2 => new Label(() => _texts[id], fg, bg < 0 ? null : (ThemeRole)bg) { Inset = inset },
                 3 => new Probe(),
                 4 => new Control(id, Say, Id),
+                5 => new Opener(() => Items(_texts[id])),
                 _ => new Container(),
             };
             if (kind != 2) w.Node.Direction = kind == 1 ? FlexDirection.Column : FlexDirection.Row;

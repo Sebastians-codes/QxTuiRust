@@ -404,7 +404,11 @@ impl<A: App> Ui<A> {
         self.call(id, |w, ui| w.click(app, ui, id, at));
         self.invalidate(id);
         // the first click did its own work; two on the same thing add a double click
-        let Some(index) = self.store.find(id) else { return };
+        // a click that took its widget away was still the last one
+        let Some(index) = self.store.find(id) else {
+            self.mouse.last_click = None;
+            return;
+        };
         let now = self.clock.now();
         let widget = self.store.slots[index].widget.as_ref();
         let element =
