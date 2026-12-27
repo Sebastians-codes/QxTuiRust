@@ -3,6 +3,7 @@
 pub mod color;
 pub mod geom;
 pub mod render;
+pub mod terminal;
 
 pub use color::Color;
 pub use geom::{Point, Rect, Size};

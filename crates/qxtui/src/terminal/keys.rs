@@ -1,0 +1,905 @@
+//! The incremental input parser: feed it the bytes from the tty, drain keys, mouse events and
+//! pastes, and read what the terminal answered to probes.
+
+use std::collections::VecDeque;
+
+use crate::Color;
+use crate::terminal::{MouseEvent, MouseKind};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    None,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    Delete,
+    PageUp,
+    PageDown,
+    Backspace,
+    Tab,
+    Enter,
+    Space,
+    Escape,
+    /// Printable: see [`KeyEvent::ch`].
+    Char,
+    /// Shift+Tab (CSI Z).
+    BackTab,
+    // the modifier keys themselves: reported only with key releases
+    Shift,
+    Ctrl,
+    Alt,
+    Insert,
+    // function keys: SS3 P..S, CSI 11..24 ~, with modifiers as CSI 1 ; m P / CSI n ; m ~
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+}
+
+/// What happened to a key. Repeat and release come only from terminals that report them;
+/// everywhere else every key is a press, and auto-repeat is more presses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeyKind {
+    #[default]
+    Press,
+    Repeat,
+    Release,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyEvent {
+    pub key: Key,
+    /// What the key types; '\0' for keys that type nothing.
+    pub ch: char,
+    // held with it: known only for keys a terminal reports with their modifiers
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub kind: KeyKind,
+    /// The key's unshifted character on the keyboard layout ('1' for '!', 'c' for Ctrl+C),
+    /// when the terminal says; '\0' otherwise. It names the physical key, so a release matches
+    /// its press even when Shift went up first.
+    pub base: char,
+}
+
+impl KeyEvent {
+    pub const fn of(key: Key) -> Self {
+        Self {
+            key,
+            ch: '\0',
+            shift: false,
+            ctrl: false,
+            alt: false,
+            kind: KeyKind::Press,
+            base: '\0',
+        }
+    }
+
+    pub const fn of_char(ch: char) -> Self {
+        Self { ch, ..Self::of(Key::Char) }
+    }
+
+    pub fn is_release(self) -> bool {
+        self.kind == KeyKind::Release
+    }
+}
+
+/// How long a lone Esc waits for the rest of a sequence before it is the Esc key. A sequence
+/// split across reads completes in microseconds; counting idle frames instead of time let
+/// remainders leak as typed keys.
+pub const ESC_SETTLE_MS: u64 = 50;
+
+/// The id the kitty graphics support query uses.
+pub const KITTY_QUERY_ID: u32 = 31;
+
+const PASTE_END: &[u8] = b"\x1b[201~";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum State {
+    #[default]
+    Ground,
+    Esc,
+    Csi,
+    Ss3,
+    Dcs,
+    DcsEsc,
+    Paste,
+    Osc,
+    OscEsc,
+}
+
+/// A fixed buffer that drops what doesn't fit: a reply longer than any the parser reads.
+#[derive(Debug)]
+struct Capped<const N: usize> {
+    bytes: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> Default for Capped<N> {
+    fn default() -> Self {
+        Self { bytes: [0; N], len: 0 }
+    }
+}
+
+impl<const N: usize> Capped<N> {
+    fn push(&mut self, b: u8) {
+        if self.len < N {
+            self.bytes[self.len] = b;
+            self.len += 1;
+        }
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    fn get(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+
+/// Handles plain characters, UTF-8, control keys, CSI and SS3 sequences, the kitty keyboard
+/// protocol, SGR mouse reports, bracketed paste and the terminal's answers to probes.
+///
+/// A lone Esc followed by an unrelated byte yields Escape and reads that byte on its own;
+/// [`KeyParser::flush`] releases an Esc nothing followed.
+///
+/// Times are milliseconds on any clock that only goes forward.
+#[derive(Debug, Default)]
+pub struct KeyParser {
+    /// Read Esc followed by a printable character as one Alt+character key (and Esc+DEL as
+    /// Alt+Backspace): what terminals send for Alt without the kitty keyboard protocol. Off by
+    /// default: a lone Esc then a letter stays two keys.
+    pub esc_as_alt: bool,
+
+    state: State,
+    esc_since: u64,
+    // CSI parameter bytes
+    params: Capped<48>,
+    // the first numeric parameter
+    param0: i32,
+    param_done: bool,
+    is_mouse: bool,
+    intermediate: u8,
+    // the body of a DCS or APC string
+    dcs: Capped<96>,
+    apc: bool,
+    osc: Capped<128>,
+    paste: Vec<u8>,
+    u8_seq: [u8; 4],
+    u8_len: usize,
+    u8_need: usize,
+
+    keys: VecDeque<KeyEvent>,
+    mouse: VecDeque<MouseEvent>,
+    // each paste remembers how many mouse events came before it: it is handed out only once
+    // they have been, so a pointer report and the paste behind it keep their order
+    pastes: VecDeque<(String, u64)>,
+    mouse_in: u64,
+    mouse_out: u64,
+
+    foreground: Option<Color>,
+    background: Option<Color>,
+    palette: [Option<Color>; 16],
+    color_version: u32,
+    keyboard_flags: Option<i32>,
+    focus_lost: bool,
+    focus_now: Option<bool>,
+    terminal_name: Option<String>,
+    device_attributes_seen: bool,
+    kitty_graphics_reply: Option<bool>,
+    cell_pixels: (i32, i32),
+    window_pixels: (i32, i32),
+    pixel_mouse: Option<bool>,
+    focus_reports: Option<bool>,
+}
+
+impl KeyParser {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Reads bytes that arrived at `now`.
+    pub fn feed(&mut self, bytes: &[u8], now: u64) {
+        for &b in bytes {
+            self.byte(b, now);
+        }
+    }
+
+    /// End of a frame: a lone Esc pending for [`ESC_SETTLE_MS`] is the Esc key. A sequence cut
+    /// in the middle keeps waiting: resetting it would leak the rest as typed keys.
+    pub fn flush(&mut self, now: u64) {
+        if self.state == State::Esc && now.saturating_sub(self.esc_since) >= ESC_SETTLE_MS {
+            self.keys.push_back(KeyEvent::of(Key::Escape));
+            self.state = State::Ground;
+        }
+    }
+
+    /// Whether a lone Esc is waiting.
+    pub fn has_pending(&self) -> bool {
+        self.state == State::Esc
+    }
+
+    pub fn has_keys(&self) -> bool {
+        !self.keys.is_empty()
+    }
+
+    pub fn read_key(&mut self) -> Option<KeyEvent> {
+        self.keys.pop_front()
+    }
+
+    pub fn read_mouse(&mut self) -> Option<MouseEvent> {
+        let ev = self.mouse.pop_front()?;
+        self.mouse_out += 1;
+        Some(ev)
+    }
+
+    /// The next bracketed paste, once every mouse event that arrived before it has been read:
+    /// a drop's pointer report goes before its paste.
+    pub fn read_paste(&mut self) -> Option<String> {
+        let &(_, after_mouse) = self.pastes.front()?;
+        if after_mouse > self.mouse_out {
+            return None;
+        }
+        self.pastes.pop_front().map(|(text, _)| text)
+    }
+
+    /// Reads `text` as typed keys: what an unclaimed paste becomes, as if the terminal had not
+    /// bracketed it.
+    pub fn feed_as_keys(&mut self, text: &str) {
+        for b in text.bytes() {
+            if b != 0x1b {
+                self.ground(b); // a paste never smuggles in escape sequences
+            }
+        }
+    }
+
+    /// The terminal's default foreground (its answer to OSC 10); `None` until it answered.
+    pub fn foreground(&self) -> Option<Color> {
+        self.foreground
+    }
+
+    /// The terminal's default background (OSC 11).
+    pub fn background(&self) -> Option<Color> {
+        self.background
+    }
+
+    /// Palette entries 0-15 (OSC 4), `None` where the terminal has not answered.
+    pub fn palette(&self) -> &[Option<Color>; 16] {
+        &self.palette
+    }
+
+    /// Bumped on every colour answer: an app compares it to see news.
+    pub fn color_version(&self) -> u32 {
+        self.color_version
+    }
+
+    /// The kitty keyboard flags in force (the reply to `CSI ? u`); `None` while the terminal
+    /// hasn't answered, or never will: no protocol.
+    pub fn keyboard_flags(&self) -> Option<i32> {
+        self.keyboard_flags
+    }
+
+    /// The latest focus report since the last call, if one came: true for focused.
+    pub fn take_focus_change(&mut self) -> Option<bool> {
+        self.focus_now.take()
+    }
+
+    /// True once after the terminal reported losing focus: keys held then will never report
+    /// their release here.
+    pub fn take_focus_lost(&mut self) -> bool {
+        std::mem::take(&mut self.focus_lost)
+    }
+
+    /// The terminal's identity from its XTVERSION reply, e.g. "foot 1.14.0".
+    pub fn terminal_name(&self) -> Option<&str> {
+        self.terminal_name.as_deref()
+    }
+
+    /// Set by any primary device attributes reply (DA1). Every terminal answers it, and in
+    /// order: sent after another query, its reply means that query has had its answer, or
+    /// never will.
+    pub fn device_attributes_seen(&self) -> bool {
+        self.device_attributes_seen
+    }
+
+    /// The reply to the kitty graphics query: true for OK, false for an error.
+    pub fn kitty_graphics_reply(&self) -> Option<bool> {
+        self.kitty_graphics_reply
+    }
+
+    /// Forgets the answers to capability probes: the terminal behind the app is another one
+    /// now (a reattached session).
+    pub fn forget_probes(&mut self) {
+        self.device_attributes_seen = false;
+        self.kitty_graphics_reply = None;
+        self.terminal_name = None;
+    }
+
+    /// Cell size in pixels, width and height (reply to CSI 16 t); zeros until it answers.
+    pub fn cell_pixels(&self) -> (i32, i32) {
+        self.cell_pixels
+    }
+
+    /// Window size in pixels, width and height (reply to CSI 14 t). Divided by the columns and
+    /// rows it gives the cell size where CSI 16 t goes unanswered (foot).
+    pub fn window_pixels(&self) -> (i32, i32) {
+        self.window_pixels
+    }
+
+    /// Whether the terminal supports SGR-pixels mouse reporting (mode 1016), from its answer to
+    /// the mode query. Answering the cell-size query proves nothing: Windows Terminal and VTE
+    /// answer it but report the mouse in cells.
+    pub fn pixel_mouse_supported(&self) -> Option<bool> {
+        self.pixel_mouse
+    }
+
+    /// Whether the terminal supports focus reporting (mode 1004). One that never answers stays
+    /// `None` and may still send the reports.
+    pub fn focus_reports_supported(&self) -> Option<bool> {
+        self.focus_reports
+    }
+
+    fn byte(&mut self, b: u8, now: u64) {
+        match self.state {
+            State::Paste => {
+                // everything up to ESC [ 201 ~ is text, never keys
+                self.paste.push(b);
+                if b == b'~' && self.paste.ends_with(PASTE_END) {
+                    let body = &self.paste[..self.paste.len() - PASTE_END.len()];
+                    let text = String::from_utf8_lossy(body).into_owned();
+                    self.pastes.push_back((text, self.mouse_in));
+                    self.paste.clear();
+                    self.state = State::Ground;
+                }
+            }
+            State::Ground => {
+                if b == 0x1b {
+                    self.esc_since = now;
+                }
+                self.ground(b);
+            }
+            State::Esc => self.escaped(b, now),
+            State::Csi => self.csi(b),
+            State::Dcs => match b {
+                0x18 | 0x1a => self.state = State::Ground, // CAN/SUB: the VT standard's abort
+                0x1b => self.state = State::DcsEsc,
+                _ => self.dcs.push(b),
+            },
+            State::DcsEsc => {
+                self.state = match b {
+                    b'\\' => {
+                        self.finish_dcs();
+                        State::Ground
+                    }
+                    0x18 | 0x1a => State::Ground,
+                    _ => State::Dcs, // a lone ESC inside the string
+                };
+            }
+            State::Osc => match b {
+                0x07 => {
+                    self.finish_osc();
+                    self.state = State::Ground;
+                }
+                0x1b => self.state = State::OscEsc,
+                0x18 | 0x1a => self.state = State::Ground,
+                _ => self.osc.push(b),
+            },
+            State::OscEsc => {
+                if b == b'\\' {
+                    self.finish_osc();
+                    self.state = State::Ground;
+                } else {
+                    // the string was cut off, and this ESC starts something new
+                    self.state = State::Esc;
+                    self.byte(b, now);
+                }
+            }
+            State::Ss3 => {
+                self.state = State::Ground;
+                if (0x40..=0x7e).contains(&b) {
+                    let key = translate(b, 0);
+                    if key != Key::None {
+                        self.keys.push_back(KeyEvent::of(key));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The byte after an ESC.
+    fn escaped(&mut self, b: u8, now: u64) {
+        self.state = State::Ground;
+        let alt = |ev: KeyEvent| KeyEvent { alt: true, ..ev };
+        match b {
+            b'[' => {
+                self.state = State::Csi;
+                self.params.clear();
+                self.param0 = 0;
+                self.param_done = false;
+                self.is_mouse = false;
+                self.intermediate = 0;
+            }
+            b'O' => self.state = State::Ss3,
+            // DCS (XTVERSION) and APC (kitty graphics replies): strings ended by ST, never keys
+            b'P' | b'_' => {
+                self.dcs.clear();
+                self.apc = b == b'_';
+                self.state = State::Dcs;
+            }
+            b']' => {
+                self.osc.clear();
+                self.state = State::Osc; // colour answers
+            }
+            // how terminals send Alt+Tab and Alt+Enter without the kitty protocol
+            9 => self.keys.push_back(alt(KeyEvent::of(Key::Tab))),
+            13 => self.keys.push_back(alt(KeyEvent::of(Key::Enter))),
+            0x7f if self.esc_as_alt => self.keys.push_back(alt(KeyEvent::of(Key::Backspace))),
+            // '[', 'O', 'P', ']' and '_' never get here: they open sequences above
+            0x21..=0x7e if self.esc_as_alt => {
+                self.keys.push_back(alt(KeyEvent::of_char(b.into())));
+            }
+            _ => {
+                self.keys.push_back(KeyEvent::of(Key::Escape));
+                if b == 0x1b {
+                    self.esc_since = now;
+                }
+                self.ground(b);
+            }
+        }
+    }
+
+    fn csi(&mut self, b: u8) {
+        if b == b'<' && self.params.len == 0 {
+            self.is_mouse = true;
+            return;
+        }
+        match b {
+            0x30..=0x3f => {
+                self.params.push(b);
+                // the first parameter only: stop at the first ';'
+                if b.is_ascii_digit() && !self.param_done {
+                    self.param0 = push_digit(self.param0, b);
+                } else if b == b';' {
+                    self.param_done = true;
+                }
+                return;
+            }
+            // an intermediate byte (the '$' of a mode report): read on to the final byte, or
+            // that would leak out as a typed key
+            0x20..=0x2f => {
+                self.intermediate = b;
+                return;
+            }
+            _ => {}
+        }
+        self.state = State::Ground;
+        if !(0x40..=0x7e).contains(&b) {
+            return; // malformed: drop
+        }
+        if self.is_mouse {
+            return self.mouse_report(b);
+        }
+        if self.intermediate != 0 {
+            if self.intermediate == b'$' && b == b'y' {
+                self.mode_report(); // DECRPM: CSI ? mode ; status $ y
+            }
+            return; // nothing else with an intermediate is a key
+        }
+        let (len, first) = (self.params.len, self.params.bytes[0]);
+        let private = len > 0 && first == b'?';
+        match (b, self.param0) {
+            (b'~', 200) => {
+                self.paste.clear();
+                self.state = State::Paste;
+            }
+            (b'c', _) if private => self.device_attributes_seen = true, // CSI ? 62 ; … c
+            (b'u', _) if len > 0 && first.is_ascii_digit() => self.kitty_key(),
+            (b'u', _) if private && len > 1 => {
+                // the answer to CSI ? u
+                if let Some(flags) = number(&self.params.bytes[1..len]) {
+                    self.keyboard_flags = Some(flags);
+                }
+            }
+            (b'I' | b'O', _) if len == 0 => {
+                // focus reporting (?1004): CSI I in, CSI O out
+                self.focus_lost |= b == b'O';
+                self.focus_now = Some(b == b'I');
+            }
+            (b'~', 27) if len > 3 => self.modify_other_keys(),
+            (b't', 16) => self.cell_size(false), // CSI 16 ; w ; h t
+            // CSI 6 ; h ; w t: what xterm, kitty and ghostty answer to CSI 16 t
+            (b't', 6) => self.cell_size(true),
+            (b't', 4) => self.window_size(),
+            _ => {
+                let key = translate(b, self.param0);
+                if key == Key::None {
+                    return;
+                }
+                let mut ev = KeyEvent::of(key);
+                // CSI 1 ; mods[:event] A: modifiers (xterm), and press, repeat or release
+                // under the kitty protocol
+                let params = self.params.get();
+                if let Some(semi) = params.iter().position(|&c| c == b';') {
+                    let (mods, kind) = mods_event(&params[semi + 1..]);
+                    ev.shift = mods & 1 != 0;
+                    ev.alt = mods & 2 != 0;
+                    ev.ctrl = mods & 4 != 0;
+                    ev.kind = kind;
+                }
+                self.keys.push_back(ev);
+            }
+        }
+    }
+
+    /// CSI code[:shifted[:base]] ; mods[:event] ; text u. Enter, Tab, Esc and Backspace come as
+    /// their keys (Shift+Enter with shift set: the reason to ask for the protocol), Ctrl+letter
+    /// as the control character it always was, a printable key as the text it types: the
+    /// associated text when the terminal sends it, else the shifted key, else the key.
+    fn kitty_key(&mut self) {
+        let mut fields = self.params.get().split(|&c| c == b';');
+        let mut codes = fields.next().unwrap_or_default().split(|&c| c == b':');
+        let Some(code) = codes.next().and_then(number) else { return };
+        let shifted = codes.next().and_then(number).unwrap_or(0);
+        let (mods, kind) = mods_event(fields.next().unwrap_or_default());
+        let (shift, alt, ctrl) = (mods & 1 != 0, mods & 2 != 0, mods & 4 != 0);
+        // the text it types (flag 16): presses and repeats only, never with Ctrl
+        let typed = fields
+            .next()
+            .and_then(|f| f.split(|&c| c == b':').next())
+            .and_then(number)
+            .unwrap_or(0);
+
+        // past the BMP (an emoji, a rare CJK character) the character is all there is
+        let wide = if typed > 0xFFFF {
+            typed
+        } else if shift && shifted > 0xFFFF {
+            shifted
+        } else if code > 0xFFFF {
+            code
+        } else {
+            0
+        };
+        if wide > 0xFFFF
+            && !ctrl
+            && let Some(c) = char::from_u32(wide as u32)
+        {
+            self.keys.push_back(KeyEvent { shift, alt, kind, ..KeyEvent::of_char(c) });
+            return;
+        }
+
+        // below the surrogates: what the protocol's own keys sit above
+        let printable =
+            |n: i32| (0x20..0xD800).contains(&n).then(|| char::from_u32(n as u32)).flatten();
+        let letter = (i32::from(b'a')..=i32::from(b'z')).contains(&code);
+        let ev = match code {
+            13 => KeyEvent::of(Key::Enter),
+            9 => KeyEvent::of(if shift { Key::BackTab } else { Key::Tab }),
+            27 => KeyEvent::of(Key::Escape),
+            127 | 8 => KeyEvent::of(Key::Backspace),
+            32 if !ctrl => KeyEvent::of(Key::Space),
+            57441 | 57447 => KeyEvent::of(Key::Shift), // left, right
+            57442 | 57448 => KeyEvent::of(Key::Ctrl),
+            57443 | 57449 => KeyEvent::of(Key::Alt),
+            _ if letter && ctrl => KeyEvent::of_char(char::from(code as u8 - b'a' + 1)),
+            _ => {
+                let Some(own) = printable(code) else {
+                    return; // a function key of the protocol's own: not ours
+                };
+                let ch = printable(typed)
+                    .or_else(|| printable(shifted).filter(|_| shift))
+                    .unwrap_or(if shift { own.to_ascii_uppercase() } else { own });
+                KeyEvent::of_char(ch)
+            }
+        };
+        let base = match printable(code) {
+            Some(c) if ev.key == Key::Char => c,
+            _ => '\0',
+        };
+        self.keys.push_back(KeyEvent { shift, ctrl, alt, kind, base, ..ev });
+    }
+
+    /// xterm's way of the same: CSI 27 ; modifiers ; code ~ (Shift+Enter is CSI 27;2;13~).
+    /// Read as the kitty form, code and modifiers swapped round.
+    fn modify_other_keys(&mut self) {
+        let mut fields = self.params.get().split(|&c| c == b';').skip(1);
+        let (Some(mods), Some(code), None) = (fields.next(), fields.next(), fields.next()) else {
+            return;
+        };
+        let mut swapped = Capped::<48>::default();
+        for &b in code.iter().chain(b";").chain(mods) {
+            swapped.push(b); // shorter than what it is made from: it fits
+        }
+        self.params = swapped;
+        self.kitty_key();
+    }
+
+    fn cell_size(&mut self, height_first: bool) {
+        let [_, a, b] = fields(self.params.get());
+        let (w, h) = if height_first { (b, a) } else { (a, b) };
+        if w > 0 && h > 0 {
+            self.cell_pixels = (w, h);
+        }
+    }
+
+    fn window_size(&mut self) {
+        let [_, h, w] = fields(self.params.get());
+        if w > 0 && h > 0 {
+            self.window_pixels = (w, h);
+        }
+    }
+
+    /// "?1016;2": a private marker, then mode ; status.
+    fn mode_report(&mut self) {
+        let Some((b'?', rest)) = self.params.get().split_first() else { return };
+        if rest.is_empty() {
+            return;
+        }
+        let [mode, status, _] = fields(rest);
+        // DECRPM status: 0 unknown, 1 set, 2 reset, 3 permanently set, 4 permanently reset
+        let supported = matches!(status, 1..=3);
+        match mode {
+            1016 => self.pixel_mouse = Some(supported),
+            1004 => self.focus_reports = Some(supported),
+            _ => {}
+        }
+    }
+
+    /// btn;x;y (SGR, 1-based coordinates).
+    fn mouse_report(&mut self, last: u8) {
+        let [btn, x, y] = fields(self.params.get());
+        let wheel = btn & 64 != 0 && last != b'm';
+        let kind = if last == b'm' {
+            MouseKind::Release
+        } else if wheel {
+            match btn & 3 {
+                0 => MouseKind::WheelUp,
+                1 => MouseKind::WheelDown,
+                2 => MouseKind::WheelLeft,
+                _ => MouseKind::WheelRight,
+            }
+        } else if btn & 32 != 0 {
+            MouseKind::Motion
+        } else {
+            MouseKind::Press
+        };
+        // a wheel has no button: its low bits are the direction. +128 marks the extra buttons
+        // 8-11 (8 back, 9 forward), which share their low bits with left and middle
+        let button = match () {
+            () if wheel => 0,
+            () if btn & 128 != 0 => 8 + (btn & 3),
+            () => btn & 3,
+        };
+        let (x, y) = (x.wrapping_sub(1), y.wrapping_sub(1));
+        self.mouse_in += 1;
+        self.mouse.push_back(MouseEvent {
+            x,
+            y,
+            button,
+            kind,
+            px: x,
+            py: y,
+            shift: btn & 4 != 0,
+            alt: btn & 8 != 0,
+            ctrl: btn & 16 != 0,
+        });
+    }
+
+    /// A byte outside any sequence. An ESC opens one; the caller notes when.
+    fn ground(&mut self, b: u8) {
+        if b < 0x80 {
+            (self.u8_len, self.u8_need) = (0, 0); // a UTF-8 sequence cut short is dropped
+        }
+        let ev = match b {
+            0x1b => {
+                self.state = State::Esc;
+                return;
+            }
+            13 => KeyEvent::of(Key::Enter),
+            // Enter on some terminals, but also Ctrl+J: tagged so a list can read it as that
+            10 => KeyEvent { ch: '\n', ..KeyEvent::of(Key::Enter) },
+            32 => KeyEvent::of(Key::Space),
+            9 => KeyEvent::of(Key::Tab),
+            0x7f => KeyEvent::of(Key::Backspace),
+            // likewise Backspace or Ctrl+H
+            8 => KeyEvent { ch: '\x08', ..KeyEvent::of(Key::Backspace) },
+            0x80.. => return self.utf8(b),
+            // Ctrl+C is '\x03' here, so it stays apart from a typed 'c'
+            _ => KeyEvent::of_char(b.into()),
+        };
+        self.keys.push_back(ev);
+    }
+
+    /// Gathers a non-ASCII character from its bytes: one key, not one per byte.
+    fn utf8(&mut self, b: u8) {
+        if b < 0xC0 {
+            if self.u8_need == 0 {
+                return; // stray: no lead byte before it
+            }
+            self.u8_seq[self.u8_len] = b;
+            self.u8_len += 1;
+            if self.u8_len < self.u8_need {
+                return;
+            }
+            let text = String::from_utf8_lossy(&self.u8_seq[..self.u8_len]);
+            self.keys.extend(text.chars().map(KeyEvent::of_char));
+            (self.u8_len, self.u8_need) = (0, 0);
+            return;
+        }
+        self.u8_need = match b {
+            ..0xE0 => 2,
+            0xE0..0xF0 => 3,
+            0xF0..0xF8 => 4,
+            _ => 0,
+        };
+        self.u8_len = 0;
+        if self.u8_need > 0 {
+            self.u8_seq[0] = b;
+            self.u8_len = 1;
+        }
+    }
+
+    fn finish_dcs(&mut self) {
+        let body = self.dcs.get();
+        if self.apc {
+            // "Gi=31;OK": keys in any order, comma separated, before the ';'
+            if let Some(rest) = body.strip_prefix(b"G")
+                && let Some(semi) = rest.iter().position(|&c| c == b';')
+            {
+                let ours = format!("i={KITTY_QUERY_ID}");
+                if rest[..semi].split(|&c| c == b',').any(|p| p == ours.as_bytes()) {
+                    self.kitty_graphics_reply = Some(rest[semi + 1..].starts_with(b"OK"));
+                }
+            }
+        } else if let Some(name) = body.strip_prefix(b">|")
+            && !name.is_empty()
+        {
+            self.terminal_name = Some(latin1(name));
+        }
+    }
+
+    /// "10;rgb:ffff/ffff/ffff", "11;rgb:…", "4;3;rgb:…": the terminal telling its colours.
+    fn finish_osc(&mut self) {
+        let text = latin1(self.osc.get());
+        let mut parts = text.split(';');
+        let (Some(what), Some(second)) = (parts.next(), parts.next()) else { return };
+        match what {
+            "10" | "11" => {
+                let Some(rgb) = parse_rgb(second) else { return };
+                if what == "10" {
+                    self.foreground = Some(rgb);
+                } else {
+                    self.background = Some(rgb);
+                }
+            }
+            "4" => {
+                let Some(spec) = parts.next() else { return };
+                let entry = loose_int(second)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .and_then(|n| self.palette.get_mut(n));
+                let (Some(entry), Some(rgb)) = (entry, parse_rgb(spec)) else { return };
+                *entry = Some(rgb);
+            }
+            _ => return,
+        }
+        self.color_version += 1;
+    }
+}
+
+/// The reply's bytes, a character each.
+fn latin1(bytes: &[u8]) -> String {
+    bytes.iter().copied().map(char::from).collect()
+}
+
+fn push_digit(n: i32, digit: u8) -> i32 {
+    n.wrapping_mul(10).wrapping_add(i32::from(digit - b'0'))
+}
+
+/// The first three numbers of a parameter list, split at anything that is no digit; 0 where
+/// there is none.
+fn fields(params: &[u8]) -> [i32; 3] {
+    let mut out = [0; 3];
+    for (slot, field) in out.iter_mut().zip(params.split(|b| !b.is_ascii_digit())) {
+        *slot = field.iter().fold(0, |n, &d| push_digit(n, d));
+    }
+    out
+}
+
+/// A parameter that is digits and nothing else, and fits.
+fn number(bytes: &[u8]) -> Option<i32> {
+    // parameter bytes hold no sign or space, so `parse` takes exactly the digit strings
+    std::str::from_utf8(bytes).ok()?.parse().ok()
+}
+
+/// "mods:event": modifier bits (shift 1, alt 2, ctrl 4) and what happened.
+fn mods_event(field: &[u8]) -> (i32, KeyKind) {
+    let mut parts = field.split(|&c| c == b':');
+    let mods = parts.next().and_then(number).map_or(0, |m| (m - 1).max(0));
+    let kind = match parts.next().and_then(number) {
+        Some(2) => KeyKind::Repeat,
+        Some(3) => KeyKind::Release,
+        _ => KeyKind::Press,
+    };
+    (mods, kind)
+}
+
+const SPACE: [char; 6] = [' ', '\t', '\n', '\x0b', '\x0c', '\r'];
+
+/// A number as a terminal's colour answer may spell it: spaces around it, a sign, NULs behind.
+fn loose_int(s: &str) -> Option<i32> {
+    s.trim_end_matches('\0').trim_matches(SPACE).parse().ok()
+}
+
+/// X11's rgb:R/G/B with 1-4 hex digits a channel, scaled to 8 bits.
+fn parse_rgb(spec: &str) -> Option<Color> {
+    let mut channels = spec.strip_prefix("rgb:")?.split('/');
+    let mut channel = || {
+        let hex = channels.next()?;
+        if !(1..=4).contains(&hex.chars().count()) {
+            return None;
+        }
+        // the scale follows the field's whole length, padding included
+        let max = (1u32 << (4 * hex.chars().count())) - 1;
+        let digits = hex.trim_end_matches('\0').trim_matches(SPACE);
+        if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let x = u32::from_str_radix(digits, 16).ok()?;
+        // max is odd, so no value lies halfway
+        u8::try_from((x * 255 + max / 2) / max).ok()
+    };
+    let (r, g, b) = (channel()?, channel()?, channel()?);
+    channels.next().is_none().then(|| Color::rgb(r, g, b))
+}
+
+fn translate(last: u8, param0: i32) -> Key {
+    match last {
+        b'A' => Key::Up,
+        b'B' => Key::Down,
+        b'C' => Key::Right,
+        b'D' => Key::Left,
+        b'H' => Key::Home,
+        b'F' => Key::End,
+        b'Z' => Key::BackTab,
+        b'P' => Key::F1,
+        b'Q' => Key::F2,
+        b'R' => Key::F3,
+        b'S' => Key::F4,
+        b'~' => match param0 {
+            1 | 7 => Key::Home,
+            2 => Key::Insert,
+            3 => Key::Delete,
+            4 | 8 => Key::End,
+            5 => Key::PageUp,
+            6 => Key::PageDown,
+            11 => Key::F1,
+            12 => Key::F2,
+            13 => Key::F3,
+            14 => Key::F4,
+            15 => Key::F5,
+            17 => Key::F6,
+            18 => Key::F7,
+            19 => Key::F8,
+            20 => Key::F9,
+            21 => Key::F10,
+            23 => Key::F11,
+            24 => Key::F12,
+            _ => Key::None,
+        },
+        _ => Key::None,
+    }
+}
+
+#[cfg(test)]
+mod tests;
