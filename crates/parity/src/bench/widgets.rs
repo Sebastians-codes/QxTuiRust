@@ -1,5 +1,6 @@
 //! Whole frames of an app: a deep tree and a wide one of labels that read the app's state:
-//! parity/oracle/BenchWidgets.cs.
+//! parity/oracle/BenchWidgets.cs. Each runs at 200x60 and 600x180, a full repaint and a small
+//! change also at 1920x540. The wide tree's rows grow in height with the screen to cover it.
 
 use qxtui::core::{App, Id, Node, Styled, Ui};
 use qxtui::layout::Direction;
@@ -26,6 +27,7 @@ struct Frames {
     root: Id<Container>,
     extra: Option<Id<Container>>,
     one: usize,
+    scale: i32,
     change: Change,
 }
 
@@ -49,8 +51,9 @@ fn flex(direction: Direction) -> Node<Container> {
     }
 }
 
-fn build(deep: bool, change: Change) -> Box<dyn Scene> {
-    let mut ui: Ui<State> = Ui::new(200, 60);
+fn build(deep: bool, (width, height): (i32, i32), change: Change) -> Box<dyn Scene> {
+    let scale = height / 60;
+    let mut ui: Ui<State> = Ui::new(width, height);
     let root = ui.root(Container::column());
     let tree = ui.add(root, Container::column().grow(1.0));
     let (count, one) = if deep { (60, 5) } else { (1000, 137) };
@@ -64,7 +67,7 @@ fn build(deep: bool, change: Change) -> Box<dyn Scene> {
         }
     } else {
         for r in 0..50 {
-            let row = ui.add(tree, Container::row().height(1));
+            let row = ui.add(tree, Container::row().height(height / 50));
             for c in 0..20 {
                 ui.add(row, label(r * 20 + c).grow(1.0));
             }
@@ -73,7 +76,7 @@ fn build(deep: bool, change: Change) -> Box<dyn Scene> {
     let mut app = State { texts: (0..count).map(|i| WORDS[i % WORDS.len()]).collect() };
     let mut out = Vec::with_capacity(1 << 20);
     ui.frame(&mut app, &mut out);
-    Box::new(Frames { app, ui, out, root, extra: None, one, change })
+    Box::new(Frames { app, ui, out, root, extra: None, one, scale, change })
 }
 
 /// A panel of 1,040 widgets comes on even frames and goes on odd ones.
@@ -104,15 +107,23 @@ pub fn scenes() -> Vec<(String, Build)> {
             }
         }),
         ("resize", |s, frame| {
-            s.ui.resize(150 + (frame as i32 * 7 % 80), 40 + (frame as i32 * 3 % 25));
+            let (w, h) = (150 + (frame as i32 * 7 % 80), 40 + (frame as i32 * 3 % 25));
+            s.ui.resize(s.scale * w, s.scale * h);
         }),
         ("churn", churn),
     ];
     let mut scenes = Vec::new();
     for (name, deep) in [("deep", true), ("wide", false)] {
         for (what, change) in changes {
-            let build: Build = Box::new(move || build(deep, change));
-            scenes.push((format!("app-{name}-{what}"), build));
+            let mut add = |size, suffix: &str| {
+                let build: Build = Box::new(move || build(deep, size, change));
+                scenes.push((format!("app-{name}-{what}{suffix}"), build));
+            };
+            add((200, 60), "");
+            add((600, 180), "-600x180");
+            if !deep && matches!(what, "one" | "all") {
+                add((1920, 540), "-1920x540");
+            }
         }
     }
     scenes

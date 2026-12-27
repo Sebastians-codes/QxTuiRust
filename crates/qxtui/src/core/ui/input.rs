@@ -1,0 +1,193 @@
+//! Keys and focus: who has the keyboard, and who is offered a key.
+
+use super::*;
+use crate::terminal::{Key, KeyEvent, KeyKind};
+
+impl<A: App> Ui<A> {
+    /// The widget with the keyboard.
+    pub fn focused(&self) -> Option<WidgetId> {
+        self.store.focus.filter(|&id| self.store.find(id).is_some())
+    }
+
+    /// Gives `id` the keyboard. A stale id changes nothing.
+    pub fn focus(&mut self, id: impl Into<WidgetId>) {
+        let id = id.into();
+        if self.store.find(id).is_some() {
+            self.set_focus(Some(id));
+        }
+    }
+
+    /// Takes the keyboard from whoever has it.
+    pub fn blur(&mut self) {
+        self.set_focus(None);
+    }
+
+    /// Whether Tab and Shift+Tab move the focus; `true` from the start. Off, they reach the
+    /// focused widget as any key does.
+    pub fn tab_cycles_focus(&mut self, cycles: bool) {
+        self.tab_cycles = cycles;
+    }
+
+    pub(super) fn set_focus(&mut self, to: Option<WidgetId>) {
+        let from = self.focused();
+        if from == to {
+            return;
+        }
+        // the containers around both ends paint again too: their frames may show focus
+        self.mark_up(from);
+        self.store.focus = to;
+        self.mark_up(to);
+        if let Some(focused) = to {
+            let mut above = self.parent(focused);
+            while let Some(id) = above {
+                self.tasks.push_back(Task::DescendantFocused(id, focused));
+                above = self.parent(id);
+            }
+        }
+        self.tasks.push_back(Task::FocusChanged(to));
+    }
+
+    fn mark_up(&mut self, from: Option<WidgetId>) {
+        let Some(mut at) = from.and_then(|id| self.store.find(id)) else { return };
+        loop {
+            self.mark(at);
+            let parent = self.store.slots[at].parent;
+            if parent == NONE {
+                break;
+            }
+            at = parent as usize;
+        }
+    }
+
+    /// The next (`back`: the one before) widget that can take the keyboard, in tree order.
+    fn cycle_focus(&mut self, back: bool) {
+        if self.tree_changed {
+            self.rebuild_order();
+        }
+        let focusable: Vec<WidgetId> = self
+            .order
+            .iter()
+            .map(|&index| self.store.id(index))
+            .filter(|&id| self.flags(id).focusable && self.enabled(id))
+            .collect();
+        let count = focusable.len();
+        if count == 0 {
+            return;
+        }
+        let current = self.focused().and_then(|id| focusable.iter().position(|&f| f == id));
+        let next = match (current, back) {
+            (Some(at), false) => (at + 1) % count,
+            (Some(at), true) => (at + count - 1) % count,
+            // nothing focused: Shift+Tab starts at the last
+            (None, false) => 0,
+            (None, true) => count - 1,
+        };
+        self.set_focus(Some(focusable[next]));
+    }
+
+    /// What a widget is, as it says now. Nothing for one that is running.
+    pub(super) fn flags(&self, id: WidgetId) -> Flags {
+        let widget = self.store.find(id).and_then(|i| self.store.slots[i].widget.as_deref());
+        widget.map_or_else(Flags::default, |w| w.flags())
+    }
+
+    /// Offers a key to the widget. A disabled one hears nothing.
+    fn key_to(&mut self, app: &mut A, id: WidgetId, key: &KeyEvent) -> bool {
+        if !self.enabled(id) {
+            return false;
+        }
+        let used = self.call(id, |w, ui| w.key(app, ui, id, key)) == Some(true);
+        if used {
+            self.invalidate(id);
+        }
+        used
+    }
+
+    /// A key from the terminal, offered in turn to the app's `key_preview`, Tab's focus
+    /// cycling, the focused widget (not the ones above it) and the app's `on_key`. A release
+    /// goes to the focused widget and then the app's `on_key_release` only.
+    pub fn dispatch_key(&mut self, app: &mut A, key: &KeyEvent) {
+        self.settle(app);
+        self.route_key(app, key);
+        self.settle(app);
+    }
+
+    fn route_key(&mut self, app: &mut A, key: &KeyEvent) {
+        if key.kind == KeyKind::Release {
+            if let Some(id) = self.focused()
+                && self.call(id, |w, ui| w.key_release(app, ui, id, key)) == Some(true)
+            {
+                self.invalidate(id);
+                return;
+            }
+            self.with_app(app, |app, ui| app.on_key_release(ui, key));
+            return;
+        }
+        if key.key == Key::Escape && self.dragging {
+            self.end_cancelled(app);
+            return;
+        }
+        if self.with_app(app, |app, ui| app.key_preview(ui, key)) {
+            return;
+        }
+        if matches!(key.key, Key::Tab | Key::BackTab) && self.tab_cycles {
+            self.cycle_focus(key.key == Key::BackTab);
+            return;
+        }
+        if let Some(id) = self.focused()
+            && self.key_to(app, id, key)
+        {
+            return;
+        }
+        // select-all, as a control character or as a letter with Ctrl
+        let all =
+            key.key == Key::Char && (key.ch == '\u{1}' || key.ctrl && matches!(key.ch, 'a' | 'A'));
+        if all
+            && let Some(id) = self.focused()
+            && self.call(id, |w, ui| w.select_all(app, ui, id)) == Some(true)
+        {
+            self.invalidate(id);
+            return;
+        }
+        self.with_app(app, |app, ui| app.on_key(ui, key));
+    }
+
+    /// Runs one of the app's own handlers: what widgets say in it arrives after it.
+    pub(super) fn with_app<R>(&mut self, app: &mut A, f: impl FnOnce(&mut A, &mut Self) -> R) -> R {
+        self.running += 1;
+        let answer = f(app, self);
+        self.running -= 1;
+        answer
+    }
+
+    /// A key for one widget, as if it had the keyboard; `true` when it used it.
+    pub fn send_key(&mut self, app: &mut A, id: impl Into<WidgetId>, key: &KeyEvent) -> bool {
+        let used = self.key_to(app, id.into(), key);
+        self.settle(app);
+        used
+    }
+
+    /// Pasted text, offered to the app's `on_paste`. `false`: nobody took it, and it is to be
+    /// typed as keys.
+    pub fn dispatch_paste(&mut self, app: &mut A, text: &str) -> bool {
+        self.settle(app);
+        let taken = self.with_app(app, |app, ui| app.on_paste(ui, text));
+        self.settle(app);
+        taken
+    }
+
+    /// Pasted text for one widget; `true` when it takes pastes and used this one.
+    pub fn send_paste(&mut self, app: &mut A, id: impl Into<WidgetId>, text: &str) -> bool {
+        let id = id.into();
+        let used =
+            self.enabled(id) && self.call(id, |w, ui| w.paste(app, ui, id, text)) == Some(true);
+        if used {
+            self.invalidate(id);
+        }
+        self.settle(app);
+        used
+    }
+}
+
+#[cfg(test)]
+mod tests;
