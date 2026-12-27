@@ -233,12 +233,7 @@ impl KeyParser {
         _ = rest.read_until(b'~', &mut self.paste);
         if self.paste.ends_with(PASTE_END) {
             let body = &self.paste[..self.paste.len() - PASTE_END.len()];
-            // the lossy decoder goes byte by byte, and nearly every paste is sound
-            let text = match std::str::from_utf8(body) {
-                Ok(text) => text.to_owned(),
-                Err(_) => String::from_utf8_lossy(body).into_owned(),
-            };
-            self.pastes.push_back((text, self.mouse_in));
+            self.pastes.push_back((decoded(body), self.mouse_in));
             self.paste.clear();
             self.state = State::Ground;
         }
@@ -860,6 +855,21 @@ impl KeyParser {
 /// The reply's bytes, a character each.
 fn latin1(bytes: &[u8]) -> String {
     bytes.iter().copied().map(char::from).collect()
+}
+
+/// The bytes as text, U+FFFD for what is no UTF-8.
+///
+/// The strict check skips ASCII many bytes at a time where the lossy decoder goes byte by byte,
+/// but between characters close together it is the slower one: the start says which text it is.
+fn decoded(bytes: &[u8]) -> String {
+    let start = &bytes[..bytes.len().min(1024)];
+    let high = start.iter().filter(|&&b| b >= 0x80).count();
+    if high * 16 < start.len()
+        && let Ok(text) = std::str::from_utf8(bytes)
+    {
+        return text.to_owned();
+    }
+    String::from_utf8_lossy(bytes).into_owned()
 }
 
 /// A number too long to hold stays at the top: wrapped round, it would read as a small one.

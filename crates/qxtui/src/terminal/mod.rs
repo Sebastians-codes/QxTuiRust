@@ -50,6 +50,13 @@ pub trait Terminal {
     /// program that is about to start.
     fn exit(&mut self, keep_screen: bool) -> io::Result<()>;
 
+    /// A second writer whose `write` never waits: it takes what the terminal has room for, or
+    /// says `WouldBlock`. With one, a small frame can go out without the writer thread. `None`
+    /// where writing without waiting cannot be had.
+    fn direct_writer(&self) -> Option<Box<dyn Write + Send>> {
+        None
+    }
+
     /// Another handle that writes to the same terminal, for the writer thread.
     fn writer(&self) -> Box<dyn Write + Send>;
 
