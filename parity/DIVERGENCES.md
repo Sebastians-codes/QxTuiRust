@@ -204,3 +204,13 @@ reads `Low` only after a high surrogate (parity/oracle/Buffer.cs).
   `a_comment_opened_in_a_long_line_carries_to_the_next`.
 - **A rule is a function, not a regular expression.** The application brings what matches; the
   library has no regex engine, and so no 50 ms budget against a runaway pattern.
+
+## Text and painters
+
+- **Wrapped text** (`Render/TextWrap.cs`, `WrapParagraph`). It breaks between any two characters
+  with a width, so a flag or a joined emoji is split over two lines, and it counts a blank one
+  column (U+3000 takes two, a tab up to eight) and each emoji of a joined one. The port moves
+  whole grapheme clusters and counts what the buffer paints. Pinned by
+  `a_character_as_seen_is_never_split`, `a_tab_counts_as_far_as_it_reaches` and
+  `a_wide_space_counts_both_its_columns`; the text parity test skips the texts where the two
+  count differently or the C# breaks inside a cluster.

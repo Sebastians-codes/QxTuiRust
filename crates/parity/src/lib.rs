@@ -2,11 +2,13 @@
 //! oracle (the original code, parity/oracle), and compares the replies part by part.
 
 mod differs;
+mod dump;
 mod oracle;
 mod rng;
 mod script;
 
 pub use differs::{cursor_report_wraps_in_csharp, keys_differ_from_csharp};
+pub use dump::dump;
 pub use oracle::Oracle;
 pub use rng::Rng;
 pub use script::{Line, Script};

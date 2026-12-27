@@ -1,6 +1,4 @@
-use std::fmt::Write;
-
-use parity::{Line, Oracle, Reply, Rng, Script, assert_same};
+use parity::{Line, Oracle, Reply, Rng, Script, assert_same, dump};
 use qxtui::render::{Cell, CellBuffer, Style, TextStyle, width};
 use qxtui::{Color, Rect};
 
@@ -34,37 +32,6 @@ fn cell(l: &mut Line) -> Cell {
     cell.underline = color(l);
     cell.set_style(Style::from_bits(l.int() as u16));
     cell
-}
-
-/// The buffer as the C# holds it: UTF-16 units, a narrow character's low half beside it, a
-/// wide one's in its pad.
-fn dump(b: &CellBuffer) -> String {
-    let mut s = format!("{}x{} clipped {} rows ", b.width(), b.height(), u8::from(b.is_clipped()));
-    s.extend(b.row_dirty().iter().map(|&row| if row { '1' } else { '0' }));
-    for (i, c) in b.cells().iter().enumerate() {
-        if i % b.width() as usize == 0 {
-            s.push('\n');
-        }
-        let mut units = [0; 2];
-        let (ch, low) = if c.is_pad() {
-            (c.pad_low(), 0)
-        } else {
-            let units = c.ch().encode_utf16(&mut units);
-            let narrow = units.len() == 2 && width::of(c.ch()) == 1;
-            (units[0], if narrow { units[1] } else { 0 })
-        };
-        let place = c.place().map_or(0, |(row, col)| (row + 1) << 12 | (col + 1));
-        _ = write!(
-            s,
-            "[{ch:x} {low:x} {} {place} {} {} {} {}]",
-            u8::from(c.is_pad()),
-            c.fg.raw(),
-            c.bg.raw(),
-            c.underline.raw(),
-            c.style().bits()
-        );
-    }
-    s
 }
 
 fn port(script: &Script) -> Reply {
