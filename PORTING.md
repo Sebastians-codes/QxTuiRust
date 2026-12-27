@@ -34,6 +34,11 @@ Core/{App, AppHost, CoreScheduler, Widget, Canvas, KeyboardState, DragDrop, menu
 Clipboard, FileWatcher, DesktopNotify}, Testing/Bench. How widgets are owned and talk to the app
 is designed before this starts.
 
+| C# | Rust | parity | state |
+|---|---|---|---|
+| Core/{App, Widget}: the tree, messages, layout, painting | core/{ui,widget} | ui | wip: input, timers, overlays to come |
+| Widgets/{Container, Label} | widgets/{container,label} | ui | done |
+
 ## 3. Widgets (after 2)
 
 `widgets/line_edit` is the editing half of Widgets/TextField, drawn by no one yet; parity
