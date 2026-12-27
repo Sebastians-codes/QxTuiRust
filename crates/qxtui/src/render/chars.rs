@@ -29,3 +29,12 @@ pub(crate) fn lower(text: &str) -> String {
         })
         .collect()
 }
+
+/// `c` in upper case where that is one character, else as it is.
+pub(crate) fn upper(c: char) -> char {
+    let mut up = c.to_uppercase();
+    match (up.next(), up.next()) {
+        (Some(one), None) => one,
+        _ => c,
+    }
+}
