@@ -248,8 +248,11 @@ fn around(a: Rect, b: Rect) -> Rect {
     Rect::new(x, y, w, h)
 }
 
-/// Adds `rect` to the rects to blank, growing the last one where the two make one rect.
-fn vacate(vacated: &mut Vec<Rect>, rect: Rect) {
+/// Adds what of `rect` is on a screen of `size` to the rects to blank, growing the last one
+/// where the two make one rect.
+fn vacate(vacated: &mut Vec<Rect>, rect: Rect, size: Size) {
+    // there is nothing to blank off the screen, and a long list is mostly off it
+    let rect = rect.intersect(Rect::new(0, 0, size.w, size.h));
     if rect.is_empty() {
         return;
     }
@@ -269,7 +272,6 @@ fn vacate(vacated: &mut Vec<Rect>, rect: Rect) {
 
 impl<A: App> Ui<A> {
     /// An empty screen of `width` × `height` cells.
-    ///
     pub fn new(width: i32, height: i32) -> Self {
         // as `resize` does: there is no screen of no cells
         let (width, height) = (width.max(1), height.max(1));
@@ -412,7 +414,7 @@ impl<A: App> Ui<A> {
         }
         let quiet = self.quiet > 0;
         let cover = self.store.slots[top].rect;
-        vacate(&mut self.vacated, cover);
+        vacate(&mut self.vacated, cover, self.size);
         let mut leaving = Vec::new();
         self.stack.clear();
         self.stack.push(top as u32);
@@ -421,7 +423,7 @@ impl<A: App> Ui<A> {
             slot.flags &= !MOUNTED;
             slot.pos = NONE;
             if slot.rect.intersect(cover) != slot.rect {
-                vacate(&mut self.vacated, slot.rect);
+                vacate(&mut self.vacated, slot.rect, self.size);
             }
             self.stack.extend(slot.children.iter());
             leaving.push(self.store.id(index));
@@ -1001,7 +1003,7 @@ impl<A: App> Ui<A> {
             let to = self.store.slots[index as usize].rect;
             self.mark(index as usize);
             if from != to {
-                vacate(&mut self.vacated, from);
+                vacate(&mut self.vacated, from, self.size);
                 if self.store.slots[index as usize].flags & SEEN != 0 {
                     let id = self.store.id(index);
                     self.tasks.push_back(Task::Resized(id, from, to));
