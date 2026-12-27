@@ -273,7 +273,31 @@ impl CellBuffer {
         let mut joined = false;
         // the first cell written, and whether it was a pad before
         let mut first = None;
-        for c in text.chars() {
+        let mut chars = text.chars();
+        loop {
+            // printable ASCII, which text mostly is, has a column each and nothing to ask
+            if !joined && cx >= low && cx < end {
+                let rest = chars.as_str();
+                let cells = &mut self.cells[at + cx as usize..at + end as usize];
+                let was_pad = cells[0].is_pad();
+                let mut n = 0;
+                for (cell, &byte) in cells.iter_mut().zip(rest.as_bytes()) {
+                    if !(b' '..0x7F).contains(&byte) {
+                        break;
+                    }
+                    paint(cell, char::from(byte), style);
+                    n += 1;
+                }
+                if n > 0 {
+                    first.get_or_insert((cx as usize, was_pad));
+                    chars = rest[n..].chars();
+                    cx += n as i32;
+                    written += n as i32;
+                }
+            }
+            let Some(c) = chars.next() else {
+                break;
+            };
             if c == '\t' {
                 let stop = cx.div_euclid(8).wrapping_add(1).wrapping_mul(8);
                 if cx < low {
