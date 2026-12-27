@@ -26,6 +26,7 @@ use std::fmt::Write as _;
 use super::json::{self, Json, Value};
 use super::{ControlGlyphs, RowMark, ScrollbarStyle, ShadowStyle, Theme, ThemeRole};
 use crate::color::Color;
+use crate::render::chars::{lower, number};
 use crate::text::syntax::{SyntaxColors, TokenKind};
 
 /// What reading a theme file gave.
@@ -274,22 +275,6 @@ pub fn parse_color(text: &str) -> Option<Color> {
     u8::try_from(number(s, 10)?).ok().map(Color::palette)
 }
 
-/// A number as a theme file may write it: blanks around it and NULs after it are let be, and
-/// in decimal it may have a sign.
-fn number(text: &str, radix: u32) -> Option<i64> {
-    let blank = |c: char| matches!(c, ' ' | '\t'..='\r');
-    let digits = text.trim_end_matches('\0').trim_matches(blank);
-    let (negative, digits) = match digits.strip_prefix(['+', '-']) {
-        Some(rest) if radix == 10 => (digits.starts_with('-'), rest),
-        _ => (false, digits),
-    };
-    if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
-        return None;
-    }
-    let value = i64::from_str_radix(digits, radix).ok()?;
-    Some(if negative { -value } else { value })
-}
-
 fn read_color(value: &Json<'_>) -> Option<Color> {
     match &value.value {
         // a fraction or an exponent is no palette number
@@ -299,19 +284,6 @@ fn read_color(value: &Json<'_>) -> Option<Color> {
         Value::String(s) => parse_color(s),
         _ => None,
     }
-}
-
-/// Lowercase letter by letter, as names are compared: no context, one for one.
-fn lower(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            let mut low = c.to_lowercase();
-            match (low.next(), low.next()) {
-                (Some(one), None) => one,
-                _ => c,
-            }
-        })
-        .collect()
 }
 
 fn canonical(lower: &str) -> &str {
