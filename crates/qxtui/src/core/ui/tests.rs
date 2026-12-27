@@ -609,3 +609,33 @@ fn a_screen_of_no_cells_is_one_cell() {
     b.frame();
     assert_eq!(b.row(0), "a");
 }
+
+#[test]
+fn a_new_widget_is_not_told_of_its_first_place() {
+    let mut b = Bench::new(10, 4);
+    let root = b.ui.root(b.probe('r'));
+    b.frame();
+    b.log();
+    let first = b.ui.add(root, b.probe('z').height(1));
+    b.frame();
+    assert_eq!(b.log(), ["mounted z", "paint z"]);
+    b.ui.style_mut(first).unwrap().height = Some(2);
+    b.frame();
+    assert!(b.log().contains(&"10x2 z".to_string()));
+}
+
+#[test]
+fn what_lies_outside_a_removed_widget_is_blanked_too() {
+    let mut b = Bench::new(6, 3);
+    let root = b.ui.root(Container::column());
+    let stays = b.ui.add(root, Container::column().height(1));
+    let goes = b.ui.add(root, Container::column().height(1));
+    let child = b.ui.add(stays, b.probe('c').height(1));
+    b.frame();
+    assert_eq!(b.row(0), "cccccc");
+    // it moves under `goes` and keeps its old place until the next layout
+    b.ui.reparent(child, goes);
+    b.ui.remove(goes);
+    b.frame();
+    assert_eq!(b.row(0), "      ");
+}
