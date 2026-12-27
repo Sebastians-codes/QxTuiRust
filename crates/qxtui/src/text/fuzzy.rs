@@ -10,6 +10,7 @@
 use std::cell::RefCell;
 
 use super::chars::{self, Class};
+use super::find;
 
 /// The most positions a match reports (letters past it still count for the score).
 pub const MAX_POSITIONS: usize = 256;
@@ -43,11 +44,20 @@ enum CharClass {
 /// which give an emoji the weight of two characters.
 trait Unit: Copy + Eq + Into<u16> {
     fn lower(self) -> Self;
+
+    /// The first unit that is `q`, or has it as its lower case when case is ignored.
+    fn find(units: &[Self], q: Self, case_sensitive: bool) -> Option<usize>;
 }
 
 impl Unit for u8 {
     fn lower(self) -> Self {
         self.to_ascii_lowercase()
+    }
+
+    #[inline]
+    fn find(units: &[u8], q: u8, case_sensitive: bool) -> Option<usize> {
+        let other = if case_sensitive { q } else { q.to_ascii_uppercase() };
+        find::either(units, q, other)
     }
 }
 
@@ -55,6 +65,10 @@ impl Unit for u16 {
     #[inline]
     fn lower(self) -> Self {
         chars::to_lower(self)
+    }
+
+    fn find(units: &[u16], q: u16, case_sensitive: bool) -> Option<usize> {
+        units.iter().position(|&t| t == q || (!case_sensitive && t.lower() == q))
     }
 }
 
@@ -240,19 +254,18 @@ fn match_term<U: Unit>(
 ) -> Option<(i32, usize)> {
     let m = term.len();
     // the window: from the first letter's first place to the last letter's last place
-    let mut j = 0;
     table.earliest.clear();
-    for i in 0..text.len() {
-        if eq(text, i, term, j, case_sensitive) {
-            table.earliest.push(i);
-            j += 1;
-            if j == m {
+    let mut from = 0;
+    for (j, &q) in term.iter().enumerate() {
+        loop {
+            let i = from + U::find(&text[from..], q, case_sensitive)?;
+            from = i + 1;
+            // half an emoji may be the wrong one's
+            if eq(text, i, term, j, case_sensitive) {
+                table.earliest.push(i);
                 break;
             }
         }
-    }
-    if j < m {
-        return None;
     }
     let first = table.earliest[0];
     let last = (first..text.len())
@@ -298,11 +311,11 @@ fn align<U: Unit>(
         bonus
     }));
 
-    for j in 0..m {
+    for (j, &place) in earliest.iter().enumerate() {
         let row = j * n;
         let mut in_gap = false;
         // before its earliest place a letter has no score, and no later step looks there
-        let start = earliest[j] - first;
+        let start = place - first;
         for i in start..n {
             let left = if i > start && h[row + i - 1] > NO_SCORE {
                 h[row + i - 1] + if in_gap { GAP_EXTENSION } else { GAP_START }
