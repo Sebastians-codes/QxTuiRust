@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::*;
 use crate::anim::Transition;
+use crate::geom::Point;
+use crate::terminal::MouseKind;
 
 const MS: Duration = Duration::from_millis(1);
 
@@ -191,4 +193,89 @@ fn the_apps_transition_hands_update_its_values_and_frees_its_place_when_done() {
     let second = b.ui.animate(0.0, 1.0, transition, |value| format!("then {value}"));
     b.ui.cancel(second);
     assert_eq!(b.pass(100 * MS), Vec::<String>::new());
+}
+
+/// Paints `P` while it looks pushed down.
+struct Pushed {
+    gone_on_click: bool,
+}
+
+impl Styled for Pushed {}
+
+impl Widget<Mine> for Pushed {
+    type Event = ();
+
+    fn flags(&self) -> Flags {
+        Flags { clickable: true, ..Flags::default() }
+    }
+
+    fn paint(&mut self, cx: &View<'_, Mine>, canvas: &mut Canvas<'_>) {
+        let ch = if cx.pressed() { 'P' } else { '-' };
+        if let Some(cell) = canvas.cell(0, 0) {
+            *cell = Cell::new(ch, crate::Color::DEFAULT, crate::Color::DEFAULT);
+        }
+    }
+
+    fn click(&mut self, cx: &mut Cx<'_, Mine, ()>, _at: Point) {
+        if self.gone_on_click {
+            let me = cx.ui.me();
+            cx.ui.remove(me);
+        }
+    }
+}
+
+fn pushed(gone_on_click: bool) -> (Bench, Id<Pushed>) {
+    let mut b = Bench::new(4, 1);
+    let root = b.ui.root(Container::column());
+    let id = b.ui.add(root, Pushed { gone_on_click });
+    b.ui.style_mut(id).unwrap().grow = 1.0;
+    b.frame();
+    (b, id)
+}
+
+/// A press and its release before any frame.
+fn quick_click(b: &mut Bench) {
+    for kind in [MouseKind::Press, MouseKind::Release] {
+        let (px, py, shift, ctrl, alt) = (-1, -1, false, false, false);
+        let event = MouseEvent { x: 1, y: 0, button: 0, kind, px, py, shift, ctrl, alt };
+        b.ui.dispatch_mouse(&mut b.app, &event);
+    }
+}
+
+#[test]
+fn a_click_too_quick_to_be_seen_holds_the_pressed_look_and_then_lets_it_go() {
+    let (mut b, _) = pushed(false);
+    quick_click(&mut b);
+    b.frame();
+    assert_eq!(b.row(0), "-   ".replace('-', "P"));
+    assert!(b.ui.animating());
+    b.pass(119 * MS);
+    assert_eq!(b.row(0), "P   ");
+    b.pass(81 * MS);
+    assert_eq!(b.row(0), "-   ");
+    assert!(!b.ui.animating() && b.ui.next_deadline().is_none());
+}
+
+#[test]
+fn a_second_flash_lasts_from_itself_and_a_key_can_ask_for_one() {
+    let (mut b, id) = pushed(false);
+    b.ui.flash_pressed(id);
+    b.pass(100 * MS);
+    b.ui.flash_pressed(id);
+    // the first one's end is not the second's
+    b.pass(100 * MS);
+    assert_eq!(b.row(0), "P   ");
+    b.pass(20 * MS);
+    assert_eq!(b.row(0), "-   ");
+    assert!(!b.ui.animating());
+}
+
+#[test]
+fn a_click_that_takes_its_widget_away_still_runs_out_its_flash() {
+    let (mut b, _) = pushed(true);
+    quick_click(&mut b);
+    b.frame();
+    assert!(b.ui.animating());
+    b.pass(120 * MS);
+    assert!(!b.ui.animating());
 }

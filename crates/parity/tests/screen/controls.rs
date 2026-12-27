@@ -17,6 +17,7 @@ const MOUSE: i32 = 32;
 const SOURCE: i32 = 64;
 const TAKES: i32 = 128;
 const SELECTS: i32 = 256;
+const SCROLLS: i32 = 512;
 
 pub fn told_key(k: &KeyEvent) -> String {
     format!(
@@ -160,6 +161,11 @@ impl Widget<Texts> for Control {
             (true, false) => DropEffect::Move,
             (true, true) => DropEffect::Copy,
         }
+    }
+
+    fn drag_auto_scroll(&mut self, cx: &mut Heard<'_>, dir: i32) -> bool {
+        cx.app.say(format_args!("scroll {} {dir}", self.number));
+        self.take(SCROLLS)
     }
 
     fn drag_leave(&mut self, cx: &mut Heard<'_>, _drag: &Drag) {

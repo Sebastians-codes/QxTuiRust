@@ -29,6 +29,14 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
 
 ## Animation
 
+- **A drag's timer** (`Core/App.cs`, `BeginDrag`). The auto-scroll timer runs from the start of
+  a drag to its end, so the loop wakes every 70 ms however the pointer lies. The port counts
+  the same beats but wakes for them only while the pointer is on a widget's top or bottom row.
+  It scrolls when the C# does. The screen scripts write `next drag` in place of the next
+  deadline while a drag runs (`parity/oracle/Screens.cs`, `crates/parity/tests/screen.rs`).
+  Test: `a_drag_off_every_edge_wakes_nothing_and_the_beats_it_slept_through_are_over`. Asked
+  for by the overseer.
+
 - **A looping or reversing transition of no length** (`Animation/AnimationScheduler.cs:156`)
   writes NaN from the first tick on and never ends. The port writes the target and ends it.
   Parity gives repeating transitions at least one step of time.

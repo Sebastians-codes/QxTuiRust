@@ -110,6 +110,9 @@ pub(super) struct Overlays {
     layers: Vec<Layer>,
     ghosts: Vec<Ghost>,
     drag: Option<DragLayer>,
+    /// Until when the entrance of something closed while still opening counts as running: it
+    /// is not cut short, and frames follow one another to its end as in any other.
+    abandoned: Option<Duration>,
     pub(super) settings: OverlaySettings,
     /// The screen with the overlays laid over it, while there are any.
     back: Option<CellBuffer>,
@@ -131,6 +134,11 @@ pub(super) struct Overlays {
 }
 
 impl Overlays {
+    fn abandon(&mut self, opened: Option<Duration>) {
+        let until = opened.map(|since| since + self.settings.entrance);
+        self.abandoned = self.abandoned.max(until);
+    }
+
     /// A blank buffer of `size` with no row marked.
     fn blank(&mut self, size: Size) -> CellBuffer {
         let Some(mut buf) = self.spare.pop() else {
@@ -222,6 +230,7 @@ impl Overlays {
         !self.ghosts.is_empty()
             || self.layers.iter().any(|l| l.opened.is_some())
             || self.drag.as_ref().is_some_and(|d| d.opened.is_some())
+            || self.abandoned.is_some()
     }
 
     /// Moves entrances and exits on to `now`.
@@ -234,6 +243,9 @@ impl Overlays {
             }
         };
         let (entrance, exit) = (self.settings.entrance, self.settings.exit);
+        if self.abandoned.is_some_and(|until| now >= until) {
+            self.abandoned = None;
+        }
         let layers = self.layers.iter_mut().map(|l| (&mut l.opened, &mut l.reveal));
         let drag = self.drag.iter_mut().map(|d| (&mut d.opened, &mut d.reveal));
         for (opened, reveal) in layers.chain(drag) {
@@ -469,7 +481,9 @@ impl<A: App> Ui<A> {
         self.paint_drag_ghost(drag, &mut unused, &mut rects, &mut layer.line);
         self.overlays.keep(unused);
         let shadow = self.shadows_under(&rects);
-        let from = if layer.opened.take().is_some() { layer.reveal } else { 1.0 };
+        let opened = layer.opened.take();
+        self.overlays.abandon(opened);
+        let from = if opened.is_some() { layer.reveal } else { 1.0 };
         let closed = self.timers.clock.now();
         let ghost = Ghost { buf: layer.buf, rects, shadow, closed, from, reveal: from };
         self.overlays.ghosts.push(ghost);
@@ -490,6 +504,7 @@ impl<A: App> Ui<A> {
         let shadow = rects.as_ref().is_some_and(|rects| self.casts_shadow(slot, rects));
         let is_tip = self.is_tip(slot);
         let layer = self.overlays.layers.remove(at);
+        self.overlays.abandon(layer.opened);
         if let Some(rects) = rects {
             // it folds shut from wherever it had got to
             let from = if layer.opened.is_some() { layer.reveal } else { 1.0 };

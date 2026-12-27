@@ -515,7 +515,9 @@ internal static class Screens
         public void Frame(Reply r)
         {
             App.RunFrame();
-            var next = App.Scheduler.NextDiscreteDeadline() is { } at ? $"{(long)at.TotalMilliseconds}" : "-";
+            // the drag's timer runs all along here, in the port only at an edge
+            var next = App.Drag is not null ? "drag"
+                : App.Scheduler.NextDiscreteDeadline() is { } at ? $"{(long)at.TotalMilliseconds}" : "-";
             Say($"next {next} animating {(App.Scheduler.HasContinuousActive ? 1 : 0)}");
             r.Add(_log.ToString());
             r.Add(_desk.Terminal.Written.WrittenSpan);
