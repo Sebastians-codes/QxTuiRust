@@ -109,19 +109,24 @@ fn wrap_clusters<'a>(line: &'a str, max_width: i32, lines: &mut Vec<&'a str>) {
     let mut candidate = None;
     let mut after_blank = false;
     while at < line.len() {
-        // a printable ASCII byte or an ideograph (the lead bytes of U+5000 to U+9FFF, two
-        // columns wide whichever it is) before another of either, or at the end, is a cluster
-        // of its own, known without decoding: most of a line, accented letters or not
+        // a printable ASCII byte, a Latin-1 letter (lead byte 0xC3) or an ideograph (the lead
+        // bytes of U+5000 to U+9FFF, two columns wide whichever it is) before another of
+        // these, or at the end, is a cluster of its own, known without decoding: most of a line
         let (next, step) = match line.as_bytes()[at..] {
-            [byte @ b' '..=b'~'] | [byte @ b' '..=b'~', b' '..=b'~' | 0xE5..=0xE9, ..] => {
+            [byte @ b' '..=b'~'] | [byte @ b' '..=b'~', b' '..=b'~' | 0xC3 | 0xE5..=0xE9, ..] => {
                 let mut painted = used;
                 painted.push(char::from(byte));
                 (at + 1, Step { painted, blank: byte == b' ', wide: false })
             }
-            [0xE5..=0xE9, _, _] | [0xE5..=0xE9, _, _, b' '..=b'~' | 0xE5..=0xE9, ..] => {
+            [0xE5..=0xE9, _, _] | [0xE5..=0xE9, _, _, b' '..=b'~' | 0xC3 | 0xE5..=0xE9, ..] => {
                 let mut painted = used;
                 painted.push('\u{5000}');
                 (at + 3, Step { painted, blank: false, wide: true })
+            }
+            [0xC3, _] | [0xC3, _, b' '..=b'~' | 0xC3 | 0xE5..=0xE9, ..] => {
+                let mut painted = used;
+                painted.push('\u{C0}');
+                (at + 2, Step { painted, blank: false, wide: false })
             }
             _ => {
                 let next = at + grapheme::first(&line[at..]);
@@ -189,6 +194,20 @@ mod tests {
             assert_eq!((width::of(c), c.is_whitespace()), (2, false), "{c:?}");
             for after in ["", " ", "~", "\u{5000}"] {
                 assert_eq!(grapheme::first(&format!("{c}{after}")), 3, "{c:?} {after:?}");
+            }
+            for before in [' ', '~'] {
+                assert_eq!(grapheme::first(&format!("{before}{c}")), 1, "{before:?} {c:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_taken_for_a_latin_letter_without_decoding_is_one() {
+        for c in '\u{C0}'..='\u{FF}' {
+            assert_eq!(c.encode_utf8(&mut [0; 4]).as_bytes()[0], 0xC3, "{c:?}");
+            assert_eq!((width::of(c), c.is_whitespace()), (1, false), "{c:?}");
+            for after in ["", " ", "~", "\u{C0}", "\u{5000}"] {
+                assert_eq!(grapheme::first(&format!("{c}{after}")), 2, "{c:?} {after:?}");
             }
             for before in [' ', '~'] {
                 assert_eq!(grapheme::first(&format!("{before}{c}")), 1, "{before:?} {c:?}");
