@@ -33,6 +33,7 @@ var modules = new Dictionary<string, Action<Script, Reply>>
     ["presenter"] = Terminals.Presenter,
     ["pacer"] = Terminals.Pacer,
     ["lineedit"] = LineEdits.Run,
+    ["screen"] = Screens.Run,
 };
 
 if (args.Length > 0 && args[0] == "bench") return Bench.Run(args[1..]);
