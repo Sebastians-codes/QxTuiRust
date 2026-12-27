@@ -2,10 +2,10 @@
 
 use crate::Color;
 
-/// 0 to 999 as text with a `;` after it, and how long the two are: a colour component or a small
-/// count is a table lookup, not a division loop.
-const NUMBERS: [([u8; 4], u8); 1000] = {
-    let mut table = [([b';'; 4], 0); 1000];
+/// 0 to 999 as text with a `;` after it, and in the last byte how long the two are: a colour
+/// component or a small count is one load, not a division loop.
+static NUMBERS: [[u8; 8]; 1000] = {
+    let mut table = [[b';', b';', b';', b';', 0, 0, 0, 0]; 1000];
     let mut n = 0;
     while n < 1000 {
         let len = if n >= 100 {
@@ -19,10 +19,10 @@ const NUMBERS: [([u8; 4], u8); 1000] = {
         let mut i = len;
         while i > 0 {
             i -= 1;
-            table[n].0[i] = b'0' + (left % 10) as u8;
+            table[n][i] = b'0' + (left % 10) as u8;
             left /= 10;
         }
-        table[n].1 = len as u8 + 1;
+        table[n][7] = len as u8 + 1;
         n += 1;
     }
     table
@@ -123,13 +123,10 @@ impl<'a> Sink<'a> {
         self.at += bytes.len();
     }
 
-    /// Several parts of one sequence, with one question for room.
+    /// Several parts of one sequence, with one question for room. `write` answers how long it is.
     #[inline(always)]
-    fn sequence(&mut self, write: impl FnOnce(&mut Sequence<'_>)) {
-        let mut sequence = Sequence { room: self.room(), len: 0 };
-        write(&mut sequence);
-        let len = sequence.len;
-        self.at += len;
+    fn sequence(&mut self, write: impl FnOnce(Sequence<'_>) -> usize) {
+        self.at += write(Sequence { room: self.room(), len: 0 });
     }
 }
 
@@ -155,9 +152,9 @@ impl Sequence<'_> {
     /// A number below 1000 with the `;` after it.
     #[inline(always)]
     fn number(&mut self, n: usize) {
-        let (text, len) = &NUMBERS[n];
-        self.room[self.len..self.len + 4].copy_from_slice(text);
-        self.len += usize::from(*len);
+        let (text, len) = number(n);
+        self.room[self.len..self.len + 4].copy_from_slice(&text);
+        self.len += len;
     }
 
     /// `r;g;b;`
@@ -168,11 +165,19 @@ impl Sequence<'_> {
         }
     }
 
-    /// Replaces the `;` after the last number.
+    /// Replaces the `;` after the last number. Answers how long the sequence is.
     #[inline(always)]
-    fn end(&mut self, end: u8) {
+    fn end(self, end: u8) -> usize {
         self.room[self.len - 1] = end;
+        self.len
     }
+}
+
+/// A number below 1000 with a `;` after it, and the length of the two.
+#[inline(always)]
+fn number(n: usize) -> ([u8; 4], usize) {
+    let entry = u64::from_le_bytes(NUMBERS[n]);
+    ((entry as u32).to_le_bytes(), (entry >> 56) as usize)
 }
 
 pub(super) fn int(out: &mut Sink<'_>, value: i32) {
@@ -181,9 +186,9 @@ pub(super) fn int(out: &mut Sink<'_>, value: i32) {
     }
     let mut left = value.unsigned_abs();
     if left < 1000 {
-        let (text, len) = NUMBERS[left as usize];
+        let (text, len) = number(left as usize);
         // without its `;`
-        return out.some(text, usize::from(len) - 1);
+        return out.some(text, len - 1);
     }
     let mut digits = [0; 10];
     let mut at = digits.len();
@@ -221,11 +226,11 @@ pub(super) fn cup(out: &mut Sink<'_>, row: i32, column: i32) {
         int(out, column);
         return out.push(b'H');
     }
-    out.sequence(|s| {
+    out.sequence(|mut s| {
         s.text(b"\x1b[");
         s.number(row as usize);
         s.number(column as usize);
-        s.end(b'H');
+        s.end(b'H')
     });
 }
 
@@ -233,12 +238,12 @@ pub(super) fn cup(out: &mut Sink<'_>, row: i32, column: i32) {
 /// (background) or 58 (underline).
 pub(super) fn color(out: &mut Sink<'_>, kind: &[u8; 2], c: Color) {
     if c.is_rgb() {
-        out.sequence(|s| {
+        out.sequence(|mut s| {
             s.text(kind);
             s.text(b";2;");
             s.rgb(c);
             // the `;` after blue is not part of the colour
-            s.len -= 1;
+            s.len - 1
         });
     } else {
         out.text(kind);
@@ -250,25 +255,30 @@ pub(super) fn color(out: &mut Sink<'_>, kind: &[u8; 2], c: Color) {
 /// One 24-bit colour and nothing else new: text changing colour along a line.
 #[inline(always)]
 pub(super) fn rgb_alone(out: &mut Sink<'_>, kind: &[u8; 2], c: Color) {
-    out.sequence(|s| {
+    // out of line, and its length back in a register: where the next piece goes waits for it
+    #[inline(never)]
+    fn write(mut s: Sequence<'_>, kind: [u8; 2], c: Color) -> usize {
         s.text(b"\x1b[");
-        s.text(kind);
+        s.text(&kind);
         s.text(b";2;");
         s.rgb(c);
-        s.end(b'm');
-    });
+        s.end(b'm')
+    }
+    out.sequence(|s| write(s, *kind, c));
 }
 
 /// Both colours 24-bit and both new: the whole SGR at once (an animated picture).
 #[inline(always)]
 pub(super) fn rgb_both(out: &mut Sink<'_>, fg: Color, bg: Color) {
-    out.sequence(|s| {
+    #[inline(never)]
+    fn write(mut s: Sequence<'_>, fg: Color, bg: Color) -> usize {
         s.text(b"\x1b[38;2;");
         s.rgb(fg);
         s.text(b"48;2;");
         s.rgb(bg);
-        s.end(b'm');
-    });
+        s.end(b'm')
+    }
+    out.sequence(|s| write(s, fg, bg));
 }
 
 #[inline(always)]
