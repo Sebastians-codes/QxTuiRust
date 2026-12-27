@@ -163,7 +163,7 @@ struct Buried<A: App> {
 
 /// What a widget is owed as soon as the app is at hand.
 enum Task {
-    Mounted(WidgetId),
+    Mounted(WidgetId, bool),
     /// With whether it left inside [`Ui::quietly`].
     Detached(WidgetId, bool),
     Resized(WidgetId, Rect, Rect),
@@ -194,6 +194,9 @@ pub struct Ui<A: App> {
     needs_layout: bool,
 
     size: Size,
+
+    /// A resize the next frame has to take on.
+    resized: bool,
     base: CellBuffer,
     renderer: Renderer,
     /// Counts whatever may have overwritten painted cells behind their widgets' backs.
@@ -261,6 +264,7 @@ impl<A: App> Ui<A> {
             tree_changed: false,
             needs_layout: false,
             size: Size::new(width, height),
+            resized: false,
             base: CellBuffer::new(width, height),
             renderer: Renderer::new(width, height),
             epoch: 0,
@@ -359,7 +363,7 @@ impl<A: App> Ui<A> {
             let slot = &mut self.store.slots[index as usize];
             slot.flags = slot.flags & !HELD | MOUNTED | DIRTY;
             self.stack.extend(slot.children.iter().rev());
-            self.tasks.push_back(Task::Mounted(id));
+            self.tasks.push_back(Task::Mounted(id, self.quiet > 0));
         }
         self.tree_changed = true;
         self.needs_layout = true;
@@ -707,6 +711,8 @@ impl<A: App> Ui<A> {
     /// The terminal's size, which the next frame takes on. Below one cell counts as one.
     pub fn resize(&mut self, width: i32, height: i32) {
         self.size = Size::new(width.max(1), height.max(1));
+        // also for the size it has: the terminal may have lost cells on the way there
+        self.resized = true;
     }
 
     /// The clock frames are timed by: a test sets a virtual one.
@@ -772,8 +778,10 @@ impl<A: App> Ui<A> {
 
     fn run_task(&mut self, app: &mut A, task: Task) {
         match task {
-            Task::Mounted(id) => {
+            Task::Mounted(id, quiet) => {
+                self.quiet += u32::from(quiet);
                 self.call(id, |w, ui| w.mounted(app, ui, id));
+                self.quiet -= u32::from(quiet);
             }
             Task::Detached(id, quiet) => {
                 self.quiet += u32::from(quiet);
@@ -828,8 +836,7 @@ impl<A: App> Ui<A> {
     /// nothing when nothing changed.
     pub fn frame(&mut self, app: &mut A, out: &mut Vec<u8>) -> RenderResult {
         self.settle(app);
-        let resized = self.size != Size::new(self.base.width(), self.base.height());
-        if resized {
+        if std::mem::take(&mut self.resized) {
             // every cell starts over: keeping what overlaps would keep what widgets on their
             // way had painted over each other
             self.base.resize(self.size.w, self.size.h, false);

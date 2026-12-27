@@ -82,8 +82,11 @@ impl Widget<Mine> for Probe {
         true
     }
 
-    fn mounted(&mut self, _cx: &mut Cx<'_, Mine, String>) {
+    fn mounted(&mut self, cx: &mut Cx<'_, Mine, String>) {
         self.note("mounted");
+        if self.name == 'm' {
+            cx.ui.emit("here".into());
+        }
     }
 
     fn detached(&mut self, cx: &mut Cx<'_, Mine, String>) {
@@ -545,4 +548,30 @@ fn asking_for_a_repaint_of_itself_while_preparing_still_goes_idle() {
         assert_eq!(b.ui.paint_count(other), 2);
         assert_eq!(b.frame(), 0);
     }
+}
+
+#[test]
+fn a_resize_and_back_before_a_frame_still_sends_the_screen() {
+    let mut b = Bench::new(6, 2);
+    b.ui.root(b.probe('a'));
+    b.frame();
+    b.ui.resize(3, 1);
+    b.ui.resize(6, 2);
+    assert!(b.frame() > 0);
+    b.ui.resize(6, 2);
+    assert!(b.frame() > 0);
+    assert_eq!(b.row(1), "aaaaaa");
+}
+
+#[test]
+fn quietly_drops_what_a_widget_says_on_mounting() {
+    let mut b = Bench::new(6, 2);
+    let root = b.ui.root(Container::column());
+    let probe = b.probe('m');
+    b.ui.quietly(|ui| {
+        let probe = ui.add(root, probe);
+        ui.on(probe, Some);
+    });
+    b.frame();
+    assert!(!b.log().iter().any(|line| line == "update here"));
 }

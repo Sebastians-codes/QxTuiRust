@@ -234,12 +234,16 @@ impl Gen {
             }
             18 => {
                 let size = (self.rng.range(1, 40), self.rng.range(1, 12));
-                // the C# hears of a resize only when the size differs
-                if size == self.size {
-                    return None;
+                // back to the size before, and the size it has, are resizes too
+                let before = self.size;
+                match self.rng.below(4) {
+                    0 => format!("resize {} {}\nresize {} {}", size.0, size.1, before.0, before.1),
+                    1 => format!("resize {} {}", before.0, before.1),
+                    _ => {
+                        self.size = size;
+                        format!("resize {} {}\nframe", size.0, size.1)
+                    }
                 }
-                self.size = size;
-                format!("resize {} {}\nframe", size.0, size.1)
             }
             19 => format!("tick {}", self.rng.pick(&[1, 60, 119, 120, 500])),
             _ => "frame".into(),
