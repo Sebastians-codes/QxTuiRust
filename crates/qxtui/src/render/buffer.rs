@@ -138,6 +138,24 @@ impl CellBuffer {
         self.row_dirty.fill(false);
     }
 
+    /// Row `y` of `src`, a buffer of this size; marking it written is the caller's business.
+    pub(crate) fn copy_row(&mut self, src: &CellBuffer, y: usize) {
+        let width = self.width as usize;
+        let row = y * width..(y + 1) * width;
+        self.cells[row.clone()].copy_from_slice(&src.cells[row]);
+    }
+
+    /// Blanks the rows marked written and takes the marks away: as good as new, for a buffer
+    /// that was new or blanked when the marks were last taken.
+    pub(crate) fn blank_written(&mut self) {
+        let width = self.width as usize;
+        for (y, written) in self.row_dirty.iter_mut().enumerate() {
+            if std::mem::take(written) {
+                blank_all(&mut self.cells[y * width..(y + 1) * width]);
+            }
+        }
+    }
+
     /// Blanks every cell, clip or no clip.
     pub fn clear(&mut self) {
         blank_all(&mut self.cells);

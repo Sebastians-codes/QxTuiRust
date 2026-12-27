@@ -79,8 +79,13 @@ impl Widget<Pointing> for Pad {
     }
 }
 
-const GRAB: Flags =
-    Flags { focusable: false, clickable: true, captures_mouse: true, takes_right_button: false };
+const GRAB: Flags = Flags {
+    focusable: false,
+    clickable: true,
+    captures_mouse: true,
+    takes_right_button: false,
+    rests: false,
+};
 
 struct Rig {
     app: Pointing,
@@ -393,4 +398,47 @@ fn a_widget_taken_out_under_the_pointer_comes_back_neither_hovered_nor_pressed()
     rig.frame();
 
     assert_eq!((rig.ui.store.hovered, rig.pressed()), (None, None));
+}
+
+/// Lets its child show in its first five columns only.
+struct Window;
+
+impl Styled for Window {}
+
+impl Widget<Pointing> for Window {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, Pointing>, _canvas: &mut Canvas<'_>) {}
+
+    fn child_clip(&self, rect: Rect) -> Option<Rect> {
+        Some(Rect::new(rect.x, rect.y, 5, rect.h))
+    }
+}
+
+#[test]
+fn what_an_ancestor_clips_away_cannot_be_hit() {
+    let app = Pointing::default();
+    let mut ui = Ui::new(20, 4);
+    let root = ui.root(Window);
+    // a grandchild: the clip is not its parent's
+    let middle = ui.add(root, Container::row());
+    ui.style_mut(middle).unwrap().grow = 1.0;
+    let pad = Pad { name: 'a', log: app.log.clone(), flags: GRAB, takes: false };
+    let a = ui.add(middle, pad);
+    ui.style_mut(a).unwrap().grow = 1.0;
+    let mut rig = Rig { app, ui, now: Duration::ZERO };
+    rig.frame();
+    assert_eq!(rig.ui.widget_at(&rig.app, 4, 1), Some(a.into()));
+    assert_ne!(rig.ui.widget_at(&rig.app, 5, 1), Some(a.into()));
+    assert!(rig.press(0, 5, 1).is_empty());
+    assert_eq!(rig.press(0, 4, 1), ["Press0 a"]);
+}
+
+#[test]
+fn widget_at_answers_what_is_on_screen_whoever_holds_the_mouse() {
+    let (mut rig, a, b) = Rig::two(GRAB);
+    rig.press(0, 2, 1);
+    assert_eq!(rig.ui.widget_at(&rig.app, 14, 1), Some(b.into()));
+    assert_eq!(rig.motion(0, 14, 1), ["Motion0 a"]);
+    assert_eq!(rig.pressed(), Some(a.into()));
 }
