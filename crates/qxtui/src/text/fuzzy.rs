@@ -114,6 +114,10 @@ pub fn score_into(text: &str, query: &str, positions: &mut [usize]) -> Option<(i
     let case_sensitive = query.encode_utf16().any(|u| chars::class(u) == Class::Upper);
     SCRATCH.with_borrow_mut(|s| {
         let ascii = text.is_ascii() && query.is_ascii();
+        // most rows do not match: see that before the text is rewritten as UTF-16
+        if !ascii && !has_plain_letters(text.as_bytes(), query, case_sensitive) {
+            return None;
+        }
         if !ascii {
             s.wide.clear();
             s.starts.clear();
@@ -177,6 +181,19 @@ pub fn score_into(text: &str, query: &str, positions: &mut [usize]) -> Option<(i
             }
         }
         Some((total, kept))
+    })
+}
+
+/// Whether each term's ASCII letters are in the text in order, which a match needs. The Kelvin
+/// sign is a `k` in lower case, so a `k` is not looked for when case is ignored.
+fn has_plain_letters(text: &[u8], query: &str, case_sensitive: bool) -> bool {
+    query.split(' ').all(|term| {
+        let mut rest = text;
+        let mut wanted = term.bytes().filter(|&b| b.is_ascii() && (case_sensitive || b != b'k'));
+        wanted.all(|q| {
+            let other = if case_sensitive { q } else { q.to_ascii_uppercase() };
+            find::either(rest, q, other).map(|i| rest = &rest[i + 1..]).is_some()
+        })
     })
 }
 
@@ -447,6 +464,14 @@ mod tests {
         let mut at = [0; MAX_POSITIONS];
         let (_, n) = score_into(text, query, &mut at).expect("a match");
         at[..n].to_vec()
+    }
+
+    // what has_plain_letters takes for granted
+    #[test]
+    fn no_letter_outside_ascii_but_the_kelvin_sign_is_ascii_in_lower_case() {
+        let mut odd = (0x80..=u16::MAX).filter(|&u| u.lower() < 0x80).map(Unit::lower);
+        assert!(odd.all(|u: u16| u == u16::from(b'k')));
+        assert_eq!(is_match("5 \u{212a}", "k"), 0x212a_u16.lower() == u16::from(b'k'));
     }
 
     #[test]
