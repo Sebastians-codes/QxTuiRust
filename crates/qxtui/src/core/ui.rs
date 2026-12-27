@@ -1,0 +1,1151 @@
+//! The widgets of one screen: who holds them, what they say, and the frames they are painted in.
+
+use std::any::Any;
+use std::collections::{HashMap, VecDeque};
+use std::marker::PhantomData;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use crate::anim::Clock;
+use crate::core::canvas::Canvas;
+use crate::core::theme::{Theme, ThemeRole};
+use crate::core::widget::{Cx, Erased, Node, Place, View, Widget};
+use crate::layout::{Content, Layout, NodeId, Style};
+use crate::render::{Cell, CellBuffer, RenderResult, Renderer, Style as CellStyle};
+use crate::{Rect, Size};
+
+/// The application: its state, and the one place its messages arrive.
+pub trait App: Sized + 'static {
+    type Msg: 'static;
+
+    fn update(&mut self, ui: &mut Ui<Self>, msg: Self::Msg);
+}
+
+/// How long the terminal has to hold still after a resize before the screen is sent once more:
+/// terminals may apply their own grid change after reporting the new size.
+const RESIZE_SETTLE: Duration = Duration::from_millis(120);
+
+/// No slot, or no place in the paint order.
+const NONE: u32 = u32::MAX;
+
+const LIVE: u8 = 1;
+const DIRTY: u8 = 1 << 1;
+const MOUNTED: u8 = 1 << 2;
+const DISABLED: u8 = 1 << 3;
+const SURVIVES: u8 = 1 << 4;
+const NEVER_WATCHES: u8 = 1 << 5;
+/// The cells are still the widget's last paint, unless the epoch says otherwise.
+const HELD: u8 = 1 << 6;
+/// It has been laid out, so a change of its rect is news to it.
+const SEEN: u8 = 1 << 7;
+
+/// Names a widget of one [`Ui`]. One whose widget is gone, or of another `Ui`, reads as
+/// nothing everywhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WidgetId {
+    ui: u32,
+    index: u32,
+    generation: u32,
+}
+
+impl WidgetId {
+    /// The same id, taken to name a `W`; reading it gives nothing when it does not.
+    pub fn cast<W>(self) -> Id<W> {
+        Id { raw: self, kind: PhantomData }
+    }
+}
+
+/// A [`WidgetId`] that knows its widget's type.
+pub struct Id<W> {
+    raw: WidgetId,
+    kind: PhantomData<fn() -> W>,
+}
+
+impl<W> Id<W> {
+    pub fn raw(self) -> WidgetId {
+        self.raw
+    }
+}
+
+impl<W> Clone for Id<W> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<W> Copy for Id<W> {}
+
+impl<W> PartialEq for Id<W> {
+    fn eq(&self, other: &Self) -> bool {
+        self.raw == other.raw
+    }
+}
+
+impl<W> Eq for Id<W> {}
+
+impl<W> std::hash::Hash for Id<W> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.raw.hash(state);
+    }
+}
+
+impl<W> std::fmt::Debug for Id<W> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.raw.fmt(f)
+    }
+}
+
+impl<W> From<Id<W>> for WidgetId {
+    fn from(id: Id<W>) -> Self {
+        id.raw
+    }
+}
+
+type Connect<M> = Box<dyn FnMut(Box<dyn Any>) -> Option<M>>;
+
+struct Slot<A: App> {
+    /// `None` while the widget runs, and in a free slot.
+    widget: Option<Box<dyn Erased<A>>>,
+    connect: Option<Connect<A::Msg>>,
+    children: Vec<u32>,
+    parent: u32,
+    generation: u32,
+    flags: u8,
+    /// Its place in the paint order.
+    pos: u32,
+    node: NodeId,
+    rect: Rect,
+    /// What `watch` last answered.
+    watched: Option<u64>,
+    /// What the last paint covered, and the epoch it was in.
+    painted: (Rect, u64),
+    /// `limit` and `off` of the paint pass `pass`: where the ancestors let it paint, and whether
+    /// it or one of them is disabled.
+    pass: u64,
+    limit: Rect,
+    off: bool,
+    painted_times: u64,
+}
+
+pub(crate) struct Store<A: App> {
+    tag: u32,
+    slots: Vec<Slot<A>>,
+    pub(crate) theme: Theme,
+}
+
+impl<A: App> Store<A> {
+    fn find(&self, id: WidgetId) -> Option<usize> {
+        let slot = self.slots.get(id.index as usize)?;
+        (id.ui == self.tag && slot.generation == id.generation && slot.flags & LIVE != 0)
+            .then_some(id.index as usize)
+    }
+
+    fn id(&self, index: u32) -> WidgetId {
+        let generation = self.slots[index as usize].generation;
+        WidgetId { ui: self.tag, index, generation }
+    }
+
+    pub(crate) fn rect(&self, index: u32) -> Rect {
+        self.slots.get(index as usize).map_or(Rect::default(), |s| s.rect)
+    }
+
+    pub(crate) fn get<W: Widget<A>>(&self, id: Id<W>) -> Option<&W> {
+        let widget = self.slots[self.find(id.raw)?].widget.as_deref()?;
+        (widget as &dyn Any).downcast_ref()
+    }
+}
+
+/// A removed widget, kept until what it says on leaving has been delivered.
+struct Buried<A: App> {
+    widget: Option<Box<dyn Erased<A>>>,
+    connect: Option<Connect<A::Msg>>,
+    parent: Option<WidgetId>,
+}
+
+/// What a widget is owed as soon as the app is at hand.
+enum Task {
+    Mounted(WidgetId, bool),
+    /// With whether it left inside [`Ui::quietly`].
+    Detached(WidgetId, bool),
+    Resized(WidgetId, Rect, Rect),
+}
+
+pub struct Ui<A: App> {
+    store: Store<A>,
+    layout: Layout,
+    /// The slot behind each layout node, by the node's index.
+    node_slots: Vec<u32>,
+    free: Vec<u32>,
+    root: u32,
+
+    said: VecDeque<(WidgetId, Box<dyn Any>)>,
+    tasks: VecDeque<Task>,
+    buried: HashMap<WidgetId, Buried<A>>,
+    quiet: u32,
+    /// How many widgets and updates are running: what they say waits for them to return.
+    running: u32,
+
+    /// Mounted widgets, parents before children; rebuilt when `tree_changed`.
+    order: Vec<u32>,
+    /// A bit for each place in `order` whose widget wants painting.
+    dirty: Vec<u64>,
+    /// The widgets whose `watch` is to be asked.
+    watchers: Vec<u32>,
+    tree_changed: bool,
+    needs_layout: bool,
+
+    size: Size,
+
+    /// A resize the next frame has to take on.
+    resized: bool,
+    base: CellBuffer,
+    renderer: Renderer,
+    /// Counts whatever may have overwritten painted cells behind their widgets' backs.
+    epoch: u64,
+    pass: u64,
+    clock: Clock,
+    settle_at: Option<Duration>,
+
+    // kept for their capacity
+    stack: Vec<u32>,
+    moved: Vec<(u32, Rect)>,
+    /// What the next layout has to blank.
+    vacated: Vec<Rect>,
+    /// Mounted and not yet laid out for the first time.
+    unseen: Vec<u32>,
+}
+
+struct Measure<'a, A: App> {
+    store: &'a mut Store<A>,
+    node_slots: &'a [u32],
+    app: &'a A,
+    now: Duration,
+}
+
+impl<A: App> Content for Measure<'_, A> {
+    fn natural(&mut self, node: NodeId, available: Size) -> Option<Size> {
+        let index = self.node_slots[node.index()];
+        let mut widget = self.store.slots[index as usize].widget.take()?;
+        let view = View {
+            app: self.app,
+            store: self.store,
+            slot: index,
+            now: self.now,
+            intact: false,
+            watches: true.into(),
+        };
+        let size = widget.measure(&view, available);
+        self.store.slots[index as usize].widget = Some(widget);
+        (size != Size::default()).then_some(size)
+    }
+}
+
+/// The smallest rect around two.
+fn around(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    let w = a.right().max(b.right()).saturating_sub(x);
+    let h = a.bottom().max(b.bottom()).saturating_sub(y);
+    Rect::new(x, y, w, h)
+}
+
+/// Adds `rect` to the rects to blank, growing the last one where the two make one rect.
+fn vacate(vacated: &mut Vec<Rect>, rect: Rect) {
+    if rect.is_empty() {
+        return;
+    }
+    if let Some(last) = vacated.last_mut() {
+        let both = around(*last, rect);
+        let column = last.x == rect.x && last.w == rect.w;
+        let row = last.y == rect.y && last.h == rect.h;
+        let touch = column && rect.y <= last.bottom() && last.y <= rect.bottom()
+            || row && rect.x <= last.right() && last.x <= rect.right();
+        if touch || both == *last {
+            *last = both;
+            return;
+        }
+    }
+    vacated.push(rect);
+}
+
+impl<A: App> Ui<A> {
+    /// An empty screen of `width` × `height` cells.
+    ///
+    pub fn new(width: i32, height: i32) -> Self {
+        // as `resize` does: there is no screen of no cells
+        let (width, height) = (width.max(1), height.max(1));
+        static TAG: AtomicU32 = AtomicU32::new(0);
+        Self {
+            store: Store {
+                tag: TAG.fetch_add(1, Ordering::Relaxed),
+                slots: Vec::new(),
+                theme: Theme::default(),
+            },
+            layout: Layout::new(),
+            node_slots: Vec::new(),
+            free: Vec::new(),
+            root: NONE,
+            said: VecDeque::new(),
+            tasks: VecDeque::new(),
+            buried: HashMap::new(),
+            quiet: 0,
+            running: 0,
+            order: Vec::new(),
+            dirty: Vec::new(),
+            watchers: Vec::new(),
+            tree_changed: false,
+            needs_layout: false,
+            size: Size::new(width, height),
+            resized: false,
+            base: CellBuffer::new(width, height),
+            renderer: Renderer::new(width, height),
+            epoch: 0,
+            pass: 0,
+            clock: Clock::default(),
+            settle_at: None,
+            stack: Vec::new(),
+            moved: Vec::new(),
+            vacated: Vec::new(),
+            unseen: Vec::new(),
+        }
+    }
+
+    // ---- the tree ----------------------------------------------------------------------
+
+    /// Makes `widget` the one that fills the screen, in place of the one before.
+    pub fn root<M, P: Place<A, M>>(&mut self, widget: P) -> Id<P::Widget> {
+        if self.root != NONE {
+            self.remove(self.store.id(self.root));
+        }
+        let index = self.insert(widget.node());
+        self.root = index;
+        self.mount(index);
+        self.store.id(index).cast()
+    }
+
+    /// Adds `widget` as the last child of `parent`. With a stale `parent` the widget is
+    /// dropped and the id answered is stale too.
+    pub fn add<M, P: Place<A, M>>(
+        &mut self,
+        parent: impl Into<WidgetId>,
+        widget: P,
+    ) -> Id<P::Widget> {
+        let Some(parent) = self.store.find(parent.into()) else {
+            return WidgetId { ui: self.store.tag, index: NONE, generation: 0 }.cast();
+        };
+        let index = self.insert(widget.node());
+        self.link(parent, index as usize);
+        self.store.id(index).cast()
+    }
+
+    fn insert<W: Widget<A>>(&mut self, node: Node<W>) -> u32 {
+        let layout = self.layout.add(node.style);
+        let widget: Box<dyn Erased<A>> = Box::new(node.widget);
+        let index = match self.free.pop() {
+            Some(index) => {
+                let slot = &mut self.store.slots[index as usize];
+                slot.widget = Some(widget);
+                slot.flags = LIVE | DIRTY;
+                slot.node = layout;
+                index
+            }
+            None => {
+                let index = u32::try_from(self.store.slots.len()).expect("under 4 billion widgets");
+                self.store.slots.push(Slot {
+                    widget: Some(widget),
+                    connect: None,
+                    children: Vec::new(),
+                    parent: NONE,
+                    generation: 0,
+                    flags: LIVE | DIRTY,
+                    pos: NONE,
+                    node: layout,
+                    rect: Rect::default(),
+                    watched: None,
+                    painted: (Rect::default(), 0),
+                    pass: 0,
+                    limit: Rect::default(),
+                    off: false,
+                    painted_times: 0,
+                });
+                index
+            }
+        };
+        if self.node_slots.len() <= layout.index() {
+            self.node_slots.resize(layout.index() + 1, NONE);
+        }
+        self.node_slots[layout.index()] = index;
+        index
+    }
+
+    fn link(&mut self, parent: usize, child: usize) {
+        self.layout.append(self.store.slots[parent].node, self.store.slots[child].node);
+        self.store.slots[parent].children.push(child as u32);
+        self.store.slots[child].parent = parent as u32;
+        if self.store.slots[parent].flags & MOUNTED != 0 {
+            self.mount(child as u32);
+        }
+    }
+
+    /// Puts a subtree on screen: every widget of it hears of it and paints from nothing.
+    fn mount(&mut self, top: u32) {
+        self.stack.clear();
+        self.stack.push(top);
+        while let Some(index) = self.stack.pop() {
+            let id = self.store.id(index);
+            let slot = &mut self.store.slots[index as usize];
+            slot.flags = slot.flags & !HELD | MOUNTED | DIRTY;
+            if slot.flags & SEEN == 0 {
+                self.unseen.push(index);
+            }
+            self.stack.extend(slot.children.iter().rev());
+            self.tasks.push_back(Task::Mounted(id, self.quiet > 0));
+        }
+        self.tree_changed = true;
+        self.needs_layout = true;
+    }
+
+    /// Takes a mounted subtree off the screen: its cells are blanked, and its widgets hear of
+    /// it, children first.
+    fn unmount(&mut self, top: usize) {
+        if self.store.slots[top].flags & MOUNTED == 0 {
+            return;
+        }
+        let quiet = self.quiet > 0;
+        let cover = self.store.slots[top].rect;
+        vacate(&mut self.vacated, cover);
+        let mut leaving = Vec::new();
+        self.stack.clear();
+        self.stack.push(top as u32);
+        while let Some(index) = self.stack.pop() {
+            let slot = &mut self.store.slots[index as usize];
+            slot.flags &= !MOUNTED;
+            slot.pos = NONE;
+            if slot.rect.intersect(cover) != slot.rect {
+                vacate(&mut self.vacated, slot.rect);
+            }
+            self.stack.extend(slot.children.iter());
+            leaving.push(self.store.id(index));
+        }
+        // `leaving` has parents first
+        self.tasks.extend(leaving.into_iter().rev().map(|id| Task::Detached(id, quiet)));
+        self.tree_changed = true;
+        self.needs_layout = true;
+    }
+
+    /// Blanks what was vacated and repaints whatever stays there.
+    fn erase(&mut self) {
+        if self.vacated.is_empty() {
+            return;
+        }
+        self.epoch += 1;
+        let mut bounds = self.vacated[0];
+        for &rect in &self.vacated {
+            self.base.fill_rect(rect, Cell::EMPTY);
+            bounds = around(bounds, rect);
+        }
+        for index in 0..self.store.slots.len() {
+            let slot = &self.store.slots[index];
+            if slot.flags & (MOUNTED | DIRTY) != MOUNTED {
+                continue;
+            }
+            let near = !slot.rect.intersect(bounds).is_empty();
+            if near && self.vacated.iter().any(|&r| !slot.rect.intersect(r).is_empty()) {
+                self.mark(index);
+            }
+        }
+        self.vacated.clear();
+    }
+
+    /// Destroys a widget and everything under it.
+    pub fn remove(&mut self, id: impl Into<WidgetId>) {
+        let Some(index) = self.store.find(id.into()) else { return };
+        let parent = self.store.slots[index].parent;
+        self.unmount(index);
+        self.unlink(index);
+        self.layout.remove(self.store.slots[index].node);
+        if self.root == index as u32 {
+            self.root = NONE;
+        }
+        let parent = (parent != NONE).then(|| self.store.id(parent));
+        let mut doomed = vec![(index as u32, parent)];
+        while let Some((index, parent)) = doomed.pop() {
+            let id = self.store.id(index);
+            let slot = &mut self.store.slots[index as usize];
+            doomed.extend(slot.children.drain(..).map(|child| (child, Some(id))));
+            let widget = slot.widget.take();
+            let connect = slot.connect.take();
+            self.buried.insert(id, Buried { widget, connect, parent });
+            slot.flags = 0;
+            slot.parent = NONE;
+            slot.pos = NONE;
+            slot.rect = Rect::default();
+            slot.watched = None;
+            slot.painted_times = 0;
+            // a slot whose generation would start over is never used again
+            if slot.generation < u32::MAX {
+                slot.generation += 1;
+                self.free.push(index);
+            }
+        }
+    }
+
+    fn unlink(&mut self, index: usize) {
+        let parent = self.store.slots[index].parent;
+        if parent != NONE {
+            let children = &mut self.store.slots[parent as usize].children;
+            if let Some(at) = children.iter().position(|&c| c == index as u32) {
+                children.remove(at);
+            }
+            self.store.slots[index].parent = NONE;
+            self.layout.detach(self.store.slots[index].node);
+        }
+    }
+
+    /// Takes a widget out of the tree and keeps it, to [`Ui::attach`] again.
+    pub fn detach(&mut self, id: impl Into<WidgetId>) {
+        let Some(index) = self.store.find(id.into()) else { return };
+        self.unmount(index);
+        self.unlink(index);
+        if self.root == index as u32 {
+            self.root = NONE;
+        }
+    }
+
+    /// Makes `id` the last child of `parent`. Nothing happens when `parent` is `id` or lies
+    /// under it.
+    pub fn attach(&mut self, parent: impl Into<WidgetId>, id: impl Into<WidgetId>) {
+        let Some((parent, index)) = self.pair(parent.into(), id.into()) else { return };
+        self.unmount(index);
+        self.unlink(index);
+        if self.root == index as u32 {
+            self.root = NONE;
+        }
+        self.link(parent, index);
+    }
+
+    /// [`Ui::attach`] for a widget that stays on screen: it hears of nothing, and only
+    /// moves.
+    pub fn reparent(&mut self, id: impl Into<WidgetId>, parent: impl Into<WidgetId>) {
+        let Some((parent, index)) = self.pair(parent.into(), id.into()) else { return };
+        let mounted = |i: usize| self.store.slots[i].flags & MOUNTED != 0;
+        if !mounted(index) || !mounted(parent) || index as u32 == self.root {
+            self.attach(self.store.id(parent as u32), self.store.id(index as u32));
+            return;
+        }
+        self.unlink(index);
+        self.layout.append(self.store.slots[parent].node, self.store.slots[index].node);
+        self.store.slots[parent].children.push(index as u32);
+        self.store.slots[index].parent = parent as u32;
+        self.tree_changed = true;
+        self.needs_layout = true;
+        // it paints over what is there now, whether or not its rect changes
+        self.mark(index);
+        self.store.slots[index].flags &= !HELD;
+    }
+
+    fn pair(&self, parent: WidgetId, child: WidgetId) -> Option<(usize, usize)> {
+        let (parent, child) = (self.store.find(parent)?, self.store.find(child)?);
+        let mut above = parent as u32;
+        while above != NONE {
+            if above == child as u32 {
+                return None;
+            }
+            above = self.store.slots[above as usize].parent;
+        }
+        Some((parent, child))
+    }
+
+    // ---- reading and changing widgets --------------------------------------------------
+
+    /// The widget, to read. `None` for a stale id, another type, or the widget running.
+    pub fn get<W: Widget<A>>(&self, id: Id<W>) -> Option<&W> {
+        self.store.get(id)
+    }
+
+    /// The widget, to change: it is painted again.
+    pub fn get_mut<W: Widget<A>>(&mut self, id: Id<W>) -> Option<&mut W> {
+        let index = self.store.find(id.raw)?;
+        self.mark(index);
+        let widget = self.store.slots[index].widget.as_deref_mut()?;
+        (widget as &mut dyn Any).downcast_mut()
+    }
+
+    /// Calls a widget's own methods with what a handler has; it is painted again.
+    pub fn with<W: Widget<A>, R>(
+        &mut self,
+        app: &mut A,
+        id: Id<W>,
+        f: impl FnOnce(&mut W, &mut Cx<'_, A, W::Event>) -> R,
+    ) -> Option<R> {
+        self.get(id)?;
+        let index = self.store.find(id.raw)?;
+        self.mark(index);
+        let answer = self.call(id.raw, |widget, ui| {
+            let widget = (widget as &mut dyn Any).downcast_mut::<W>()?;
+            Some(f(widget, &mut Cx::new(app, ui, id.raw)))
+        });
+        self.settle(app);
+        answer.flatten()
+    }
+
+    /// Puts a question to a widget; `true` when it answered.
+    pub fn ask(&mut self, app: &mut A, id: impl Into<WidgetId>, question: &mut dyn Any) -> bool {
+        let id = id.into();
+        if self.store.find(id).is_none() {
+            return false;
+        }
+        let answered = self.call(id, |w, ui| w.asked(app, ui, id, question));
+        self.settle(app);
+        answered.unwrap_or(false)
+    }
+
+    /// Hands what `id` says, when no widget above takes it, to `update` as the message `f`
+    /// makes of it.
+    pub fn on<W: Widget<A>>(
+        &mut self,
+        id: Id<W>,
+        mut f: impl FnMut(W::Event) -> Option<A::Msg> + 'static,
+    ) {
+        let Some(index) = self.store.find(id.raw) else { return };
+        self.store.slots[index].connect =
+            Some(Box::new(move |event| f(*event.downcast::<W::Event>().ok()?)));
+    }
+
+    /// Drops what is said while `f` runs.
+    pub fn quietly<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.quiet += 1;
+        let answer = f(self);
+        self.quiet -= 1;
+        answer
+    }
+
+    pub fn parent(&self, id: impl Into<WidgetId>) -> Option<WidgetId> {
+        let parent = self.store.slots[self.store.find(id.into())?].parent;
+        (parent != NONE).then(|| self.store.id(parent))
+    }
+
+    pub fn children(&self, id: impl Into<WidgetId>) -> impl Iterator<Item = WidgetId> {
+        let children = self.store.find(id.into()).map(|i| &self.store.slots[i].children);
+        children.into_iter().flatten().map(|&child| self.store.id(child))
+    }
+
+    /// Where layout put the widget, as of the last frame; empty for a stale id.
+    pub fn rect(&self, id: impl Into<WidgetId>) -> Rect {
+        self.store.find(id.into()).map_or(Rect::default(), |i| self.store.slots[i].rect)
+    }
+
+    pub(crate) fn rect_of(&self, id: WidgetId) -> Rect {
+        self.rect(id)
+    }
+
+    /// How often the widget has been painted.
+    pub fn paint_count(&self, id: impl Into<WidgetId>) -> u64 {
+        self.store.find(id.into()).map_or(0, |i| self.store.slots[i].painted_times)
+    }
+
+    /// Paints the widget again in the next frame.
+    pub fn invalidate(&mut self, id: impl Into<WidgetId>) {
+        if let Some(index) = self.store.find(id.into()) {
+            self.mark(index);
+        }
+    }
+
+    /// Paints everything again, and nothing may keep what it painted before.
+    pub fn invalidate_all(&mut self) {
+        self.epoch += 1;
+        for at in 0..self.order.len() {
+            self.mark(self.order[at] as usize);
+        }
+    }
+
+    fn mark(&mut self, index: usize) {
+        let slot = &mut self.store.slots[index];
+        slot.flags |= DIRTY;
+        if slot.pos != NONE {
+            self.dirty[slot.pos as usize / 64] |= 1 << (slot.pos % 64);
+        }
+    }
+
+    // ---- settings ----------------------------------------------------------------------
+
+    pub fn style(&self, id: impl Into<WidgetId>) -> Option<&Style> {
+        let index = self.store.find(id.into())?;
+        Some(self.layout.style(self.store.slots[index].node))
+    }
+
+    /// The widget's layout style, to change; the next frame lays out again.
+    pub fn style_mut(&mut self, id: impl Into<WidgetId>) -> Option<&mut Style> {
+        let index = self.store.find(id.into())?;
+        self.needs_layout = true;
+        Some(self.layout.style_mut(self.store.slots[index].node))
+    }
+
+    /// Hides a widget, giving up its room, or shows it again.
+    pub fn set_collapsed(&mut self, id: impl Into<WidgetId>, collapsed: bool) {
+        let id = id.into();
+        if self.style(id).is_some_and(|s| s.collapsed != collapsed)
+            && let Some(style) = self.style_mut(id)
+        {
+            style.collapsed = collapsed;
+        }
+    }
+
+    /// A disabled widget, and all under it, is painted dim.
+    pub fn set_enabled(&mut self, id: impl Into<WidgetId>, enabled: bool) {
+        let Some(index) = self.store.find(id.into()) else { return };
+        if (self.store.slots[index].flags & DISABLED == 0) == enabled {
+            return;
+        }
+        self.store.slots[index].flags ^= DISABLED;
+        self.stack.clear();
+        self.stack.push(index as u32);
+        while let Some(index) = self.stack.pop() {
+            self.stack.extend(&self.store.slots[index as usize].children);
+            self.mark(index as usize);
+        }
+    }
+
+    /// Whether neither the widget nor one above it is disabled.
+    pub fn enabled(&self, id: impl Into<WidgetId>) -> bool {
+        let Some(index) = self.store.find(id.into()) else { return false };
+        let mut at = index as u32;
+        while at != NONE {
+            let slot = &self.store.slots[at as usize];
+            if slot.flags & DISABLED != 0 {
+                return false;
+            }
+            at = slot.parent;
+        }
+        true
+    }
+
+    /// Set for a widget whose cells stay as they are when its parent paints: the parent paints
+    /// around it, and it is painted again on its own account only.
+    pub fn set_survives_repaint(&mut self, id: impl Into<WidgetId>, survives: bool) {
+        if let Some(index) = self.store.find(id.into()) {
+            let flags = &mut self.store.slots[index].flags;
+            *flags = *flags & !SURVIVES | if survives { SURVIVES } else { 0 };
+        }
+    }
+
+    /// Lays out again in the next frame: for content that now measures differently.
+    pub fn request_layout(&mut self) {
+        self.needs_layout = true;
+    }
+
+    pub fn theme(&self) -> &Theme {
+        &self.store.theme
+    }
+
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.store.theme = theme;
+        self.invalidate_all();
+    }
+
+    pub fn size(&self) -> Size {
+        self.size
+    }
+
+    /// The terminal's size, which the next frame takes on. Below one cell counts as one.
+    pub fn resize(&mut self, width: i32, height: i32) {
+        self.size = Size::new(width.max(1), height.max(1));
+        // also for the size it has: the terminal may have lost cells on the way there
+        self.resized = true;
+    }
+
+    /// The clock frames are timed by: a test sets a virtual one.
+    pub fn set_clock(&mut self, clock: Clock) {
+        self.clock = clock;
+    }
+
+    pub fn clock_mut(&mut self) -> &mut Clock {
+        &mut self.clock
+    }
+
+    // ---- what widgets say --------------------------------------------------------------
+
+    pub(crate) fn say(&mut self, from: WidgetId, event: Box<dyn Any>) {
+        if self.quiet == 0 {
+            self.said.push_back((from, event));
+        }
+    }
+
+    /// Runs `f` with the widget taken out of its slot, so it can use the whole `Ui`.
+    fn call<R>(
+        &mut self,
+        id: WidgetId,
+        f: impl FnOnce(&mut dyn Erased<A>, &mut Self) -> R,
+    ) -> Option<R> {
+        let mut widget = match self.store.find(id) {
+            Some(index) => self.store.slots[index].widget.take()?,
+            None => self.buried.get_mut(&id)?.widget.take()?,
+        };
+        self.running += 1;
+        let answer = f(&mut *widget, self);
+        self.running -= 1;
+        self.put_back(id, widget);
+        Some(answer)
+    }
+
+    fn put_back(&mut self, id: WidgetId, widget: Box<dyn Erased<A>>) {
+        if let Some(index) = self.store.find(id) {
+            self.store.slots[index].widget = Some(widget);
+        } else if let Some(buried) = self.buried.get_mut(&id) {
+            // it was removed while it ran
+            buried.widget = Some(widget);
+        }
+    }
+
+    /// Delivers what is waiting, unless a widget or an update is running: then whoever called
+    /// that does.
+    fn settle(&mut self, app: &mut A) {
+        if self.running > 0 {
+            return;
+        }
+        loop {
+            if let Some(task) = self.tasks.pop_front() {
+                self.run_task(app, task);
+            } else if let Some((from, event)) = self.said.pop_front() {
+                self.deliver(app, from, event);
+            } else {
+                break;
+            }
+        }
+        // clearing costs by the room kept, which a large removal leaves behind
+        if !self.buried.is_empty() {
+            self.buried.clear();
+        }
+    }
+
+    fn run_task(&mut self, app: &mut A, task: Task) {
+        match task {
+            Task::Mounted(id, quiet) => {
+                self.quiet += u32::from(quiet);
+                self.call(id, |w, ui| w.mounted(app, ui, id));
+                self.quiet -= u32::from(quiet);
+            }
+            Task::Detached(id, quiet) => {
+                self.quiet += u32::from(quiet);
+                self.call(id, |w, ui| w.detached(app, ui, id));
+                self.quiet -= u32::from(quiet);
+            }
+            Task::Resized(id, from, to) => {
+                self.call(id, |w, ui| w.resized(app, ui, id, from, to));
+            }
+        }
+    }
+
+    /// The widget above, whether or not either of the two is still here.
+    fn above(&self, id: WidgetId) -> Option<WidgetId> {
+        if self.store.find(id).is_some() {
+            return self.parent(id);
+        }
+        self.buried.get(&id)?.parent
+    }
+
+    fn connection(&mut self, id: WidgetId) -> Option<&mut Option<Connect<A::Msg>>> {
+        match self.store.find(id) {
+            Some(index) => Some(&mut self.store.slots[index].connect),
+            None => self.buried.get_mut(&id).map(|b| &mut b.connect),
+        }
+    }
+
+    /// Parents first, nearest first; then whoever connected.
+    fn deliver(&mut self, app: &mut A, from: WidgetId, event: Box<dyn Any>) {
+        let mut at = self.above(from);
+        while let Some(id) = at {
+            if self.call(id, |w, ui| w.child(app, ui, id, from, &*event)) == Some(true) {
+                return;
+            }
+            at = self.above(id);
+        }
+        let Some(mut connect) = self.connection(from).and_then(Option::take) else { return };
+        let message = connect(event);
+        if let Some(slot) = self.connection(from) {
+            slot.get_or_insert(connect);
+        }
+        if let Some(message) = message {
+            self.running += 1;
+            app.update(self, message);
+            self.running -= 1;
+        }
+    }
+
+    // ---- frames ------------------------------------------------------------------------
+
+    /// Brings the screen up to date and appends to `out` what the terminal has to be sent:
+    /// nothing when nothing changed.
+    pub fn frame(&mut self, app: &mut A, out: &mut Vec<u8>) -> RenderResult {
+        self.settle(app);
+        if std::mem::take(&mut self.resized) {
+            // every cell starts over: keeping what overlaps would keep what widgets on their
+            // way had painted over each other
+            self.base.resize(self.size.w, self.size.h, false);
+            self.renderer.resize(self.size.w, self.size.h);
+            self.settle_at = Some(self.clock.now() + RESIZE_SETTLE);
+            self.invalidate_all();
+            self.needs_layout = true;
+        }
+        let settled = self.settle_at.is_some_and(|at| self.clock.now() >= at);
+        if settled {
+            self.settle_at = None;
+        }
+        if self.tree_changed {
+            self.rebuild_order();
+        }
+        // after the order, so that a widget new in this frame is asked in it
+        self.check_watches(app);
+        let laid_out = self.needs_layout;
+        if laid_out {
+            self.lay_out(app);
+        }
+        let painted = self.paint(app);
+        let mut result = RenderResult::default();
+        if painted || laid_out || settled {
+            if settled {
+                self.renderer.request_clear();
+            }
+            result = self.renderer.render(&mut self.base, out, false);
+        }
+        self.settle(app);
+        result
+    }
+
+    fn check_watches(&mut self, app: &A) {
+        let now = self.clock.now();
+        let mut kept = 0;
+        for at in 0..self.watchers.len() {
+            let index = self.watchers[at];
+            let i = index as usize;
+            // asked where it is: `watch` only reads
+            let Some(widget) = self.store.slots[i].widget.as_deref() else { continue };
+            let view = View {
+                app,
+                store: &self.store,
+                slot: index,
+                now,
+                intact: false,
+                watches: true.into(),
+            };
+            let value = widget.watch(&view);
+            let watches = view.watches.get();
+            let slot = &mut self.store.slots[i];
+            if !watches {
+                slot.flags |= NEVER_WATCHES;
+                continue;
+            }
+            if slot.watched != Some(value) {
+                slot.watched = Some(value);
+                self.mark(i);
+            }
+            self.watchers[kept] = index;
+            kept += 1;
+        }
+        self.watchers.truncate(kept);
+    }
+
+    /// The paint order, the watchers and the dirty bits, from the tree as it now is.
+    fn rebuild_order(&mut self) {
+        self.tree_changed = false;
+        self.order.clear();
+        self.watchers.clear();
+        self.stack.clear();
+        if self.root != NONE {
+            self.stack.push(self.root);
+        }
+        while let Some(index) = self.stack.pop() {
+            let at = self.order.len();
+            let slot = &mut self.store.slots[index as usize];
+            slot.pos = at as u32;
+            self.order.push(index);
+            if slot.flags & NEVER_WATCHES == 0 {
+                self.watchers.push(index);
+            }
+            self.stack.extend(slot.children.iter().rev());
+        }
+        self.dirty.clear();
+        self.dirty.resize(self.order.len().div_ceil(64), 0);
+        for (at, &index) in self.order.iter().enumerate() {
+            if self.store.slots[index as usize].flags & DIRTY != 0 {
+                self.dirty[at / 64] |= 1 << (at % 64);
+            }
+        }
+    }
+
+    fn lay_out(&mut self, app: &A) {
+        self.needs_layout = false;
+        if self.root == NONE {
+            self.base.clear();
+            self.epoch += 1;
+            self.vacated.clear();
+            return;
+        }
+        let root = self.store.slots[self.root as usize].node;
+        let now = self.clock.now();
+        let mut content =
+            Measure { store: &mut self.store, node_slots: &self.node_slots, app, now };
+        self.layout.compute(root, self.size.w, self.size.h, &mut content);
+
+        self.moved.clear();
+        for &index in &self.order {
+            let slot = &mut self.store.slots[index as usize];
+            if !self.layout.changed(slot.node) {
+                continue;
+            }
+            let (from, to) = (slot.rect, self.layout.rect(slot.node));
+            slot.rect = to;
+            self.moved.push((index, from));
+        }
+        for at in 0..self.moved.len() {
+            let (index, from) = self.moved[at];
+            let to = self.store.slots[index as usize].rect;
+            self.mark(index as usize);
+            if from != to {
+                vacate(&mut self.vacated, from);
+                if self.store.slots[index as usize].flags & SEEN != 0 {
+                    let id = self.store.id(index);
+                    self.tasks.push_back(Task::Resized(id, from, to));
+                }
+            }
+        }
+        for index in self.unseen.drain(..) {
+            let slot = &mut self.store.slots[index as usize];
+            if slot.flags & MOUNTED != 0 {
+                slot.flags |= SEEN;
+            }
+        }
+        // cells are painted only inside a widget's rect, so blanking what was left behind
+        // is enough to keep the room no widget covers blank
+        self.erase();
+    }
+
+    /// Where the ancestors let the widget paint, and whether it or one of them is disabled.
+    fn surroundings(&mut self, index: u32) -> (Rect, bool) {
+        self.stack.clear();
+        let mut at = index;
+        while at != NONE && self.store.slots[at as usize].pass != self.pass {
+            self.stack.push(at);
+            at = self.store.slots[at as usize].parent;
+        }
+        while let Some(index) = self.stack.pop() {
+            let slot = &self.store.slots[index as usize];
+            let mut limit = Rect::new(0, 0, self.size.w, self.size.h);
+            let mut off = slot.flags & DISABLED != 0;
+            if slot.parent != NONE {
+                let parent = &self.store.slots[slot.parent as usize];
+                limit = parent.limit;
+                off |= parent.off;
+                if let Some(clip) = parent.widget.as_ref().and_then(|w| w.child_clip(parent.rect)) {
+                    limit = limit.intersect(clip);
+                }
+            }
+            let slot = &mut self.store.slots[index as usize];
+            (slot.pass, slot.limit, slot.off) = (self.pass, limit, off);
+        }
+        let slot = &self.store.slots[index as usize];
+        (slot.limit, slot.off)
+    }
+
+    /// Paints what is dirty, parents before children. `true` when anything was.
+    fn paint(&mut self, app: &mut A) -> bool {
+        self.pass += 1;
+        let mut any = false;
+        let mut from = 0;
+        // one reading for the pass: it costs about as much as painting a label
+        let now = self.clock.now();
+        while let Some(at) = next_bit(&self.dirty, from) {
+            from = at + 1;
+            self.dirty[at / 64] &= !(1 << (at % 64));
+            let index = self.order[at];
+            let slot = &self.store.slots[index as usize];
+            // removed or moved since the order was made, by a widget painted before it
+            if slot.pos != at as u32 || slot.flags & DIRTY == 0 {
+                continue;
+            }
+            any |= self.paint_one(app, index, now);
+        }
+        any
+    }
+
+    fn paint_one(&mut self, app: &mut A, index: u32, now: Duration) -> bool {
+        let id = self.store.id(index);
+        let drawn = self.call(id, |widget, ui| {
+            widget.prepare(app, ui, id);
+            // it may have removed or detached itself just now
+            let i = ui.store.find(id)?;
+            if ui.store.slots[i].flags & MOUNTED == 0 {
+                return None;
+            }
+            let (limit, off) = ui.surroundings(index);
+            let slot = &ui.store.slots[i];
+            let rect = slot.rect;
+            let area = rect.intersect(limit);
+            let intact = slot.flags & HELD != 0 && slot.painted == (area, ui.epoch);
+            let clip = if slot.parent == NONE { rect } else { area };
+            let before = ui.base.set_clip(clip);
+            let mut canvas = Canvas::new(&mut ui.base, rect, clip, &ui.store.theme);
+            let view =
+                View { app, store: &ui.store, slot: index, now, intact, watches: true.into() };
+            widget.paint(&view, &mut canvas);
+            ui.base.set_clip(before);
+            if off {
+                dim(&mut ui.base, area, &ui.store.theme);
+            }
+            Some((area, off))
+        });
+        let (Some(Some((area, off))), Some(i)) = (drawn, self.store.find(id)) else {
+            return false;
+        };
+        let slot = &mut self.store.slots[i];
+        slot.flags = slot.flags & !(DIRTY | HELD) | if off { 0 } else { HELD };
+        slot.painted = (area, self.epoch);
+        slot.painted_times += 1;
+        // painting over its rect erased its children: they come later in the order
+        for child in 0..self.store.slots[i].children.len() {
+            let child = self.store.slots[i].children[child] as usize;
+            if self.store.slots[child].flags & SURVIVES == 0 {
+                self.store.slots[child].flags &= !HELD;
+                self.mark(child);
+            }
+        }
+        true
+    }
+}
+
+/// The first set bit at or after `from`.
+fn next_bit(bits: &[u64], from: usize) -> Option<usize> {
+    let mut word = from / 64;
+    let mut current = *bits.get(word)? & (!0 << (from % 64));
+    while current == 0 {
+        word += 1;
+        current = *bits.get(word)?;
+    }
+    Some(word * 64 + current.trailing_zeros() as usize)
+}
+
+/// The disabled look, the same for every widget: what it painted, in the dim colour.
+fn dim(buf: &mut CellBuffer, area: Rect, theme: &Theme) {
+    let (ink, faint) = (theme.get(ThemeRole::Dim), theme.get(ThemeRole::Faint));
+    let fills = [ThemeRole::Accent, ThemeRole::Success, ThemeRole::Warning, ThemeRole::Danger]
+        .map(|role| theme.get(role));
+    let bright = crate::Color::palette(232);
+    for y in area.y.max(0)..area.bottom().min(buf.height()) {
+        for x in area.x.max(0)..area.right().min(buf.width()) {
+            let Some(cell) = buf.get_mut(x, y) else { continue };
+            if cell.ch() != ' ' || cell.is_pad() {
+                cell.fg = ink;
+            }
+            // coloured fills (a button, a selected segment) go flat; surfaces stay
+            if fills.contains(&cell.bg) {
+                cell.bg = faint;
+            }
+            if cell.fg == bright && cell.bg == faint {
+                cell.fg = ink;
+            }
+            cell.set_style(cell.style().without(CellStyle::BOLD));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

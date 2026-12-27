@@ -1,0 +1,119 @@
+//! Whole frames of an app: a deep tree and a wide one of labels that read the app's state:
+//! parity/oracle/BenchWidgets.cs.
+
+use qxtui::core::{App, Id, Node, Styled, Ui};
+use qxtui::layout::Direction;
+use qxtui::widgets::{Container, LabelText, LiveLabel};
+
+use super::{Build, Scene};
+
+const WORDS: [&str; 7] = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta"];
+
+struct State {
+    texts: Vec<&'static str>,
+}
+
+impl App for State {
+    type Msg = ();
+
+    fn update(&mut self, _ui: &mut Ui<Self>, (): ()) {}
+}
+
+struct Frames {
+    app: State,
+    ui: Ui<State>,
+    out: Vec<u8>,
+    root: Id<Container>,
+    extra: Option<Id<Container>>,
+    one: usize,
+    change: Change,
+}
+
+impl Scene for Frames {
+    fn step(&mut self, frame: i32) -> &[u8] {
+        self.out.clear();
+        (self.change)(self, frame as usize);
+        self.ui.frame(&mut self.app, &mut self.out);
+        &self.out
+    }
+}
+
+fn label(i: usize) -> LiveLabel<impl Fn(&State, &mut LabelText<'_>)> {
+    LiveLabel::new(move |app: &State, out: &mut LabelText<'_>| out.push_str(app.texts[i]))
+}
+
+fn flex(direction: Direction) -> Node<Container> {
+    match direction {
+        Direction::Row => Container::row(),
+        Direction::Column => Container::column(),
+    }
+}
+
+fn build(deep: bool, change: Change) -> Box<dyn Scene> {
+    let mut ui: Ui<State> = Ui::new(200, 60);
+    let root = ui.root(Container::column());
+    let tree = ui.add(root, Container::column().grow(1.0));
+    let (count, one) = if deep { (60, 5) } else { (1000, 137) };
+    if deep {
+        let mut at = tree;
+        for d in 0..60 {
+            ui.add(at, label(d).width(8).height(1));
+            let direction = if d % 2 == 0 { Direction::Row } else { Direction::Column };
+            let next = flex(direction).grow(1.0).styled(|s| s.pad_x = d as i32 % 2);
+            at = ui.add(at, next);
+        }
+    } else {
+        for r in 0..50 {
+            let row = ui.add(tree, Container::row().height(1));
+            for c in 0..20 {
+                ui.add(row, label(r * 20 + c).grow(1.0));
+            }
+        }
+    }
+    let mut app = State { texts: (0..count).map(|i| WORDS[i % WORDS.len()]).collect() };
+    let mut out = Vec::with_capacity(1 << 20);
+    ui.frame(&mut app, &mut out);
+    Box::new(Frames { app, ui, out, root, extra: None, one, change })
+}
+
+/// A panel of 1,040 widgets comes on even frames and goes on odd ones.
+fn churn(s: &mut Frames, _frame: usize) {
+    if let Some(old) = s.extra.take() {
+        s.ui.remove(old);
+        return;
+    }
+    let panel = s.ui.add(s.root, Container::column().grow(1.0));
+    for r in 0..40 {
+        let row = s.ui.add(panel, Container::row().height(1));
+        for c in 0..25 {
+            s.ui.add(row, label((r + c) % s.app.texts.len()).grow(1.0));
+        }
+    }
+    s.extra = Some(panel);
+}
+
+type Change = fn(&mut Frames, usize);
+
+pub fn scenes() -> Vec<(String, Build)> {
+    let changes: [(&str, Change); 5] = [
+        ("steady", |_, _| {}),
+        ("one", |s, frame| s.app.texts[s.one] = WORDS[frame % WORDS.len()]),
+        ("all", |s, frame| {
+            for (i, text) in s.app.texts.iter_mut().enumerate() {
+                *text = WORDS[(i + frame) % WORDS.len()];
+            }
+        }),
+        ("resize", |s, frame| {
+            s.ui.resize(150 + (frame as i32 * 7 % 80), 40 + (frame as i32 * 3 % 25));
+        }),
+        ("churn", churn),
+    ];
+    let mut scenes = Vec::new();
+    for (name, deep) in [("deep", true), ("wide", false)] {
+        for (what, change) in changes {
+            let build: Build = Box::new(move || build(deep, change));
+            scenes.push((format!("app-{name}-{what}"), build));
+        }
+    }
+    scenes
+}

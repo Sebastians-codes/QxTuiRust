@@ -22,6 +22,7 @@ C# paths are under `parity/.ref/src/QxTui` after `make oracle`; tests under
 | Render/LineDiff | text/diff | diff | done |
 | Render/Markdown | text/markdown | markdown | done |
 | Core/Theme, ThemeFile | core/theme | theme | done |
+| Core/Canvas | core/canvas | canvas | done |
 | Render/KeyHints, StatusLine, HalfBlockSurface, Sparkline, Bar, RingHistory | render/… | painters | done (the menu test comes with the menus) |
 
 Of Layout/Dsl nothing is carried over: a `Style` literal does what its setters do, and its
@@ -32,6 +33,11 @@ Of Layout/Dsl nothing is carried over: a `Style` literal does what its setters d
 Core/{App, AppHost, CoreScheduler, Widget, Canvas, KeyboardState, DragDrop, menus, tooltips,
 Clipboard, FileWatcher, DesktopNotify}, Testing/Bench. How widgets are owned and talk to the app
 is designed before this starts.
+
+| C# | Rust | parity | state |
+|---|---|---|---|
+| Core/{App, Widget}: the tree, messages, layout, painting | core/{ui,widget} | ui | wip: input, timers, overlays to come |
+| Widgets/{Container, Label} | widgets/{container,label} | ui | done |
 
 ## 3. Widgets (after 2)
 
