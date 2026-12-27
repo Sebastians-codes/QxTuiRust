@@ -1,0 +1,308 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
+using System.Text;
+using QxTui.Animation;
+using QxTui.Core;
+using QxTui.Layout;
+using QxTui.Render;
+using QxTui.Widgets;
+
+namespace Oracle;
+
+/// <summary>A whole app as a script builds and drives it, the same on every run. After "new W H"
+/// (the root, id 0, a column) each line is one of:
+/// <code>
+/// add ID PARENT KIND W H GROW GAP PAD FG BG INSET "text"   KIND 0 row, 1 column, 2 label,
+///     3 probe (paints nothing, owns timers, hears messages); W, H, BG -1 for none
+/// remove ID | detach ID | attach PARENT ID | text ID "text"
+/// style ID W H GROW GAP | collapse ID 0|1 | enable ID 0|1
+/// resize W H            the terminal has a new size
+/// tick MS               the clock moves
+/// post "LINE"           a message from outside: the next frame's update runs LINE
+/// every KEY MS "LINE"   the app's timer: LINE at each step
+/// after KEY MS "LINE"   once
+/// cancel KEY            of either
+/// own ID KEY MS         a timer of probe ID, which ends with it
+/// animate KEY ID FROM TO MS EASING REPEAT DELAY   writes the value's bits into label ID
+/// to ID "text"          a message for probe ID, dropped when ID was removed
+/// job KEY | finish KEY "LINE" | fail KEY "text"   work that ends when the script says
+/// external KEEP CODE    hands the terminal to a program that exits with CODE
+/// reattach
+/// break ID 0|1          probe ID's painting throws
+/// frame                 runs one
+/// </code>
+/// A frame answers three parts: what happened since the last one, one line each, ending with the
+/// next timer's time and whether anything animates; the bytes written since the last one; and the
+/// cells. Keys, mouse and paste are to come as further verbs.</summary>
+internal static class Screens
+{
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_inbox")]
+    private static extern ref ConcurrentQueue<object> Inbox(App app);
+
+    private sealed record Do(string Line);
+
+    private sealed class Probe : Widget
+    {
+        public bool Broken;
+
+        public void Own(TimeSpan interval, Action<long> onTick) => Tick(interval, onTick);
+
+        public override void Render(CellBuffer buffer)
+        {
+            if (Broken) throw new InvalidOperationException("broken");
+        }
+    }
+
+    private sealed class World : IDisposable
+    {
+        private readonly Desk _desk;
+        private readonly Dictionary<int, Widget> _widgets = [];
+        private readonly Dictionary<int, string> _texts = [];
+        private readonly HashSet<Widget> _removed = [];
+        private readonly Dictionary<int, IDisposable> _timers = [];
+        private readonly Dictionary<int, TaskCompletionSource<string>> _jobs = [];
+        private readonly StringBuilder _log = new();
+
+        public World(int width, int height)
+        {
+            var root = new Container();
+            root.Node.Direction = FlexDirection.Column;
+            _widgets[0] = root;
+            _desk = new Desk(width, height, root.Node);
+            _desk.Terminal.Said = Say;
+            App.OnMessage<Do>(m =>
+            {
+                Say($"update {m.Line}");
+                Run(new Line(m.Line));
+            });
+            App.OnMessage<EffectFault>(f => Say($"fault {f.Error.Message}"));
+            App.WidgetError = (w, e) => Say($"widget error {Id(w)} {e.Message}");
+        }
+
+        private App App => _desk.App;
+
+        private void Say(string what) => _log.Append(what).Append('\n');
+
+        private int Id(Widget widget) => _widgets.First(p => p.Value == widget).Key;
+
+        public void Run(Line l)
+        {
+            switch (l.Verb)
+            {
+                case "add": Add(l); break;
+                case "remove":
+                {
+                    var w = _widgets[l.Int()];
+                    Forget(w);
+                    w.Parent?.RemoveChild(w);
+                    break;
+                }
+                case "detach":
+                {
+                    var w = _widgets[l.Int()];
+                    w.Parent?.RemoveChild(w, dispose: false);
+                    break;
+                }
+                case "attach":
+                {
+                    var parent = _widgets[l.Int()];
+                    var w = _widgets[l.Int()];
+                    w.Parent?.RemoveChild(w, dispose: false);
+                    parent.AddChild(w);
+                    break;
+                }
+                case "text": _texts[l.Int()] = l.Text(); break;
+                case "style":
+                    Size(_widgets[l.Int()], l.Int(), l.Int(), l.Int(), l.Int());
+                    App.RequestLayout();
+                    break;
+                case "collapse": _widgets[l.Int()].Collapsed = l.Bool(); break;
+                case "enable": _widgets[l.Int()].Enabled = l.Bool(); break;
+                case "resize": _desk.Terminal.Resize(l.Int(), l.Int()); break;
+                case "tick": _desk.Clock.Advance(TimeSpan.FromMilliseconds(l.Int())); break;
+                case "post": App.Post(new Do(l.Text())); break;
+                case "every":
+                {
+                    int key = l.Int();
+                    var interval = TimeSpan.FromMilliseconds(l.Int());
+                    string line = l.Text();
+                    _timers[key] = App.Scheduler.Every(interval, n =>
+                    {
+                        Say($"every {key} {n}");
+                        Run(new Line(line));
+                    });
+                    break;
+                }
+                case "after":
+                {
+                    int key = l.Int();
+                    var interval = TimeSpan.FromMilliseconds(l.Int());
+                    string line = l.Text();
+                    _timers[key] = App.Scheduler.Every(interval, _ =>
+                    {
+                        _timers[key].Dispose();
+                        Say($"after {key}");
+                        Run(new Line(line));
+                    });
+                    break;
+                }
+                case "cancel":
+                    if (_timers.Remove(l.Int(), out var timer)) timer.Dispose();
+                    break;
+                case "own":
+                {
+                    int id = l.Int(), key = l.Int();
+                    var probe = (Probe)_widgets[id];
+                    probe.Own(TimeSpan.FromMilliseconds(l.Int()), n => Say($"own {id} {key} {n}"));
+                    break;
+                }
+                case "animate":
+                {
+                    int key = l.Int(), id = l.Int();
+                    float from = l.Int(), to = l.Int();
+                    var duration = TimeSpan.FromMilliseconds(l.Int());
+                    var easing = (Easing)l.Int();
+                    var repeat = (RepeatMode)l.Int();
+                    var transition = new Transition(duration, easing, repeat, TimeSpan.FromMilliseconds(l.Int()));
+                    App.Scheduler.Animate(from, to, transition, v =>
+                    {
+                        _texts[id] = BitConverter.SingleToInt32Bits(v).ToString();
+                        Say($"animate {key} {_texts[id]}");
+                    });
+                    break;
+                }
+                case "to":
+                {
+                    int id = l.Int();
+                    string text = l.Text();
+                    App.Invoke(() =>
+                    {
+                        if (!_removed.Contains(_widgets[id])) Say($"received {id} {text}");
+                    });
+                    break;
+                }
+                case "job":
+                {
+                    var done = new TaskCompletionSource<string>();
+                    _jobs[l.Int()] = done;
+                    App.Effect(async _ => new Do(await done.Task));
+                    break;
+                }
+                case "finish":
+                {
+                    int key = l.Int();
+                    string line = l.Text();
+                    End(key, job => job.SetResult(line));
+                    break;
+                }
+                case "fail":
+                {
+                    int key = l.Int();
+                    string why = l.Text();
+                    End(key, job => job.SetException(new InvalidOperationException(why)));
+                    break;
+                }
+                case "external":
+                {
+                    bool keep = l.Bool();
+                    int code = l.Int();
+                    var program = new System.Diagnostics.ProcessStartInfo("/bin/sh", ["-c", $"exit {code}"]);
+                    Say($"external {App.RunExternal(program, keep)}");
+                    break;
+                }
+                case "reattach": App.Reattach(); break;
+                case "break":
+                {
+                    var probe = (Probe)_widgets[l.Int()];
+                    probe.Broken = l.Bool();
+                    probe.Invalidate();
+                    break;
+                }
+                default: throw new ArgumentException(l.Verb);
+            }
+        }
+
+        /// <summary>Ends a job and waits for what it posts, which may come from its thread:
+        /// the next frame must find it.</summary>
+        private void End(int key, Action<TaskCompletionSource<string>> end)
+        {
+            if (!_jobs.Remove(key, out var job)) return;
+            int before = Inbox(App).Count;
+            end(job);
+            if (!SpinWait.SpinUntil(() => Inbox(App).Count > before, 5000))
+                throw new TimeoutException("a job posted nothing");
+        }
+
+        private void Add(Line l)
+        {
+            int id = l.Int(), parent = l.Int(), kind = l.Int();
+            int width = l.Int(), height = l.Int(), grow = l.Int(), gap = l.Int(), pad = l.Int();
+            var fg = (ThemeRole)l.Int();
+            int bg = l.Int(), inset = l.Int();
+            _texts[id] = l.Text();
+            Widget w = kind switch
+            {
+                2 => new Label(() => _texts[id], fg, bg < 0 ? null : (ThemeRole)bg) { Inset = inset },
+                3 => new Probe(),
+                _ => new Container(),
+            };
+            if (kind != 2) w.Node.Direction = kind == 1 ? FlexDirection.Column : FlexDirection.Row;
+            Size(w, width, height, grow, gap);
+            w.Node.PadX = pad;
+            _widgets[id] = w;
+            _widgets[parent].AddChild(w);
+        }
+
+        private static void Size(Widget w, int width, int height, int grow, int gap)
+        {
+            w.Node.Width = width < 0 ? null : width;
+            w.Node.Height = height < 0 ? null : height;
+            w.Node.Grow = grow;
+            w.Node.Gap = gap;
+        }
+
+        private void Forget(Widget w)
+        {
+            _removed.Add(w);
+            foreach (var child in _widgets.Values.Where(c => c.Parent == w).ToArray()) Forget(child);
+        }
+
+        public void Frame(Reply r)
+        {
+            App.RunFrame();
+            var next = App.Scheduler.NextDiscreteDeadline() is { } at ? $"{(long)at.TotalMilliseconds}" : "-";
+            Say($"next {next} animating {(App.Scheduler.HasContinuousActive ? 1 : 0)}");
+            r.Add(_log.ToString());
+            r.Add(_desk.Terminal.Written.WrittenSpan);
+            r.Add(Buffers.Dump(App.Back));
+            _log.Clear();
+            _desk.Terminal.Written.ResetWrittenCount();
+        }
+
+        public void Dispose() => _desk.Dispose();
+    }
+
+    public static void Run(Script script, Reply reply)
+    {
+        World? world = null;
+        try
+        {
+            foreach (var l in script.Lines)
+            {
+                switch (l.Verb)
+                {
+                    case "new":
+                        world?.Dispose();
+                        world = new World(l.Int(), l.Int());
+                        break;
+                    case "frame": world!.Frame(reply); break;
+                    default: world!.Run(l); break;
+                }
+            }
+        }
+        finally
+        {
+            world?.Dispose();
+        }
+    }
+}

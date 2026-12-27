@@ -972,6 +972,11 @@ impl<A: App> Ui<A> {
 
     // ---- frames ------------------------------------------------------------------------
 
+    /// The cells as the last frame left them.
+    pub fn screen(&self) -> &CellBuffer {
+        &self.base
+    }
+
     /// Brings the screen up to date and appends to `out` what the terminal has to be sent:
     /// nothing when nothing changed.
     pub fn frame(&mut self, app: &mut A, out: &mut Vec<u8>) -> RenderResult {

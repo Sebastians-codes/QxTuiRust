@@ -8,6 +8,7 @@ use super::TokenKind;
 use super::language::{self, Language, Mode, is_control_word, is_jump_word};
 use super::patterns;
 use crate::text::chars::{Class, class, to_lower};
+use crate::text::find;
 
 /// A coloured run of a line, in bytes. Text between tokens stays plain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,6 +166,21 @@ fn matches_at(line: &str, i: usize, text: &str) -> bool {
     })
 }
 
+/// Where `marker` first is in `text`. The standard library's substring search sets itself up
+/// for long needles and texts; these are a few bytes in a line.
+fn find_marker(text: &str, marker: &str) -> Option<usize> {
+    let (text, marker) = (text.as_bytes(), marker.as_bytes());
+    let Some(&first) = marker.first() else { return Some(0) };
+    let mut from = 0;
+    while let Some(at) = find::either(&text[from..], first, first) {
+        if text[from + at..].starts_with(marker) {
+            return Some(from + at);
+        }
+        from += at + 1;
+    }
+    None
+}
+
 /// Whether `c` is one of `set`'s characters: nearly all are ASCII, which is a byte.
 fn has(set: &str, c: char) -> bool {
     match u8::try_from(c) {
@@ -275,7 +291,7 @@ fn annotate(line: &str, tokens: &mut Vec<Token>) {
                 carve(tokens, token.start + m.start, m.len(), TokenKind::Marker)
             });
         }
-        if text.contains("://") {
+        if find_marker(text, "://").is_some() {
             patterns::urls(text, |m| {
                 carve(tokens, token.start + m.start, m.len(), TokenKind::Link)
             });
@@ -342,15 +358,19 @@ fn diff_line(line: &str, start: usize, tokens: &mut Vec<Token>) {
 /// The ASCII bytes, as bits, that a comment, a string, a variable or a directive of the language
 /// can begin with.
 fn starts(language: &Language) -> u128 {
-    let markers = language.blocks.iter().map(|b| &b.open).chain(&language.line_comments);
+    // one plain loop for each: chained iterators cost several times as much, on every line
     let mut bits = 0;
-    for marker in markers {
-        match marker.as_bytes().first() {
-            // an empty marker is found everywhere
-            None => return u128::MAX,
-            Some(&b @ ..0x80) => bits |= 1 << b,
-            Some(_) => {}
-        }
+    let mut marker = |marker: &str| match marker.as_bytes().first() {
+        // an empty marker is found everywhere
+        None => bits = u128::MAX,
+        Some(&b @ ..0x80) => bits |= 1 << b,
+        Some(_) => {}
+    };
+    for block in &language.blocks {
+        marker(&block.open);
+    }
+    for comment in &language.line_comments {
+        marker(comment);
     }
     let sets = [
         &language.string_prefixes,
@@ -358,9 +378,16 @@ fn starts(language: &Language) -> u128 {
         &language.variable_prefixes,
         &language.directive_chars,
     ];
-    let own = [language.lifetimes.then_some(b'\''), language.symbols.then_some(b':')];
-    let set_bytes = sets.iter().flat_map(|set| set.bytes()).filter(u8::is_ascii);
-    set_bytes.chain(own.into_iter().flatten()).fold(bits, |bits, b| bits | 1 << b)
+    for set in sets {
+        for b in set.bytes() {
+            if b.is_ascii() {
+                bits |= 1 << b;
+            }
+        }
+    }
+    bits |= u128::from(language.lifetimes) << b'\'';
+    bits |= u128::from(language.symbols) << b':';
+    bits
 }
 
 /// Reads `line[start..end]` as code. No token passes `end`: what follows belongs to whoever
@@ -382,10 +409,12 @@ fn code(
             i = finish_block(line, i, end, language, block, tokens, 0);
             continue;
         }
-        // most places are blanks and words that nothing of the language's own begins at
+        // most places are blanks, words and marks that nothing of the language's own begins at
+        let mut special = true;
         if let Some(&b @ ..0x80) = line.as_bytes().get(i)
             && starts & (1 << b) == 0
         {
+            special = false;
             if b == b' ' || b == b'\t' {
                 i += 1;
                 continue;
@@ -400,9 +429,10 @@ fn code(
             }
         }
         let Some(c) = char_at(line, i) else { break };
-        let mut opened = block_at(language, line, i, None);
+        let mut opened = special.then(|| block_at(language, line, i, None)).flatten();
         let mut skip = opened.map_or(0, |b| language.blocks[b].open.len());
-        if opened.is_none()
+        if special
+            && opened.is_none()
             && has(&language.string_prefixes, c)
             && (i == start || !char_before(line, i).is_some_and(is_word_char))
         {
@@ -419,7 +449,7 @@ fn code(
         if let Some(b) = opened {
             *block = b as i32;
             i = finish_block(line, i, end, language, block, tokens, skip);
-        } else if line_comment_at(language, line, i, start) {
+        } else if special && line_comment_at(language, line, i, start) {
             // "///" documents, "////" is a rule of slashes
             let doc = language.doc_comments.iter().any(|d| {
                 matches_at(line, i, d)
@@ -427,18 +457,20 @@ fn code(
             });
             push(tokens, i, end - i, if doc { TokenKind::DocComment } else { TokenKind::Comment });
             break;
-        } else if let Some(quote) = string_start(line, i, start, end, language) {
+        } else if special && let Some(quote) = string_start(line, i, start, end, language) {
             i = scan_string(line, i, quote, end, language, tokens, holes);
-        } else if has(&language.quotes, c) {
+        } else if special && has(&language.quotes, c) {
             i = scan_string(line, i, i, end, language, tokens, holes);
-        } else if c == '\'' && language.lifetimes {
+        } else if special && c == '\'' && language.lifetimes {
             i = char_or_lifetime(line, i, end, language, tokens, holes);
-        } else if has(&language.variable_prefixes, c)
+        } else if special
+            && has(&language.variable_prefixes, c)
             && let Some(to) = variable_end(line, i, end)
         {
             push(tokens, i, to - i, TokenKind::Variable);
             i = to;
-        } else if language.symbols
+        } else if special
+            && language.symbols
             && c == ':'
             && i + 1 < end
             && char_at(line, i + 1).is_some_and(is_word_start)
@@ -447,7 +479,8 @@ fn code(
             let to = word_end(line, i + 1);
             push(tokens, i, to - i, TokenKind::Constant);
             i = to;
-        } else if has(&language.directive_chars, c)
+        } else if special
+            && has(&language.directive_chars, c)
             && (i == start || char_before(line, i).is_some_and(|p| p.is_whitespace() || p == '['))
         {
             let to = word_end(line, i + c.len_utf8());
@@ -1150,7 +1183,7 @@ fn finish_block(
         return i;
     };
     let from = (i + skip).min(end);
-    let close = line.get(from..end).and_then(|rest| rest.find(&open.close));
+    let close = line.get(from..end).and_then(|rest| find_marker(rest, &open.close));
     let to = close.map_or(end, |at| from + at + open.close.len());
     push(tokens, i, to - i, open.kind);
     if close.is_some() {

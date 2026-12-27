@@ -197,3 +197,34 @@ fn any_width_scrolls_without_overflow() {
     assert_eq!(field.scroll_to_cursor(i32::MAX), 5);
     assert_eq!(field.scroll_to_cursor(i32::MIN), 6);
 }
+
+#[test]
+fn replacing_the_whole_text_is_an_edit_undo_takes_back() {
+    let mut field = LineEdit::new("");
+    typed(&mut field, "src/ma");
+    assert_eq!(field.replace_all("src/main.rs"), Edit::Changed);
+    assert_eq!((field.text(), field.cursor(), field.selection()), ("src/main.rs", 11, None));
+    undo(&mut field);
+    assert_eq!(field.text(), "src/ma");
+    redo(&mut field);
+    assert_eq!(field.text(), "src/main.rs");
+    // typing after it is a step of its own
+    typed(&mut field, "!");
+    undo(&mut field);
+    assert_eq!(field.text(), "src/main.rs");
+}
+
+#[test]
+fn cutting_takes_the_selection_and_nothing_from_a_masked_field() {
+    let mut field = LineEdit::new("hello world");
+    assert_eq!(field.cut(), Edit::Ignored);
+    field.select(0, 6);
+    assert_eq!(field.cut(), Edit::Cut("hello ".into()));
+    assert_eq!((field.text(), field.cursor()), ("world", 0));
+    undo(&mut field);
+    assert_eq!(field.text(), "hello world");
+    field.mask = Some('*');
+    field.select_all();
+    assert_eq!(field.cut(), Edit::Ignored);
+    assert_eq!(field.text(), "hello world");
+}

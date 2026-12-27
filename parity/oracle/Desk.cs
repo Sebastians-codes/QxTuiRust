@@ -14,6 +14,9 @@ internal sealed class ScriptTerminal(int width, int height) : ITerminal
     private bool _resized;
 
     public readonly ArrayBufferWriter<byte> Written = new();
+    /// <summary>Told when the app takes or leaves the terminal.</summary>
+    public Action<string>? Said;
+
     public int Width { get; private set; } = width;
     public int Height { get; private set; } = height;
 
@@ -37,8 +40,11 @@ internal sealed class ScriptTerminal(int width, int height) : ITerminal
 
     public bool TryReadInput(out byte b) => _input.TryDequeue(out b);
     public void Write(ReadOnlySpan<byte> bytes) => Written.Write(bytes);
-    public void Enter() { }
-    public void Exit() { }
+    public void Enter() => Said?.Invoke("enter");
+    public void Exit() => Said?.Invoke("exit");
+    public void Exit(bool keepScreen) => Said?.Invoke(keepScreen ? "exit keep" : "exit");
+    public void Suspend() => Said?.Invoke("suspend");
+    public void Resume() => Said?.Invoke("resume");
     public void Dispose() { }
 }
 

@@ -50,3 +50,26 @@ fn texts_diff_as_in_csharp() {
     }
     assert_same(&mut Oracle::start(), &script, port);
 }
+
+/// Rounds past sixty-four edits, and the cost ran out just before and after the last of them.
+#[test]
+fn long_texts_diff_as_in_csharp() {
+    let mut rng = Rng::new(10);
+    let mut script = Script::new("diff");
+    for _ in 0..40 {
+        let kinds = *rng.pick(&[3, 40, 5000]);
+        let a: Vec<i32> = (0..rng.below(700)).map(|_| rng.below(kinds)).collect();
+        let mut b = a.clone();
+        for _ in 0..rng.range(30, 200) {
+            let at = rng.below(b.len() as i32 + 1) as usize;
+            let out = (rng.below(4) as usize).min(b.len() - at);
+            let new: Vec<i32> = (0..rng.below(4)).map(|_| rng.below(kinds)).collect();
+            b.splice(at..at + out, new);
+        }
+        let edits: usize = diff(&a, &b, MAX_COST).iter().map(|h| h.old_count + h.new_count).sum();
+        for cost in [edits.saturating_sub(1), edits, MAX_COST] {
+            script.push(format!("diff {cost} {} {}", list(&a), list(&b)));
+        }
+    }
+    assert_same(&mut Oracle::start(), &script, port);
+}

@@ -327,3 +327,12 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   is an undo step, the second is another, so one undo leaves half a character. The port takes
   the character whole, one step. The oracle joins the two steps (`parity/oracle/LineEdits.cs`).
   Test: `a_wide_character_over_a_selection_is_one_undo_step`. Agreed by the overseer.
+
+## Whole screens
+
+- **A detached widget keeps its app** (`Core/Widget.cs:214`, `Core/App.cs:551`, a C# bug). A
+  widget once on screen never forgets the app, so adding or removing under it, detached as it
+  is, still registers the child and lays the whole screen out: a label whose text has changed
+  since gets its new width then. The port does nothing off screen. The scripts leave detached
+  subtrees as they are (`crates/parity/tests/screen.rs`).
+  Test: `what_is_added_off_screen_asks_for_no_layout`. Put to the overseer.
