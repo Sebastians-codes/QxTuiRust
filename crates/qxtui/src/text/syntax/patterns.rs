@@ -287,7 +287,7 @@ impl Next {
 pub(super) fn md_inline(s: &str, mut found: impl FnMut(Range<usize>)) {
     let b = s.as_bytes();
     let [mut tick, mut star, mut low, mut bracket, mut paren, mut angle] =
-        [b'`', b'*', b'_', b']', b')', b'>'].map(Next::new);
+        (*b"`*_])>").map(Next::new);
     let mut i = 0;
     while i < b.len() {
         let end = match b[i] {

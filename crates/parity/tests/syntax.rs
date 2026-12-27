@@ -315,7 +315,9 @@ fn compare(script: &Script) -> usize {
         // what follows the tokens (the state, the counts) must agree all the same
         let after = |s: &str| s.find(['|', '#']).map(|at| s[at..].to_owned());
         let line = &texts[i];
-        if (broken(&w, line) || wide_char_literal(line)) && after(&w) == after(&g) {
+        // SyntaxLines colours a line up to its cut; the C# gives one past 2000 units nothing
+        let too_long = w.starts_with('#') && line.encode_utf16().count() > 2000;
+        if (too_long || broken(&w, line) || wide_char_literal(line)) && after(&w) == after(&g) {
             passed += 1;
             continue;
         }
@@ -802,7 +804,13 @@ fn edited_texts_stay_as_in_csharp() {
             rng.pick(&[300, 20, 3, 0])
         );
         for _ in 0..count {
-            _ = write!(new, " {}", Script::quote(&document_line(&mut rng, language)));
+            // now and then a line past what Tokenize takes, one that opens and closes nothing
+            let line = if rng.one_in(200) {
+                "1 ".repeat(*rng.pick(&[1000, 1001, 1600]))
+            } else {
+                document_line(&mut rng, language)
+            };
+            _ = write!(new, " {}", Script::quote(&line));
         }
         script.push(new);
         for _ in 0..rng.range(4, 24) {

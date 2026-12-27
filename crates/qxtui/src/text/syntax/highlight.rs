@@ -20,7 +20,7 @@ pub struct Token {
 /// The block state a text starts in.
 pub const START: i32 = -1;
 
-/// Lines longer than this, in UTF-16 units, get no tokens: minified files are not worth a frame.
+/// Lines longer than this, in UTF-16 units, get no tokens from a direct call: minified files are not worth a frame.
 const MAX_LINE: usize = 2000;
 
 /// The tokens of a line from `start` on, written into `into` (cleared first) in order. `block`
@@ -32,10 +32,22 @@ pub fn tokenize(
     block: &mut i32,
     into: &mut Vec<Token>,
 ) {
-    into.clear();
     if line.len() > MAX_LINE && line.encode_utf16().count() > MAX_LINE {
+        into.clear();
         return;
     }
+    tokenize_any_length(line, start, language, block, into);
+}
+
+/// [`tokenize`] for a caller that has cut the line to a length of its own.
+pub(super) fn tokenize_any_length(
+    line: &str,
+    start: usize,
+    language: &Language,
+    block: &mut i32,
+    into: &mut Vec<Token>,
+) {
+    into.clear();
     match &language.scanner {
         Some(own) => own(line, start, block, into),
         None => scan(line, start, language, block, into),
@@ -852,17 +864,14 @@ fn markup(line: &str, start: usize, language: &Language, block: &mut i32, tokens
     let mut element = None; // the script or style tag being read
     if *block >= EMBED_BASE {
         // inside <script> or <style>: its language reads the line, up to the closing tag
-        match unembed(*block) {
-            Some((host, inner, mut inner_block)) => {
-                let Some(close) = find_closer(line, start, host) else {
-                    scan(line, start, &inner, &mut inner_block, tokens);
-                    *block = embed(host, &inner, inner_block);
-                    return;
-                };
-                code(line, start, close, &inner, &mut inner_block, tokens);
-                i = close;
-            }
-            None => {}
+        if let Some((host, inner, mut inner_block)) = unembed(*block) {
+            let Some(close) = find_closer(line, start, host) else {
+                scan(line, start, &inner, &mut inner_block, tokens);
+                *block = embed(host, &inner, inner_block);
+                return;
+            };
+            code(line, start, close, &inner, &mut inner_block, tokens);
+            i = close;
         }
         *block = START;
     }

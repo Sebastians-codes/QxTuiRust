@@ -195,5 +195,12 @@ reads `Low` only after a high surrogate (parity/oracle/Buffer.cs).
 - **Lines can be added to an empty text (a C# bug).** `Render/SyntaxLines.cs:237`: `Edit` with
   `added > 0` on a text of no lines inserts past the end of its list and throws. Pinned by
   `lines_typed_into_an_empty_text_are_taken`.
+- **A long line is coloured up to `MaxColumns` (a C# bug).** `Render/SyntaxLines.cs:18`
+  promises it, but the cut line goes to `Tokenize`, which gives nothing above 2000 units
+  (`Render/Syntax.cs:697`) and leaves the block state, so a `/*` in such a line is missed
+  below it too. The port colours every cut line; a direct `tokenize` or `highlight` keeps the
+  2000. The parity test passes over only such lines the C# left plain, and gives them nothing
+  that opens a block. Pinned by `a_line_is_coloured_up_to_the_cut_however_long` and
+  `a_comment_opened_in_a_long_line_carries_to_the_next`.
 - **A rule is a function, not a regular expression.** The application brings what matches; the
   library has no regex engine, and so no 50 ms budget against a runaway pattern.

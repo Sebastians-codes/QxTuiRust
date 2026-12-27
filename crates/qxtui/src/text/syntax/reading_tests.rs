@@ -524,6 +524,8 @@ fn a_rule_with_empty_or_broken_spans_is_passed_over() {
     let odd = Rule {
         kind: Marker,
         inside_text: true,
+        // one of them backwards: an app's function may hand back anything
+        #[allow(clippy::reversed_empty_ranges)]
         find: Arc::new(|_, _, spans| spans.extend([0..0, 1..2, 3..99, 2..1])),
     };
     let mine = Language { rules: vec![odd], ..(*language("cs")).clone() };

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use super::highlight::{START, Token, tokenize};
+use super::highlight::{START, Token, tokenize_any_length};
 use super::language::Language;
 
 /// A state not yet known.
@@ -154,7 +154,7 @@ impl SyntaxLines {
             let Some(language) = &self.language else { return &[] };
             let mut state = if line > 0 { self.lines[line - 1].after } else { START };
             let text = text(line);
-            tokenize(
+            tokenize_any_length(
                 clip(text.as_ref(), self.max_columns),
                 0,
                 language,
@@ -194,7 +194,7 @@ impl SyntaxLines {
         let mut state = START;
         for i in from..end {
             let text = text(i);
-            tokenize(
+            tokenize_any_length(
                 clip(text.as_ref(), self.max_columns),
                 0,
                 language,
@@ -227,7 +227,13 @@ impl SyntaxLines {
                 return None;
             }
             let text = text(i);
-            tokenize(clip(text.as_ref(), max_columns), 0, language, &mut state, &mut scratch);
+            tokenize_any_length(
+                clip(text.as_ref(), max_columns),
+                0,
+                language,
+                &mut state,
+                &mut scratch,
+            );
             states.push(state);
         }
         Some(Precomputed { states })
@@ -333,7 +339,7 @@ impl SyntaxLines {
             if let Some(language) = &self.language {
                 let before = line.after;
                 let text = text(i);
-                tokenize(
+                tokenize_any_length(
                     clip(text.as_ref(), self.max_columns),
                     0,
                     language,
@@ -513,6 +519,59 @@ mod tests {
         lines.ensure(2, |i| &doc[i]);
         assert!(lines.tokens(0, |i| &doc[i]).iter().all(|t| t.start + t.len <= 100));
         assert_eq!(lines.tokens(1, |i| &doc[i])[0].kind, Keyword);
+    }
+
+    /// A line of exactly `len` columns, a keyword at its start and one ending at its end.
+    fn long(len: usize) -> String {
+        format!("new{}new", " ".repeat(len - 6))
+    }
+
+    #[test]
+    fn a_line_is_coloured_up_to_the_cut_however_long() {
+        for (max, len) in
+            [(3000, 2000), (3000, 2001), (3000, 3000), (3000, 3001), (5000, 4999), (5000, 6000)]
+        {
+            let doc = [long(len)];
+            // where the last keyword starts, if the cut leaves it whole
+            let want: &[usize] = if len <= max { &[0, len - 3] } else { &[0] };
+            let starts = |tokens: &[Token]| {
+                tokens.iter().filter(|t| t.kind == Keyword).map(|t| t.start).collect::<Vec<_>>()
+            };
+            let mut lines = lines_of(1);
+            lines.max_columns = max;
+            lines.ensure(1, |i| &doc[i]);
+            assert_eq!(starts(lines.tokens(0, |i| &doc[i])), want, "{len} cut at {max}");
+
+            // made again after a pass that kept only the state
+            let never = AtomicBool::new(false);
+            let done = SyntaxLines::precompute(&cs(), 1, max, &never, |i| &doc[i]).unwrap();
+            let mut lines = lines_of(1);
+            lines.max_columns = max;
+            lines.adopt(&done, 1);
+            assert_eq!(starts(lines.tokens(0, |i| &doc[i])), want, "{len} cut at {max}, adopted");
+
+            let mut lines = lines_of(20);
+            lines.max_columns = max;
+            lines.ensure_window(10, 11, 0, |_| &doc[0]);
+            assert_eq!(starts(lines.tokens(10, |_| &doc[0])), want, "{len} cut at {max}, window");
+        }
+    }
+
+    #[test]
+    fn a_comment_opened_in_a_long_line_carries_to_the_next() {
+        let doc = [format!("{} /* open", long(2500)), "int x;".into()];
+        let never = AtomicBool::new(false);
+        let done = SyntaxLines::precompute(&cs(), 2, 3000, &never, |i| &doc[i]).unwrap();
+        let mut adopted = lines_of(2);
+        adopted.adopt(&done, 2);
+        let mut read = lines_of(2);
+        read.ensure(2, |i| &doc[i]);
+        let mut window = lines_of(2);
+        window.ensure_window(1, 2, 0, |i| &doc[i]);
+        for lines in [&mut adopted, &mut read, &mut window] {
+            let tokens = lines.tokens(1, |i| &doc[i]);
+            assert_eq!(tokens.iter().map(|t| t.kind).collect::<Vec<_>>(), [Comment]);
+        }
     }
 
     #[test]
