@@ -101,7 +101,7 @@ impl<A: App> Ui<A> {
         if !self.enabled(id) {
             return false;
         }
-        let used = self.call(id, |w, ui| w.key(app, ui, id, key)) == Some(true);
+        let used = self.input_to(app, id, |w, app, ui| w.key(app, ui, id, key));
         if used {
             self.invalidate(id);
         }

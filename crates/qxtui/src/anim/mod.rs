@@ -151,6 +151,8 @@ pub struct Scheduler<T> {
     pub clock: Clock,
     running: Vec<Running<T>>,
     started: u64,
+    // the step being written is its transition's last
+    ending: bool,
     // what lets a frame with nothing to do cost nothing, however many timers wait: the
     // transitions not cancelled, the entries to take out, and no timer due before `quiet`
     transitions: usize,
@@ -170,6 +172,7 @@ impl<T: Copy> Scheduler<T> {
             clock,
             running: Vec::with_capacity(16),
             started: 0,
+            ending: false,
             transitions: 0,
             cancelled: 0,
             quiet: i64::MAX,
@@ -270,6 +273,26 @@ impl<T: Copy> Scheduler<T> {
         }
     }
 
+    /// [`Scheduler::cancel`] for all whose tag `gone` says so of, in one pass.
+    pub fn cancel_if(&mut self, mut gone: impl FnMut(T) -> bool) {
+        for r in self.running.iter_mut().filter(|r| !r.cancelled) {
+            if gone(r.tag) {
+                r.cancelled = true;
+                self.cancelled += 1;
+                if matches!(r.kind, Kind::Transition { .. }) {
+                    self.transitions -= 1;
+                } else {
+                    self.deadline.set(None);
+                }
+            }
+        }
+    }
+
+    /// While [`Scheduler::tick`] writes a step: whether it is the last of its transition.
+    pub fn ending(&self) -> bool {
+        self.ending
+    }
+
     /// True once it has finished or was cancelled.
     pub fn is_completed(&self, id: AnimId) -> bool {
         !self.running.iter().any(|r| r.id == id && !r.cancelled)
@@ -344,7 +367,9 @@ impl<T: Copy> Scheduler<T> {
                         let repeat = if t.is_infinite() { Repeat::None } else { repeat };
                         match repeat {
                             Repeat::None => {
+                                self.ending = true;
                                 write(self, tag, Step::Value(to));
+                                self.ending = false;
                                 writes += 1;
                                 if self.moved_under(tick) {
                                     break;

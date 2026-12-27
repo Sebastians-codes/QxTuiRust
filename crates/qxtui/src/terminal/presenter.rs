@@ -22,7 +22,7 @@ const CHUNK: usize = 64 * 1024;
 
 /// The largest frame the loop writes itself: a bigger one would hold it up for longer than
 /// waking the thread does.
-const DIRECT: usize = 4 * 1024;
+const DIRECT: usize = 64 * 1024;
 
 #[derive(Default)]
 struct State {
@@ -172,6 +172,17 @@ impl Presenter {
         }
         frame.clear();
         true
+    }
+
+    /// Whether a frame waits for the writer to take it.
+    pub fn waiting(&self) -> bool {
+        self.shared.state().waiting
+    }
+
+    /// Whether what is submitted now would have to wait.
+    pub fn busy(&self) -> bool {
+        let state = self.shared.state();
+        state.writing || state.has_work()
     }
 
     /// Withdraws the frame the writer has not taken yet. Called before making a delta, it

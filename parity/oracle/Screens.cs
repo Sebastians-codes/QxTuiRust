@@ -226,9 +226,9 @@ internal static class Screens
                     int key = l.Int();
                     var interval = TimeSpan.FromMilliseconds(l.Int());
                     string line = l.Text();
-                    _timers[key] = App.Scheduler.Every(interval, n =>
+                    _timers[key] = App.Scheduler.Every(interval, _ =>
                     {
-                        Say($"every {key} {n}");
+                        Say($"every {key}");
                         Run(new Line(line));
                     });
                     break;

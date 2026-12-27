@@ -71,7 +71,7 @@ impl<A: App> Ui<A> {
         if self.tree_changed {
             self.rebuild_order();
         }
-        let now = self.clock.now();
+        let now = self.timers.clock.now();
         let hit = self.order.iter().rev().find(|&&index| {
             let slot = &self.store.slots[index as usize];
             slot.rect.contains(x, y)
@@ -246,7 +246,7 @@ impl<A: App> Ui<A> {
 
     fn ctrl_wheel(&mut self, app: &mut A, event: &MouseEvent) -> bool {
         // a terminal can lose the Ctrl in the middle of a flick
-        let now = self.clock.now();
+        let now = self.timers.clock.now();
         if !event.ctrl && now >= self.mouse.ctrl_wheel_until {
             return false;
         }
@@ -308,7 +308,7 @@ impl<A: App> Ui<A> {
         if !self.enabled(id) {
             return matches!(event.kind, MouseKind::Press | MouseKind::Release);
         }
-        let used = self.call(id, |w, ui| w.mouse(app, ui, id, event)) == Some(true);
+        let used = self.input_to(app, id, |w, app, ui| w.mouse(app, ui, id, event));
         if used {
             self.invalidate(id);
         }
@@ -322,7 +322,7 @@ impl<A: App> Ui<A> {
         self.invalidate(id);
         // the first click did its own work; two on the same thing add a double click
         let Some(index) = self.store.find(id) else { return };
-        let now = self.clock.now();
+        let now = self.timers.clock.now();
         let widget = self.store.slots[index].widget.as_ref();
         let element =
             widget.map_or(0, |w| w.click_element(&self.view_of(app, index as u32, now), at));

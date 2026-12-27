@@ -36,9 +36,10 @@ is designed before this starts.
 
 | C# | Rust | parity | state |
 |---|---|---|---|
-| Core/{App, Widget}: the tree, messages, layout, painting | core/{ui,widget} | ui | wip: timers, overlays to come |
+| Core/{App, Widget}: the tree, messages, layout, painting | core/{ui,widget} | ui | wip: overlays to come |
 | Widgets/{Container, Label} | widgets/{container,label} | ui | done |
-| The whole screen, driven by a script (`parity/oracle/Screens.cs`) | core/ui | screen | wip: cells, bytes, resize, ticks, keys, mouse, paste; timers, messages and jobs to come |
+| The whole screen, driven by a script (`parity/oracle/Screens.cs`) | core/ui | screen | wip: cells, bytes, resize, keys, mouse, paste, timers, messages, jobs, external programs, reattach; the input script hands no terminal on until B2b |
+| Core/KeyboardState (`app.Keys`): held keys, and their releases when the terminal is handed on | core/ui | screen | to come (B2b) |
 
 ## 3. Widgets (after 2)
 

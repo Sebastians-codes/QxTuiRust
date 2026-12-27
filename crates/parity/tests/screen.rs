@@ -7,16 +7,21 @@ mod controls;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::io::{self, Write};
+use std::process::Command;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use parity::dump;
 use parity::{Line, Oracle, Reply, Rng, Script, assert_replies};
+use qxtui::anim::{AnimId, Easing, Repeat, Transition};
 use qxtui::core::canvas::Canvas;
 use qxtui::core::theme::ThemeRole;
-use qxtui::core::{App, DropEffect, Id, Node, Resizable, Styled, Ui, View, Widget, WidgetId};
+use qxtui::core::{App, Cx, DropEffect, Id, Node, Resizable, Styled, Ui, View, Widget, WidgetId};
+use qxtui::geom::Size;
 use qxtui::layout::{Direction, Style};
-use qxtui::terminal::{KeyEvent, KeyParser, MouseEvent};
+use qxtui::terminal::{HeadlessHandle, HeadlessTerminal, KeyEvent, MouseEvent, Terminal, Waker};
 use qxtui::widgets::{Container, LiveLabel, TextEvent, TextField, TreeEvent, TreeItem, TreeView};
 
 use controls::{Control, told_key, told_mouse};
@@ -35,25 +40,46 @@ const ROLES: [ThemeRole; 11] = [
     ThemeRole::Field,
 ];
 
+/// What happened since the last frame, from the app and its terminal.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<String>>);
+
+impl Log {
+    fn say(&self, what: impl AsRef<str>) {
+        let mut log = self.0.lock().unwrap();
+        log.push_str(what.as_ref());
+        log.push('\n');
+    }
+}
+
 #[derive(Default)]
 struct Texts {
     /// Each widget's, by its number.
     texts: Vec<String>,
     /// Each tree node's, by its key.
     details: HashMap<i32, String>,
-    /// What happened since the last frame.
-    log: String,
-    /// What fields and trees said since then, and what was copied.
+    log: Log,
+    /// What fields and trees said since the last frame, and what was copied.
     events: Rc<RefCell<String>>,
     /// What a paste reads.
     clipboard: Rc<RefCell<String>>,
+    typed: Typed,
+    ids: Vec<WidgetId>,
     numbers: HashMap<WidgetId, usize>,
+    controls: HashMap<usize, Id<Control>>,
+    timers: HashMap<i32, AnimId>,
+}
+
+enum Msg {
+    Do(String),
+    Every(i32, String),
+    After(i32, String),
+    Value(i32, usize, f32),
 }
 
 impl Texts {
     fn say(&mut self, what: std::fmt::Arguments<'_>) {
-        // writing to a String cannot fail
-        _ = writeln!(self.log, "{what}");
+        self.log.say(what.to_string());
     }
 
     fn event(&self, what: std::fmt::Arguments<'_>) {
@@ -76,18 +102,64 @@ struct Typed {
 }
 
 /// Paints nothing; the widget the script's messages and timers are about.
-struct Probe;
+struct Probe {
+    id: usize,
+    broken: bool,
+}
 
 impl Widget<Texts> for Probe {
     type Event = ();
 
-    fn paint(&mut self, _cx: &View<'_, Texts>, _canvas: &mut Canvas<'_>) {}
+    fn paint(&mut self, _cx: &View<'_, Texts>, _canvas: &mut Canvas<'_>) {
+        assert!(!self.broken, "broken");
+    }
+
+    fn tick(&mut self, cx: &mut Cx<'_, Texts, ()>, key: u32, cycle: i64) {
+        cx.app.log.say(format!("own {} {key} {cycle}", self.id));
+    }
+
+    fn received(&mut self, cx: &mut Cx<'_, Texts, ()>, what: Box<dyn std::any::Any + Send>) {
+        let text = what.downcast::<String>().expect("a text");
+        cx.app.log.say(format!("received {} {text}", self.id));
+    }
 }
 
 impl App for Texts {
-    type Msg = ();
+    type Msg = Msg;
 
-    fn update(&mut self, _ui: &mut Ui<Self>, (): ()) {}
+    const CATCHES_WIDGET_ERRORS: bool = true;
+
+    fn update(&mut self, ui: &mut Ui<Self>, msg: Msg) {
+        let line = match msg {
+            Msg::Do(line) => {
+                self.log.say(format!("update {line}"));
+                line
+            }
+            Msg::Every(key, line) => {
+                self.log.say(format!("every {key}"));
+                line
+            }
+            Msg::After(key, line) => {
+                self.log.say(format!("after {key}"));
+                line
+            }
+            Msg::Value(key, at, value) => {
+                self.texts[at] = (value.to_bits() as i32).to_string();
+                self.log.say(format!("animate {key} {}", self.texts[at]));
+                return;
+            }
+        };
+        run(self, ui, &mut Line::new(&line));
+    }
+
+    fn fault(&mut self, _ui: &mut Ui<Self>, what: String) {
+        self.log.say(format!("fault {what}"));
+    }
+
+    fn widget_error(&mut self, _ui: &mut Ui<Self>, id: WidgetId, what: &str) {
+        let at = self.numbers[&id];
+        self.say(format_args!("widget error {at} {what}"));
+    }
 
     fn key_preview(&mut self, _ui: &mut Ui<Self>, key: &KeyEvent) -> bool {
         self.say(format_args!("preview {}", told_key(key)));
@@ -128,6 +200,58 @@ impl App for Texts {
     }
 }
 
+/// A headless terminal that says when the app takes and leaves it, and keeps what is written
+/// to frames only, as the script's one on the other side does.
+struct Scripted(HeadlessTerminal, Log);
+
+impl Terminal for Scripted {
+    fn size(&self) -> Size {
+        self.0.size()
+    }
+
+    fn enter(&mut self) -> io::Result<()> {
+        self.1.say("enter");
+        Ok(())
+    }
+
+    fn exit(&mut self, keep_screen: bool) -> io::Result<()> {
+        self.1.say(if keep_screen { "exit keep" } else { "exit" });
+        Ok(())
+    }
+
+    fn writer(&self) -> Box<dyn Write + Send> {
+        self.0.writer()
+    }
+
+    fn read(&mut self, into: &mut [u8]) -> usize {
+        self.0.read(into)
+    }
+
+    fn wait(&mut self, limit: Option<Duration>) {
+        self.0.wait(limit);
+    }
+
+    fn waker(&self) -> Waker {
+        self.0.waker()
+    }
+
+    fn take_resize(&mut self) -> bool {
+        self.0.take_resize()
+    }
+
+    fn resize_pending(&self) -> bool {
+        self.0.resize_pending()
+    }
+
+    fn suspend(&mut self) {
+        self.1.say("suspend");
+    }
+
+    fn resume(&mut self) {
+        self.1.say("resume");
+    }
+}
+
 fn id(l: &mut Line) -> usize {
     l.int() as usize
 }
@@ -140,13 +264,7 @@ fn size(style: &mut Style, l: &mut Line) {
     style.gap = l.int();
 }
 
-fn add(
-    ui: &mut Ui<Texts>,
-    app: &mut Texts,
-    ids: &mut Vec<WidgetId>,
-    controls: &mut HashMap<usize, Id<Control>>,
-    l: &mut Line,
-) {
+fn add(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
     let (new, parent, kind) = (id(l), id(l), l.int());
     let mut style = Style::default();
     size(&mut style, l);
@@ -154,9 +272,9 @@ fn add(
     let fg = ROLES[id(l)];
     let bg = l.int();
     let inset = l.int();
-    assert_eq!((new, app.texts.len()), (ids.len(), ids.len()));
+    assert_eq!((new, app.texts.len()), (app.ids.len(), app.ids.len()));
     app.texts.push(l.text().to_owned());
-    let parent = ids[parent];
+    let parent = app.ids[parent];
     let added = if kind == 2 {
         let mut label =
             LiveLabel::new(move |app: &Texts, out: &mut qxtui::widgets::LabelText<'_>| {
@@ -171,40 +289,18 @@ fn add(
     } else if kind == 4 {
         style.direction = Direction::Row;
         let control = ui.add(parent, Node { widget: Control::new(new), style });
-        controls.insert(new, control);
+        app.controls.insert(new, control);
         control.raw()
     } else if kind == 3 {
         style.direction = Direction::Row;
-        ui.add(parent, Node { widget: Probe, style }).raw()
+        ui.add(parent, Node { widget: Probe { id: new, broken: false }, style }).raw()
     } else {
         let flex: Node<Container> = if kind == 0 { Container::row() } else { Container::column() };
         let flex = flex.styled(|s| *s = Style { direction: s.direction, ..style });
         ui.add(parent, flex).raw()
     };
-    ids.push(added);
+    app.ids.push(added);
     app.numbers.insert(added, new);
-}
-
-/// The pastes that are due, typed as keys when the app leaves them.
-fn pastes(ui: &mut Ui<Texts>, app: &mut Texts, parser: &mut KeyParser) {
-    while let Some(text) = parser.read_paste() {
-        if !ui.dispatch_paste(app, &text) {
-            parser.feed_as_keys(&text);
-        }
-    }
-}
-
-/// What the terminal sent, in the order the original's frame hands it out.
-fn input(ui: &mut Ui<Texts>, app: &mut Texts, parser: &mut KeyParser) {
-    pastes(ui, app, parser);
-    while let Some(key) = parser.read_key() {
-        ui.dispatch_key(app, &key);
-    }
-    loop {
-        pastes(ui, app, parser);
-        let Some(event) = parser.read_mouse() else { break };
-        ui.dispatch_mouse(app, &event);
-    }
 }
 
 /// The next node of a script and how deep it is.
@@ -247,23 +343,16 @@ fn items(app: &mut Texts, l: &mut Line, count: usize) -> Vec<TreeItem<i32>> {
 }
 
 /// A `field` or `tree` line.
-fn add_typed(
-    ui: &mut Ui<Texts>,
-    app: &mut Texts,
-    ids: &mut Vec<WidgetId>,
-    typed: &mut Typed,
-    verb: &str,
-    l: &mut Line,
-) {
+fn add_typed(ui: &mut Ui<Texts>, app: &mut Texts, verb: &str, l: &mut Line) {
     let (new, parent) = (id(l), id(l));
     let mut style = Style::default();
     let given = |v: i32| (v >= 0).then_some(v);
     style.width = given(l.int());
     style.height = given(l.int());
     style.grow = l.int() as f32;
-    assert_eq!((new, app.texts.len()), (ids.len(), ids.len()));
+    assert_eq!((new, app.texts.len()), (app.ids.len(), app.ids.len()));
     app.texts.push(String::new());
-    let parent = ids[parent];
+    let parent = app.ids[parent];
     if verb == "field" {
         let multiline = l.bool();
         let mask = l.text().chars().next();
@@ -289,8 +378,8 @@ fn add_typed(
             _ = writeln!(events.borrow_mut(), "{what} {new} {}", hex(&text));
             None
         });
-        typed.fields.insert(new, added);
-        ids.push(added.raw());
+        app.typed.fields.insert(new, added);
+        app.ids.push(added.raw());
         app.numbers.insert(added.raw(), new);
         return;
     }
@@ -318,7 +407,7 @@ fn add_typed(
         tree = tree.without_root();
     }
     tree.mark_descendants = descend;
-    tree.highlight_hover_row = !typed.unlit;
+    tree.highlight_hover_row = !app.typed.unlit;
     tree.show_scrollbar = bar;
     tree.cursor_visible_unfocused = unfocused;
     tree.scroll_off = scroll_off;
@@ -338,16 +427,16 @@ fn add_typed(
         _ = writeln!(events.borrow_mut(), "{what} {new} {key}");
         None
     });
-    typed.trees.insert(new, added);
-    ids.push(added.raw());
+    app.typed.trees.insert(new, added);
+    app.ids.push(added.raw());
     app.numbers.insert(added.raw(), new);
 }
 
 /// What a script does to a tree or a field.
-fn drive(ui: &mut Ui<Texts>, app: &mut Texts, typed: &Typed, verb: &str, l: &mut Line) {
+fn drive(ui: &mut Ui<Texts>, app: &mut Texts, verb: &str, l: &mut Line) {
     let at = id(l);
     if verb == "value" || verb == "range" {
-        let field = ui.get_mut(typed.fields[&at]).expect("a live field");
+        let field = ui.get_mut(app.typed.fields[&at]).expect("a live field");
         if verb == "value" {
             field.set_text(l.text());
         } else {
@@ -361,7 +450,7 @@ fn drive(ui: &mut Ui<Texts>, app: &mut Texts, typed: &Typed, verb: &str, l: &mut
         }
         return;
     }
-    let tree = typed.trees[&at];
+    let tree = app.typed.trees[&at];
     match verb {
         "kids" => {
             let key = l.int();
@@ -412,6 +501,129 @@ fn drive(ui: &mut Ui<Texts>, app: &mut Texts, typed: &Typed, verb: &str, l: &mut
     }
 }
 
+/// One line of a script, from the test or from inside the app.
+fn run(app: &mut Texts, ui: &mut Ui<Texts>, l: &mut Line) {
+    let verb = l.verb().to_owned();
+    let widget = |app: &Texts, l: &mut Line| app.ids[id(l)];
+    let ms = |l: &mut Line| Duration::from_millis(l.int() as u64);
+    match verb.as_str() {
+        "add" => add(ui, app, l),
+        "remove" => ui.remove(widget(app, l)),
+        "detach" => ui.detach(widget(app, l)),
+        "attach" => {
+            let parent = widget(app, l);
+            ui.attach(parent, widget(app, l));
+        }
+        "text" => {
+            let at = id(l);
+            l.text().clone_into(&mut app.texts[at]);
+        }
+        "style" => {
+            let at = widget(app, l);
+            if let Some(style) = ui.style_mut(at) {
+                size(style, l);
+            }
+        }
+        "collapse" => {
+            let at = widget(app, l);
+            ui.set_collapsed(at, l.bool());
+        }
+        "enable" => {
+            let at = widget(app, l);
+            ui.set_enabled(at, l.bool());
+        }
+        "flags" => {
+            let control = app.controls[&id(l)];
+            ui.get_mut(control).expect("a live control").set(l.int());
+            ui.invalidate(control);
+        }
+        "resizable" => {
+            let at = widget(app, l);
+            let how = [Resizable::No, Resizable::Width, Resizable::Height, Resizable::Both];
+            ui.set_resizable(at, how[id(l)]);
+        }
+        "focus" => ui.focus(widget(app, l)),
+        "blur" => ui.blur(),
+        "tabs" => ui.tab_cycles_focus(l.bool()),
+        "tick" => ui.clock_mut().advance(ms(l)),
+        "post" => ui.sender().post(Msg::Do(l.text().to_owned())),
+        "every" => {
+            let (key, interval, line) = (l.int(), ms(l), l.text().to_owned());
+            let timer = ui.every(interval, move || Msg::Every(key, line.clone()));
+            app.timers.insert(key, timer);
+        }
+        "after" => {
+            let (key, interval, line) = (l.int(), ms(l), l.text().to_owned());
+            let timer = ui.after(interval, move || Msg::After(key, line.clone()));
+            app.timers.insert(key, timer);
+        }
+        "cancel" => {
+            if let Some(timer) = app.timers.remove(&l.int()) {
+                ui.cancel(timer);
+            }
+        }
+        "own" => {
+            let at = widget(app, l).cast::<Probe>();
+            let (key, interval) = (l.int() as u32, ms(l));
+            ui.with(app, at, |_, cx| cx.ui.every(key, interval));
+        }
+        "animate" => {
+            let (key, at) = (l.int(), id(l));
+            let (from, to) = (l.int() as f32, l.int() as f32);
+            let duration = ms(l);
+            let easing = [
+                Easing::Linear,
+                Easing::InQuad,
+                Easing::OutQuad,
+                Easing::InOutQuad,
+                Easing::OutCubic,
+                Easing::InOutCubic,
+                Easing::OutBack,
+            ][id(l)];
+            let repeat = [Repeat::None, Repeat::Loop, Repeat::Reverse][id(l)];
+            let transition = Transition { duration, easing, repeat, delay: ms(l) };
+            ui.animate(from, to, transition, move |value| Msg::Value(key, at, value));
+        }
+        "to" => {
+            let at = widget(app, l);
+            ui.sender().to(at, l.text().to_owned());
+        }
+        // the work of a job is done when the script ends it
+        "job" => {}
+        "finish" => {
+            let _key = l.int();
+            let line = l.text().to_owned();
+            ui.spawn(move |_| Msg::Do(line));
+            ui.run_held_jobs();
+        }
+        "fail" => {
+            let _key = l.int();
+            let why = l.text().to_owned();
+            ui.spawn(move |_| panic!("{why}"));
+            ui.run_held_jobs();
+        }
+        "external" => {
+            let (keep, code) = (l.bool(), l.int());
+            let mut program = Command::new("/bin/sh");
+            program.args(["-c", &format!("exit {code}")]);
+            let code = ui.run_external(&mut program, keep).expect("it ran");
+            app.log.say(format!("external {code}"));
+        }
+        "reattach" => ui.reattach(),
+        "break" => {
+            let at = widget(app, l).cast::<Probe>();
+            let broken = l.bool();
+            if let Some(probe) = ui.get_mut(at) {
+                probe.broken = broken;
+            }
+        }
+        "unlit" => app.typed.unlit = true,
+        "clipboard" => l.text().clone_into(&mut app.clipboard.borrow_mut()),
+        "field" | "tree" => add_typed(ui, app, &verb, l),
+        verb => drive(ui, app, verb, l),
+    }
+}
+
 /// The C# parks the cursor a different number of times (parity/DIVERGENCES.md).
 fn unparked(mut bytes: Vec<u8>) -> Vec<u8> {
     let (park, end) = (b"\x1b[1;1H", b"\x1b[?2026l");
@@ -425,24 +637,17 @@ fn unparked(mut bytes: Vec<u8>) -> Vec<u8> {
 fn port(script: &Script) -> Reply {
     let mut app = Texts::default();
     let mut ui: Ui<Texts> = Ui::new(1, 1);
-    let mut ids: Vec<WidgetId> = Vec::new();
-    let mut typed = Typed::default();
-    let mut controls = HashMap::new();
-    let mut parser = KeyParser::new();
+    let mut terminal: Option<HeadlessHandle> = None;
     let mut reply = Reply::new();
     for line in script.lines() {
         let mut l = Line::new(line);
-        let verb = l.verb().to_owned();
-        match verb.as_str() {
+        match Line::new(line).verb() {
             "new" => {
-                ui = Ui::new(l.int(), l.int());
+                l.verb();
+                let size = Size { w: l.int(), h: l.int() };
+                ui = Ui::new(size.w, size.h);
                 ui.set_clock(qxtui::anim::Clock::Virtual(Duration::ZERO));
-                ids.clear();
-                ids.push(ui.root(Container::column()).raw());
-                app = Texts::default();
-                app.numbers.insert(ids[0], 0);
-                app.texts.push(String::new());
-                typed = Typed::default();
+                app = Texts { log: app.log.clone(), ..Texts::default() };
                 let (events, clipboard) = (app.events.clone(), app.clipboard.clone());
                 ui.set_clipboard(
                     move |text| {
@@ -451,62 +656,43 @@ fn port(script: &Script) -> Reply {
                     },
                     move || Some(clipboard.borrow().clone()),
                 );
+                let headless = HeadlessTerminal::new(size).expect("a terminal");
+                terminal = Some(headless.handle());
+                ui.connect(Scripted(headless, app.log.clone())).expect("connects");
+                ui.hold_jobs();
+                // the other side's terminal is entered by its run, which a script has none of
+                app.log.0.lock().unwrap().clear();
+                // as the other side does for an app that takes pastes
+                ui.ask_mode(b"\x1b[?2004h");
+                ui.drain();
+                terminal.as_ref().expect("new comes first").take_output();
+                app.ids.push(ui.root(Container::column()).raw());
+                app.numbers.insert(app.ids[0], 0);
+                app.texts.push(String::new());
             }
-            "unlit" => typed.unlit = true,
-            "clipboard" => l.text().clone_into(&mut app.clipboard.borrow_mut()),
-            "add" => add(&mut ui, &mut app, &mut ids, &mut controls, &mut l),
-            "flags" => {
-                let control = controls[&id(&mut l)];
-                ui.get_mut(control).expect("a live control").set(l.int());
-                ui.invalidate(control);
+            "resize" => {
+                l.verb();
+                let size = Size { w: l.int(), h: l.int() };
+                terminal.as_ref().expect("new comes first").resize(size);
             }
-            "resizable" => {
-                let at = ids[id(&mut l)];
-                let how = [Resizable::No, Resizable::Width, Resizable::Height, Resizable::Both];
-                ui.set_resizable(at, how[id(&mut l)]);
+            "input" => {
+                l.verb();
+                terminal.as_ref().expect("new comes first").input(l.text().as_bytes());
             }
-            "focus" => ui.focus(ids[id(&mut l)]),
-            "blur" => ui.blur(),
-            "tabs" => ui.tab_cycles_focus(l.bool()),
-            "input" => parser.feed(l.text().as_bytes(), 0),
-            "remove" => ui.remove(ids[id(&mut l)]),
-            "detach" => ui.detach(ids[id(&mut l)]),
-            "attach" => {
-                let parent = ids[id(&mut l)];
-                ui.attach(parent, ids[id(&mut l)]);
-            }
-            "text" => {
-                let at = id(&mut l);
-                l.text().clone_into(&mut app.texts[at]);
-            }
-            "style" => {
-                let at = ids[id(&mut l)];
-                size(ui.style_mut(at).expect("a live widget"), &mut l);
-            }
-            "collapse" => {
-                let at = ids[id(&mut l)];
-                ui.set_collapsed(at, l.bool());
-            }
-            "enable" => {
-                let at = ids[id(&mut l)];
-                ui.set_enabled(at, l.bool());
-            }
-            "resize" => ui.resize(l.int(), l.int()),
-            "tick" => ui.clock_mut().advance(Duration::from_millis(l.int() as u64)),
             "frame" => {
-                let mut out = Vec::new();
-                input(&mut ui, &mut app, &mut parser);
-                ui.frame(&mut app, &mut out);
-                let events = std::mem::take(&mut *app.events.borrow_mut());
-                app.log.push_str(&events);
-                // nothing to report yet: no timers, nothing animating
-                app.log.push_str("next - animating 0\n");
-                reply.push(std::mem::take(&mut app.log).into_bytes());
-                reply.push(unparked(out));
+                ui.turn(&mut app);
+                ui.drain();
+                for event in std::mem::take(&mut *app.events.borrow_mut()).lines() {
+                    app.log.say(event);
+                }
+                let next = ui.next_deadline().map_or("-".into(), |at| at.as_millis().to_string());
+                app.log.say(format!("next {next} animating {}", u8::from(ui.animating())));
+                reply.push(std::mem::take(&mut *app.log.0.lock().unwrap()).into_bytes());
+                let handle = terminal.as_ref().expect("new comes first");
+                reply.push(unparked(handle.take_output()));
                 reply.push(dump(ui.screen()).into_bytes());
             }
-            "field" | "tree" => add_typed(&mut ui, &mut app, &mut ids, &mut typed, &verb, &mut l),
-            verb => drive(&mut ui, &mut app, &typed, verb, &mut l),
+            _ => run(&mut app, &mut ui, &mut l),
         }
     }
     reply
@@ -516,6 +702,7 @@ fn port(script: &Script) -> Reply {
 const LABEL: i32 = 2;
 /// A `Control` of the input steps: what `add` calls it.
 const CONTROL: i32 = 4;
+const PROBE: i32 = 3;
 // made by verbs of their own, these two only have to differ from what `add` makes
 const FIELD: i32 = 5;
 const TREE: i32 = 6;
@@ -558,7 +745,7 @@ struct Gen {
     made: Vec<Made>,
     size: (i32, i32),
     /// The last key given to a tree's node.
-    keys: i32,
+    node_keys: i32,
     ctrl_wheel: bool,
     /// Trees without folders, so that a gesture may come up anywhere. A click opens or closes
     /// the folder under the release, and were that above the cursor, the original's selection,
@@ -568,6 +755,9 @@ struct Gen {
     /// folder closed over all of a selection is itself selected in the port
     /// (parity/DIVERGENCES.md). Flat trees are where several are.
     homing: bool,
+    /// Timers and jobs made, so that no key is used twice.
+    keys: i32,
+    jobs: Vec<i32>,
 }
 
 impl Gen {
@@ -616,8 +806,8 @@ impl Gen {
 
     /// The fields of one node of a tree at `depth`.
     fn node(&mut self, depth: usize, nodes: &mut Vec<Seen>) -> String {
-        self.keys += 1;
-        let key = self.keys;
+        self.node_keys += 1;
+        let key = self.node_keys;
         nodes.push(Seen { key, depth });
         let open = u8::from(!self.rng.one_in(4));
         let roles = ROLES.len() as i32;
@@ -711,7 +901,7 @@ impl Gen {
     }
 
     /// A node of the tree `at`, the near ones more often.
-    fn key(&mut self, at: usize) -> i32 {
+    fn node_of(&mut self, at: usize) -> i32 {
         let count = self.made[at].tree.nodes.len() as i32;
         let near = if self.rng.one_in(2) { count.min(5) } else { count };
         let i = self.rng.below(near) as usize;
@@ -723,9 +913,11 @@ impl Gen {
         let descend = self.made[at].tree.descend;
         Some(match self.rng.below(if descend { 6 } else { 11 }) {
             // rows change only under the first row, the one selected
-            0 => format!("top {at}\nopen {at} {} {}\ntop {at}", self.key(at), self.rng.below(2)),
+            0 => {
+                format!("top {at}\nopen {at} {} {}\ntop {at}", self.node_of(at), self.rng.below(2))
+            }
             1 => {
-                let key = self.key(at);
+                let key = self.node_of(at);
                 let nodes = &self.made[at].tree.nodes;
                 let i = nodes.iter().position(|n| n.key == key).expect("a node of the tree");
                 let depth = nodes[i].depth;
@@ -740,18 +932,18 @@ impl Gen {
                 self.made[at].tree.nodes.splice(i + 1..i + 1 + under, new);
                 format!("top {at}\nkids {at} {key} {count}{line}\ntop {at}")
             }
-            2 => format!("label {at} {} {}", self.key(at), Script::quote(&self.text())),
+            2 => format!("label {at} {} {}", self.node_of(at), Script::quote(&self.text())),
             3 => format!("top {at}"),
             4 => format!("clear {at}"),
-            5 => format!("goto {at} {}", self.key(at)),
+            5 => format!("goto {at} {}", self.node_of(at)),
             6 => {
                 let count = self.rng.below(if self.homing { 2 } else { 4 });
-                let keys: String = (0..count).map(|_| format!(" {}", self.key(at))).collect();
+                let keys: String = (0..count).map(|_| format!(" {}", self.node_of(at))).collect();
                 format!("pick {at} {count}{keys}")
             }
             7 => {
                 let on = self.rng.below(2) * i32::from(!self.homing);
-                format!("mark {at} {} {on}", self.key(at))
+                format!("mark {at} {} {on}", self.node_of(at))
             }
             8 | 9 => format!("scroll {at} {}", self.rng.range(-8, 8)),
             // a move that leaves the selection where it is, so that the two part
@@ -782,7 +974,103 @@ impl Gen {
         format!("add {id} {parent} {kind} {size} {pad} {fg} {bg} {inset} {}", Script::quote(&text))
     }
 
+    /// A line for the app to run when something of its own comes due: none that would change
+    /// which widgets there are, as the script cannot know when.
+    fn later(&mut self) -> String {
+        match self.rng.below(6) {
+            0 => {
+                let at = self.pick(|_| true).expect("the root stays");
+                format!("collapse {at} {}", u8::from(self.rng.one_in(2)))
+            }
+            1 => format!("cancel {}", self.rng.below(self.keys.max(1))),
+            2 => format!("post {}", Script::quote("cancel 0")),
+            _ => match self.pick(|m| m.kind == LABEL) {
+                Some(at) => format!("text {at} {}", Script::quote(&self.text())),
+                None => "cancel 0".into(),
+            },
+        }
+    }
+
+    fn key(&mut self) -> i32 {
+        self.keys += 1;
+        self.keys - 1
+    }
+
+    fn interval(&mut self) -> i32 {
+        *self.rng.pick(&[1, 16, 50, 100, 120, 500])
+    }
+
+    fn timed(&mut self) -> Option<String> {
+        Some(match self.rng.below(13) {
+            0 => format!("post {}", Script::quote(&self.later())),
+            1 | 2 => {
+                let verb = if self.rng.one_in(2) { "every" } else { "after" };
+                let (key, interval) = (self.key(), self.interval());
+                format!("{verb} {key} {interval} {}", Script::quote(&self.later()))
+            }
+            3 => format!("cancel {}", self.rng.below(self.keys.max(1))),
+            4 => {
+                let at = self.pick_shown(|m| m.kind == PROBE)?;
+                format!("own {at} {} {}", self.key(), self.interval())
+            }
+            5 => {
+                let at = self.pick(|m| m.kind == LABEL)?;
+                let (from, to) = (self.rng.range(-9, 9), self.rng.range(-9, 90));
+                let duration = *self.rng.pick(&[0, 16, 100, 500]);
+                let easing = self.rng.below(7);
+                // one of no length that repeats gives the C# no number (parity/DIVERGENCES.md)
+                let repeat = if duration == 0 { 0 } else { self.rng.below(3) };
+                let delay = *self.rng.pick(&[0, 0, 0, 60]);
+                format!(
+                    "animate {} {at} {from} {to} {duration} {easing} {repeat} {delay}",
+                    self.key()
+                )
+            }
+            6 => {
+                // to one that is gone too
+                let probes: Vec<usize> =
+                    (0..self.made.len()).filter(|&i| self.made[i].kind == PROBE).collect();
+                if probes.is_empty() {
+                    return None;
+                }
+                let at = *self.rng.pick(&probes);
+                format!("to {at} {}", Script::quote(&self.text()))
+            }
+            7 => {
+                let key = self.key();
+                self.jobs.push(key);
+                format!("job {key}")
+            }
+            8 => {
+                let key = self.jobs.pop()?;
+                if self.rng.one_in(3) {
+                    format!("fail {key} {}", Script::quote(&self.text()))
+                } else {
+                    format!("finish {key} {}", Script::quote(&self.later()))
+                }
+            }
+            // each starts a program, so they are few
+            9 if self.rng.one_in(8) => {
+                format!("external {} {}", u8::from(self.rng.one_in(2)), self.rng.below(3))
+            }
+            10 if self.rng.one_in(2) => "reattach".into(),
+            11 | 12 => {
+                let at = self.pick(|m| m.kind == PROBE)?;
+                format!("break {at} {}", u8::from(self.rng.one_in(2)))
+            }
+            _ => "frame".into(),
+        })
+    }
+
     fn step(&mut self) -> Option<String> {
+        if self.rng.one_in(3) {
+            return self.timed();
+        }
+        self.untimed_step()
+    }
+
+    /// A change to the tree or the screen.
+    fn untimed_step(&mut self) -> Option<String> {
         Some(match self.rng.below(32) {
             24..=28 => return self.drive_tree(),
             29..=31 => return self.drive_field(),
@@ -846,20 +1134,28 @@ impl Gen {
     }
 }
 
-#[test]
-fn a_whole_app_shows_and_writes_what_the_csharp_one_does() {
-    let mut oracle = Oracle::start();
-    let mut g = Gen {
-        rng: Rng::new(0x0c1b),
+fn generator(seed: u64) -> Gen {
+    let rng = Rng::new(seed);
+    Gen {
+        rng,
         made: Vec::new(),
         size: (0, 0),
-        keys: 0,
+        node_keys: 0,
         ctrl_wheel: false,
         flat: false,
         homing: false,
-    };
+        keys: 0,
+        jobs: Vec::new(),
+    }
+}
+
+#[test]
+fn a_whole_app_shows_and_writes_what_the_csharp_one_does() {
+    let mut oracle = Oracle::start();
+    let mut g = generator(0x0c1b);
     for _ in 0..2500 {
         g.made = vec![Made::new(None, 1)];
+        (g.keys, g.jobs) = (0, Vec::new());
         g.size = (g.rng.range(1, 40), g.rng.range(1, 12));
         let mut script = Script::new("screen");
         script.push(format!("new {} {}", g.size.0, g.size.1));
@@ -1022,7 +1318,10 @@ impl Gen {
                 let at = self.pick_shown(|_| true)?;
                 format!("resizable {at} {}", self.rng.below(4))
             }
-            _ => self.step()?,
+            // without the timers: the original has its own for dragging and tooltips among
+            // them, and releases held keys as the terminal is handed on, neither of which the
+            // port does yet
+            _ => self.untimed_step()?,
         })
     }
 }
@@ -1069,17 +1368,10 @@ fn without_refused(script: &Script, mut reply: Reply) -> (Script, Reply) {
 #[test]
 fn keys_mouse_and_paste_reach_the_widgets_the_csharp_one_gives_them_to() {
     let mut oracle = Oracle::start();
-    let mut g = Gen {
-        rng: Rng::new(0x0a2),
-        made: Vec::new(),
-        size: (0, 0),
-        keys: 0,
-        ctrl_wheel: false,
-        flat: false,
-        homing: false,
-    };
+    let mut g = generator(0x0a2);
     for _ in 0..2500 {
         g.made = vec![Made::new(None, 1)];
+        (g.keys, g.jobs) = (0, Vec::new());
         g.size = (g.rng.range(4, 40), g.rng.range(2, 12));
         g.ctrl_wheel = g.rng.one_in(2);
         let mut script = Script::new("screen");
@@ -1174,7 +1466,7 @@ impl Gen {
             14 => format!("clipboard {}", Script::quote(&self.value())),
             15 | 16 => self.drive_tree()?,
             17 => self.drive_field()?,
-            _ => self.step()?,
+            _ => self.untimed_step()?,
         })
     }
 }
@@ -1182,15 +1474,7 @@ impl Gen {
 #[test]
 fn fields_and_trees_take_keys_and_mouse_as_the_csharp_ones_do() {
     let mut oracle = Oracle::start();
-    let mut g = Gen {
-        rng: Rng::new(0x0c2),
-        made: Vec::new(),
-        size: (0, 0),
-        keys: 0,
-        ctrl_wheel: false,
-        flat: false,
-        homing: false,
-    };
+    let mut g = generator(0x0c2);
     for _ in 0..2500 {
         g.made = vec![Made::new(None, 1)];
         g.size = (g.rng.range(4, 40), g.rng.range(2, 12));
