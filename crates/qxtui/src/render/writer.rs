@@ -70,22 +70,83 @@ pub(super) fn csi_count(out: &mut Vec<u8>, n: i32, f: u8) {
     out.push(f);
 }
 
-fn rgb(out: &mut Vec<u8>, c: Color) {
-    small(out, c.r() as usize);
-    out.push(b';');
-    small(out, c.g() as usize);
-    out.push(b';');
-    small(out, c.b() as usize);
+/// A colour component with the `;` after it, and how long the two are.
+const COMPONENT: [([u8; 4], u8); 256] = {
+    let mut table = [([b';'; 4], 0); 256];
+    let mut n = 0;
+    while n < 256 {
+        let len = SMALL[n][3] as usize;
+        let mut i = 0;
+        while i < len {
+            table[n].0[i] = SMALL[n][i];
+            i += 1;
+        }
+        table[n].1 = len as u8 + 1;
+        n += 1;
+    }
+    table
+};
+
+/// A sequence written straight into room made for all of it at once: a picture writes two
+/// colours for every cell, and an append for every part of them was most of its bytes' cost.
+/// (Put together on the stack and appended, it is read back before its small writes are
+/// through, and that costs more than it saves.)
+struct Sequence<'a> {
+    out: &'a mut Vec<u8>,
+    len: usize,
+}
+
+impl<'a> Sequence<'a> {
+    /// The longest there is, two 24-bit colours, and room for the copy at its end.
+    const ROOM: usize = 48;
+
+    #[inline(always)]
+    fn new<const N: usize>(out: &'a mut Vec<u8>, head: &[u8; N]) -> Self {
+        let len = out.len();
+        out.extend_from_slice(&[0; Self::ROOM]);
+        let mut sequence = Self { out, len };
+        sequence.text(head);
+        sequence
+    }
+
+    #[inline(always)]
+    fn text<const N: usize>(&mut self, text: &[u8; N]) {
+        self.out[self.len..self.len + N].copy_from_slice(text);
+        self.len += N;
+    }
+
+    /// `r;g;b;`
+    #[inline(always)]
+    fn rgb(&mut self, c: Color) {
+        for part in [c.r(), c.g(), c.b()] {
+            let (text, len) = &COMPONENT[usize::from(part)];
+            self.out[self.len..self.len + 4].copy_from_slice(text);
+            self.len += usize::from(*len);
+        }
+    }
+
+    /// Cuts the room left over, the last byte replaced by `end` if that is given.
+    #[inline(always)]
+    fn end(self, end: Option<u8>) {
+        if let Some(end) = end {
+            self.out[self.len - 1] = end;
+        }
+        self.out.truncate(self.len);
+    }
 }
 
 /// The SGR parameters of a colour that isn't the default: `kind` is 38 (text), 48
 /// (background) or 58 (underline).
 pub(super) fn color(out: &mut Vec<u8>, kind: &[u8; 2], c: Color) {
-    out.extend_from_slice(kind);
     if c.is_rgb() {
-        out.extend_from_slice(b";2;");
-        rgb(out, c);
+        let mut s = Sequence::new(out, kind);
+        s.text(b";2;");
+        s.rgb(c);
+        // the `;` after blue is not part of the colour
+        s.len -= 1;
+        s.end(None);
     } else {
+        out.extend_from_slice(kind);
         out.extend_from_slice(b";5;");
         int(out, c.raw());
     }
@@ -93,11 +154,11 @@ pub(super) fn color(out: &mut Vec<u8>, kind: &[u8; 2], c: Color) {
 
 /// Both colours 24-bit and both new: the whole SGR at once (an animated picture).
 pub(super) fn rgb_both(out: &mut Vec<u8>, fg: Color, bg: Color) {
-    out.extend_from_slice(b"\x1b[38;2;");
-    rgb(out, fg);
-    out.extend_from_slice(b";48;2;");
-    rgb(out, bg);
-    out.push(b'm');
+    let mut s = Sequence::new(out, b"\x1b[38;2;");
+    s.rgb(fg);
+    s.text(b"48;2;");
+    s.rgb(bg);
+    s.end(Some(b'm'));
 }
 
 pub(super) fn char(out: &mut Vec<u8>, c: char) {
@@ -114,6 +175,21 @@ pub(super) fn char(out: &mut Vec<u8>, c: char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colours_are_written_as_the_standard_library_writes_them() {
+        for n in 0..=255u8 {
+            let (fg, bg) = (Color::rgb(n, 255 - n, n / 3), Color::rgb(n / 10, n, 7));
+            let parts = |c: Color| format!("{};{};{}", c.r(), c.g(), c.b());
+            let mut out = vec![b'x'];
+            color(&mut out, b"58", fg);
+            color(&mut out, b"38", Color::palette(n));
+            rgb_both(&mut out, fg, bg);
+            let (a, b) = (parts(fg), parts(bg));
+            let expected = format!("x58;2;{a}38;5;{n}\x1b[38;2;{a};48;2;{b}m");
+            assert_eq!(String::from_utf8(out), Ok(expected));
+        }
+    }
 
     #[test]
     fn numbers_are_written_as_the_standard_library_writes_them() {
