@@ -155,6 +155,16 @@ pub trait Widget<A: App>: Any {
         false
     }
 
+    /// A timer it set with `key` is due: the `cycle`th time, from 1. It is painted again.
+    fn tick(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _key: u32, _cycle: i64) {}
+
+    /// The value its animation `key` has come to. It is painted again.
+    fn animate(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _key: u32, _value: f32) {}
+
+    /// A message for it from another thread, or what a job it started answered. It is painted
+    /// again.
+    fn received(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _what: Box<dyn Any + Send>) {}
+
     /// It is now on screen.
     fn mounted(&mut self, _cx: &mut Cx<'_, A, Self::Event>) {}
 
@@ -235,6 +245,8 @@ pub trait Widget<A: App>: Any {
 /// A widget without the type of its events: the only place that knows it.
 pub(crate) trait Erased<A: App>: Any {
     fn prepare(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId);
+    /// Its type's name, without the path and the parameters.
+    fn name(&self) -> &'static str;
     fn paint(&mut self, cx: &View<'_, A>, canvas: &mut Canvas<'_>);
     fn measure(&mut self, cx: &View<'_, A>, room: Size) -> Size;
     fn flags(&self) -> Flags;
@@ -302,11 +314,20 @@ pub(crate) trait Erased<A: App>: Any {
     fn unrested(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, next: WidgetId);
     fn menu(&self, view: &View<'_, A>, at: Point) -> Vec<MenuItem<A::Msg>>;
     fn scrollable(&self, view: &View<'_, A>) -> bool;
+    fn tick(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, key: u32, cycle: i64);
+    fn animate(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, key: u32, value: f32);
+    fn received(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, what: Box<dyn Any + Send>);
 }
 
 impl<A: App, W: Widget<A>> Erased<A> for W {
     fn prepare(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId) {
         Widget::prepare(self, &mut Cx::new(app, ui, me));
+    }
+
+    fn name(&self) -> &'static str {
+        let full = std::any::type_name::<W>();
+        let bare = full.split('<').next().unwrap_or(full);
+        bare.rsplit("::").next().unwrap_or(bare)
     }
 
     fn paint(&mut self, cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
@@ -488,6 +509,18 @@ impl<A: App, W: Widget<A>> Erased<A> for W {
 
     fn scrollable(&self, view: &View<'_, A>) -> bool {
         Widget::scrollable(self, view)
+    }
+
+    fn tick(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, key: u32, cycle: i64) {
+        Widget::tick(self, &mut Cx::new(app, ui, me), key, cycle);
+    }
+
+    fn animate(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, key: u32, value: f32) {
+        Widget::animate(self, &mut Cx::new(app, ui, me), key, value);
+    }
+
+    fn received(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, what: Box<dyn Any + Send>) {
+        Widget::received(self, &mut Cx::new(app, ui, me), what);
     }
 }
 

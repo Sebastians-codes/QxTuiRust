@@ -248,7 +248,7 @@ impl<A: App> ContextMenu<A> {
         self.close_chain(cx);
         // behind what closing it said
         if let Some(msg) = msg {
-            cx.ui.after(msg);
+            cx.ui.hand_on(msg);
         }
     }
 }

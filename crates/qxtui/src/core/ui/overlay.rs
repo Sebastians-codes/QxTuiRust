@@ -355,11 +355,6 @@ impl<A: App> Ui<A> {
         self.needs_layout = true;
     }
 
-    /// Whether an overlay is growing open or folding shut: frames are due until it is done.
-    pub fn animating(&self) -> bool {
-        self.overlays.animating()
-    }
-
     /// Brings the overlay that `id` is or sits in in front of the others.
     pub fn bring_to_front(&mut self, id: impl Into<WidgetId>) {
         self.raise(id.into(), false);
@@ -424,7 +419,7 @@ impl<A: App> Ui<A> {
             owner: owner.filter(|&o| self.store.find(o).is_some()),
             focus_before: self.focused(),
             buf,
-            opened: animates.then(|| self.clock.now()),
+            opened: animates.then(|| self.timers.clock.now()),
             reveal: if animates { 0.0 } else { 1.0 },
             arranged: false,
             boxed: None,
@@ -449,7 +444,7 @@ impl<A: App> Ui<A> {
             serial: self.drag_serial,
             buf,
             line: String::new(),
-            opened: animate.then(|| self.clock.now()),
+            opened: animate.then(|| self.timers.clock.now()),
             reveal: if animate { 0.0 } else { 1.0 },
         });
         self.overlays.changed = true;
@@ -475,7 +470,7 @@ impl<A: App> Ui<A> {
         self.overlays.keep(unused);
         let shadow = self.shadows_under(&rects);
         let from = if layer.opened.take().is_some() { layer.reveal } else { 1.0 };
-        let closed = self.clock.now();
+        let closed = self.timers.clock.now();
         let ghost = Ghost { buf: layer.buf, rects, shadow, closed, from, reveal: from };
         self.overlays.ghosts.push(ghost);
     }
@@ -502,7 +497,7 @@ impl<A: App> Ui<A> {
                 buf: layer.buf,
                 rects,
                 shadow,
-                closed: self.clock.now(),
+                closed: self.timers.clock.now(),
                 from,
                 reveal: from,
             });
@@ -543,7 +538,7 @@ impl<A: App> Ui<A> {
     /// The box an overlay takes of the screen; `None`: all of it.
     pub(super) fn box_of(&self, app: &A, slot: u32) -> Option<Rect> {
         let widget = self.store.slots[slot as usize].widget.as_deref()?;
-        let view = self.view_of(app, slot, self.clock.now());
+        let view = self.view_of(app, slot, self.timers.clock.now());
         widget.overlay_box(&view, Rect::new(0, 0, self.size.w, self.size.h))
     }
 
@@ -595,7 +590,7 @@ impl<A: App> Ui<A> {
     /// Where a widget places its first child while it covers the screen; `None`: layout does.
     fn body_of(&self, app: &A, slot: u32) -> Option<Rect> {
         let widget = self.store.slots[slot as usize].widget.as_deref()?;
-        let view = self.view_of(app, slot, self.clock.now());
+        let view = self.view_of(app, slot, self.timers.clock.now());
         widget.body_rect(&view, Rect::new(0, 0, self.size.w, self.size.h))
     }
 
@@ -618,7 +613,7 @@ impl<A: App> Ui<A> {
             return;
         }
         let screen = Rect::new(0, 0, self.size.w, self.size.h);
-        let now = self.clock.now();
+        let now = self.timers.clock.now();
         for at in 0..self.overlays.len() {
             let layer = &self.overlays.layers[at];
             let (node, body) = (self.store.slots[layer.root as usize].node, layer.body);
@@ -640,7 +635,7 @@ impl<A: App> Ui<A> {
     /// Puts together the cells to send: nothing to do while the base's own are those, else
     /// the base with the overlays laid over it. Only the rows that can differ are redone.
     /// `changed`: whether the overlays may look different from the last frame's.
-    pub(super) fn compose(&mut self, changed: bool) {
+    pub(super) fn compose_layers(&mut self, changed: bool) {
         let Ui { overlays, base, size, .. } = self;
         if overlays.layers.is_empty() && overlays.ghosts.is_empty() && overlays.drag.is_none() {
             if std::mem::take(&mut overlays.live) {

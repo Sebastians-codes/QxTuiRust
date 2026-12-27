@@ -1,12 +1,12 @@
 //! Drag and drop between widgets: one gesture at a time, asked of what lies under the
 //! pointer at every step.
 
-use std::fmt::Write as _;
 use super::*;
 use crate::render::text::ellipsize;
 use crate::render::{TextStyle, width};
 use crate::terminal::MouseEvent;
 use crate::{Color, Point};
+use std::fmt::Write as _;
 
 /// What a drop would do, as the target decides it, usually from the modifiers held.
 /// [`DropEffect::None`]: not here.

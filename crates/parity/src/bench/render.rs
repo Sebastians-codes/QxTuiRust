@@ -1,5 +1,6 @@
-//! The renderer's scenes, each at two sizes: parity/oracle/BenchRender.cs.
+//! The renderer's scenes, each at three sizes: parity/oracle/BenchRender.cs.
 
+use qxtui::render::half_block::HalfBlockSurface;
 use qxtui::render::{Cell, CellBuffer, Renderer, Style, TextStyle};
 use qxtui::{Color, Rect};
 
@@ -36,18 +37,21 @@ fn screen(w: i32, h: i32, paint: Paint) -> Box<dyn Scene> {
 type Make = fn(i32, i32) -> Box<dyn Scene>;
 
 pub(super) fn scenes() -> Vec<(String, Build)> {
-    let kinds: [(&str, Make); 8] = [
+    let kinds: [(&str, Make); 11] = [
         ("idle", idle),
         ("one-cell", one_cell),
+        ("status", status),
+        ("side", side),
         ("particles", particles),
         ("scroll", scroll),
         ("code", code),
         ("plasma", plasma),
         ("resize", resize),
         ("chinese", chinese),
+        ("picture", picture),
     ];
     let mut scenes = Vec::new();
-    for (w, h) in [(200, 60), (600, 180)] {
+    for (w, h) in [(200, 60), (600, 180), (1920, 540)] {
         for (name, make) in kinds {
             let build: Build = Box::new(move || make(w, h));
             scenes.push((format!("{name}-{w}x{h}"), build));
@@ -117,6 +121,56 @@ fn one_cell(w: i32, h: i32) -> Box<dyn Scene> {
             }
             let ch = char::from(b'0' + (frame % 10) as u8);
             put(b, frame % w, h / 2, Cell::new(ch, Color::palette(3), Color::DEFAULT));
+        }),
+    )
+}
+
+/// A clock in the last row and a spinner in every tenth, the rest stands still.
+fn status(w: i32, h: i32) -> Box<dyn Scene> {
+    let text = lines(500, w);
+    let mut painted = false;
+    screen(
+        w,
+        h,
+        Box::new(move |b, _, frame| {
+            if !painted {
+                page(b, &text, 0);
+                painted = true;
+            }
+            let spinner = ['⠋', '⠙', '⠹', '⠸'][frame as usize % 4];
+            for y in (0..h).step_by(10) {
+                put(b, 2, y, Cell::new(spinner, Color::palette(3), Color::DEFAULT));
+            }
+            let mut time = frame * 37;
+            for x in (w - 8..w).rev() {
+                let digit = char::from(b'0' + (time % 10) as u8);
+                put(b, x, h - 1, Cell::new(digit, Color::DEFAULT, Color::DEFAULT));
+                time /= 10;
+            }
+        }),
+    )
+}
+
+/// A list of 38 columns that scrolls beside text that stands still.
+fn side(w: i32, h: i32) -> Box<dyn Scene> {
+    let text = lines(500, w - 40);
+    let mut names = lines(500, 38);
+    names.iter_mut().for_each(|name| name.truncate(38));
+    let mut painted = false;
+    screen(
+        w,
+        h,
+        Box::new(move |b, _, frame| {
+            if !painted {
+                for y in 0..h {
+                    b.write_text(40, y, &text[y as usize % text.len()], PLAIN);
+                }
+                painted = true;
+            }
+            b.fill_rect(Rect::new(0, 0, 38, h), Cell::EMPTY);
+            for y in 0..h {
+                b.write_text(0, y, &names[(frame + y) as usize % names.len()], PLAIN);
+            }
         }),
     )
 }
@@ -243,6 +297,38 @@ fn chinese(w: i32, h: i32) -> Box<dyn Scene> {
             for y in 0..h {
                 b.write_text(0, y, &lines[(frame + y) as usize % 2], PLAIN);
             }
+        }),
+    )
+}
+
+/// A picture in half blocks that moves sideways: every pixel is set, nearly every one changes.
+fn picture(w: i32, h: i32) -> Box<dyn Scene> {
+    const MARGIN: i32 = 256;
+    let mut rng = Rng::new(11);
+    let mut image = Vec::new();
+    for y in 0..h * 2 {
+        for x in 0..w + MARGIN {
+            let grain = rng.below(12) as u8;
+            let part = |wave: u8, least: u8| wave / 2 + least + grain;
+            image.push(Color::rgb(
+                part(wave(x), 40),
+                part(wave(y + x / 3), 60),
+                part(wave(x / 2 - y), 80),
+            ));
+        }
+    }
+    let mut surface = HalfBlockSurface::new(0, 0, w, h * 2, Cell::EMPTY);
+    screen(
+        w,
+        h,
+        Box::new(move |b, _, frame| {
+            let from = frame * 3 % MARGIN;
+            for y in 0..h * 2 {
+                for x in 0..w {
+                    surface.set_pixel(x, y, image[(y * (w + MARGIN) + from + x) as usize]);
+                }
+            }
+            surface.draw(b);
         }),
     )
 }

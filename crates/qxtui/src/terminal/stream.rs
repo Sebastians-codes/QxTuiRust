@@ -5,6 +5,7 @@
 use std::io::{self, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -14,6 +15,9 @@ use crate::geom::Size;
 
 type Output = Arc<Mutex<Box<dyn Write + Send>>>;
 type OnClosed = Box<dyn FnOnce() + Send>;
+
+/// How long leaving waits for a far end that takes nothing.
+const LEAVING: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 struct Told {
@@ -159,7 +163,20 @@ impl Terminal for StreamTerminal {
     }
 
     fn exit(&mut self, keep_screen: bool) -> io::Result<()> {
-        self.send(if keep_screen { sequences::EXIT_MODES } else { sequences::EXIT });
+        let bytes = if keep_screen { sequences::EXIT_MODES } else { sequences::EXIT };
+        // a write to a stream cannot be given up on, only left behind on a thread of its own
+        let mut writer = self.writer();
+        let (done, written) = mpsc::channel();
+        std::thread::Builder::new().name("qxtui-leave".into()).spawn(move || {
+            let _ = writer.write_all(bytes);
+            drop(writer);
+            let _ = done.send(());
+        })?;
+        if written.recv_timeout(LEAVING).is_err() {
+            // as good as gone: the host, told so, can shut the stream and free the thread
+            self.shared.close(&self.shared.output_closed);
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         Ok(())
     }
 
@@ -509,5 +526,51 @@ mod tests {
         assert_eq!(terminal.direct_writer().unwrap().write(b"more").unwrap(), 4);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(*taken.lock().unwrap(), b"fr");
+    }
+
+    /// A far end that reads nothing: every write waits until the test lets go.
+    struct Stuck(mpsc::Receiver<()>);
+
+    impl Write for Stuck {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let _ = self.0.recv();
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn leaving_a_far_end_that_reads_nothing_ends_and_closes() {
+        let (ours, _far) = UnixStream::pair().unwrap();
+        let (let_go, held) = mpsc::channel();
+        let size = Size { w: 20, h: 5 };
+        let mut terminal = StreamTerminal::new(ours.into(), Stuck(held), size).unwrap();
+        let handle = terminal.handle();
+        let calls = counting(&handle);
+        // a frame under way holds the output
+        let mut writer = terminal.writer();
+        let frame = std::thread::spawn(move || writer.write_all(b"frame"));
+        std::thread::sleep(Duration::from_millis(20));
+        for stuck_already in [false, true] {
+            let (done, left) = mpsc::channel();
+            std::thread::spawn(move || {
+                let result = terminal.exit(false);
+                let _ = done.send((terminal, result));
+            });
+            let (back, result) = left.recv_timeout(Duration::from_secs(5)).expect("never left");
+            terminal = back;
+            if stuck_already {
+                assert!(result.is_ok(), "gone already: nothing to wait for");
+                break;
+            }
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+            assert!(handle.output_closed());
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
+        drop(let_go);
+        frame.join().unwrap().unwrap();
     }
 }

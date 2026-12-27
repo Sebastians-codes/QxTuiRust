@@ -151,6 +151,8 @@ pub struct Scheduler<T> {
     pub clock: Clock,
     running: Vec<Running<T>>,
     started: u64,
+    // the step being written is its transition's last
+    ending: bool,
     // what lets a frame with nothing to do cost nothing, however many timers wait: the
     // transitions not cancelled, the entries to take out, and no timer due before `quiet`
     transitions: usize,
@@ -158,6 +160,10 @@ pub struct Scheduler<T> {
     quiet: i64,
     // the next deadline, until a timer starts, fires or is cancelled
     deadline: std::cell::Cell<Option<Option<i64>>>,
+    ticks: u64,
+    // the tick that last took an entry out: an older one, back from its `write`, sees by it
+    // that its places have moved
+    removed_in: u64,
 }
 
 impl<T: Copy> Scheduler<T> {
@@ -166,10 +172,13 @@ impl<T: Copy> Scheduler<T> {
             clock,
             running: Vec::with_capacity(16),
             started: 0,
+            ending: false,
             transitions: 0,
             cancelled: 0,
             quiet: i64::MAX,
             deadline: std::cell::Cell::new(None),
+            ticks: 0,
+            removed_in: 0,
         }
     }
 
@@ -264,6 +273,26 @@ impl<T: Copy> Scheduler<T> {
         }
     }
 
+    /// [`Scheduler::cancel`] for all whose tag `gone` says so of, in one pass.
+    pub fn cancel_if(&mut self, mut gone: impl FnMut(T) -> bool) {
+        for r in self.running.iter_mut().filter(|r| !r.cancelled) {
+            if gone(r.tag) {
+                r.cancelled = true;
+                self.cancelled += 1;
+                if matches!(r.kind, Kind::Transition { .. }) {
+                    self.transitions -= 1;
+                } else {
+                    self.deadline.set(None);
+                }
+            }
+        }
+    }
+
+    /// While [`Scheduler::tick`] writes a step: whether it is the last of its transition.
+    pub fn ending(&self) -> bool {
+        self.ending
+    }
+
     /// True once it has finished or was cancelled.
     pub fn is_completed(&self, id: AnimId) -> bool {
         !self.running.iter().any(|r| r.id == id && !r.cancelled)
@@ -271,14 +300,19 @@ impl<T: Copy> Scheduler<T> {
 
     /// Advances everything to the clock's time, handing each new value to `write`, which may
     /// start and cancel animations. Answers how many were written. Allocates nothing.
+    ///
+    /// A `write` may tick too. Where that takes anything out, it has brought all the rest up to
+    /// a later time as well, and the outer tick ends there.
     pub fn tick(&mut self, mut write: impl FnMut(&mut Self, T, Step)) -> usize {
         let now = steps(self.clock.now());
         if self.transitions == 0 && self.cancelled == 0 && now < self.quiet {
             return 0;
         }
-        let mut writes = 0;
         // gathered anew from what stays, and from what `write` starts
         self.quiet = i64::MAX;
+        self.ticks += 1;
+        let tick = self.ticks;
+        let mut writes = 0;
         // downwards, so that what `write` starts waits for the next tick and removing by
         // swapping with the last never passes one over
         for i in (0..self.running.len()).rev() {
@@ -286,6 +320,7 @@ impl<T: Copy> Scheduler<T> {
             if r.cancelled {
                 self.cancelled -= 1;
                 self.running.swap_remove(i);
+                self.removed_in = tick;
                 continue;
             }
             // one that may be due holds `quiet` back, so the next tick looks again
@@ -320,6 +355,9 @@ impl<T: Copy> Scheduler<T> {
                         self.deadline.set(None);
                         write(self, tag, Step::Cycle(cycles));
                         writes += 1;
+                        if self.moved_under(tick) {
+                            break;
+                        }
                     }
                 }
                 Kind::Transition { from, to, easing, repeat } => {
@@ -329,14 +367,14 @@ impl<T: Copy> Scheduler<T> {
                         let repeat = if t.is_infinite() { Repeat::None } else { repeat };
                         match repeat {
                             Repeat::None => {
+                                self.ending = true;
                                 write(self, tag, Step::Value(to));
+                                self.ending = false;
                                 writes += 1;
-                                // `write` may have cancelled it, which counted it already
-                                if self.running.swap_remove(i).cancelled {
-                                    self.cancelled -= 1;
-                                } else {
-                                    self.transitions -= 1;
+                                if self.moved_under(tick) {
+                                    break;
                                 }
+                                self.finished(i, tick);
                                 continue;
                             }
                             Repeat::Loop => t -= whole(t),
@@ -350,10 +388,31 @@ impl<T: Copy> Scheduler<T> {
                     let value = from + (to - from) * easing.apply(t as f32);
                     write(self, tag, Step::Value(value));
                     writes += 1;
+                    if self.moved_under(tick) {
+                        break;
+                    }
                 }
             }
         }
         writes
+    }
+
+    /// Whether a tick started from a `write` of tick number `tick` took an entry out: what
+    /// that tick has not come to yet is no longer where it was.
+    #[inline]
+    fn moved_under(&self, tick: u64) -> bool {
+        self.ticks != tick && self.removed_in > tick
+    }
+
+    /// Takes out the transition at `i`, whose last value is written.
+    fn finished(&mut self, i: usize, tick: u64) {
+        self.removed_in = tick;
+        // `write` may have cancelled it, which counted it already
+        if self.running.swap_remove(i).cancelled {
+            self.cancelled -= 1;
+        } else {
+            self.transitions -= 1;
+        }
     }
 }
 

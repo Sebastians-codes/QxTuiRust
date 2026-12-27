@@ -36,10 +36,11 @@ is designed before this starts.
 
 | C# | Rust | parity | state |
 |---|---|---|---|
-| Core/{App, Widget}: the tree, messages, layout, painting | core/{ui,widget} | ui | wip: timers to come |
+| Core/{App, Widget}: the tree, messages, layout, painting | core/{ui,widget} | ui | done |
 | Widgets/{Container, Label} | widgets/{container,label} | ui | done |
-| The whole screen, driven by a script (`parity/oracle/Screens.cs`) | core/ui | screen | wip: cells, bytes, resize, ticks, keys, mouse, paste; timers, messages and jobs to come |
-| Overlays, tooltips, context menus, resting (`App.cs`, `ContextMenuPopup`), Widgets/Modal | core/ui/{overlay,menu,tip,rest}, widgets/modal | screen | done but for the press flash and drag auto-scroll (need timers) and what only a menu bar uses (`PointerAway`, `Sideways`, `AlsoOwns`); the C# tests of toasts, prompt, picker, inline mode, `TreeView` fit and list hints come with those |
+| The whole screen, driven by a script (`parity/oracle/Screens.cs`) | core/ui | screen | wip: cells, bytes, resize, keys, mouse, paste, timers, messages, jobs, external programs, reattach; the input script hands no terminal on until B2b |
+| Core/KeyboardState (`app.Keys`): held keys, and their releases when the terminal is handed on | core/ui | screen | to come (B2b) |
+| Overlays, tooltips, context menus, resting (`App.cs`, `ContextMenuPopup`), Widgets/Modal | core/ui/{overlay,menu,tip,rest}, widgets/modal | screen | done but for the press flash and drag auto-scroll and what only a menu bar uses (`PointerAway`, `Sideways`, `AlsoOwns`); the C# tests of toasts, prompt, picker, inline mode, `TreeView` fit and list hints come with those |
 
 ## 3. Widgets (after 2)
 

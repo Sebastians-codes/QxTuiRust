@@ -52,7 +52,7 @@ impl<A: App> Ui<A> {
     /// The box a widget resizes itself, rather than the rect layout gave it.
     fn own_box(&self, app: &A, index: usize) -> Option<Rect> {
         let widget = self.store.slots[index].widget.as_deref()?;
-        widget.resize_box(&self.view_of(app, index as u32, self.clock.now()))
+        widget.resize_box(&self.view_of(app, index as u32, self.timers.clock.now()))
     }
 
     /// The nearest widget at or around `from` that may be resized.

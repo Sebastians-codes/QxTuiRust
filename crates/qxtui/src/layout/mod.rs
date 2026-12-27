@@ -658,7 +658,7 @@ impl Layout {
         let base = self.sizes.len() - n;
         let free = main_room.saturating_sub(self.used(base, total_gap));
         if free > 0 && grow_sum > 0.0 {
-            self.grow(at, free, grow_sum, row, false);
+            self.grow::<false>(at, free, grow_sum, row);
         } else if free < 0 {
             let mut shrink_sum = 0.0;
             for (s, &mut size) in
@@ -694,7 +694,7 @@ impl Layout {
                 }
             }
             if grow_sum > 0.0 {
-                self.grow(at, free, grow_sum, row, true);
+                self.grow::<true>(at, free, grow_sum, row);
                 return true;
             }
             false
@@ -715,9 +715,9 @@ impl Layout {
 
     /// Shares `free` cells by grow weight among the children `open` lets in; the cells the
     /// rounding left go one each to the earliest of them.
-    /// With `limited` a child at its maximum takes no more.
-    fn grow(&mut self, at: usize, free: i32, grow_sum: f32, row: bool, limited: bool) {
-        let open = |s: &Style, size: i32| s.grows() && !(limited && s.at_max(size, row));
+    /// With `LIMITED` a child at its maximum takes no more.
+    fn grow<const LIMITED: bool>(&mut self, at: usize, free: i32, grow_sum: f32, row: bool) {
+        let open = |s: &Style, size: i32| s.grows() && !(LIMITED && s.at_max(size, row));
         let n = self.nodes[at].children.len();
         let base = self.sizes.len() - n;
         let mut rest = free;
@@ -731,7 +731,7 @@ impl Layout {
         }
         // more than one round of cells: the whole rounds at once, however many they are
         if rest > n as i32 {
-            rest -= self.rounds(at, rest, row, limited);
+            rest -= self.rounds(at, rest, row, LIMITED);
         }
         let mut i = 0;
         let mut passed_over = 0;

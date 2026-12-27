@@ -124,7 +124,7 @@ impl<A: App> Ui<A> {
         self.rest.anchor = at;
         let same = self.store.hovered == Some(target);
         let Some(index) = self.store.find(target) else { return };
-        let now = self.clock.now();
+        let now = self.timers.clock.now();
         let widget = self.store.slots[index].widget.as_deref();
         let view = self.view_of(app, index as u32, now);
         let item = widget.and_then(|w| w.hover_item(&view, at.x, at.y));
@@ -186,7 +186,7 @@ impl<A: App> Ui<A> {
         if !self.store.slots[index].children.is_empty() {
             return None;
         }
-        let now = self.clock.now();
+        let now = self.timers.clock.now();
         let widget = self.store.slots[index].widget.as_deref()?;
         let own = widget.tooltip(&self.view_of(app, index as u32, now), item);
         let text = own.or_else(|| self.rest.extras.get(&target)?.tooltip.clone())?;
@@ -202,7 +202,7 @@ impl<A: App> Ui<A> {
         }
         let delay = self.rest.extras.get(&target).and_then(|e| e.delay);
         let delay = delay.unwrap_or(self.rest.delay).max(Duration::from_millis(1));
-        self.rest.due = Some((self.clock.now() + delay, target, item, text));
+        self.rest.due = Some((self.timers.clock.now() + delay, target, item, text));
     }
 
     /// Takes the hint away, shown or not yet.
@@ -216,7 +216,7 @@ impl<A: App> Ui<A> {
 
     /// Shows the hint once the pointer has rested long enough.
     pub(super) fn rest_due(&mut self, app: &mut A) {
-        let now = self.clock.now();
+        let now = self.timers.clock.now();
         let Some((_, target, item, text)) = self.rest.due.take_if(|(at, ..)| now >= *at) else {
             return;
         };
@@ -254,7 +254,7 @@ impl<A: App> Ui<A> {
             let items = match self.rest.extras.get(&id).and_then(|e| e.menu.as_ref()) {
                 Some(menu) => menu(app, local),
                 None => {
-                    let now = self.clock.now();
+                    let now = self.timers.clock.now();
                     let widget = self.store.slots[index].widget.as_deref();
                     let view = self.view_of(app, index as u32, now);
                     widget.map_or_else(Vec::new, |w| w.menu(&view, local))
@@ -272,6 +272,6 @@ impl<A: App> Ui<A> {
     pub(crate) fn view<R>(&self, app: &A, id: WidgetId, f: impl FnOnce(&View<'_, A>) -> R) -> R {
         let index = self.store.find(id).map(|i| i as u32);
         let index = index.expect("the widget that runs");
-        f(&self.view_of(app, index, self.clock.now()))
+        f(&self.view_of(app, index, self.timers.clock.now()))
     }
 }

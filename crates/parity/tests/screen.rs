@@ -6,18 +6,23 @@ mod controls;
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::io::{self, Write};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use parity::dump;
 use parity::{Line, Oracle, Reply, Rng, Script, assert_replies};
+use qxtui::anim::{AnimId, Easing, Repeat, Transition};
 use qxtui::core::canvas::Canvas;
 use qxtui::core::theme::{ShadowStyle, ThemeRole};
 use qxtui::core::{
-    App, ContextMenu, Cx, Flags, Id, MenuItem, Node, OverlaySettings, Resizable, Styled, Ui, View, Widget,
-    WidgetId,
+    App, ContextMenu, Cx, Flags, Id, MenuItem, Node, OverlaySettings, Resizable, Styled, Ui, View,
+    Widget, WidgetId,
 };
+use qxtui::geom::Size;
 use qxtui::layout::{Direction, Style};
-use qxtui::terminal::{KeyEvent, KeyParser, MouseEvent};
+use qxtui::terminal::{HeadlessHandle, HeadlessTerminal, KeyEvent, MouseEvent, Terminal, Waker};
 use qxtui::widgets::{Backdrop, Container, LiveLabel, Modal, ModalEvent};
 
 use controls::{Control, told_key, told_mouse};
@@ -36,18 +41,40 @@ const ROLES: [ThemeRole; 11] = [
     ThemeRole::Field,
 ];
 
+/// What happened since the last frame, from the app and its terminal.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<String>>);
+
+impl Log {
+    fn say(&self, what: impl AsRef<str>) {
+        let mut log = self.0.lock().unwrap();
+        log.push_str(what.as_ref());
+        log.push('\n');
+    }
+}
+
 #[derive(Default)]
 struct Texts {
     texts: Vec<String>,
-    /// What happened since the last frame.
-    log: String,
+    log: Log,
+    ids: Vec<WidgetId>,
     numbers: HashMap<WidgetId, usize>,
+    controls: HashMap<usize, Id<Control>>,
+    timers: HashMap<i32, AnimId>,
+}
+
+enum Msg {
+    Do(String),
+    /// Logged and nothing more: what a picked row or a clicked chip says.
+    Say(String),
+    Every(i32, String),
+    After(i32, String),
+    Value(i32, usize, f32),
 }
 
 impl Texts {
     fn say(&mut self, what: std::fmt::Arguments<'_>) {
-        // writing to a String cannot fail
-        _ = writeln!(self.log, "{what}");
+        self.log.say(what.to_string());
     }
 }
 
@@ -74,19 +101,67 @@ impl Widget<Texts> for Opener {
 }
 
 /// Paints nothing; the widget the script's messages and timers are about.
-struct Probe;
+struct Probe {
+    id: usize,
+    broken: bool,
+}
 
 impl Widget<Texts> for Probe {
     type Event = ();
 
-    fn paint(&mut self, _cx: &View<'_, Texts>, _canvas: &mut Canvas<'_>) {}
+    fn paint(&mut self, _cx: &View<'_, Texts>, _canvas: &mut Canvas<'_>) {
+        assert!(!self.broken, "broken");
+    }
+
+    fn tick(&mut self, cx: &mut Cx<'_, Texts, ()>, key: u32, cycle: i64) {
+        cx.app.log.say(format!("own {} {key} {cycle}", self.id));
+    }
+
+    fn received(&mut self, cx: &mut Cx<'_, Texts, ()>, what: Box<dyn std::any::Any + Send>) {
+        let text = what.downcast::<String>().expect("a text");
+        cx.app.log.say(format!("received {} {text}", self.id));
+    }
 }
 
 impl App for Texts {
-    type Msg = String;
+    type Msg = Msg;
 
-    fn update(&mut self, _ui: &mut Ui<Self>, what: String) {
-        self.say(format_args!("{what}"));
+    const CATCHES_WIDGET_ERRORS: bool = true;
+
+    fn update(&mut self, ui: &mut Ui<Self>, msg: Msg) {
+        let line = match msg {
+            Msg::Say(what) => {
+                self.log.say(what);
+                return;
+            }
+            Msg::Do(line) => {
+                self.log.say(format!("update {line}"));
+                line
+            }
+            Msg::Every(key, line) => {
+                self.log.say(format!("every {key}"));
+                line
+            }
+            Msg::After(key, line) => {
+                self.log.say(format!("after {key}"));
+                line
+            }
+            Msg::Value(key, at, value) => {
+                self.texts[at] = (value.to_bits() as i32).to_string();
+                self.log.say(format!("animate {key} {}", self.texts[at]));
+                return;
+            }
+        };
+        run(self, ui, &mut Line::new(&line));
+    }
+
+    fn fault(&mut self, _ui: &mut Ui<Self>, what: String) {
+        self.log.say(format!("fault {what}"));
+    }
+
+    fn widget_error(&mut self, _ui: &mut Ui<Self>, id: WidgetId, what: &str) {
+        let at = self.numbers[&id];
+        self.say(format_args!("widget error {at} {what}"));
     }
 
     fn key_preview(&mut self, _ui: &mut Ui<Self>, key: &KeyEvent) -> bool {
@@ -128,6 +203,58 @@ impl App for Texts {
     }
 }
 
+/// A headless terminal that says when the app takes and leaves it, and keeps what is written
+/// to frames only, as the script's one on the other side does.
+struct Scripted(HeadlessTerminal, Log);
+
+impl Terminal for Scripted {
+    fn size(&self) -> Size {
+        self.0.size()
+    }
+
+    fn enter(&mut self) -> io::Result<()> {
+        self.1.say("enter");
+        Ok(())
+    }
+
+    fn exit(&mut self, keep_screen: bool) -> io::Result<()> {
+        self.1.say(if keep_screen { "exit keep" } else { "exit" });
+        Ok(())
+    }
+
+    fn writer(&self) -> Box<dyn Write + Send> {
+        self.0.writer()
+    }
+
+    fn read(&mut self, into: &mut [u8]) -> usize {
+        self.0.read(into)
+    }
+
+    fn wait(&mut self, limit: Option<Duration>) {
+        self.0.wait(limit);
+    }
+
+    fn waker(&self) -> Waker {
+        self.0.waker()
+    }
+
+    fn take_resize(&mut self) -> bool {
+        self.0.take_resize()
+    }
+
+    fn resize_pending(&self) -> bool {
+        self.0.resize_pending()
+    }
+
+    fn suspend(&mut self) {
+        self.1.say("suspend");
+    }
+
+    fn resume(&mut self) {
+        self.1.say("resume");
+    }
+}
+
 fn id(l: &mut Line) -> usize {
     l.int() as usize
 }
@@ -140,13 +267,7 @@ fn size(style: &mut Style, l: &mut Line) {
     style.gap = l.int();
 }
 
-fn add(
-    ui: &mut Ui<Texts>,
-    app: &mut Texts,
-    ids: &mut Vec<WidgetId>,
-    controls: &mut HashMap<usize, Id<Control>>,
-    l: &mut Line,
-) {
+fn add(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
     let (new, parent, kind) = (id(l), id(l), l.int());
     let mut style = Style::default();
     size(&mut style, l);
@@ -154,9 +275,9 @@ fn add(
     let fg = ROLES[id(l)];
     let bg = l.int();
     let inset = l.int();
-    assert_eq!((new, app.texts.len()), (ids.len(), ids.len()));
+    assert_eq!((new, app.texts.len()), (app.ids.len(), app.ids.len()));
     app.texts.push(l.text().to_owned());
-    let parent = ids[parent];
+    let parent = app.ids[parent];
     let added = if kind == 2 {
         let mut label =
             LiveLabel::new(move |app: &Texts, out: &mut qxtui::widgets::LabelText<'_>| {
@@ -171,25 +292,25 @@ fn add(
     } else if kind == 4 {
         style.direction = Direction::Row;
         let control = ui.add(parent, Node { widget: Control::new(new), style });
-        controls.insert(new, control);
+        app.controls.insert(new, control);
         control.raw()
     } else if kind == 5 {
         style.direction = Direction::Row;
         ui.add(parent, Node { widget: Opener { number: new }, style }).raw()
     } else if kind == 3 {
         style.direction = Direction::Row;
-        ui.add(parent, Node { widget: Probe, style }).raw()
+        ui.add(parent, Node { widget: Probe { id: new, broken: false }, style }).raw()
     } else {
         let flex: Node<Container> = if kind == 0 { Container::row() } else { Container::column() };
         let flex = flex.styled(|s| *s = Style { direction: s.direction, ..style });
         ui.add(parent, flex).raw()
     };
-    ids.push(added);
+    app.ids.push(added);
     app.numbers.insert(added, new);
 }
 
 /// One row of a script's menu, as `Screens.cs` reads it.
-fn item(spec: &str) -> MenuItem<String> {
+fn item(spec: &str) -> MenuItem<Msg> {
     if spec == "-" {
         return MenuItem::separator();
     }
@@ -210,17 +331,17 @@ fn item(spec: &str) -> MenuItem<String> {
             label,
             vec![item(&format!("{label}a")), item(&format!("{label}b longer"))],
         ),
-        None => MenuItem::new(spec, format!("picked {spec}")),
+        None => MenuItem::new(spec, Msg::Say(format!("picked {spec}"))),
     };
     (row.key, row.hint, row.enabled) = (key, hint, enabled);
     row
 }
 
-fn items(spec: &str) -> Vec<MenuItem<String>> {
+fn items(spec: &str) -> Vec<MenuItem<Msg>> {
     spec.split('|').map(item).collect()
 }
 
-fn modal(ui: &mut Ui<Texts>, app: &mut Texts, ids: &mut Vec<WidgetId>, l: &mut Line) {
+fn modal(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
     let number = id(l);
     let backdrop = [Backdrop::None, Backdrop::Clear, Backdrop::Dim][id(l)];
     let mut modal = Modal::<Texts>::new("").backdrop(backdrop);
@@ -245,37 +366,178 @@ fn modal(ui: &mut Ui<Texts>, app: &mut Texts, ids: &mut Vec<WidgetId>, l: &mut L
     if !chips.is_empty() {
         modal.chips = chips.split('|').map(str::to_owned).collect();
     }
-    assert_eq!((number, app.texts.len()), (ids.len(), ids.len()));
+    assert_eq!((number, app.texts.len()), (app.ids.len(), app.ids.len()));
     let open = ui.open(modal);
     ui.on(open, move |event| match event {
-        ModalEvent::Chip(i) => Some(format!("chip {number} {i}")),
-        ModalEvent::Moved => Some(format!("modal moved {number}")),
+        ModalEvent::Chip(i) => Some(Msg::Say(format!("chip {number} {i}"))),
+        ModalEvent::Moved => Some(Msg::Say(format!("modal moved {number}"))),
         ModalEvent::Dismissed => None,
     });
     app.texts.push(String::new());
-    ids.push(open.raw());
+    app.ids.push(open.raw());
     app.numbers.insert(open.raw(), number);
 }
 
-/// The pastes that are due, typed as keys when the app leaves them.
-fn pastes(ui: &mut Ui<Texts>, app: &mut Texts, parser: &mut KeyParser) {
-    while let Some(text) = parser.read_paste() {
-        if !ui.dispatch_paste(app, &text) {
-            parser.feed_as_keys(&text);
+/// One line of a script, from the test or from inside the app.
+fn run(app: &mut Texts, ui: &mut Ui<Texts>, l: &mut Line) {
+    let verb = l.verb().to_owned();
+    let widget = |app: &Texts, l: &mut Line| app.ids[id(l)];
+    let ms = |l: &mut Line| Duration::from_millis(l.int() as u64);
+    match verb.as_str() {
+        "add" => add(ui, app, l),
+        "remove" => ui.remove(widget(app, l)),
+        "detach" => ui.detach(widget(app, l)),
+        "attach" => {
+            let parent = widget(app, l);
+            ui.attach(parent, widget(app, l));
         }
-    }
-}
-
-/// What the terminal sent, in the order the original's frame hands it out.
-fn input(ui: &mut Ui<Texts>, app: &mut Texts, parser: &mut KeyParser) {
-    pastes(ui, app, parser);
-    while let Some(key) = parser.read_key() {
-        ui.dispatch_key(app, &key);
-    }
-    loop {
-        pastes(ui, app, parser);
-        let Some(event) = parser.read_mouse() else { break };
-        ui.dispatch_mouse(app, &event);
+        "text" => {
+            let at = id(l);
+            l.text().clone_into(&mut app.texts[at]);
+        }
+        "style" => {
+            let at = widget(app, l);
+            if let Some(style) = ui.style_mut(at) {
+                size(style, l);
+            }
+        }
+        "collapse" => {
+            let at = widget(app, l);
+            ui.set_collapsed(at, l.bool());
+        }
+        "enable" => {
+            let at = widget(app, l);
+            ui.set_enabled(at, l.bool());
+        }
+        "flags" => {
+            let control = app.controls[&id(l)];
+            ui.get_mut(control).expect("a live control").set(l.int());
+            ui.invalidate(control);
+        }
+        "resizable" => {
+            let at = widget(app, l);
+            let how = [Resizable::No, Resizable::Width, Resizable::Height, Resizable::Both];
+            ui.set_resizable(at, how[id(l)]);
+        }
+        "focus" => ui.focus(widget(app, l)),
+        "blur" => ui.blur(),
+        "tabs" => ui.tab_cycles_focus(l.bool()),
+        "tick" => ui.clock_mut().advance(ms(l)),
+        "post" => ui.sender().post(Msg::Do(l.text().to_owned())),
+        "every" => {
+            let (key, interval, line) = (l.int(), ms(l), l.text().to_owned());
+            let timer = ui.every(interval, move || Msg::Every(key, line.clone()));
+            app.timers.insert(key, timer);
+        }
+        "after" => {
+            let (key, interval, line) = (l.int(), ms(l), l.text().to_owned());
+            let timer = ui.after(interval, move || Msg::After(key, line.clone()));
+            app.timers.insert(key, timer);
+        }
+        "cancel" => {
+            if let Some(timer) = app.timers.remove(&l.int()) {
+                ui.cancel(timer);
+            }
+        }
+        "own" => {
+            let at = widget(app, l).cast::<Probe>();
+            let (key, interval) = (l.int() as u32, ms(l));
+            ui.with(app, at, |_, cx| cx.ui.every(key, interval));
+        }
+        "animate" => {
+            let (key, at) = (l.int(), id(l));
+            let (from, to) = (l.int() as f32, l.int() as f32);
+            let duration = ms(l);
+            let easing = [
+                Easing::Linear,
+                Easing::InQuad,
+                Easing::OutQuad,
+                Easing::InOutQuad,
+                Easing::OutCubic,
+                Easing::InOutCubic,
+                Easing::OutBack,
+            ][id(l)];
+            let repeat = [Repeat::None, Repeat::Loop, Repeat::Reverse][id(l)];
+            let transition = Transition { duration, easing, repeat, delay: ms(l) };
+            ui.animate(from, to, transition, move |value| Msg::Value(key, at, value));
+        }
+        "to" => {
+            let at = widget(app, l);
+            ui.sender().to(at, l.text().to_owned());
+        }
+        // the work of a job is done when the script ends it
+        "job" => {}
+        "finish" => {
+            let _key = l.int();
+            let line = l.text().to_owned();
+            ui.spawn(move |_| Msg::Do(line));
+            ui.run_held_jobs();
+        }
+        "fail" => {
+            let _key = l.int();
+            let why = l.text().to_owned();
+            ui.spawn(move |_| panic!("{why}"));
+            ui.run_held_jobs();
+        }
+        "external" => {
+            let (keep, code) = (l.bool(), l.int());
+            let mut program = Command::new("/bin/sh");
+            program.args(["-c", &format!("exit {code}")]);
+            let code = ui.run_external(&mut program, keep).expect("it ran");
+            app.log.say(format!("external {code}"));
+        }
+        "reattach" => ui.reattach(),
+        "break" => {
+            let at = widget(app, l).cast::<Probe>();
+            let broken = l.bool();
+            if let Some(probe) = ui.get_mut(at) {
+                probe.broken = broken;
+            }
+        }
+        "modal" => modal(ui, app, l),
+        "menu" => {
+            let at = qxtui::Point::new(l.int(), l.int());
+            let title = l.text().to_owned();
+            let (most, centered, selectable) = (l.int(), l.bool(), l.bool());
+            let mut menu = ContextMenu::new(items(l.text()), at);
+            menu.title = title;
+            menu.max_rows = usize::try_from(most).ok();
+            (menu.centered, menu.selectable) = (centered, selectable);
+            ui.open(menu);
+        }
+        "menuof" => {
+            let at = widget(app, l);
+            let spec = l.text().to_owned();
+            ui.set_menu(at, move |_, at| {
+                let here = Msg::Say("picked at".to_owned());
+                let mut rows = vec![MenuItem::new(format!("{},{}", at.x, at.y), here)];
+                rows.extend(items(&spec));
+                rows
+            });
+        }
+        "tooltip" => {
+            let at = widget(app, l);
+            ui.set_tooltip(at, l.text());
+        }
+        "tipdelay" => ui.set_default_tooltip_delay(ms(l)),
+        "close" => ui.close(widget(app, l)),
+        "hide" => ui.hide(widget(app, l)),
+        "show" => _ = ui.show(widget(app, l)),
+        "front" => ui.bring_to_front(widget(app, l)),
+        "overlays" => ui.set_overlay_settings(OverlaySettings {
+            animate: l.bool(),
+            shadows: l.bool(),
+            at_top: l.bool(),
+            ..ui.overlay_settings()
+        }),
+        "shading" => {
+            let (soft, tinted) = (l.bool(), l.bool());
+            let mut theme = ui.theme().clone();
+            theme.shadow_style = if soft { ShadowStyle::Soft } else { ShadowStyle::Block };
+            theme.shadow = tinted.then_some(theme.border);
+            ui.set_theme(theme);
+        }
+        verb => panic!("no verb {verb}"),
     }
 }
 
@@ -292,114 +554,55 @@ fn unparked(mut bytes: Vec<u8>) -> Vec<u8> {
 fn port(script: &Script) -> Reply {
     let mut app = Texts::default();
     let mut ui: Ui<Texts> = Ui::new(1, 1);
-    let mut ids: Vec<WidgetId> = Vec::new();
-    let mut controls = HashMap::new();
-    let mut parser = KeyParser::new();
+    let mut terminal: Option<HeadlessHandle> = None;
     let mut reply = Reply::new();
     for line in script.lines() {
         let mut l = Line::new(line);
-        let verb = l.verb().to_owned();
-        match verb.as_str() {
+        match Line::new(line).verb() {
             "new" => {
-                ui = Ui::new(l.int(), l.int());
+                l.verb();
+                let size = Size { w: l.int(), h: l.int() };
+                ui = Ui::new(size.w, size.h);
                 ui.set_clock(qxtui::anim::Clock::Virtual(Duration::ZERO));
-                ids.push(ui.root(Container::column()).raw());
-                app.numbers.insert(ids[0], 0);
+                let headless = HeadlessTerminal::new(size).expect("a terminal");
+                terminal = Some(headless.handle());
+                ui.connect(Scripted(headless, app.log.clone())).expect("connects");
+                ui.hold_jobs();
+                // the other side's terminal is entered by its run, which a script has none of
+                app.log.0.lock().unwrap().clear();
+                // as the other side does for an app that takes pastes
+                ui.ask_mode(b"\x1b[?2004h");
+                ui.drain();
+                terminal.as_ref().expect("new comes first").take_output();
+                app.numbers.clear();
+                app.ids.clear();
+                app.texts.clear();
+                app.controls.clear();
+                app.timers.clear();
+                app.ids.push(ui.root(Container::column()).raw());
+                app.numbers.insert(app.ids[0], 0);
                 app.texts.push(String::new());
             }
-            "add" => add(&mut ui, &mut app, &mut ids, &mut controls, &mut l),
-            "flags" => {
-                let control = controls[&id(&mut l)];
-                ui.get_mut(control).expect("a live control").set(l.int());
-                ui.invalidate(control);
+            "resize" => {
+                l.verb();
+                let size = Size { w: l.int(), h: l.int() };
+                terminal.as_ref().expect("new comes first").resize(size);
             }
-            "resizable" => {
-                let at = ids[id(&mut l)];
-                let how = [Resizable::No, Resizable::Width, Resizable::Height, Resizable::Both];
-                ui.set_resizable(at, how[id(&mut l)]);
-            }
-            "focus" => ui.focus(ids[id(&mut l)]),
-            "blur" => ui.blur(),
-            "tabs" => ui.tab_cycles_focus(l.bool()),
-            "input" => parser.feed(l.text().as_bytes(), 0),
-            "remove" => ui.remove(ids[id(&mut l)]),
-            "detach" => ui.detach(ids[id(&mut l)]),
-            "attach" => {
-                let parent = ids[id(&mut l)];
-                ui.attach(parent, ids[id(&mut l)]);
-            }
-            "text" => {
-                let at = id(&mut l);
-                l.text().clone_into(&mut app.texts[at]);
-            }
-            "style" => {
-                let at = ids[id(&mut l)];
-                size(ui.style_mut(at).expect("a live widget"), &mut l);
-            }
-            "collapse" => {
-                let at = ids[id(&mut l)];
-                ui.set_collapsed(at, l.bool());
-            }
-            "enable" => {
-                let at = ids[id(&mut l)];
-                ui.set_enabled(at, l.bool());
-            }
-            "resize" => ui.resize(l.int(), l.int()),
-            "tick" => ui.clock_mut().advance(Duration::from_millis(l.int() as u64)),
-            "modal" => modal(&mut ui, &mut app, &mut ids, &mut l),
-            "menu" => {
-                let at = qxtui::Point::new(l.int(), l.int());
-                let title = l.text().to_owned();
-                let (most, centered, selectable) = (l.int(), l.bool(), l.bool());
-                let mut menu = ContextMenu::new(items(l.text()), at);
-                menu.title = title;
-                menu.max_rows = usize::try_from(most).ok();
-                (menu.centered, menu.selectable) = (centered, selectable);
-                ui.open(menu);
-            }
-            "menuof" => {
-                let at = ids[id(&mut l)];
-                let spec = l.text().to_owned();
-                ui.set_menu(at, move |_, at| {
-                    let mut rows =
-                        vec![MenuItem::new(format!("{},{}", at.x, at.y), "picked at".to_owned())];
-                    rows.extend(items(&spec));
-                    rows
-                });
-            }
-            "tooltip" => {
-                let at = ids[id(&mut l)];
-                ui.set_tooltip(at, l.text());
-            }
-            "tipdelay" => ui.set_default_tooltip_delay(Duration::from_millis(l.int() as u64)),
-            "close" => ui.close(ids[id(&mut l)]),
-            "hide" => ui.hide(ids[id(&mut l)]),
-            "show" => _ = ui.show(ids[id(&mut l)]),
-            "front" => ui.bring_to_front(ids[id(&mut l)]),
-            "overlays" => ui.set_overlay_settings(OverlaySettings {
-                animate: l.bool(),
-                shadows: l.bool(),
-                at_top: l.bool(),
-                ..ui.overlay_settings()
-            }),
-            "shading" => {
-                let (soft, tinted) = (l.bool(), l.bool());
-                let mut theme = ui.theme().clone();
-                theme.shadow_style = if soft { ShadowStyle::Soft } else { ShadowStyle::Block };
-                theme.shadow = tinted.then_some(theme.border);
-                ui.set_theme(theme);
+            "input" => {
+                l.verb();
+                terminal.as_ref().expect("new comes first").input(l.text().as_bytes());
             }
             "frame" => {
-                let mut out = Vec::new();
-                input(&mut ui, &mut app, &mut parser);
-                ui.frame(&mut app, &mut out);
-                // nothing to report yet: no timers, nothing animating
-                app.log.push_str("next - animating 0\n");
-                reply.push(std::mem::take(&mut app.log).into_bytes());
-                reply.push(unparked(out));
+                ui.turn(&mut app);
+                ui.drain();
+                let next = ui.next_deadline().map_or("-".into(), |at| at.as_millis().to_string());
+                app.log.say(format!("next {next} animating {}", u8::from(ui.animating())));
+                reply.push(std::mem::take(&mut *app.log.0.lock().unwrap()).into_bytes());
+                let handle = terminal.as_ref().expect("new comes first");
+                reply.push(unparked(handle.take_output()));
                 reply.push(dump(ui.screen()).into_bytes());
             }
-            verb => panic!("no verb {verb}"),
+            _ => run(&mut app, &mut ui, &mut l),
         }
     }
     reply
@@ -408,6 +611,7 @@ fn port(script: &Script) -> Reply {
 struct Made {
     parent: Option<usize>,
     label: bool,
+    probe: bool,
     gone: bool,
     /// An overlay or a part of one: only the overlay's own steps are about it.
     overlay: bool,
@@ -420,6 +624,9 @@ struct Gen {
     ctrl_wheel: bool,
     /// Overlays fold in and out in this script.
     animate: bool,
+    /// Timers and jobs made, so that no key is used twice.
+    keys: i32,
+    jobs: Vec<i32>,
 }
 
 impl Gen {
@@ -479,16 +686,108 @@ impl Gen {
         let inset = *inset;
         let text = self.text();
         let id = self.made.len();
-        self.made.push(Made {
-            parent: Some(parent),
-            label: kind == 2,
-            gone: false,
-            overlay: false,
-        });
+        let (label, probe) = (kind == 2, kind == 3);
+        self.made.push(Made { parent: Some(parent), label, probe, gone: false, overlay: false });
         format!("add {id} {parent} {kind} {size} {pad} {fg} {bg} {inset} {}", Script::quote(&text))
     }
 
+    /// A line for the app to run when something of its own comes due: none that would change
+    /// which widgets there are, as the script cannot know when.
+    fn later(&mut self) -> String {
+        match self.rng.below(6) {
+            0 => {
+                let at = self.pick(|_| true).expect("the root stays");
+                format!("collapse {at} {}", u8::from(self.rng.one_in(2)))
+            }
+            1 => format!("cancel {}", self.rng.below(self.keys.max(1))),
+            2 => format!("post {}", Script::quote("cancel 0")),
+            _ => match self.pick(|m| m.label) {
+                Some(at) => format!("text {at} {}", Script::quote(&self.text())),
+                None => "cancel 0".into(),
+            },
+        }
+    }
+
+    fn key(&mut self) -> i32 {
+        self.keys += 1;
+        self.keys - 1
+    }
+
+    fn interval(&mut self) -> i32 {
+        *self.rng.pick(&[1, 16, 50, 100, 120, 500])
+    }
+
+    fn timed(&mut self) -> Option<String> {
+        Some(match self.rng.below(13) {
+            0 => format!("post {}", Script::quote(&self.later())),
+            1 | 2 => {
+                let verb = if self.rng.one_in(2) { "every" } else { "after" };
+                let (key, interval) = (self.key(), self.interval());
+                format!("{verb} {key} {interval} {}", Script::quote(&self.later()))
+            }
+            3 => format!("cancel {}", self.rng.below(self.keys.max(1))),
+            4 => {
+                let at = self.pick_shown(|m| m.probe)?;
+                format!("own {at} {} {}", self.key(), self.interval())
+            }
+            5 => {
+                let at = self.pick(|m| m.label)?;
+                let (from, to) = (self.rng.range(-9, 9), self.rng.range(-9, 90));
+                let duration = *self.rng.pick(&[0, 16, 100, 500]);
+                let easing = self.rng.below(7);
+                // one of no length that repeats gives the C# no number (parity/DIVERGENCES.md)
+                let repeat = if duration == 0 { 0 } else { self.rng.below(3) };
+                let delay = *self.rng.pick(&[0, 0, 0, 60]);
+                format!(
+                    "animate {} {at} {from} {to} {duration} {easing} {repeat} {delay}",
+                    self.key()
+                )
+            }
+            6 => {
+                // to one that is gone too
+                let probes: Vec<usize> =
+                    (0..self.made.len()).filter(|&i| self.made[i].probe).collect();
+                if probes.is_empty() {
+                    return None;
+                }
+                let at = *self.rng.pick(&probes);
+                format!("to {at} {}", Script::quote(&self.text()))
+            }
+            7 => {
+                let key = self.key();
+                self.jobs.push(key);
+                format!("job {key}")
+            }
+            8 => {
+                let key = self.jobs.pop()?;
+                if self.rng.one_in(3) {
+                    format!("fail {key} {}", Script::quote(&self.text()))
+                } else {
+                    format!("finish {key} {}", Script::quote(&self.later()))
+                }
+            }
+            // each starts a program, so they are few
+            9 if self.rng.one_in(8) => {
+                format!("external {} {}", u8::from(self.rng.one_in(2)), self.rng.below(3))
+            }
+            10 if self.rng.one_in(2) => "reattach".into(),
+            11 | 12 => {
+                let at = self.pick(|m| m.probe)?;
+                format!("break {at} {}", u8::from(self.rng.one_in(2)))
+            }
+            _ => "frame".into(),
+        })
+    }
+
     fn step(&mut self) -> Option<String> {
+        if self.rng.one_in(3) {
+            return self.timed();
+        }
+        self.untimed_step()
+    }
+
+    /// A change to the tree or the screen.
+    fn untimed_step(&mut self) -> Option<String> {
         Some(match self.rng.below(24) {
             0..=4 => self.add(),
             5 => {
@@ -550,18 +849,27 @@ impl Gen {
     }
 }
 
-#[test]
-fn a_whole_app_shows_and_writes_what_the_csharp_one_does() {
-    let mut oracle = Oracle::start();
-    let mut g = Gen {
-        rng: Rng::new(0x0c1b),
+fn generator(seed: u64) -> Gen {
+    let rng = Rng::new(seed);
+    Gen {
+        rng,
         made: Vec::new(),
         size: (0, 0),
         ctrl_wheel: false,
+        keys: 0,
+        jobs: Vec::new(),
         animate: false,
-    };
+    }
+}
+
+#[test]
+fn a_whole_app_shows_and_writes_what_the_csharp_one_does() {
+    let mut oracle = Oracle::start();
+    let mut g = generator(0x0c1b);
     for _ in 0..2500 {
-        g.made = vec![Made { parent: None, label: false, gone: false, overlay: false }];
+        g.made =
+            vec![Made { parent: None, label: false, probe: false, gone: false, overlay: false }];
+        (g.keys, g.jobs) = (0, Vec::new());
         g.size = (g.rng.range(1, 40), g.rng.range(1, 12));
         let mut script = Script::new("screen");
         script.push(format!("new {} {}", g.size.0, g.size.1));
@@ -592,7 +900,13 @@ impl Gen {
     fn control(&mut self) -> String {
         let parent = self.pick_shown(|m| !m.label).expect("the root stays");
         let id = self.made.len();
-        self.made.push(Made { parent: Some(parent), label: false, gone: false, overlay: false });
+        self.made.push(Made {
+            parent: Some(parent),
+            label: false,
+            probe: false,
+            gone: false,
+            overlay: false,
+        });
         let size = self.size();
         let mut lines = format!("add {id} {parent} 4 {size} 0 0 -1 0 \"\"");
         _ = write!(lines, "\nflags {id} {}", self.rng.below(512));
@@ -711,7 +1025,10 @@ impl Gen {
                 let at = self.pick_shown(|_| true)?;
                 format!("resizable {at} {}", self.rng.below(4))
             }
-            _ => self.step()?,
+            // without the timers: the original has its own for dragging and tooltips among
+            // them, and releases held keys as the terminal is handed on, neither of which the
+            // port does yet
+            _ => self.untimed_step()?,
         })
     }
 }
@@ -758,15 +1075,11 @@ fn without_refused(script: &Script, mut reply: Reply) -> (Script, Reply) {
 #[test]
 fn keys_mouse_and_paste_reach_the_widgets_the_csharp_one_gives_them_to() {
     let mut oracle = Oracle::start();
-    let mut g = Gen {
-        rng: Rng::new(0x0a2),
-        made: Vec::new(),
-        size: (0, 0),
-        ctrl_wheel: false,
-        animate: false,
-    };
+    let mut g = generator(0x0a2);
     for _ in 0..2500 {
-        g.made = vec![Made { parent: None, label: false, gone: false, overlay: false }];
+        g.made =
+            vec![Made { parent: None, label: false, probe: false, gone: false, overlay: false }];
+        (g.keys, g.jobs) = (0, Vec::new());
         g.size = (g.rng.range(4, 40), g.rng.range(2, 12));
         g.ctrl_wheel = g.rng.one_in(2);
         let mut script = Script::new("screen");
@@ -829,7 +1142,13 @@ impl Gen {
 
     fn modal(&mut self) -> String {
         let id = self.made.len();
-        self.made.push(Made { parent: None, label: true, gone: false, overlay: true });
+        self.made.push(Made {
+            parent: None,
+            label: true,
+            probe: false,
+            gone: false,
+            overlay: true,
+        });
         let backdrop = self.rng.pick(&[0, 0, 1, 2, 2]);
         let body = *self.rng.pick(&[0, 0, 1, 3, 9]);
         let flag = |g: &mut Self, one: i32| u8::from(g.rng.one_in(one));
@@ -861,7 +1180,13 @@ impl Gen {
         );
         if (body > 0 || fit != "-1 -1") && self.rng.one_in(2) {
             let child = self.made.len();
-            self.made.push(Made { parent: Some(id), label: false, gone: false, overlay: true });
+            self.made.push(Made {
+                parent: Some(id),
+                label: false,
+                probe: false,
+                gone: false,
+                overlay: true,
+            });
             if self.rng.one_in(3) {
                 let rows = Script::quote(&self.items()).to_string();
                 _ = write!(script, "\nadd {child} {id} 5 -1 -1 1 0 0 0 -1 0 {rows}");
@@ -899,7 +1224,13 @@ impl Gen {
         Some(match self.rng.below(26) {
             24 => {
                 let id = self.made.len();
-                self.made.push(Made { parent: Some(0), label: true, gone: false, overlay: false });
+                self.made.push(Made {
+                    parent: Some(0),
+                    label: true,
+                    probe: false,
+                    gone: false,
+                    overlay: false,
+                });
                 let rows = Script::quote(&self.items()).to_string();
                 format!("add {id} 0 5 -1 -1 1 0 0 0 -1 0 {rows}\nframe")
             }
@@ -958,15 +1289,11 @@ impl Gen {
 #[test]
 fn modals_menus_and_tooltips_look_and_answer_as_the_csharp_ones_do() {
     let mut oracle = Oracle::start();
-    let mut g = Gen {
-        rng: Rng::new(0x0a3),
-        made: Vec::new(),
-        size: (0, 0),
-        ctrl_wheel: false,
-        animate: false,
-    };
+    let mut g = generator(0x0a3);
     for _ in 0..1500 {
-        g.made = vec![Made { parent: None, label: false, gone: false, overlay: false }];
+        g.made =
+            vec![Made { parent: None, label: false, probe: false, gone: false, overlay: false }];
+        (g.keys, g.jobs) = (0, Vec::new());
         g.size = (g.rng.range(10, 60), g.rng.range(4, 18));
         g.ctrl_wheel = g.rng.one_in(2);
         let mut script = Script::new("screen");

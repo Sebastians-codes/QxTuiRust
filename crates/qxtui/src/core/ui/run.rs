@@ -1,0 +1,285 @@
+//! The frame loop over a terminal, and handing the terminal to another program and back.
+
+use std::io;
+use std::process::Command;
+use std::time::Duration;
+
+use super::{App, Ui};
+use crate::geom::Size;
+use crate::render::{FramePacer, Renderer};
+use crate::terminal::{KeyParser, Presenter, Terminal};
+
+/// How long a frame of the old screen may take before the terminal is handed on or entered
+/// again.
+const DRAIN: Duration = Duration::from_secs(1);
+/// How often a lone Esc is looked at again.
+const ESC_WAIT: Duration = Duration::from_millis(16);
+/// How often watched values are asked for while nothing else wakes the loop.
+const LIVE_POLL: Duration = Duration::from_millis(250);
+
+pub(super) type Runner = Box<dyn FnMut(&mut Command) -> Option<i32>>;
+
+pub(super) struct Host {
+    terminal: Box<dyn Terminal>,
+    presenter: Presenter,
+    parser: KeyParser,
+    pacer: Option<FramePacer>,
+    out: Vec<u8>,
+    frames: u64,
+    /// The modes asked for beyond what entering turns on, to ask for again.
+    modes: Vec<&'static [u8]>,
+}
+
+impl Host {
+    /// Before a frame is made: false when it has to wait, for the writer holds one that
+    /// cannot be taken back.
+    pub(super) fn make_way(&self, renderer: &mut Renderer) -> bool {
+        if self.presenter.waiting() {
+            if !renderer.can_undo() {
+                return false;
+            }
+            // false when the writer has just taken it
+            if self.presenter.cancel_pending() {
+                renderer.undo();
+            }
+        }
+        if self.presenter.busy() {
+            renderer.hold();
+        }
+        true
+    }
+
+    /// Gives the terminal back, after all that was made for it.
+    fn leave(&mut self) {
+        self.presenter.stop();
+        _ = self.terminal.exit(false);
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.leave();
+    }
+}
+
+impl<A: App> Ui<A> {
+    /// Takes `terminal` over: from here on [`Ui::turn`] reads it and writes to it. It is
+    /// given back when the `Ui` is dropped.
+    pub fn connect(&mut self, terminal: impl Terminal + 'static) -> io::Result<()> {
+        let mut terminal: Box<dyn Terminal> = Box::new(terminal);
+        terminal.enter()?;
+        let waker = terminal.waker();
+        self.work.set_waker(waker.clone());
+        let presenter =
+            Presenter::new(terminal.writer(), Some(waker))?.with_direct(terminal.direct_writer());
+        // the size it starts at is no resize, with a repaint to follow
+        let size = terminal.size();
+        if size != self.size {
+            self.size = size;
+            self.take_size();
+        } else if !self.order.is_empty() {
+            // a frame made before there was a terminal is on no screen
+            self.renderer.resync();
+            self.needs_layout = true;
+            self.invalidate_all();
+        }
+        self.host = Some(Box::new(Host {
+            terminal,
+            presenter,
+            parser: KeyParser::new(),
+            pacer: FramePacer::new(60.0),
+            out: Vec::new(),
+            frames: 0,
+            modes: Vec::new(),
+        }));
+        Ok(())
+    }
+
+    /// Runs the app until [`Ui::quit`] or the terminal's end. It sleeps while there is
+    /// nothing to do.
+    pub fn run(&mut self, app: &mut A) {
+        self.quitting = false;
+        while !self.quitting {
+            let started = self.timers.clock.now();
+            self.turn(app);
+            let work = self.timers.clock.now().saturating_sub(started);
+            let (busy, limit) = (self.frames_follow(), self.sleep_limit());
+            let Some(host) = &mut self.host else { return };
+            if self.quitting || host.terminal.closed() || host.presenter.ended() {
+                return;
+            }
+            // only frames that follow one another are paced: input ends a sleep at once
+            if busy && let Some(pacer) = &mut host.pacer {
+                pacer.pace(work.as_secs_f64() * 1000.0, || host.terminal.resize_pending());
+            }
+            if limit != Some(Duration::ZERO) {
+                host.terminal.wait(limit);
+            }
+        }
+    }
+
+    /// Makes [`Ui::run`] return after the frame it is in.
+    pub fn quit(&mut self) {
+        self.quitting = true;
+    }
+
+    /// One frame over the terminal: reads what is there, runs the frame and sends it. Never
+    /// waits.
+    pub fn turn(&mut self, app: &mut A) {
+        let now = self.timers.clock.now().as_millis() as u64;
+        let Some(host) = &mut self.host else { return };
+        let mut read = [0; 4096];
+        loop {
+            let n = host.terminal.read(&mut read);
+            if n == 0 {
+                break;
+            }
+            host.parser.feed(&read[..n], now);
+        }
+        if host.terminal.take_resize() {
+            host.presenter.abort_in_flight();
+            let Size { w, h } = host.terminal.size();
+            self.resize(w, h);
+        }
+        self.settle(app);
+        self.deliver_posted(app);
+        self.hand_out_input(app, now);
+
+        let Some(host) = &mut self.host else { return };
+        let mut out = std::mem::take(&mut host.out);
+        self.compose(app, &mut out);
+        let Some(host) = &mut self.host else { return };
+        if !out.is_empty() {
+            host.frames += 1;
+            host.presenter.submit(&mut out, host.frames);
+        }
+        host.out = out;
+    }
+
+    fn hand_out_input(&mut self, app: &mut A, now: u64) {
+        let Some(host) = &mut self.host else { return };
+        host.parser.flush(now);
+        self.hand_out_pastes(app);
+        while !self.quitting
+            && let Some(key) = self.host.as_mut().and_then(|host| host.parser.read_key())
+        {
+            self.dispatch_key(app, &key);
+        }
+        while !self.quitting {
+            self.hand_out_pastes(app);
+            let Some(event) = self.host.as_mut().and_then(|host| host.parser.read_mouse()) else {
+                break;
+            };
+            self.dispatch_mouse(app, &event);
+        }
+    }
+
+    /// Pastes nobody takes are typed as keys.
+    fn hand_out_pastes(&mut self, app: &mut A) {
+        while let Some(text) = self.host.as_mut().and_then(|host| host.parser.read_paste()) {
+            if !self.dispatch_paste(app, &text)
+                && let Some(host) = &mut self.host
+            {
+                host.parser.feed_as_keys(&text);
+            }
+        }
+    }
+
+    /// How long the loop may sleep; `None` until something wakes it.
+    pub(super) fn sleep_limit(&self) -> Option<Duration> {
+        // keys can be left over: a paste nobody took behind the last mouse event
+        let keys = self.host.as_ref().is_some_and(|host| host.parser.has_keys());
+        if self.frames_follow() || self.ask_again || keys {
+            return Some(Duration::ZERO);
+        }
+        let due = [self.next_deadline(), self.rest_deadline(), self.settle_at];
+        let due = due.into_iter().flatten().min();
+        let now = self.timers.clock.now();
+        let mut due = due.map(|at| at.saturating_sub(now).max(Duration::from_millis(1)));
+        if self.live_poll && self.watching() {
+            due = Some(due.map_or(LIVE_POLL, |due| due.min(LIVE_POLL)));
+        }
+        if self.host.as_ref().is_some_and(|host| host.parser.has_pending()) {
+            return Some(due.map_or(ESC_WAIT, |due| due.min(ESC_WAIT)));
+        }
+        due
+    }
+
+    /// Whether the next frame has something to do without anything coming in.
+    fn frames_follow(&self) -> bool {
+        let marked = self.dirty.iter().any(|&w| w != 0);
+        let changed = self.needs_layout || self.tree_changed || self.resized;
+        marked || changed || self.overlays.changed || self.unsent || self.animating()
+    }
+
+    /// Waits until all that was sent is on the terminal, at most a second.
+    pub fn drain(&self) {
+        if let Some(host) = &self.host {
+            host.presenter.drain(DRAIN);
+        }
+    }
+
+    /// Asks the terminal for a mode by its sequence, now and each time it is entered again.
+    pub fn ask_mode(&mut self, on: &'static [u8]) {
+        let Some(host) = &mut self.host else { return };
+        if !host.modes.contains(&on) {
+            host.modes.push(on);
+            host.presenter.submit_control(on);
+        }
+    }
+
+    /// Lets the host run external programs itself; the terminal is left alone then.
+    pub fn set_runner(&mut self, run: impl FnMut(&mut Command) -> Option<i32> + 'static) {
+        self.runner = Some(Box::new(run));
+    }
+
+    /// Hands the terminal to `command`, waits for it and takes the terminal back. Answers
+    /// its exit code, `None` when it did not run or was ended by a signal. With
+    /// `keep_screen` the last frame stays up while it starts.
+    pub fn run_external(&mut self, command: &mut Command, keep_screen: bool) -> Option<i32> {
+        if let Some(run) = &mut self.runner {
+            return run(command);
+        }
+        if let Some(host) = &mut self.host {
+            host.presenter.drain(DRAIN);
+            host.presenter.pause_graphics(true);
+            _ = host.terminal.exit(keep_screen);
+            host.terminal.suspend();
+        }
+        let status = command.status();
+        if let Some(host) = &mut self.host {
+            host.terminal.resume();
+        }
+        self.enter_again();
+        status.ok().and_then(|status| status.code())
+    }
+
+    /// The terminal was swapped or came back, as a detached session's does: every mode is
+    /// asked for again and the next frame sends everything.
+    pub fn reattach(&mut self) {
+        if let Some(host) = &mut self.host {
+            // the old screen's frame must not land after entering clears
+            host.presenter.drain(DRAIN);
+            host.parser.forget_probes();
+        }
+        self.enter_again();
+    }
+
+    fn enter_again(&mut self) {
+        if let Some(host) = &mut self.host {
+            _ = host.terminal.enter();
+            host.presenter.pause_graphics(false);
+            for on in &host.modes {
+                host.presenter.submit_control(on);
+            }
+        }
+        self.renderer.resync();
+        self.needs_layout = true;
+        self.invalidate_all();
+        // a release may have gone to whoever had the terminal
+        self.release_pressed();
+        if let Some(left) = self.store.hovered.take() {
+            self.invalidate(left);
+        }
+    }
+}

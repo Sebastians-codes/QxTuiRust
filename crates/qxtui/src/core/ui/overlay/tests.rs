@@ -957,6 +957,16 @@ fn each_item_has_its_own_hint_and_a_widget_the_one_it_was_given() {
 }
 
 #[test]
+fn the_loop_wakes_when_a_resting_pointer_is_due_its_tooltip() {
+    let (mut rig, _) = resting();
+    rig.ui.set_tooltip(rig.under, "tip");
+    rig.move_to(30, 3);
+    rig.frame();
+    let limit = rig.ui.sleep_limit().expect("the rest is due");
+    assert!(limit > Duration::from_millis(200) && limit <= Duration::from_millis(300), "{limit:?}");
+}
+
+#[test]
 fn a_popup_closed_before_it_was_drawn_leaves_no_trace() {
     let (mut rig, _) = Rig::new(10, 4);
     rig.ui.set_overlay_settings(OverlaySettings { animate: true, ..rig.ui.overlay_settings() });

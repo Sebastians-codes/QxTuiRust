@@ -104,7 +104,7 @@ impl<A: App> Ui<A> {
 
     pub(super) fn hit_test(&self, app: &A, index: u32, x: i32, y: i32) -> bool {
         let widget = self.store.slots[index as usize].widget.as_deref();
-        let now = self.clock.now();
+        let now = self.timers.clock.now();
         widget.is_some_and(|w| w.hit_test(&self.view_of(app, index, now), x, y))
     }
 
@@ -317,14 +317,14 @@ impl<A: App> Ui<A> {
         }
         let Some(index) = self.store.find(id) else { return false };
         let widget = self.store.slots[index].widget.as_deref();
-        let view = self.view_of(app, index as u32, self.clock.now());
+        let view = self.view_of(app, index as u32, self.timers.clock.now());
         widget.is_some_and(|w| w.raises_on_press(&view, x, y))
     }
 
     fn scrollable(&self, app: &A, id: WidgetId) -> bool {
         let Some(index) = self.store.find(id) else { return false };
         let widget = self.store.slots[index].widget.as_deref();
-        let view = self.view_of(app, index as u32, self.clock.now());
+        let view = self.view_of(app, index as u32, self.timers.clock.now());
         widget.is_some_and(|w| w.scrollable(&view))
     }
 
@@ -341,7 +341,7 @@ impl<A: App> Ui<A> {
 
     fn ctrl_wheel(&mut self, app: &mut A, event: &MouseEvent) -> bool {
         // a terminal can lose the Ctrl in the middle of a flick
-        let now = self.clock.now();
+        let now = self.timers.clock.now();
         if !event.ctrl && now >= self.mouse.ctrl_wheel_until {
             return false;
         }
@@ -391,7 +391,7 @@ impl<A: App> Ui<A> {
         if !self.enabled(id) {
             return matches!(event.kind, MouseKind::Press | MouseKind::Release);
         }
-        let used = self.call(id, |w, ui| w.mouse(app, ui, id, event)) == Some(true);
+        let used = self.input_to(app, id, |w, app, ui| w.mouse(app, ui, id, event));
         if used {
             self.invalidate(id);
         }
@@ -409,7 +409,7 @@ impl<A: App> Ui<A> {
             self.mouse.last_click = None;
             return;
         };
-        let now = self.clock.now();
+        let now = self.timers.clock.now();
         let widget = self.store.slots[index].widget.as_ref();
         let element =
             widget.map_or(0, |w| w.click_element(&self.view_of(app, index as u32, now), at));
