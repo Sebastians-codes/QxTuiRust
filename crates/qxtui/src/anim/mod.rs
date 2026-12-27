@@ -204,8 +204,9 @@ pub struct Scheduler<T> {
     by_curve: [Vec<u32>; 7],
     moved: bool,
     ticks: u64,
-    // entries taken out by ticks: a tick that sees more gone than it took itself stops
-    removed: u64,
+    // the tick that last took an entry out: an older one, back from its `write`, sees by it
+    // that its places have moved
+    removed_in: u64,
 }
 
 impl<T: Copy> Scheduler<T> {
@@ -222,7 +223,7 @@ impl<T: Copy> Scheduler<T> {
             by_curve: Default::default(),
             moved: true,
             ticks: 0,
-            removed: 0,
+            removed_in: 0,
         }
     }
 
@@ -333,11 +334,11 @@ impl<T: Copy> Scheduler<T> {
 
     /// The tick's way down the places below `left`. `GATHERED`: the transitions' parts are in
     /// `phases`. Answers how many it wrote, and how many places it left to be done without them.
+    #[inline(always)]
     fn steps<const GATHERED: bool>(
         &mut self,
         left: usize,
         now: i64,
-        seen: &mut u64,
         write: &mut impl FnMut(&mut Self, T, Step),
     ) -> (usize, usize) {
         let tick = self.ticks;
@@ -345,17 +346,12 @@ impl<T: Copy> Scheduler<T> {
         // downwards, so that what `write` starts waits for the next tick and removing by
         // swapping with the last never passes one over
         for i in (0..left).rev() {
-            // a tick from a `write` has taken entries out: the places are no longer ours
-            if self.removed != *seen {
-                break;
-            }
             let r = &mut self.running[i];
             if r.cancelled {
                 self.cancelled -= 1;
                 self.running.swap_remove(i);
                 self.moved = true;
-                self.removed += 1;
-                *seen += 1;
+                self.removed_in = tick;
                 continue;
             }
             // one that may be due holds `quiet` back, so the next tick looks again
@@ -376,12 +372,14 @@ impl<T: Copy> Scheduler<T> {
                     Phase::Done => {
                         write(self, tag, Step::Value(to));
                         writes += 1;
-                        self.finished(i, seen);
+                        if !self.moved_under(tick) {
+                            self.finished(i, tick);
+                        }
                     }
                 }
                 // a `write` that ticked has moved what was gathered for
                 if self.ticks != tick {
-                    return (writes, i);
+                    return (writes, if self.moved_under(tick) { 0 } else { i });
                 }
                 continue;
             }
@@ -410,6 +408,9 @@ impl<T: Copy> Scheduler<T> {
                         self.deadline.set(None);
                         write(self, tag, Step::Cycle(cycles));
                         writes += 1;
+                        if self.moved_under(tick) {
+                            break;
+                        }
                         if GATHERED && self.ticks != tick {
                             return (writes, i);
                         }
@@ -424,7 +425,10 @@ impl<T: Copy> Scheduler<T> {
                             Repeat::None => {
                                 write(self, tag, Step::Value(to));
                                 writes += 1;
-                                self.finished(i, seen);
+                                if self.moved_under(tick) {
+                                    break;
+                                }
+                                self.finished(i, tick);
                                 continue;
                             }
                             Repeat::Loop => t -= whole(t),
@@ -438,20 +442,36 @@ impl<T: Copy> Scheduler<T> {
                     let value = from + (to - from) * easing.apply(t as f32);
                     write(self, tag, Step::Value(value));
                     writes += 1;
+                    if self.moved_under(tick) {
+                        break;
+                    }
                 }
             }
         }
         (writes, 0)
     }
 
-    /// Takes out the transition at `i`, whose last value is written, unless a tick from that
-    /// write has taken it out itself.
-    fn finished(&mut self, i: usize, seen: &mut u64) {
-        if self.removed != *seen {
-            return;
-        }
-        self.removed += 1;
-        *seen += 1;
+    /// [`Scheduler::steps`] for a crowd, out of the way of a small tick.
+    #[inline(never)]
+    fn gathered(
+        &mut self,
+        left: usize,
+        now: i64,
+        write: &mut impl FnMut(&mut Self, T, Step),
+    ) -> (usize, usize) {
+        self.steps::<true>(left, now, write)
+    }
+
+    /// Whether a tick started from a `write` of tick number `tick` took an entry out: what
+    /// that tick has not come to yet is no longer where it was.
+    #[inline]
+    fn moved_under(&self, tick: u64) -> bool {
+        self.ticks != tick && self.removed_in > tick
+    }
+
+    /// Takes out the transition at `i`, whose last value is written.
+    fn finished(&mut self, i: usize, tick: u64) {
+        self.removed_in = tick;
         self.moved = true;
         // `write` may have cancelled it, which counted it already
         if self.running.swap_remove(i).cancelled {
@@ -510,12 +530,11 @@ impl<T: Copy> Scheduler<T> {
         let mut left = self.running.len();
         let mut writes = 0;
         self.ticks += 1;
-        let mut seen = self.removed;
         // not where timers make up most of it: every place is looked at
         if self.transitions > MANY && self.transitions >= left / 2 && self.ease_by_curve(now) {
-            (writes, left) = self.steps::<true>(left, now, &mut seen, &mut write);
+            (writes, left) = self.gathered(left, now, &mut write);
         }
-        writes += self.steps::<false>(left, now, &mut seen, &mut write).0;
+        writes += self.steps::<false>(left, now, &mut write).0;
         writes
     }
 }
