@@ -147,6 +147,14 @@ and the diff may send it again. The port has no such leftover.
 Pinned by `nothing_is_left_behind_under_a_tab_or_a_pad` (render/buffer.rs); the buffer parity test
 reads `Low` only after a high surrogate (parity/oracle/Buffer.cs).
 
+### A scroll hint at the ends of `int` is ignored
+
+`Render/Renderer.cs:170`: `Math.Abs(delta)` throws for a delta of `int.MinValue`. `:221`: the
+bottom of a rect with a huge height wraps negative, passes the edge check and the shift of the
+front buffer indexes outside it, throwing. The port ignores both hints.
+
+Pinned by `a_hint_past_the_ends_of_i32_is_ignored` (render/renderer/tests.rs).
+
 ## Theme files
 
 - **A comment before a colon** (`Core/ThemeFile.cs:64`). The files allow comments, but .NET's
