@@ -627,3 +627,14 @@ fn wheel_directions() {
     let events = mouse("\x1b[<64;5;5M\x1b[<65;9;9M");
     assert_eq!(events, [at(4, 4, 0, MouseKind::WheelUp), at(8, 8, 0, MouseKind::WheelDown)]);
 }
+
+#[test]
+fn a_broken_paste_reads_the_same_whichever_way_it_is_decoded() {
+    for text in ["plain words ".repeat(200), "räksmörgås 终端 ".repeat(200)] {
+        let mut bytes = text.into_bytes();
+        bytes.extend_from_slice(b"\xff\xc3 end");
+        let mut p = KeyParser::new();
+        p.feed(&[b"\x1b[200~", &bytes[..], b"\x1b[201~"].concat(), 0);
+        assert_eq!(p.read_paste(), Some(String::from_utf8_lossy(&bytes).into_owned()));
+    }
+}

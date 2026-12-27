@@ -88,6 +88,18 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   by `an_escape_sequence_ends_an_unfinished_string`, `a_lone_esc_gets_out_of_a_string` and
   `a_string_without_an_esc_waits_however_long` (`terminal/keys/tests.rs`). Decided by the
   overseer.
+- **A tty that hangs up** (a C# bug, from reading it: `Terminal/PosixTerminal.cs:160-203`).
+  If `SIGHUP` does not end the process, the poll returns at once for ever and the read gives
+  nothing, so the frame loop spins on a full core. The port marks the terminal closed and polls
+  it no more. Test: `a_terminal_that_hangs_up_is_closed_and_waited_on_no_more`
+  (`tests/posix_terminal.rs`). Asked for in review.
+- **Writing nothing to a gone output** (`Terminal/StreamTerminal.cs:220`). The C# hands an
+  empty span to the stream, and one that throws marks the output closed. `write_all` of no
+  bytes never calls the output, so the port finds it gone at the next real write. An empty
+  write says nothing about the output. Parity writes no empty text.
+  Test: `writing_nothing_says_nothing_about_the_output` (`terminal/stream.rs`). Agreed by the
+  overseer.
+
 
 ## Cells and painting
 
@@ -252,6 +264,10 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   library has no regex engine, and so no 50 ms budget against a runaway pattern.
 
 ## Text and painters
+
+- **A cell of a widget that is off the buffer** (`Core/Canvas.cs`, `Style` and the indexer), with
+  no clip set, throws. The port has no such cell and leaves it. Pinned by
+  `a_widget_half_off_screen_paints_what_shows`; the canvas test styles no such cell.
 
 - **Wrapped text** (`Render/TextWrap.cs`, `WrapParagraph`). It breaks between any two characters
   with a width, so a flag or a joined emoji is split over two lines, and it counts a blank one

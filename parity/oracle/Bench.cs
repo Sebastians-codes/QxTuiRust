@@ -18,7 +18,7 @@ public static class Bench
         foreach (var more in new[]
         {
             BenchPaint.Scenes(), BenchLayout.Scenes(), BenchTime.Scenes(),
-            BenchInput.Scenes(), BenchTheme.Scenes(),
+            BenchInput.Scenes(), BenchTheme.Scenes(), BenchLatency.Scenes(), BenchWidgets.Scenes(),
         })
         {
             foreach (var (name, scene) in more) scenes.Add(name, scene);

@@ -1,12 +1,93 @@
 //! What goes to and comes from a terminal: keys, mouse, its answers to probes, the sequences
-//! that open and close a session. No framework logic.
+//! that open and close a session, and the terminals themselves. No framework logic.
+
+use std::io::{self, Write};
+use std::time::Duration;
+
+use crate::geom::Size;
 
 pub mod caps;
 pub mod cpr;
+pub mod headless;
 pub mod keys;
 pub mod mouse;
+pub mod posix;
+pub mod presenter;
+pub mod restore;
 pub mod sequences;
+pub mod stream;
+mod wake;
+mod winch;
 
 pub use cpr::CprSniffer;
+pub use headless::{HeadlessHandle, HeadlessTerminal};
 pub use keys::{Key, KeyEvent, KeyKind, KeyParser};
 pub use mouse::{MouseEvent, MouseKind};
+pub use posix::PosixTerminal;
+pub use presenter::Presenter;
+pub use stream::{StreamHandle, StreamTerminal};
+pub use wake::Waker;
+
+/// What a client said its terminal is, where the process environment says nothing about it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Identity {
+    pub term: Option<String>,
+    pub term_program: Option<String>,
+    pub color_term: Option<String>,
+    /// The size of a cell in pixels, 0 where unknown.
+    pub cell: Size,
+}
+
+/// A terminal as the frame loop sees it. One thread drives it; what other threads may do with
+/// it goes through its [`Waker`] and, for the writer thread, its [`writer`](Self::writer).
+pub trait Terminal {
+    fn size(&self) -> Size;
+
+    /// Takes the terminal over: raw mode where there is one, and the opening sequences.
+    fn enter(&mut self) -> io::Result<()>;
+
+    /// Gives the terminal back. `keep_screen` leaves the last frame up, for a full-screen
+    /// program that is about to start.
+    fn exit(&mut self, keep_screen: bool) -> io::Result<()>;
+
+    /// A second writer whose `write` never waits: it takes what the terminal has room for, or
+    /// says `WouldBlock`. With one, a small frame can go out without the writer thread. `None`
+    /// where writing without waiting cannot be had.
+    fn direct_writer(&self) -> Option<Box<dyn Write + Send>> {
+        None
+    }
+
+    /// Another handle that writes to the same terminal, for the writer thread.
+    fn writer(&self) -> Box<dyn Write + Send>;
+
+    /// Reads what input is waiting into `into` and returns how many bytes it was; never waits.
+    fn read(&mut self, into: &mut [u8]) -> usize;
+
+    /// Sleeps until input arrives, the size changes, the [`Waker`] is used or `limit` passes.
+    /// Without a limit nothing else ends it.
+    fn wait(&mut self, limit: Option<Duration>);
+
+    fn waker(&self) -> Waker;
+
+    /// Whether the size changed since the last call.
+    fn take_resize(&mut self) -> bool;
+
+    /// The same without forgetting it: the frame pacer cuts its sleep short on it.
+    fn resize_pending(&self) -> bool;
+
+    /// Stops taking input: another program is about to use the terminal.
+    fn suspend(&mut self) {}
+
+    /// Takes input again after [`suspend`](Self::suspend).
+    fn resume(&mut self) {}
+
+    /// `None` when the process environment is the terminal's own.
+    fn identity(&self) -> Option<Identity> {
+        None
+    }
+
+    /// Whether the far end is gone.
+    fn closed(&self) -> bool {
+        false
+    }
+}

@@ -217,6 +217,8 @@ impl KeyParser {
         while let Some((&b, tail)) = rest.split_first() {
             if self.state == State::Paste {
                 self.pasted(&mut rest);
+            } else if self.state == State::Csi && matches!(b, b'0'..=b';') {
+                self.parameters(&mut rest);
             } else {
                 rest = tail;
                 self.byte(b, now);
@@ -231,8 +233,7 @@ impl KeyParser {
         _ = rest.read_until(b'~', &mut self.paste);
         if self.paste.ends_with(PASTE_END) {
             let body = &self.paste[..self.paste.len() - PASTE_END.len()];
-            let text = String::from_utf8_lossy(body).into_owned();
-            self.pastes.push_back((text, self.mouse_in));
+            self.pastes.push_back((decoded(body), self.mouse_in));
             self.paste.clear();
             self.state = State::Ground;
         }
@@ -482,6 +483,25 @@ impl KeyParser {
         }
     }
 
+    /// Takes the digits and separators at the front of `rest` in one go: most of a mouse or
+    /// kitty report.
+    fn parameters(&mut self, rest: &mut &[u8]) {
+        while let Some((&b @ b'0'..=b';', tail)) = rest.split_first() {
+            self.parameter(b);
+            *rest = tail;
+        }
+    }
+
+    fn parameter(&mut self, b: u8) {
+        self.params.push(b);
+        // the first parameter only: stop at the first ';'
+        if b.is_ascii_digit() && !self.param_done {
+            self.param0 = push_digit(self.param0, b);
+        } else if b == b';' {
+            self.param_done = true;
+        }
+    }
+
     fn csi(&mut self, b: u8) {
         if b == b'<' && self.params.len == 0 {
             self.is_mouse = true;
@@ -489,13 +509,7 @@ impl KeyParser {
         }
         match b {
             0x30..=0x3f => {
-                self.params.push(b);
-                // the first parameter only: stop at the first ';'
-                if b.is_ascii_digit() && !self.param_done {
-                    self.param0 = push_digit(self.param0, b);
-                } else if b == b';' {
-                    self.param_done = true;
-                }
+                self.parameter(b);
                 return;
             }
             // an intermediate byte (the '$' of a mode report): read on to the final byte, or
@@ -843,6 +857,21 @@ fn latin1(bytes: &[u8]) -> String {
     bytes.iter().copied().map(char::from).collect()
 }
 
+/// The bytes as text, U+FFFD for what is no UTF-8.
+///
+/// The strict check skips ASCII many bytes at a time where the lossy decoder goes byte by byte,
+/// but between characters close together it is the slower one: the start says which text it is.
+fn decoded(bytes: &[u8]) -> String {
+    let start = &bytes[..bytes.len().min(1024)];
+    let high = start.iter().filter(|&&b| b >= 0x80).count();
+    if high * 16 < start.len()
+        && let Ok(text) = std::str::from_utf8(bytes)
+    {
+        return text.to_owned();
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 /// A number too long to hold stays at the top: wrapped round, it would read as a small one.
 fn push_digit(n: i32, digit: u8) -> i32 {
     n.saturating_mul(10).saturating_add(i32::from(digit - b'0'))
@@ -857,19 +886,31 @@ fn number_pad_char(code: i32) -> char {
 /// The first three numbers of a parameter list, split at anything that is no digit: 0 where
 /// there is none, `None` where it is too long to hold.
 fn fields(params: &[u8]) -> [Option<i32>; 3] {
-    let mut out = [Some(0); 3];
-    for (slot, field) in out.iter_mut().zip(params.split(|b| !b.is_ascii_digit())) {
-        *slot = field
-            .iter()
-            .try_fold(0i32, |n, &d| n.checked_mul(10)?.checked_add(i32::from(d - b'0')));
+    let mut out = [0u64; 3];
+    let mut at = 0;
+    for &b in params {
+        let digit = b.wrapping_sub(b'0');
+        if digit < 10 {
+            // held just past the largest that fits, so it cannot come round
+            out[at] = (out[at] * 10 + u64::from(digit)).min(1 << 32);
+        } else if at < 2 {
+            at += 1;
+        } else {
+            break;
+        }
     }
-    out
+    out.map(|n| i32::try_from(n).ok())
 }
 
 /// A parameter that is digits and nothing else, and fits.
 fn number(bytes: &[u8]) -> Option<i32> {
-    // parameter bytes hold no sign or space, so `parse` takes exactly the digit strings
-    std::str::from_utf8(bytes).ok()?.parse().ok()
+    if bytes.is_empty() {
+        return None;
+    }
+    bytes.iter().try_fold(0i32, |n, &b| {
+        let digit = b.wrapping_sub(b'0');
+        if digit < 10 { n.checked_mul(10)?.checked_add(i32::from(digit)) } else { None }
+    })
 }
 
 /// "mods:event": modifier bits (shift 1, alt 2, ctrl 4) and what happened.

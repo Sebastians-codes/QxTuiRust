@@ -8,3 +8,10 @@ description = "A terminal UI framework: retained cells, damage isolation, flexbo
 
 [lints]
 workspace = true
+
+[dependencies]
+libc.workspace = true
+rustix.workspace = true
+
+[dev-dependencies]
+rustix = { workspace = true, features = ["process", "pty"] }

@@ -2,12 +2,14 @@
 //! what they wrote: a scene only counts when the hashes agree.
 
 mod input;
+mod latency;
 mod layout;
 mod paint;
 mod render;
 mod text;
 mod theme;
 mod time;
+mod widgets;
 
 /// A scene's frames, borrowing from the scene rather than copying them out.
 pub trait Scene {
@@ -28,8 +30,10 @@ pub fn scenes() -> Vec<(String, Build)> {
         layout::scenes(),
         time::scenes(),
         input::scenes(),
+        latency::scenes(),
         theme::scenes(),
         text::scenes(),
+        widgets::scenes(),
     ] {
         scenes.extend(more);
     }

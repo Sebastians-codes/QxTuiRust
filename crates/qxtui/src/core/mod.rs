@@ -1,4 +1,10 @@
 //! The app, its widgets and their looks.
 
+pub mod canvas;
 pub mod markdown;
 pub mod theme;
+mod ui;
+mod widget;
+
+pub use ui::{App, Id, Ui, WidgetId};
+pub use widget::{Cx, Node, Place, Styled, Tree, View, Widget};

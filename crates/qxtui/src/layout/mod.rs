@@ -191,6 +191,14 @@ pub struct NodeId {
     generation: u32,
 }
 
+impl NodeId {
+    /// Small and dense among the nodes of one [`Layout`], for tables beside it; a removed
+    /// node's is given out again.
+    pub(crate) fn index(self) -> usize {
+        self.index as usize
+    }
+}
+
 #[derive(Debug, Default)]
 struct Node {
     style: Style,
@@ -247,7 +255,11 @@ impl Layout {
     /// Takes a node out of its parent; it and its subtree stay.
     pub fn detach(&mut self, id: NodeId) {
         if let Some(parent) = self.node_mut(id).parent.take() {
-            self.node_mut(parent).children.retain(|&c| c != id);
+            let children = &mut self.node_mut(parent).children;
+            // a node is under its parent once
+            if let Some(at) = children.iter().position(|&c| c == id) {
+                children.remove(at);
+            }
         }
     }
 

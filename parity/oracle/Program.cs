@@ -29,7 +29,12 @@ var modules = new Dictionary<string, Action<Script, Reply>>
     ["render"] = Renders.Run,
     ["cores"] = Renders.Cores,
     ["painters"] = Painters.Run,
+    ["stream"] = Terminals.Stream,
+    ["presenter"] = Terminals.Presenter,
+    ["pacer"] = Terminals.Pacer,
     ["lineedit"] = LineEdits.Run,
+    ["canvas"] = Canvases.Run,
+    ["ui"] = Uis.Run,
 };
 
 if (args.Length > 0 && args[0] == "bench") return Bench.Run(args[1..]);
