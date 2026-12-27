@@ -396,12 +396,12 @@ fn suggest(name: &str) -> String {
     let mut best = None;
     let mut nearest = 3;
     let long = name.encode_utf16().count();
-    for role in ROLES {
+    for (role, places) in ROLES.into_iter().zip(&PLACES) {
         // it takes at least as many edits as their lengths differ
         if long.abs_diff(role.len()) >= nearest {
             continue;
         }
-        let distance = distance(name, role);
+        let distance = distance(name, places, role.len());
         if distance < nearest {
             (nearest, best) = (distance, Some(role));
         }
@@ -409,32 +409,43 @@ fn suggest(name: &str) -> String {
     best.map_or_else(String::new, |role| format!(" (did you mean \"{role}\"?)"))
 }
 
-/// The edits from a name to a role, which is ASCII.
-fn distance(name: &str, role: &str) -> usize {
-    let mut row: [usize; LONGEST_ROLE + 1] = std::array::from_fn(|j| j);
-    for (i, x) in name.encode_utf16().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, y) in role.bytes().enumerate() {
-            let other = diagonal + usize::from(x != u16::from(y));
-            let next = (row[j] + 1).min(row[j + 1] + 1).min(other);
-            diagonal = std::mem::replace(&mut row[j + 1], next);
+/// Where in each of [`ROLES`] each ASCII character stands, as bits.
+const PLACES: [[u8; 128]; ROLES.len()] = {
+    let mut places = [[0; 128]; ROLES.len()];
+    let mut role = 0;
+    while role < ROLES.len() {
+        let name = ROLES[role].as_bytes();
+        assert!(name.len() <= 8);
+        let mut i = 0;
+        while i < name.len() {
+            places[role][name[i] as usize] |= 1 << i;
+            i += 1;
         }
+        role += 1;
     }
-    row[role.len()]
-}
-
-/// Bytes of the longest of [`ROLES`].
-const LONGEST_ROLE: usize = {
-    let (mut longest, mut i) = (0, 0);
-    while i < ROLES.len() {
-        if ROLES[i].len() > longest {
-            longest = ROLES[i].len();
-        }
-        i += 1;
-    }
-    longest
+    places
 };
+
+/// The edits from a name to a role: the usual table of distances a column at a time, as the
+/// bits of which cells go up and which down from the one above (Myers).
+fn distance(name: &str, places: &[u8; 128], length: usize) -> usize {
+    let last = 1u32 << (length - 1);
+    let (mut up, mut down) = (u32::MAX, 0u32);
+    let mut distance = length;
+    for unit in name.encode_utf16() {
+        let same = places.get(usize::from(unit)).map_or(0, |&bits| u32::from(bits));
+        let kept = same | down;
+        let diagonal = (((same & up).wrapping_add(up)) ^ up) | same;
+        let right = down | !(diagonal | up);
+        let left = up & diagonal;
+        distance += usize::from(right & last != 0);
+        distance -= usize::from(left & last != 0);
+        let right = right << 1 | 1;
+        up = left << 1 | !(kept | right);
+        down = right & kept;
+    }
+    distance
+}
 
 fn quoted(text: &str) -> String {
     let mut out = String::from("\"");
@@ -451,4 +462,55 @@ fn quoted(text: &str) -> String {
     }
     out.push('"');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PLACES, ROLES, distance};
+
+    fn by_table(name: &str, role: &str) -> usize {
+        let name: Vec<u16> = name.encode_utf16().collect();
+        let mut row: Vec<usize> = (0..=role.len()).collect();
+        for (i, &x) in name.iter().enumerate() {
+            let mut diagonal = row[0];
+            row[0] = i + 1;
+            for (j, y) in role.bytes().enumerate() {
+                let other = diagonal + usize::from(x != u16::from(y));
+                let next = (row[j] + 1).min(row[j + 1] + 1).min(other);
+                diagonal = std::mem::replace(&mut row[j + 1], next);
+            }
+        }
+        row[role.len()]
+    }
+
+    #[test]
+    fn the_distance_to_a_role_is_the_tables() {
+        // the roles' own letters, so that names come near, and a few past ASCII
+        let letters: Vec<char> = "abcdefghilnoprstuwxé€😀".chars().collect();
+        let mut seed = 1u64;
+        let mut next = |below: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as usize % below
+        };
+        for _ in 0..20_000 {
+            let mut name: Vec<char> = ROLES[next(ROLES.len())].chars().collect();
+            for _ in 0..next(6) {
+                let at = next(name.len() + 1);
+                match next(3) {
+                    0 => name.insert(at, letters[next(letters.len())]),
+                    1 if at < name.len() => name[at] = letters[next(letters.len())],
+                    _ if at < name.len() => _ = name.remove(at),
+                    _ => {}
+                }
+            }
+            let name: String = name.into_iter().collect();
+            for (role, places) in ROLES.into_iter().zip(&PLACES) {
+                assert_eq!(
+                    distance(&name, places, role.len()),
+                    by_table(&name, role),
+                    "{name:?} {role}"
+                );
+            }
+        }
+    }
 }
