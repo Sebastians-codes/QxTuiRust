@@ -21,6 +21,9 @@ pub(crate) fn number(text: &str, radix: u32) -> Option<i64> {
 
 /// Lowercase letter by letter, as names are compared: no context, one for one.
 pub(crate) fn lower(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
     text.chars()
         .map(|c| {
             let mut low = c.to_lowercase();
