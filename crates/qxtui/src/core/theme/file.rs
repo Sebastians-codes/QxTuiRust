@@ -156,7 +156,7 @@ pub fn parse(
 
     let italic = root.get("italicComments");
     if brackets.is_some() || italic.is_some() {
-        let mut syntax = theme.syntax.take().unwrap_or_else(|| derived(&theme));
+        let mut syntax = theme.syntax.take().unwrap_or_else(|| derived(&mut theme));
         if let Some(brackets) = brackets.filter(|b| !b.is_empty()) {
             syntax.brackets = Cow::Owned(brackets);
         }
@@ -205,8 +205,9 @@ pub fn write(theme: &Theme, name: Option<&str>) -> String {
     out.push_str("  \"colors\": {\n");
     let mut lines = Vec::new();
     for role in ROLES {
+        // an unset shadow is painted as one, so it is left unset; `lookup` answers an unset
+        // field with the colour it is painted with
         let color = match role {
-            "field" => theme.field,
             "shadow" => theme.shadow,
             _ => lookup(theme, role),
         };
@@ -217,10 +218,14 @@ pub fn write(theme: &Theme, name: Option<&str>) -> String {
     for &kind in &TokenKind::ALL[1..] {
         lines.push(format!("    \"{}\": \"{}\"", kind.role(), format(theme.syntax_color(kind))));
     }
-    if let Some(syntax) = theme.syntax.as_ref().filter(|s| !s.brackets.is_empty()) {
-        let list: Vec<_> = syntax.brackets.iter().map(|&c| format!("\"{}\"", format(c))).collect();
-        lines.push(format!("    \"syntax.brackets\": [{}]", list.join(", ")));
-    }
+    // a theme without a list of its own takes its brackets in turn from other colours
+    let brackets = match &theme.syntax {
+        Some(syntax) if !syntax.brackets.is_empty() => syntax.brackets.to_vec(),
+        Some(_) => (0..4).map(|depth| theme.bracket_color(depth)).collect(),
+        None => (0..3).map(|depth| theme.bracket_color(depth)).collect(),
+    };
+    let list: Vec<_> = brackets.iter().map(|&c| format!("\"{}\"", format(c))).collect();
+    lines.push(format!("    \"syntax.brackets\": [{}]", list.join(", ")));
     let mut own: Vec<_> = theme.custom.iter().filter(|(k, _)| !k.starts_with("syntax.")).collect();
     own.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
     lines.extend(own.iter().map(|&(k, &v)| format!("    {}: \"{}\"", quoted(k), format(v))));
@@ -269,8 +274,8 @@ pub fn parse_color(text: &str) -> Option<Color> {
     u8::try_from(number(s, 10)?).ok().map(Color::palette)
 }
 
-/// A number with the leniency theme files have always had: blanks around it and NULs after it,
-/// and in decimal a sign.
+/// A number as a theme file may write it: blanks around it and NULs after it are let be, and
+/// in decimal it may have a sign.
 fn number(text: &str, radix: u32) -> Option<i64> {
     let blank = |c: char| matches!(c, ' ' | '\t'..='\r');
     let digits = text.trim_end_matches('\0').trim_matches(blank);
@@ -359,10 +364,13 @@ fn lookup(theme: &Theme, role: &str) -> Option<Color> {
     Some(theme.get(role_of))
 }
 
-/// The code colours of a theme that derives them, set down so that one can be changed.
-fn derived(theme: &Theme) -> SyntaxColors {
-    let of = |kind| theme.syntax_color(kind);
-    SyntaxColors::new(
+/// The code colours of a theme that derives them, set down so that one can be changed. They
+/// paint everything as the theme did before.
+fn derived(theme: &mut Theme) -> SyntaxColors {
+    let before = TokenKind::ALL.map(|kind| theme.syntax_color(kind));
+    let brackets = [0, 1, 2].map(|depth| theme.bracket_color(depth));
+    let of = |kind: TokenKind| before[kind as usize];
+    let mut set = SyntaxColors::new(
         [
             of(TokenKind::Keyword),
             of(TokenKind::Function),
@@ -374,7 +382,32 @@ fn derived(theme: &Theme) -> SyntaxColors {
             of(TokenKind::Variable),
         ],
         &[],
-    )
+    );
+    set.brackets = Cow::Owned(brackets.to_vec());
+    theme.syntax = Some(set);
+    for (kind, color) in TokenKind::ALL.into_iter().zip(before) {
+        if theme.syntax_color(kind) == color {
+            continue;
+        }
+        let slot = theme.syntax.as_mut().and_then(|s| match kind {
+            TokenKind::Constant => Some(&mut s.constant),
+            TokenKind::Directive => Some(&mut s.directive),
+            TokenKind::Escape => Some(&mut s.escape),
+            TokenKind::Tag => Some(&mut s.tag),
+            TokenKind::Attribute => Some(&mut s.attribute),
+            TokenKind::Heading => Some(&mut s.heading),
+            TokenKind::DocComment => Some(&mut s.doc_comment),
+            TokenKind::Marker => Some(&mut s.marker),
+            TokenKind::Link => Some(&mut s.link),
+            _ => None,
+        });
+        // the code colours cannot say "the terminal's own": only a named colour can
+        match slot.filter(|_| !color.is_default()) {
+            Some(slot) => *slot = Some(color),
+            None => _ = theme.custom.insert(kind.role().to_owned(), color),
+        }
+    }
+    theme.syntax.take().expect("set above")
 }
 
 /// The role a misspelt name is nearest to, if near enough.

@@ -304,6 +304,15 @@ impl Theme {
         }
     }
 
+    /// The colour of a bracket nested `depth` deep: the code colours', else three of the roles
+    /// in turn.
+    pub fn bracket_color(&self, depth: i32) -> Color {
+        match &self.syntax {
+            Some(syntax) => syntax.bracket(depth),
+            None => [self.warning, self.accent, self.success][depth.rem_euclid(3) as usize],
+        }
+    }
+
     pub fn get(&self, role: ThemeRole) -> Color {
         match role {
             ThemeRole::Border => self.border,

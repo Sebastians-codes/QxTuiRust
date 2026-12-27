@@ -40,17 +40,25 @@ public static class Themes
                     };
                     break;
                 case "dump": reply.Add(Dump(theme)); break;
-                case "write": reply.Add(ThemeFile.Write(theme, l.More ? l.Text() : null)); break;
+                case "write": reply.Add(Written(theme, l.More ? l.Text() : null)); break;
                 case "parse":
                 {
                     string json = l.Text(), fallback = l.Text();
                     var mine = Theme.NightRgb with { Accent = Color.Rgb(1, 2, 3) };
-                    var r = ThemeFile.Parse(json, n => n == "mine" ? mine : null, fallback == "-" ? null : Named(fallback));
+                    // no code colours, and a role left to the terminal
+                    var bare = Theme.Night with { Syntax = null, Dim = -1 };
+                    Theme? Resolve(string n) => n == "mine" ? mine : n == "bare" ? bare : null;
+                    var other = fallback == "-" ? null : Named(fallback);
+                    var r = ThemeFile.Parse(json, Resolve, other);
                     // the parser's own words for what is wrong are not the port's
                     var problems = r.Problems.Select(p => p.StartsWith("not JSON: ", StringComparison.Ordinal) ? "not JSON" : p);
                     reply.Add(string.Join("\n", problems));
                     reply.Add($"{Or(r.Name)}|{Or(r.Base)}|{(r.Theme is null ? "none" : "theme")}");
-                    if (r.Theme is { } t) theme = t;
+                    if (r.Theme is { } t)
+                    {
+                        var from = r.Base is { } b ? Resolve(b) ?? Named(b) : null;
+                        theme = (from ?? other ?? Theme.NightRgb).Syntax is null ? Unchanged(t) : t;
+                    }
                     break;
                 }
                 case "color":
@@ -63,6 +71,50 @@ public static class Themes
                 default: throw new InvalidOperationException(l.Verb);
             }
         }
+    }
+
+    // parity/DIVERGENCES.md: an unset field and brackets without a list are written too
+    private static string Written(Theme t, string? name)
+    {
+        string text = ThemeFile.Write(t with { Field = t.Field ?? t.PanelBg }, name);
+        if (t.Syntax is { Brackets.Length: > 0 }) return text;
+        int[] brackets = t.Syntax is { } s
+            ? [s.Bracket(0), s.Bracket(1), s.Bracket(2), s.Bracket(3)]
+            : [t.Warning, t.Accent, t.Success];
+        string line = $"    \"syntax.brackets\": [{string.Join(", ", brackets.Select(c => $"\"{ThemeFile.Format(c)}\""))}]";
+        var last = Enum.GetValues<TokenKind>()[^1];
+        int end = text.IndexOf('\n', text.IndexOf($"    \"{Theme.SyntaxRole(last)}\":", StringComparison.Ordinal));
+        return text[end - 1] == ',' ? text.Insert(end + 1, line + ",\n") : text.Insert(end, ",\n" + line);
+    }
+
+    // parity/DIVERGENCES.md: code colours set down from a theme without them paint as it did
+    private static Theme Unchanged(Theme t)
+    {
+        if (t.Syntax is not { } set) return t;
+        var was = t with { Syntax = null };
+        if (set.Brackets is not { Length: > 0 })
+            t = t with { Syntax = set with { Brackets = [t.Warning, t.Accent, t.Success] } };
+        foreach (var kind in Enum.GetValues<TokenKind>())
+        {
+            int color = was.SyntaxColor(kind);
+            if (t.SyntaxColor(kind) == color) continue;
+            var s = t.Syntax!;
+            SyntaxColors? changed = color < 0 ? null : kind switch
+            {
+                TokenKind.Constant => s with { Constant = color },
+                TokenKind.Directive => s with { Directive = color },
+                TokenKind.Escape => s with { Escape = color },
+                TokenKind.Tag => s with { Tag = color },
+                TokenKind.Attribute => s with { Attribute = color },
+                TokenKind.Heading => s with { Heading = color },
+                TokenKind.DocComment => s with { DocComment = color },
+                TokenKind.Marker => s with { Marker = color },
+                TokenKind.Link => s with { Link = color },
+                _ => null,
+            };
+            t = changed is null ? t.With(Theme.SyntaxRole(kind), color) : t with { Syntax = changed };
+        }
+        return t;
     }
 
     private static string Or(string? s) => s is null ? "-" : $"[{s}]";

@@ -201,8 +201,13 @@ fn port(script: &Script) -> Reply {
                 let json = l.text().to_owned();
                 let fallback = l.text();
                 let fallback = (fallback != "-").then(|| built_in(fallback)).flatten();
-                let mine = Theme { accent: Color::rgb(1, 2, 3), ..Theme::NIGHT_RGB };
-                let r = file::parse(&json, |n| (n == "mine").then_some(mine), fallback);
+                let resolve = |name: &str| match name {
+                    "mine" => Some(Theme { accent: Color::rgb(1, 2, 3), ..Theme::NIGHT_RGB }),
+                    // no code colours, and a role left to the terminal
+                    "bare" => Some(Theme { syntax: None, dim: Color::DEFAULT, ..Theme::NIGHT }),
+                    _ => None,
+                };
+                let r = file::parse(&json, resolve, fallback);
                 let problems: Vec<&str> = r
                     .problems
                     .iter()
@@ -376,7 +381,7 @@ fn color_value(rng: &mut Rng) -> String {
 
 fn member(rng: &mut Rng, key: &str, value: &str) -> String {
     let gap = *rng.pick(&["", " ", "\n", " // note\n", "/* c */", "\r\n\t"]);
-    let before = if rng.one_in(30) { "/* c */" } else { " " };
+    let before = if rng.one_in(200) { "/* c */" } else { " " };
     format!("{gap}{}{before}:{gap}{value}{gap}", json_string(rng, key))
 }
 
@@ -393,6 +398,8 @@ fn theme_json(rng: &mut Rng) -> String {
             "\"NIGHT-RGB\"",
             "\"mono\"",
             "\"mine\"",
+            "\"bare\"",
+            "\"bare\"",
             "\"nope\"",
             "1",
         ]);
@@ -472,10 +479,22 @@ fn damaged(rng: &mut Rng, mut json: String) -> String {
     json
 }
 
-/// A script's lone surrogate escapes would stop the C# (parity/DIVERGENCES.md).
+/// A lone surrogate escape would stop the C# (parity/DIVERGENCES.md).
 fn half_a_character(json: &str) -> bool {
-    let low = json.to_lowercase();
-    low.contains("\\ud")
+    let unit = |at: usize| {
+        let escape = json.get(at..at + 6)?.strip_prefix("\\u")?;
+        u32::from_str_radix(escape, 16).ok()
+    };
+    let mut at = 0;
+    while let Some(found) = json[at..].find('\\') {
+        at += found;
+        match unit(at) {
+            Some(0xD800..0xDC00) if matches!(unit(at + 6), Some(0xDC00..0xE000)) => at += 12,
+            Some(0xD800..0xE000) => return true,
+            _ => at += 1 + json[at + 1..].chars().next().map_or(0, char::len_utf8),
+        }
+    }
+    false
 }
 
 /// .NET's reader refuses a comment between a name and its colon (parity/DIVERGENCES.md).
@@ -518,7 +537,7 @@ fn parse_line(rng: &mut Rng, json: &str) -> String {
 fn theme_files_read_as_in_csharp() {
     let mut oracle = Oracle::start();
     let mut rng = Rng::new(7);
-    let (mut run, mut left_out) = (0, 0);
+    let (mut run, mut halves, mut commented) = (0, 0, 0);
     while run < 6000 {
         let mut json = theme_json(&mut rng);
         if rng.one_in(3) {
@@ -526,10 +545,11 @@ fn theme_files_read_as_in_csharp() {
         }
         // only an escape the damage made or cut: the generator's own come in pairs
         if half_a_character(&json) {
+            halves += 1;
             continue;
         }
         if comment_before_colon(&json) {
-            left_out += 1;
+            commented += 1;
             continue;
         }
         run += 1;
@@ -539,7 +559,8 @@ fn theme_files_read_as_in_csharp() {
         script.push("write");
         assert_same(&mut oracle, &script, port);
     }
-    assert!(left_out < 4000, "{left_out} files left out");
+    assert!(halves < 100, "{halves} files with half a character left out");
+    assert!(commented < 1000, "{commented} files with a comment before a colon left out");
 }
 
 #[test]

@@ -5,7 +5,6 @@ use std::borrow::Cow;
 use crate::color::Color;
 use crate::render::Style;
 
-/// The order is the C# one: parity scripts name a kind by its number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TokenKind {
     /// What lies between tokens.

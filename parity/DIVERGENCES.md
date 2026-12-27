@@ -155,4 +155,11 @@ reads `Low` only after a high surrogate (parity/oracle/Buffer.cs).
 - **Half a surrogate pair** (`Core/ThemeFile.cs:64`). A `\ud800` alone in a string throws out of
   `Parse`. The port reads it as U+FFFD. Pinned by
   `a_string_with_half_a_character_is_read_not_refused`.
+- **A theme written out** (`Core/ThemeFile.cs:220`). An unset field and brackets without a list
+  are left out, so the file read back takes the default theme's. The port writes what the theme
+  paints with. Pinned by `a_theme_written_out_keeps_the_field_and_brackets_it_paints_with`.
+- **Italics or brackets on a theme without code colours** (`Core/ThemeFile.cs`, `Derived`). Only
+  eight kinds are set down, so escapes, markers, links and others change colour, and brackets
+  too, even for `"italicComments": false`. The port keeps what was painted. Pinned by
+  `italics_or_no_brackets_leave_the_code_colours_as_they_were`.
 - **Why a file is not JSON** is said in the port's words; only the leading `not JSON: ` is the same.

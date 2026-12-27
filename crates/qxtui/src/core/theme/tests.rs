@@ -1,5 +1,6 @@
 use super::file::{self, Parsed};
 use super::*;
+use crate::render::Style;
 
 fn read(json: &str) -> Parsed {
     file::parse(json, |_| None, None)
@@ -122,4 +123,146 @@ fn a_comment_may_stand_before_a_colon() {
     );
     assert_eq!(r.problems, Vec::<String>::new());
     assert_eq!(r.name.as_deref(), Some("Dusk"));
+}
+
+#[test]
+fn an_escaped_surrogate_pair_is_one_character() {
+    let r = read(r#"{ "name": "\ud83d\ude00 \udbff\udfff" }"#);
+    assert_eq!(r.name.as_deref(), Some("\u{1f600} \u{10ffff}"));
+}
+
+/// The base of the two tests below: no code colours of its own, and one role left to the
+/// terminal.
+fn bare() -> Theme {
+    Theme { syntax: None, dim: Color::DEFAULT, ..Theme::NIGHT }
+}
+
+fn assert_paints_alike(got: &Theme, want: &Theme) {
+    assert_eq!(got.get(ThemeRole::Field), want.get(ThemeRole::Field));
+    for kind in TokenKind::ALL {
+        assert_eq!(got.syntax_color(kind), want.syntax_color(kind), "{kind:?}");
+    }
+    for depth in 0..12 {
+        assert_eq!(got.bracket_color(depth), want.bracket_color(depth), "bracket {depth}");
+    }
+}
+
+#[test]
+fn a_theme_written_out_keeps_the_field_and_brackets_it_paints_with() {
+    let no_list = {
+        let mut theme = Theme::NIGHT;
+        theme.syntax.as_mut().expect("code colours").brackets = Vec::new().into();
+        theme
+    };
+    for theme in [Theme::NIGHT, Theme::MONO, bare(), no_list] {
+        let r = read(&file::write(&theme, None));
+        assert_eq!(r.problems, [""; 0]);
+        assert_paints_alike(&r.theme.unwrap(), &theme);
+    }
+}
+
+#[test]
+fn italics_or_no_brackets_leave_the_code_colours_as_they_were() {
+    for json in [r#"{ "italicComments": false }"#, r#"{ "colors": { "syntax.brackets": [] } }"#] {
+        let r = file::parse(json, |_| None, Some(bare()));
+        assert_eq!(r.problems, [""; 0]);
+        let theme = r.theme.unwrap();
+        assert!(theme.syntax.is_some());
+        assert_paints_alike(&theme, &bare());
+    }
+}
+
+#[test]
+fn a_theme_file_picks_the_shadow_style() {
+    let soft = read(r#"{ "shadows": "soft" }"#);
+    assert_eq!(soft.problems, [""; 0]);
+    let soft = soft.theme.unwrap();
+    assert_eq!(soft.shadow_style, ShadowStyle::Soft);
+    let again = read(&file::write(&soft, Some("t"))).theme.unwrap();
+    assert_eq!(again.shadow_style, ShadowStyle::Soft);
+    assert_eq!(read(r#"{ "shadows": "fuzzy" }"#).problems.len(), 1);
+}
+
+fn numbered() -> SyntaxColors {
+    SyntaxColors::new([1, 2, 3, 4, 5, 6, 7, 8].map(Color::palette), &[])
+}
+
+#[test]
+fn the_control_colour_is_the_keywords_until_a_theme_sets_it() {
+    let plain = numbered();
+    let p = |i| Some(Color::palette(i));
+    assert_eq!(plain.of(TokenKind::Control), p(1));
+    let control = SyntaxColors { control: p(9), ..plain.clone() };
+    assert_eq!(control.of(TokenKind::Control), p(9));
+    assert_eq!(
+        Theme::NIGHT.syntax_color(TokenKind::Keyword),
+        Theme::NIGHT.syntax_color(TokenKind::Control)
+    );
+    let red = hex(0xff0000);
+    let file = read(r##"{ "colors": { "syntax.control": "#ff0000" } }"##);
+    assert_eq!(file.problems, [""; 0]);
+    let file = file.theme.unwrap();
+    assert_eq!(file.syntax_color(TokenKind::Control), red);
+    assert!(file::write(&file, Some("t")).contains("\"syntax.control\""));
+    // jumps take the control colour, then the keyword's, until set
+    assert_eq!(plain.of(TokenKind::Jump), p(1));
+    assert_eq!(control.of(TokenKind::Jump), p(9));
+    assert_eq!(SyntaxColors { jump: p(5), ..control }.of(TokenKind::Jump), p(5));
+    assert_eq!(file.syntax_color(TokenKind::Jump), red);
+    let both = read(r##"{ "colors": { "syntax.control": "#ff0000", "syntax.jump": "#00ff00" } }"##);
+    assert_eq!(both.problems, [""; 0]);
+    assert_eq!(both.theme.unwrap().syntax_color(TokenKind::Jump), hex(0x00ff00));
+}
+
+#[test]
+fn syntax_colors_fall_back_sensibly_for_the_new_kinds() {
+    let c = numbered();
+    let p = |i| Color::palette(i);
+    assert_eq!(c.of(TokenKind::DocComment), Some(p(5)));
+    assert_eq!(c.of(TokenKind::Marker), Some(p(8)));
+    assert_eq!(c.of(TokenKind::Link), Some(p(2)));
+    assert_eq!(c.of(TokenKind::Operator), None);
+    assert_eq!(c.style(TokenKind::Link), Style::UNDERLINE);
+    assert_eq!(c.style(TokenKind::Comment), Style::NONE);
+    let italic = SyntaxColors { italic_comments: true, ..c.clone() };
+    assert_eq!(italic.style(TokenKind::Comment), Style::ITALIC);
+    assert_eq!([0, 1, 2, 3, 4].map(|d| c.bracket(d)), [p(8), p(1), p(6), p(2), p(8)]);
+    let own = SyntaxColors { brackets: vec![p(9), p(10)].into(), ..c.clone() };
+    assert_eq!(own.bracket(2), p(9));
+
+    let theme = Theme { syntax: Some(c), ..Theme::NIGHT };
+    assert_eq!(theme.syntax_color(TokenKind::Operator), theme.text);
+    assert_eq!(theme.syntax_color(TokenKind::Inserted), theme.success);
+    assert_eq!(theme.syntax_color(TokenKind::Deleted), theme.danger);
+}
+
+#[test]
+fn a_theme_takes_named_colours_and_falls_back_to_a_built_in_role() {
+    let theme = Theme::NIGHT;
+    let accent = theme.get(ThemeRole::Accent);
+    assert_eq!(theme.named("badge", ThemeRole::Accent), accent);
+    let mine = theme.clone().with("badge", Color::palette(201)).with("gutter", Color::palette(17));
+    assert_eq!(mine.named("badge", ThemeRole::Accent), Color::palette(201));
+    assert_eq!(mine.named("gutter", ThemeRole::Faint), Color::palette(17));
+    assert_eq!(theme.named("badge", ThemeRole::Accent), accent);
+    let solid = Theme { scrollbar: ScrollbarStyle::Solid, ..mine };
+    assert_eq!(solid.named("badge", ThemeRole::Text), Color::palette(201));
+}
+
+#[test]
+fn control_colours_follow_the_state() {
+    let t = Theme::NIGHT_RGB;
+    let of = |state| t.control(state, ThemeRole::Accent, ThemeRole::Field);
+    let idle = of(WidgetState::NONE);
+    assert_eq!((idle.fg, idle.bg, idle.border), (t.text, t.get(ThemeRole::Field), t.border));
+    assert_eq!(of(WidgetState::FOCUSED).border, t.accent);
+    assert_eq!(of(WidgetState::HOVERED).fg, t.title);
+    assert_eq!(of(WidgetState::PRESSED).bg, t.accent);
+    let danger = t.control(WidgetState::PRESSED, ThemeRole::Danger, ThemeRole::Field);
+    assert_eq!(danger.bg, t.danger);
+    // disabled wins over everything else
+    let all = WidgetState::DISABLED | WidgetState::FOCUSED | WidgetState::PRESSED;
+    assert_eq!(of(all).fg, t.dim);
+    let chip = t.control(WidgetState::NONE, ThemeRole::Accent, ThemeRole::PanelBg);
+    assert_eq!(chip.bg, t.panel_bg);
 }
