@@ -247,6 +247,20 @@ fn a_struck_blank_keeps_the_line_and_the_one_after_is_not_struck() {
 }
 
 #[test]
+fn a_run_of_text_ends_where_the_underline_colour_changes() {
+    let mut r = renderer(6, 1);
+    let mut b = CellBuffer::new(6, 1);
+    let lined = plain_cell('a', ink(1), ink(2)).styled(Style::UNDERLINE);
+    for x in 0..6 {
+        let mut cell = lined;
+        cell.underline = ink(3 + u8::from(x >= 3));
+        put(&mut b, x, 0, cell);
+    }
+    let drawn = frame(&mut r, &mut b);
+    assert!(drawn.contains("58;5;3maaa\x1b[58;5;4maaa"), "{drawn:?}");
+}
+
+#[test]
 fn an_unknown_pen_is_reset_with_all_styles() {
     let mut back = CellBuffer::new(10, 2);
     put(&mut back, 0, 0, plain_cell('x', NONE, NONE).styled(Style::BOLD.with(Style::STRIKE)));

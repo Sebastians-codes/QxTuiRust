@@ -770,6 +770,13 @@ impl Frame<'_> {
                     }
                 }
                 x += 1;
+                // a repeat is looked for from each cell, so with REP they go one at a time
+                if ch.is_ascii() && !self.use_rep && pen.x == Some(x) {
+                    let (from, to) = (x as usize, right.min(content_end) as usize);
+                    let unchanged = skip_unchanged.then(|| &prev[from..to.max(from)]);
+                    x += characters(out, ink, &row[from..to.max(from)], unchanged) as i32;
+                    pen.x = (x < bw).then_some(x);
+                }
             }
         }
     }
@@ -816,6 +823,28 @@ impl Frame<'_> {
         pen.ink = Some(set_ink(out, pen.ink, fg, bg, style));
         out.extend_from_slice(b"\x1b[K");
     }
+}
+
+/// Sends the characters of the cells from the front that need nothing else: printable ASCII
+/// that the pen is already right for, and changed since `prev`, where that is given. Answers
+/// how many. Text is mostly such runs, and the loop around them has far more to ask.
+fn characters(out: &mut Vec<u8>, pen: Ink, row: &[Cell], prev: Option<&[Cell]>) -> usize {
+    let lined = pen.style.has(UNDERLINES);
+    let fits = |cell: &Cell| {
+        cell.fg == pen.fg
+            && cell.bg == pen.bg
+            && (!lined || cell.underline == pen.underline)
+            && cell.is_printable_in(pen.style)
+    };
+    let mut n = 0;
+    while let Some(cell) = row.get(n) {
+        if !fits(cell) || prev.is_some_and(|prev| cell.equals(&prev[n])) {
+            break;
+        }
+        out.push(cell.ascii());
+        n += 1;
+    }
+    n
 }
 
 /// A plain blank in the default background: nothing to see.

@@ -175,6 +175,17 @@ impl Cell {
             && self.glyph == o.glyph
     }
 
+    /// Printable ASCII in exactly this style: no image, no half of a wide character.
+    pub(super) const fn is_printable_in(&self, style: Style) -> bool {
+        let look = (style.bits() as u32) << STYLE_SHIFT;
+        (self.glyph ^ look).wrapping_sub(' ' as u32) < 0x7F - ' ' as u32
+    }
+
+    /// The character of a cell that [`Cell::is_printable_in`] said yes to.
+    pub(super) const fn ascii(&self) -> u8 {
+        self.glyph as u8
+    }
+
     /// A plain blank: no image, no half of a wide character (its style may still draw a line).
     pub const fn is_blank(&self) -> bool {
         self.glyph & (CHAR | PLACE | PAD) == ' ' as u32
