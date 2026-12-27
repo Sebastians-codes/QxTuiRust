@@ -25,6 +25,8 @@ const MIN_SKIP: i32 = 4;
 /// Rects at least this large are serialized in bands on several cores.
 const PARALLEL_CELLS: i64 = 20_000;
 const MAX_BANDS: usize = 64;
+/// What the bands wrote is joined on several cores from this many bytes on.
+const PARALLEL_BYTES: usize = 512 * 1024;
 
 const BOLD: Style = Style::BOLD;
 const UNDERLINES: Style =
@@ -551,6 +553,38 @@ struct Band {
     block: Block,
 }
 
+/// Appends what the bands wrote, in their order. A moving picture is megabytes: each thread
+/// copies what it wrote, which is still in its own cache.
+fn join(out: &mut Vec<u8>, pool: &mut Pool, bands: &mut [Mutex<Band>]) {
+    let mut lengths = [0; MAX_BANDS];
+    for (len, band) in lengths.iter_mut().zip(&mut *bands) {
+        *len = band.get_mut().unwrap_or_else(PoisonError::into_inner).out.len();
+    }
+    let total = lengths.iter().sum();
+    out.reserve(total);
+    if total < PARALLEL_BYTES {
+        for band in bands {
+            out.extend_from_slice(&band.get_mut().unwrap_or_else(PoisonError::into_inner).out);
+        }
+        return;
+    }
+    let mut rest = &mut out.spare_capacity_mut()[..total];
+    let places = lengths.map(|len| {
+        let (own, after) = std::mem::take(&mut rest).split_at_mut(len);
+        rest = after;
+        Mutex::new(own)
+    });
+    let bands = &*bands;
+    pool.run(bands.len(), &|b| {
+        let band = bands[b].lock().unwrap_or_else(PoisonError::into_inner);
+        let mut place = places[b].lock().unwrap_or_else(PoisonError::into_inner);
+        place.write_copy_of_slice(&band.out);
+    });
+    // SAFETY: `total` bytes past the end were reserved and split into the places, and each was
+    // written whole: a copy of another length panics, and `run` passes a panic on.
+    unsafe { out.set_len(out.len() + total) };
+}
+
 /// What the terminal's pen holds while a frame is written; `None` until said outright.
 #[derive(Clone, Copy, Default)]
 struct Pen {
@@ -639,9 +673,7 @@ impl Frame<'_> {
             out.flush();
         });
         let before = out.len();
-        for part in &mut kept.out[..bands] {
-            out.bytes(&part.get_mut().unwrap_or_else(PoisonError::into_inner).out);
-        }
+        join(out.whole(), &mut kept.pool, &mut kept.out[..bands]);
         // The terminal's pen is whatever the last band left. Its cursor is low if any band
         // wrote, which the frame must still know to park it.
         let low = out.len() > before || pen.y.is_some_and(|y| y > 0);

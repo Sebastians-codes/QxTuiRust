@@ -65,6 +65,12 @@ impl<'a> Sink<'a> {
         self.at = 0;
     }
 
+    /// The output itself, with all there is so far in it.
+    pub(super) fn whole(&mut self) -> &mut Vec<u8> {
+        self.flush();
+        self.out
+    }
+
     /// Takes back everything after the first `len` bytes of the output.
     pub(super) fn cut(&mut self, len: usize) {
         if len >= self.out.len() {
