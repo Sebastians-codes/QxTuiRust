@@ -393,7 +393,7 @@ fn whole_is_floor_for_every_number_not_below_zero() {
 
 #[test]
 fn a_tick_from_a_write_leaves_the_outer_tick_at_its_own_time() {
-    // enough, and of two curves, to be eased before any is written
+    // thousands of two curves
     let mut s = scheduler();
     for i in 0..3000 {
         let easing = if i % 2 == 0 { Easing::Linear } else { Easing::InQuad };
@@ -417,7 +417,7 @@ fn a_tick_from_a_write_leaves_the_outer_tick_at_its_own_time() {
 
 #[test]
 fn a_tick_from_a_write_that_takes_entries_out_ends_the_outer_one() {
-    // a few, and enough to be eased before any is written; half of them end first
+    // a few, and thousands; half of them end first
     for count in [10, 3000] {
         // the inner tick finds what the outer one is still to look at gone, and, when the
         // outer one is at the end of an animation, that very one too

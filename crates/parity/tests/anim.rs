@@ -292,10 +292,10 @@ fn animations_step_as_in_csharp() {
     }
 }
 
-/// Thousands running at once, which the port eases curve by curve before it writes any.
+/// Thousands running at once.
 fn crowd(rng: &mut Rng) -> Script {
     let mut script = Script::new("anim");
-    // now and then all of one curve, which is not gathered
+    // now and then all of one curve
     let one = rng.one_in(4).then(|| rng.below(7));
     let count = rng.range(2040, 2600);
     let mut handles = 0;

@@ -142,45 +142,7 @@ impl<T> Running<T> {
         let slack = due / 1_000_000 + self.duration / 1_000_000 + 2;
         self.start.saturating_add(self.delay).saturating_add(due - slack)
     }
-
-    #[inline]
-    fn phase(&self, now: i64, repeat: Repeat) -> Phase {
-        let elapsed = now.saturating_sub(self.start);
-        if elapsed < self.delay {
-            return Phase::Waiting;
-        }
-        let mut t = seconds(elapsed - self.delay) / self.total;
-        if t >= 1.0 {
-            // a repeat of no length has nothing to repeat: it ends like any other
-            let repeat = if t.is_infinite() { Repeat::None } else { repeat };
-            match repeat {
-                Repeat::None => return Phase::Done,
-                Repeat::Loop => t -= whole(t),
-                Repeat::Reverse => {
-                    let cycle = whole(t);
-                    let part = t - cycle;
-                    t = if cycle as i64 % 2 == 0 { part } else { 1.0 - part };
-                }
-            }
-        }
-        Phase::At(t as f32)
-    }
 }
-
-/// Where a transition stands.
-#[derive(Clone, Copy, Debug)]
-enum Phase {
-    /// Before its delay is over, or no transition at all.
-    Waiting,
-    /// On the way: the part of it done, or that part eased.
-    At(f32),
-    /// Run through, to end at exactly `to`.
-    Done,
-}
-
-/// Up to so many transitions each is eased where it is written. The processor learns the order
-/// of a few hundred curves over the frames, and gathering them only costs.
-const MANY: usize = 2048;
 
 /// Everything that is animating. `T` says what a value is for; [`Scheduler::tick`] hands it
 /// back with each step.
@@ -196,13 +158,6 @@ pub struct Scheduler<T> {
     quiet: i64,
     // the next deadline, until a timer starts, fires or is cancelled
     deadline: std::cell::Cell<Option<Option<i64>>>,
-    // Running many, a tick eases them curve by curve before it writes any: in one loop for
-    // all the processor keeps guessing which curve comes next. `phases` is by place in
-    // `running`, `by_curve` the places of each curve's transitions, gathered again only when
-    // something started or left. Kept, so a tick allocates nothing
-    phases: Vec<Phase>,
-    by_curve: [Vec<u32>; 7],
-    moved: bool,
     ticks: u64,
     // the tick that last took an entry out: an older one, back from its `write`, sees by it
     // that its places have moved
@@ -219,9 +174,6 @@ impl<T: Copy> Scheduler<T> {
             cancelled: 0,
             quiet: i64::MAX,
             deadline: std::cell::Cell::new(None),
-            phases: Vec::new(),
-            by_curve: Default::default(),
-            moved: true,
             ticks: 0,
             removed_in: 0,
         }
@@ -303,15 +255,6 @@ impl<T: Copy> Scheduler<T> {
             self.deadline.set(None);
         }
         self.running.push(running);
-        self.moved = true;
-        // room is made here, not in the tick
-        let n = self.running.len();
-        if n > MANY {
-            self.phases.reserve(n.saturating_sub(self.phases.len()));
-            for curve in &mut self.by_curve {
-                curve.reserve(n.saturating_sub(curve.len()));
-            }
-        }
         id
     }
 
@@ -332,25 +275,28 @@ impl<T: Copy> Scheduler<T> {
         !self.running.iter().any(|r| r.id == id && !r.cancelled)
     }
 
-    /// The tick's way down the places below `left`. `GATHERED`: the transitions' parts are in
-    /// `phases`. Answers how many it wrote, and how many places it left to be done without them.
-    #[inline(always)]
-    fn steps<const GATHERED: bool>(
-        &mut self,
-        left: usize,
-        now: i64,
-        write: &mut impl FnMut(&mut Self, T, Step),
-    ) -> (usize, usize) {
+    /// Advances everything to the clock's time, handing each new value to `write`, which may
+    /// start and cancel animations. Answers how many were written. Allocates nothing.
+    ///
+    /// A `write` may tick too. Where that takes anything out, it has brought all the rest up to
+    /// a later time as well, and the outer tick ends there.
+    pub fn tick(&mut self, mut write: impl FnMut(&mut Self, T, Step)) -> usize {
+        let now = steps(self.clock.now());
+        if self.transitions == 0 && self.cancelled == 0 && now < self.quiet {
+            return 0;
+        }
+        // gathered anew from what stays, and from what `write` starts
+        self.quiet = i64::MAX;
+        self.ticks += 1;
         let tick = self.ticks;
         let mut writes = 0;
         // downwards, so that what `write` starts waits for the next tick and removing by
         // swapping with the last never passes one over
-        for i in (0..left).rev() {
+        for i in (0..self.running.len()).rev() {
             let r = &mut self.running[i];
             if r.cancelled {
                 self.cancelled -= 1;
                 self.running.swap_remove(i);
-                self.moved = true;
                 self.removed_in = tick;
                 continue;
             }
@@ -360,28 +306,6 @@ impl<T: Copy> Scheduler<T> {
                 if now < r.wake {
                     continue;
                 }
-            }
-            if GATHERED && let Kind::Transition { from, to, .. } = r.kind {
-                let tag = r.tag;
-                match self.phases[i] {
-                    Phase::Waiting => continue,
-                    Phase::At(eased) => {
-                        write(self, tag, Step::Value(from + (to - from) * eased));
-                        writes += 1;
-                    }
-                    Phase::Done => {
-                        write(self, tag, Step::Value(to));
-                        writes += 1;
-                        if !self.moved_under(tick) {
-                            self.finished(i, tick);
-                        }
-                    }
-                }
-                // a `write` that ticked has moved what was gathered for
-                if self.ticks != tick {
-                    return (writes, if self.moved_under(tick) { 0 } else { i });
-                }
-                continue;
             }
             let elapsed = now.saturating_sub(r.start);
             if elapsed < r.delay {
@@ -410,9 +334,6 @@ impl<T: Copy> Scheduler<T> {
                         writes += 1;
                         if self.moved_under(tick) {
                             break;
-                        }
-                        if GATHERED && self.ticks != tick {
-                            return (writes, i);
                         }
                     }
                 }
@@ -448,18 +369,7 @@ impl<T: Copy> Scheduler<T> {
                 }
             }
         }
-        (writes, 0)
-    }
-
-    /// [`Scheduler::steps`] for a crowd, out of the way of a small tick.
-    #[inline(never)]
-    fn gathered(
-        &mut self,
-        left: usize,
-        now: i64,
-        write: &mut impl FnMut(&mut Self, T, Step),
-    ) -> (usize, usize) {
-        self.steps::<true>(left, now, write)
+        writes
     }
 
     /// Whether a tick started from a `write` of tick number `tick` took an entry out: what
@@ -472,70 +382,12 @@ impl<T: Copy> Scheduler<T> {
     /// Takes out the transition at `i`, whose last value is written.
     fn finished(&mut self, i: usize, tick: u64) {
         self.removed_in = tick;
-        self.moved = true;
         // `write` may have cancelled it, which counted it already
         if self.running.swap_remove(i).cancelled {
             self.cancelled -= 1;
         } else {
             self.transitions -= 1;
         }
-    }
-
-    /// Fills `phases` with every transition's eased part at `now`, a curve at a time. Not for
-    /// transitions that all have one curve: there is no order to guess.
-    fn ease_by_curve(&mut self, now: i64) -> bool {
-        if self.moved {
-            self.moved = false;
-            self.by_curve.iter_mut().for_each(Vec::clear);
-            for (i, r) in self.running.iter().enumerate() {
-                if let Kind::Transition { easing, .. } = r.kind {
-                    self.by_curve[easing as usize].push(i as u32);
-                }
-            }
-        }
-        if self.by_curve.iter().filter(|places| !places.is_empty()).count() < 2 {
-            return false;
-        }
-        self.phases.clear();
-        self.phases.extend(self.running.iter().map(|r| match r.kind {
-            Kind::Transition { repeat, .. } => r.phase(now, repeat),
-            Kind::Timer { .. } => Phase::Waiting,
-        }));
-        // each call names its curve, so each loop holds that curve's sum alone
-        macro_rules! ease {
-            ($($curve:ident)*) => {$(
-                for &i in &self.by_curve[Easing::$curve as usize] {
-                    if let Phase::At(t) = &mut self.phases[i as usize] {
-                        *t = Easing::$curve.apply(*t);
-                    }
-                }
-            )*};
-        }
-        ease!(Linear InQuad OutQuad InOutQuad OutCubic InOutCubic OutBack);
-        true
-    }
-
-    /// Advances everything to the clock's time, handing each new value to `write`, which may
-    /// start and cancel animations. Answers how many were written. Allocates nothing.
-    ///
-    /// A `write` may tick too. Where that takes anything out, it has brought all the rest up to
-    /// a later time as well, and the outer tick ends there.
-    pub fn tick(&mut self, mut write: impl FnMut(&mut Self, T, Step)) -> usize {
-        let now = steps(self.clock.now());
-        if self.transitions == 0 && self.cancelled == 0 && now < self.quiet {
-            return 0;
-        }
-        // gathered anew from what stays, and from what `write` starts
-        self.quiet = i64::MAX;
-        let mut left = self.running.len();
-        let mut writes = 0;
-        self.ticks += 1;
-        // not where timers make up most of it: every place is looked at
-        if self.transitions > MANY && self.transitions >= left / 2 && self.ease_by_curve(now) {
-            (writes, left) = self.gathered(left, now, &mut write);
-        }
-        writes += self.steps::<false>(left, now, &mut write).0;
-        writes
     }
 }
 
