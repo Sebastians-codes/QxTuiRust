@@ -56,7 +56,12 @@ impl SmoothedSampler {
             Some(at) => (at, false),
         };
         self.sampled_at = Some(at);
-        let f = (now_ms.saturating_sub(at) as f64 / self.interval_ms).clamp(0.0, 1.0) as f32;
+        // with no interval there is nothing to cross between two samples
+        let f = if self.interval_ms == 0.0 {
+            1.0
+        } else {
+            (now_ms.saturating_sub(at) as f64 / self.interval_ms).clamp(0.0, 1.0) as f32
+        };
         self.phase = f;
         self.value = self.previous + (self.current - self.previous) * f64::from(f);
         sampled

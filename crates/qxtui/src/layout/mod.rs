@@ -468,10 +468,12 @@ impl Layout {
                 Justify::End => lead = free,
                 Justify::SpaceBetween if gaps > 0 => (between, odd) = (free / gaps, free % gaps),
                 Justify::SpaceBetween => {}
-                Justify::SpaceAround => {
-                    between = free / n as i32;
+                // among those that take a share; with none there is nothing to place
+                Justify::SpaceAround if live > 0 => {
+                    between = free / live;
                     lead = free.saturating_sub(between.saturating_mul(gaps)) / 2;
                 }
+                Justify::SpaceAround => {}
             }
         }
 
@@ -498,13 +500,8 @@ impl Layout {
             } else {
                 let available =
                     if row { Size::new(main, cross_room) } else { Size::new(cross_room, main) };
-                // the child's own height or width came first above, so this asks its content
-                let own = if row { own_height(&s, available) } else { own_width(&s, available) };
-                let size = own.unwrap_or_else(|| {
-                    let size = intrinsic(content.measure(id, available), available);
-                    if row { size.h } else { size.w }
-                });
-                if row { s.clamp_height(size) } else { s.clamp_width(size) }
+                let size = intrinsic(content.measure(id, available), available);
+                if row { size.h } else { size.w }
             };
             let cross = if row { s.clamp_height(cross) } else { s.clamp_width(cross) };
             let cross = cross.min(cross_room).max(0);

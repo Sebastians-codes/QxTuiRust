@@ -210,33 +210,62 @@ fn a_virtual_clock_moves_only_by_hand() {
 fn a_size_glides_to_a_new_target() {
     let mut s = scheduler();
     let mut eased = Eased::default();
-    assert_eq!(eased.follow(23, Some(&mut s), 0), 23);
-    assert_eq!(eased.follow(4, Some(&mut s), 0), 23);
+    assert_eq!(eased.follow(23, true, &mut s, 0), 23);
+    assert_eq!(eased.follow(4, true, &mut s, 0), 23);
     s.clock.advance(millis(40));
     s.tick(|_, _, step| {
         let Step::Value(v) = step else { panic!("a value") };
         eased.write(v);
     });
-    let mid = eased.follow(4, Some(&mut s), 0);
+    let mid = eased.follow(4, true, &mut s, 0);
     assert!(mid > 4 && mid < 23, "{mid}");
     s.clock.advance(millis(400));
     s.tick(|_, _, step| {
         let Step::Value(v) = step else { panic!("a value") };
         eased.write(v);
     });
-    assert_eq!(eased.follow(4, Some(&mut s), 0), 4);
+    assert_eq!(eased.follow(4, true, &mut s, 0), 4);
 }
 
 #[test]
-fn a_sampler_smooths_and_interpolates() {
-    let mut s = SmoothedSampler::new(100.0, 0.5);
-    assert!(s.update(0, || 10.0));
+fn a_sampler_samples_at_its_interval_and_interpolates_between() {
+    let mut s = SmoothedSampler::new(100.0, 1.0);
+    assert!(s.update(0, || 0.0));
+    assert_eq!(s.value().to_bits(), 0.0_f64.to_bits());
     assert!(!s.update(50, || panic!("too early")));
-    assert!((s.phase() - 0.5).abs() < 1e-6);
-    assert!(s.update(100, || 20.0));
-    assert_eq!(s.current().to_bits(), 15.0_f64.to_bits());
+    assert_eq!(s.value().to_bits(), 0.0_f64.to_bits());
+    assert!(s.update(100, || 10.0));
+    assert_eq!(s.current().to_bits(), 10.0_f64.to_bits());
     assert!(!s.update(150, || panic!("too early")));
-    assert!((s.value() - 12.5).abs() < 1e-9);
+    assert!((s.value() - 5.0).abs() < 1e-3);
+    assert!((s.phase() - 0.5).abs() < 1e-3);
+}
+
+#[test]
+fn a_samplers_alpha_smooths_jitter() {
+    let values = [100.0, 0.0, 100.0, 0.0];
+    let mut s = SmoothedSampler::new(10.0, 0.5);
+    s.update(0, || values[1]);
+    for (call, t) in (1..).zip([10, 20, 30, 40]) {
+        s.update(t, || values[usize::min(call, 3)]);
+    }
+    assert!(s.current() > 0.0 && s.current() < 100.0);
+}
+
+#[test]
+fn a_reset_size_is_not_written_by_the_glide_it_left() {
+    let mut s = scheduler();
+    let mut eased = Eased::default();
+    eased.follow(10, true, &mut s, 0);
+    eased.follow(20, true, &mut s, 0);
+    eased.reset(&mut s);
+    s.clock.advance(millis(40));
+    for (_, step) in tick(&mut s) {
+        if let Step::Value(v) = step {
+            eased.write(v);
+        }
+    }
+    assert_eq!(eased.follow(50, true, &mut s, 0), 50);
 }
 
 #[test]
@@ -265,4 +294,23 @@ fn a_timer_without_an_interval_never_fires() {
     s.clock.advance(millis(1));
     assert!(tick(&mut s).is_empty());
     assert_eq!(s.next_deadline(), None);
+}
+
+#[test]
+fn a_size_snapped_off_screen_stays() {
+    let mut s = scheduler();
+    let mut eased = Eased::default();
+    eased.follow(23, true, &mut s, 0);
+    eased.follow(4, true, &mut s, 0);
+    eased.follow(10, false, &mut s, 0);
+    s.clock.advance(millis(400));
+    assert!(tick(&mut s).is_empty());
+    assert_eq!(eased.follow(10, true, &mut s, 0), 10);
+}
+
+#[test]
+fn a_sampler_without_an_interval_shows_the_last_sample() {
+    let mut s = SmoothedSampler::new(0.0, 1.0);
+    s.update(0, || 7.0);
+    assert_eq!((s.value().to_bits(), s.phase().to_bits()), (7.0_f64.to_bits(), 1.0_f32.to_bits()));
 }

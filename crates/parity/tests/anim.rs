@@ -143,12 +143,11 @@ fn port(script: &Script) -> Reply {
             }
             "follow" => {
                 let target = l.int();
-                let with = l.bool().then_some(&mut scheduler);
-                let now = shared.eased.follow(target, with, EASED);
+                let now = shared.eased.follow(target, l.bool(), &mut scheduler, EASED);
                 format!("{now} {}", shared.eased.target())
             }
             "reset" => {
-                shared.eased.reset(Some(&mut scheduler));
+                shared.eased.reset(&mut scheduler);
                 continue;
             }
             "sub" => {
@@ -340,7 +339,8 @@ fn samplers_smooth_as_in_csharp() {
     let mut rng = Rng::new(7);
     for _ in 0..1000 {
         let mut script = Script::new("anim");
-        let interval = *rng.pick(&["0", "1", "16.7", "100", "1000", "-5", "0.3"]);
+        // at an interval of 0 the C# answers NaN (parity/DIVERGENCES.md)
+        let interval = *rng.pick(&["1", "16.7", "100", "1000", "-5", "0.3"]);
         let alpha = *rng.pick(&["0", "0.35", "1", "0.5", "1.5"]);
         script.push(format!("sampler {interval} {alpha}"));
         let mut now = i64::from(rng.range(-1000, 100_000));

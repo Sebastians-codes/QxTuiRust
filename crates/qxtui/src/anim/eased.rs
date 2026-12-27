@@ -28,24 +28,25 @@ impl Default for Eased {
 }
 
 impl Eased {
-    /// The size to use now, heading for `target`; without a scheduler (not on screen yet) it
-    /// snaps. The values of the glide come with `tag`: give each to [`Eased::write`].
+    /// The size to use now, heading for `target`; while not `on_screen` it snaps. The values of
+    /// the glide come with `tag`: give each to [`Eased::write`].
     pub fn follow<T: Copy>(
         &mut self,
         target: i32,
-        scheduler: Option<&mut Scheduler<T>>,
+        on_screen: bool,
+        scheduler: &mut Scheduler<T>,
         tag: T,
     ) -> i32 {
-        let Some(scheduler) = scheduler.filter(|_| !self.value.is_nan()) else {
+        if !on_screen || self.value.is_nan() {
+            // the glide left behind would write over what snapped
+            self.stop(scheduler);
             self.value = target as f32;
             self.target = target;
             return target;
-        };
+        }
         if target != self.target {
             self.target = target;
-            if let Some(run) = self.run {
-                scheduler.cancel(run);
-            }
+            self.stop(scheduler);
             let transition =
                 Transition { duration: self.duration, easing: self.easing, ..Default::default() };
             self.run = Some(scheduler.animate(self.value, target as f32, transition, tag));
@@ -63,11 +64,15 @@ impl Eased {
         self.target
     }
 
-    /// Forgets the size: the next [`Eased::follow`] snaps.
-    pub fn reset<T: Copy>(&mut self, scheduler: Option<&mut Scheduler<T>>) {
-        if let (Some(run), Some(scheduler)) = (self.run.take(), scheduler) {
+    /// Forgets the size and stops the glide: the next [`Eased::follow`] snaps.
+    pub fn reset<T: Copy>(&mut self, scheduler: &mut Scheduler<T>) {
+        self.stop(scheduler);
+        self.value = f32::NAN;
+    }
+
+    fn stop<T: Copy>(&mut self, scheduler: &mut Scheduler<T>) {
+        if let Some(run) = self.run.take() {
             scheduler.cancel(run);
         }
-        self.value = f32::NAN;
     }
 }

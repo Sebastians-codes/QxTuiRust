@@ -377,3 +377,38 @@ fn a_negative_viewport_gives_an_empty_root() {
     let at = super::near(crate::geom::Point::new(1, 1), Size::new(4, 4), screen, 1, false);
     assert_eq!((at.w, at.h), (0, 0));
 }
+
+#[test]
+fn a_box_goes_under_its_anchor_or_above_when_there_is_no_room() {
+    let screen = Rect::new(0, 0, 80, 24);
+    let near = |x, y, screen, gap, above| {
+        super::near(crate::geom::Point::new(x, y), Size::new(20, 5), screen, gap, above)
+    };
+    assert_eq!(near(10, 5, screen, 1, false), Rect::new(10, 6, 20, 5));
+    // above: its last row is the row over the anchor
+    assert_eq!(near(10, 20, screen, 1, false), Rect::new(10, 15, 20, 5));
+    assert_eq!(near(75, 5, screen, 1, false), Rect::new(60, 6, 20, 5));
+    // cut to what is left
+    assert_eq!(near(10, 0, Rect::new(0, 0, 80, 4), 2, false), Rect::new(10, 2, 20, 2));
+    assert_eq!(near(10, 5, screen, 1, true), Rect::new(10, 0, 20, 5));
+}
+
+#[test]
+fn space_around_shares_among_the_children_that_show() {
+    let root = Style { justify: Justify::SpaceAround, ..row() };
+    let hidden = Style { collapsed: true, ..wide(4) };
+    let (tree, _, ids) = laid_out(root, [wide(4), wide(4), hidden], 20, 1);
+    assert_eq!((tree.rect(ids[0]).x, tree.rect(ids[1]).x), (3, 13));
+}
+
+#[test]
+fn append_moves_a_child_and_detach_forgets_its_parent() {
+    let mut tree = Layout::new();
+    let (a, b) = (tree.add(row()), tree.add(row()));
+    let child = tree.add_child(a, wide(1));
+    tree.append(b, child);
+    assert_eq!((tree.children(a), tree.children(b)), (&[][..], &[child][..]));
+    assert_eq!(tree.parent(child), Some(b));
+    tree.detach(child);
+    assert_eq!((tree.children(b), tree.parent(child)), (&[][..], None));
+}

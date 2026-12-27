@@ -1,6 +1,8 @@
 //! A versioned value. Writing an equal one neither bumps the version nor tells anybody: that is
 //! what keeps a clean UI clean.
 
+use std::any::Any;
+
 /// Names a subscription of one [`Signal`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Subscription(u64);
@@ -14,7 +16,7 @@ pub struct Signal<T> {
     subscribers: Vec<Subscriber<T>>,
 }
 
-impl<T: PartialEq> Signal<T> {
+impl<T: PartialEq + 'static> Signal<T> {
     pub fn new(value: T) -> Self {
         Self { value, version: 0, subscribed: 0, subscribers: Vec::new() }
     }
@@ -52,10 +54,14 @@ impl<T: PartialEq> Signal<T> {
     }
 }
 
-/// Equal, and a value that equals nothing (a float's NaN) is the same as another such.
-#[allow(clippy::eq_op)]
-fn same<T: PartialEq>(a: &T, b: &T) -> bool {
-    a == b || (a != a && b != b)
+/// Equal, or both a float's NaN, which equals nothing. A NaN inside a larger value makes it
+/// differ from itself: that tells once too often, never once too few.
+fn same<T: PartialEq + 'static>(a: &T, b: &T) -> bool {
+    let nan = |v: &dyn Any| {
+        v.downcast_ref::<f32>().is_some_and(|f| f.is_nan())
+            || v.downcast_ref::<f64>().is_some_and(|f| f.is_nan())
+    };
+    a == b || (nan(a) && nan(b))
 }
 
 #[cfg(test)]
@@ -113,5 +119,12 @@ mod tests {
         signal.unsubscribe(id);
         signal.set(1);
         assert_eq!(signal.version(), 1);
+    }
+
+    #[test]
+    fn a_change_beside_a_nan_is_told() {
+        let mut signal = Signal::new((f32::NAN, 1));
+        signal.set((f32::NAN, 2));
+        assert_eq!((signal.get().1, signal.version()), (2, 1));
     }
 }

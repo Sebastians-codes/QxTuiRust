@@ -95,7 +95,10 @@ public static class Anims
                 case "follow":
                 {
                     int target = l.Int();
-                    int now = eased.Follow(target, l.Bool() ? scheduler : null, () => log.Append("e "));
+                    bool shown = l.Bool();
+                    // the port stops a glide it snaps over: the C# lets it write on
+                    if (!shown) eased.Reset();
+                    int now = eased.Follow(target, shown ? scheduler : null, () => log.Append("e "));
                     reply.Add($"{now} {eased.Target}");
                     break;
                 }
