@@ -88,6 +88,13 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   by `an_escape_sequence_ends_an_unfinished_string`, `a_lone_esc_gets_out_of_a_string` and
   `a_string_without_an_esc_waits_however_long` (`terminal/keys/tests.rs`). Decided by the
   overseer.
+- **Writing nothing to a gone output** (`Terminal/StreamTerminal.cs:220`). The C# hands an
+  empty span to the stream, and one that throws marks the output closed. `write_all` of no
+  bytes never calls the output, so the port finds it gone at the next real write. An empty
+  write says nothing about the output. Parity writes no empty text.
+  Test: `writing_nothing_says_nothing_about_the_output` (`terminal/stream.rs`). Agreed by the
+  overseer.
+
 
 ## Cells and painting
 

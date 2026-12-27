@@ -350,4 +350,13 @@ mod tests {
         terminal.enter().unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
+
+    #[test]
+    fn writing_nothing_says_nothing_about_the_output() {
+        let (ours, _far) = UnixStream::pair().unwrap();
+        let size = Size { w: 20, h: 5 };
+        let terminal = StreamTerminal::new(ours.into(), Failing, size).unwrap();
+        terminal.writer().write_all(b"").unwrap();
+        assert!(!terminal.closed());
+    }
 }
