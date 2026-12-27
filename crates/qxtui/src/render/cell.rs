@@ -1,0 +1,209 @@
+//! One terminal cell, 16 bytes (the C# cell is 24): the diff, the copy to the front buffer and
+//! every fill are bound by memory, so a third less of it is a third less work.
+
+use crate::Color;
+
+/// What a cell shows besides its character and colours.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
+#[repr(transparent)]
+pub struct Style(u16);
+
+impl Style {
+    pub const NONE: Style = Style(0);
+    pub const BOLD: Style = Style(1);
+    /// A line through the cell (SGR 9), its blanks too.
+    pub const STRIKE: Style = Style(1 << 1);
+    pub const ITALIC: Style = Style(1 << 2);
+    /// A straight underline (SGR 4).
+    pub const UNDERLINE: Style = Style(1 << 3);
+    /// Two lines (SGR 4:2); set with `UNDERLINE`.
+    pub const DOUBLE_UNDERLINE: Style = Style(1 << 4);
+    /// A wavy line (SGR 4:3); set with `UNDERLINE`.
+    pub const CURLY_UNDERLINE: Style = Style(1 << 5);
+    /// Dim (SGR 2).
+    pub const FAINT: Style = Style(1 << 6);
+    pub const BLINK: Style = Style(1 << 7);
+
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
+
+    /// Bits that are no style are dropped.
+    pub const fn from_bits(bits: u16) -> Self {
+        Self(bits & 0xFF)
+    }
+
+    pub const fn has(self, other: Style) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    pub const fn with(self, other: Style) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub const fn without(self, other: Style) -> Self {
+        Self(self.0 & !other.0)
+    }
+}
+
+impl std::ops::BitOr for Style {
+    type Output = Style;
+    fn bitor(self, o: Style) -> Style {
+        self.with(o)
+    }
+}
+
+/// One cell. Two cells are equal exactly when their 16 bytes are: there is no padding.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(C, align(16))]
+pub struct Cell {
+    pub fg: Color,
+    pub bg: Color,
+    /// The underline's colour (SGR 58); default is the text's own.
+    pub underline: Color,
+    // bits 0..21 the character (or an image cell's place), then the flags below, then Style
+    glyph: u32,
+}
+
+const CHAR: u32 = 0x1F_FFFF;
+const PLACE: u32 = 1 << 21;
+const PAD: u32 = 1 << 22;
+const STYLE_SHIFT: u32 = 23;
+const PLACE_COL_BITS: u32 = 10;
+
+impl Cell {
+    /// A blank in the terminal's own colours.
+    pub const EMPTY: Cell = Cell::new(' ', Color::DEFAULT, Color::DEFAULT);
+
+    pub const fn new(ch: char, fg: Color, bg: Color) -> Self {
+        Self { fg, bg, underline: Color::DEFAULT, glyph: ch as u32 }
+    }
+
+    pub const fn styled(mut self, style: Style) -> Self {
+        self.set_style(style);
+        self
+    }
+
+    /// The right half of a wide character: it shows nothing of its own, the character before
+    /// it covers it.
+    pub const fn pad(fg: Color, bg: Color) -> Self {
+        Self { fg, bg, underline: Color::DEFAULT, glyph: PAD }
+    }
+
+    /// One cell of a kitty image: its row and column in the image (each below 1024), with
+    /// the image's id as an RGB foreground.
+    pub const fn image(row: u32, col: u32, id: Color, bg: Color) -> Self {
+        debug_assert!(row < 1 << PLACE_COL_BITS && col < 1 << PLACE_COL_BITS);
+        Self {
+            fg: id,
+            bg,
+            underline: Color::DEFAULT,
+            glyph: PLACE | (row << PLACE_COL_BITS | col) & CHAR,
+        }
+    }
+
+    /// The character; a blank for an image cell or a wide character's right half.
+    pub const fn ch(&self) -> char {
+        if self.glyph & (PLACE | PAD) != 0 {
+            return ' ';
+        }
+        match char::from_u32(self.glyph & CHAR) {
+            Some(c) => c,
+            None => ' ',
+        }
+    }
+
+    /// Shows `ch` here, in place of whatever the cell was (an image's cell, half a wide
+    /// character); colours and style stay.
+    pub const fn set_ch(&mut self, ch: char) {
+        self.glyph = self.glyph & !(CHAR | PLACE | PAD) | ch as u32;
+    }
+
+    pub const fn style(&self) -> Style {
+        Style::from_bits((self.glyph >> STYLE_SHIFT) as u16)
+    }
+
+    pub const fn set_style(&mut self, style: Style) {
+        self.glyph = self.glyph & ((1 << STYLE_SHIFT) - 1) | (style.bits() as u32) << STYLE_SHIFT;
+    }
+
+    pub const fn is_pad(&self) -> bool {
+        self.glyph & PAD != 0
+    }
+
+    /// The row and column of the image this cell shows, if it shows one.
+    pub const fn place(&self) -> Option<(u32, u32)> {
+        if self.glyph & PLACE == 0 {
+            return None;
+        }
+        let at = self.glyph & CHAR;
+        Some((at >> PLACE_COL_BITS, at & ((1 << PLACE_COL_BITS) - 1)))
+    }
+
+    /// A plain blank: no image, no half of a wide character (its style may still draw a line).
+    pub const fn is_blank(&self) -> bool {
+        self.glyph & (CHAR | PLACE | PAD) == ' ' as u32
+    }
+}
+
+impl Default for Cell {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+impl std::fmt::Debug for Cell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.place() {
+            Some((row, col)) => write!(f, "[image {row},{col}")?,
+            None if self.is_pad() => f.write_str("[pad")?,
+            None => write!(f, "[{:?}", self.ch())?,
+        }
+        write!(f, " {:?} on {:?} {:?}]", self.fg, self.bg, self.style())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cell_is_sixteen_bytes_and_every_part_counts_in_equality() {
+        assert_eq!(size_of::<Cell>(), 16);
+        let a = Cell::new('x', Color::palette(3), Color::DEFAULT);
+        let changes: [fn(&mut Cell); 6] = [
+            |c| c.set_ch('y'),
+            |c| c.fg = Color::palette(4),
+            |c| c.bg = Color::palette(0),
+            |c| c.underline = Color::palette(1),
+            |c| c.set_style(Style::BLINK),
+            |c| *c = Cell::image(0, 0, c.fg, c.bg),
+        ];
+        for change in changes {
+            let mut b = a;
+            change(&mut b);
+            assert_ne!(a, b);
+        }
+    }
+
+    #[test]
+    fn the_parts_of_a_cell_do_not_touch_each_other() {
+        let all = Style::from_bits(0xFF);
+        let mut c = Cell::new('\u{10FFFF}', Color::rgb(1, 2, 3), Color::DEFAULT).styled(all);
+        assert_eq!((c.ch(), c.style()), ('\u{10FFFF}', all));
+        c.set_style(Style::STRIKE);
+        assert_eq!((c.ch(), c.style()), ('\u{10FFFF}', Style::STRIKE));
+        c.set_ch('a');
+        assert_eq!((c.ch(), c.style(), c.fg), ('a', Style::STRIKE, Color::rgb(1, 2, 3)));
+
+        let mut image = Cell::image(296, 295, Color::rgb(0, 0, 9), Color::DEFAULT);
+        assert_eq!((image.place(), image.ch(), image.is_blank()), (Some((296, 295)), ' ', false));
+        image.set_ch(' ');
+        assert_eq!((image.place(), image.is_blank()), (None, true));
+
+        let mut pad = Cell::pad(Color::DEFAULT, Color::DEFAULT);
+        assert!(pad.is_pad() && !pad.is_blank());
+        pad.set_ch(' ');
+        assert!(!pad.is_pad() && pad.is_blank());
+    }
+}

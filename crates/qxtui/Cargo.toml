@@ -1,0 +1,10 @@
+[package]
+name = "qxtui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A terminal UI framework: retained cells, damage isolation, flexbox layout, one clock for every animation."
+
+[lints]
+workspace = true
