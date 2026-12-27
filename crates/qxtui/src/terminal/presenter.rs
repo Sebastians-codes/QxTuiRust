@@ -40,6 +40,8 @@ struct State {
     ended: bool,
     presented: u64,
     dropped: u64,
+    /// How many sleep on `done`: waking nobody still costs a system call a frame.
+    waiters: u32,
     longest_write: Duration,
 }
 
@@ -195,8 +197,10 @@ impl Presenter {
         let mut state = self.shared.state();
         while (state.has_work() || state.writing) && !state.ended {
             let Some(left) = until.checked_duration_since(Instant::now()) else { return };
+            state.waiters += 1;
             let woken = self.shared.done.wait_timeout(state, left);
             state = woken.unwrap_or_else(PoisonError::into_inner).0;
+            state.waiters -= 1;
         }
     }
 
@@ -301,7 +305,7 @@ fn write_frames(shared: &Shared, mut output: Box<dyn Write + Send>, waker: Optio
         if output.flush().is_err() {
             return;
         }
-        {
+        let waited_for = {
             let mut state = shared.state();
             state.writing = false;
             match id {
@@ -313,8 +317,11 @@ fn write_frames(shared: &Shared, mut output: Box<dyn Write + Send>, waker: Optio
                 }
                 None => {}
             }
+            state.waiters > 0
+        };
+        if waited_for {
+            shared.done.notify_all();
         }
-        shared.done.notify_all();
     }
 }
 

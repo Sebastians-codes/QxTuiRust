@@ -105,6 +105,8 @@ pub struct StreamTerminal {
     wake: Wake,
     shared: Arc<Shared>,
     suspended: bool,
+    /// The last wait found input: the next read need not ask again.
+    ready: bool,
 }
 
 impl StreamTerminal {
@@ -124,7 +126,7 @@ impl StreamTerminal {
             waker: wake.waker(),
         });
         let output: Output = Arc::new(Mutex::new(Box::new(output)));
-        Ok(Self { input, output, wake, shared, suspended: false })
+        Ok(Self { input, output, wake, shared, suspended: false, ready: false })
     }
 
     pub fn handle(&self) -> StreamHandle {
@@ -157,7 +159,10 @@ impl Terminal for StreamTerminal {
     }
 
     fn read(&mut self, into: &mut [u8]) -> usize {
-        if self.suspended || into.is_empty() || self.closed() || !readable(self.input.as_fd()) {
+        if self.suspended || into.is_empty() || self.closed() {
+            return 0;
+        }
+        if !(std::mem::take(&mut self.ready) || readable(self.input.as_fd())) {
             return 0;
         }
         match rustix::io::read(&self.input, into) {
@@ -173,7 +178,7 @@ impl Terminal for StreamTerminal {
     fn wait(&mut self, limit: Option<Duration>) {
         // an ended input is always readable: waiting on it would spin
         let input = (!self.suspended && !self.closed()).then(|| self.input.as_fd());
-        self.wake.wait([input, None], limit);
+        [self.ready, _] = self.wake.wait([input, None], limit);
     }
 
     fn waker(&self) -> Waker {
@@ -190,6 +195,8 @@ impl Terminal for StreamTerminal {
 
     fn suspend(&mut self) {
         self.suspended = true;
+        // another reader may take what was there
+        self.ready = false;
     }
 
     fn resume(&mut self) {

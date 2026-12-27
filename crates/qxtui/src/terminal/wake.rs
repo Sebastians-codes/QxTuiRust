@@ -51,7 +51,12 @@ impl Wake {
 
     /// Sleeps until a wake, until one of `others` can be read, or until `limit` passes. A
     /// signal ends the wait too.
-    pub(super) fn wait(&self, others: [Option<BorrowedFd<'_>>; 2], limit: Option<Duration>) {
+    /// Says which of `others` have something to read, or have ended.
+    pub(super) fn wait(
+        &self,
+        others: [Option<BorrowedFd<'_>>; 2],
+        limit: Option<Duration>,
+    ) -> [bool; 2] {
         let limit = limit.map(|limit| Timespec {
             tv_sec: limit.as_secs().try_into().unwrap_or(i64::MAX),
             tv_nsec: limit.subsec_nanos().into(),
@@ -63,13 +68,22 @@ impl Wake {
             fds[n] = PollFd::from_borrowed_fd(other, PollFlags::IN);
             n += 1;
         }
-        if poll(&mut fds[..n], limit.as_ref()).is_ok() && fds[0].revents().contains(PollFlags::IN) {
+        let mut ready = [false; 2];
+        if poll(&mut fds[..n], limit.as_ref()).is_err() {
+            return ready;
+        }
+        let mut answered = fds[1..n].iter().map(|fd| !fd.revents().is_empty());
+        for (ready, other) in ready.iter_mut().zip(others) {
+            *ready = other.is_some() && answered.next() == Some(true);
+        }
+        if fds[0].revents().contains(PollFlags::IN) {
             // Read first, forget after: a wake in between writes nothing and is served by
             // this return. The other way round its byte could be read here with the flag left
             // set, and nothing would ever wake again.
             let _ = rustix::io::read(&self.pipe, &mut [0; 16]);
             self.waker.0.pending.store(false, Ordering::SeqCst);
         }
+        ready
     }
 }
 

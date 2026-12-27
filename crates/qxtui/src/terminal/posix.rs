@@ -27,6 +27,8 @@ pub struct PosixTerminal {
     resizes: Resizes,
     /// Another program has the terminal: every byte stays for it.
     paused: bool,
+    /// The last wait found input: the next read need not ask again.
+    ready: bool,
     /// The entry for the panic hook, while entered.
     entered: Option<u64>,
     gate: Arc<Gate>,
@@ -53,6 +55,7 @@ impl PosixTerminal {
             size: Size { w: 80, h: 24 },
             resizes,
             paused: false,
+            ready: false,
             entered: None,
             gate: Arc::default(),
         };
@@ -107,7 +110,7 @@ impl Terminal for PosixTerminal {
     }
 
     fn read(&mut self, into: &mut [u8]) -> usize {
-        if self.paused || !readable(self.tty.as_fd()) {
+        if self.paused || !(std::mem::take(&mut self.ready) || readable(self.tty.as_fd())) {
             return 0;
         }
         rustix::io::read(&self.tty, into).unwrap_or(0)
@@ -115,7 +118,7 @@ impl Terminal for PosixTerminal {
 
     fn wait(&mut self, limit: Option<Duration>) {
         let input = (!self.paused).then(|| self.tty.as_fd());
-        self.wake.wait([input, Some(self.resizes.fd())], limit);
+        [self.ready, _] = self.wake.wait([input, Some(self.resizes.fd())], limit);
     }
 
     fn waker(&self) -> Waker {
@@ -136,6 +139,8 @@ impl Terminal for PosixTerminal {
 
     fn suspend(&mut self) {
         self.paused = true;
+        // another program may take what was there
+        self.ready = false;
     }
 
     fn resume(&mut self) {
