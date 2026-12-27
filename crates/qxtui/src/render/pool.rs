@@ -11,13 +11,21 @@ type Work<'a> = &'a (dyn Fn(usize) + Sync);
 #[derive(Default)]
 pub(super) struct Pool {
     shared: Arc<Shared>,
-    workers: Vec<JoinHandle<()>>,
+    workers: Vec<Worker>,
+    /// The stack of the threads started from now on, to have one that fails to start.
+    #[cfg(test)]
+    stack: Option<usize>,
+}
+
+struct Worker {
+    /// Its own, so that a job wakes only those with a part in it.
+    start: Arc<Condvar>,
+    thread: JoinHandle<()>,
 }
 
 #[derive(Default)]
 struct Shared {
     state: Mutex<State>,
-    start: Condvar,
     done: Condvar,
 }
 
@@ -27,7 +35,7 @@ struct State {
     job: Option<(Work<'static>, usize)>,
     /// Counts the jobs, so that a worker takes each once.
     round: u64,
-    /// The workers that have not yet finished with the job.
+    /// The workers with a part that have not yet finished it.
     busy: usize,
     panic: Option<Box<dyn Any + Send>>,
     quit: bool,
@@ -60,11 +68,16 @@ impl Pool {
         while self.workers.len() + 1 < parts {
             let (shared, part) = (self.shared.clone(), self.workers.len() + 1);
             let seen = shared.state().round;
-            let spawned = std::thread::Builder::new()
-                .name("qxtui-render".into())
-                .spawn(move || serve(&shared, part, seen));
-            match spawned {
-                Ok(worker) => self.workers.push(worker),
+            let start = Arc::new(Condvar::new());
+            let builder = std::thread::Builder::new().name("qxtui-render".into());
+            #[cfg(test)]
+            let builder = match self.stack {
+                Some(stack) => builder.stack_size(stack),
+                None => builder,
+            };
+            let wake = start.clone();
+            match builder.spawn(move || serve(&shared, &wake, part, seen)) {
+                Ok(thread) => self.workers.push(Worker { start, thread }),
                 Err(_) => break,
             }
         }
@@ -72,15 +85,18 @@ impl Pool {
         // counting themselves out of `busy`, and `Wait` keeps this call, and so the borrow,
         // alive until `busy` is 0, also when `work(0)` panics here.
         let lent = unsafe { std::mem::transmute::<Work<'_>, Work<'static>>(work) };
+        let with_a_part = self.workers.len().min(parts.saturating_sub(1));
         {
             let mut state = self.shared.state();
             state.job = Some((lent, parts));
             // one left by a run that panicked here too
             state.panic = None;
             state.round += 1;
-            state.busy = self.workers.len();
+            state.busy = with_a_part;
         }
-        self.shared.start.notify_all();
+        for worker in &self.workers[..with_a_part] {
+            worker.start.notify_one();
+        }
         let wait = Wait(&self.shared);
         work(0);
         // the parts no thread could be started for
@@ -93,22 +109,24 @@ impl Pool {
     }
 }
 
-fn serve(shared: &Shared, part: usize, mut seen: u64) {
+fn serve(shared: &Shared, start: &Condvar, part: usize, mut seen: u64) {
     let mut state = shared.state();
     loop {
         while state.round == seen && !state.quit {
-            state = shared.start.wait(state).unwrap_or_else(PoisonError::into_inner);
+            state = start.wait(state).unwrap_or_else(PoisonError::into_inner);
         }
         if state.quit {
             return;
         }
         seen = state.round;
-        // a job of fewer parts than there are workers leaves the last ones nothing
-        let job = state.job.filter(|&(_, parts)| part < parts);
+        // one that woke by itself may find a job it has no part in, or one already over
+        let Some((work, _)) = state.job.filter(|&(_, parts)| part < parts) else {
+            continue;
+        };
         drop(state);
-        let result = job.map(|(work, _)| panic::catch_unwind(AssertUnwindSafe(|| work(part))));
+        let result = panic::catch_unwind(AssertUnwindSafe(|| work(part)));
         state = shared.state();
-        if let Some(Err(panicked)) = result {
+        if let Err(panicked) = result {
             state.panic = Some(panicked);
         }
         state.busy -= 1;
@@ -121,10 +139,10 @@ fn serve(shared: &Shared, part: usize, mut seen: u64) {
 impl Drop for Pool {
     fn drop(&mut self) {
         self.shared.state().quit = true;
-        self.shared.start.notify_all();
         for worker in self.workers.drain(..) {
+            worker.start.notify_one();
             // a worker catches its job's panics, so it ends well
-            let _ = worker.join();
+            let _ = worker.thread.join();
         }
     }
 }
@@ -193,6 +211,22 @@ mod tests {
                 assert_eq!(counts(&mut pool, parts), vec![1; parts], "round {round}");
             }
             assert_eq!(pool.workers.len(), 11);
+        });
+    }
+
+    #[test]
+    fn parts_without_a_thread_of_their_own_run_on_the_caller() {
+        within_a_minute(|| {
+            let mut pool = Pool::default();
+            // more than any system can map
+            pool.stack = Some(usize::MAX / 4);
+            assert_eq!(counts(&mut pool, 6), [1; 6]);
+            assert_eq!(pool.workers.len(), 0);
+            pool.stack = None;
+            assert_eq!(counts(&mut pool, 3), [1; 3]);
+            pool.stack = Some(usize::MAX / 4);
+            assert_eq!(counts(&mut pool, 8), [1; 8]);
+            assert_eq!(pool.workers.len(), 2);
         });
     }
 
