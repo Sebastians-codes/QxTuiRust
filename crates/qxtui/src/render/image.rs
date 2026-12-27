@@ -3,7 +3,8 @@
 //! two combining diacritics giving its row and column, in a foreground colour that names the
 //! image. Being cells, images diff, clip, scroll and sit under overlays like any text.
 
-use super::{Cell, CellBuffer, writer};
+use super::writer::{self, Sink};
+use super::{Cell, CellBuffer};
 use crate::{Color, Rect};
 
 /// The placeholder character.
@@ -48,7 +49,7 @@ pub fn diacritic_index(c: char) -> Option<u32> {
 }
 
 /// The text of a placeholder cell: U+10EEEE and the diacritics of its row and column.
-pub fn encode(out: &mut Vec<u8>, row: u32, col: u32) {
+pub(super) fn encode(out: &mut Sink<'_>, row: u32, col: u32) {
     writer::char(out, PLACEHOLDER);
     for n in [row, col] {
         writer::char(out, DIACRITICS[(n as usize).min(DIACRITICS.len() - 1)]);

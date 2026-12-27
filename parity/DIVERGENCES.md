@@ -260,6 +260,15 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   2000. The parity test passes over only such lines the C# left plain, and gives them nothing
   that opens a block. Pinned by `a_line_is_coloured_up_to_the_cut_however_long` and
   `a_comment_opened_in_a_long_line_carries_to_the_next`.
+- **An empty text of a language matches nowhere (a C# bug).** `Render/Syntax.cs`: `Matches`
+  finds an empty block opener everywhere and `FinishBlock` an empty closer at once, so a
+  block with both never gets past its place, and the highlighter loops for ever. Here an empty
+  opener, line comment or interpolation opener matches nowhere, and a block with an empty
+  closer stays open. In the C# an interpolation with an empty opener and closer loops the
+  same way at a `}` in its string (`HoleEnd`, `ScanString`), and an empty doc comment throws
+  (`d[^1]`) once a line comment matches. An empty line comment, or only one side of a block or
+  interpolation empty, it gets through. No language it brings has an empty one. Pinned by `an_empty_text_of_a_language_matches_nowhere` and
+  `a_block_with_an_empty_closer_stays_open` (`text/syntax/reading_tests.rs`).
 - **A rule is a function, not a regular expression.** The application brings what matches; the
   library has no regex engine, and so no 50 ms budget against a runaway pattern.
 
@@ -333,8 +342,11 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
 - **A detached widget keeps its app** (`Core/Widget.cs:214`, `Core/App.cs:551`, a C# bug). A
   widget once on screen never forgets the app, so adding or removing under it, detached as it
   is, still registers the child and lays the whole screen out: a label whose text has changed
-  since gets its new width then. The port does nothing off screen. The scripts leave detached
-  subtrees as they are (`crates/parity/tests/screen.rs`).
+  since gets its new width then. A removal there also blanks, on the visible screen, the cells
+  the removed widget last painted (`DetachSubtree`, `erase`). In the port adding, removing,
+  detaching and attaching under a detached widget do nothing on screen; the scripts skip
+  those four there and do the rest (`crates/parity/tests/screen.rs`). Setting a style or
+  collapsing one there asks for a layout in both.
   Test: `what_is_added_off_screen_asks_for_no_layout`. Put to the overseer.
 - **Taken out under the pointer** (`Core/App.cs`, the unmounting's `CheckFocus`, a C# bug). A
   widget detached or moved while hovered or pressed is forgotten by the app but keeps its own
