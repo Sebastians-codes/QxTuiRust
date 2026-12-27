@@ -88,7 +88,7 @@ fn moves<T: PartialEq>(a: &[T], b: &[T], max_cost: usize) -> Option<Vec<Move>> {
         let (first, rest) = row.split_at_mut(1);
         let mut below = first[0];
         // a pair is a diagonal of this round and the one above it
-        for (i, pair) in rest.chunks_exact_mut(2).enumerate() {
+        for (i, pair) in rest.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let k = 2 * i as i32 - d;
             let above = pair[1];
             let mut x = if k == -d || (k != d && below < above) { above } else { below + 1 };
