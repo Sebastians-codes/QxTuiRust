@@ -7,4 +7,4 @@ mod ui;
 mod widget;
 
 pub use ui::{App, Id, Ui, WidgetId};
-pub use widget::{Cx, Node, Place, Styled, Tree, View, Widget};
+pub use widget::{Cx, Flags, Node, Place, Styled, Tree, View, Widget};

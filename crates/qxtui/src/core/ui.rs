@@ -9,16 +9,38 @@ use std::time::Duration;
 use crate::anim::Clock;
 use crate::core::canvas::Canvas;
 use crate::core::theme::{Theme, ThemeRole};
-use crate::core::widget::{Cx, Erased, Node, Place, View, Widget};
+use crate::core::widget::{Cx, Erased, Flags, Node, Place, View, Widget};
 use crate::layout::{Content, Layout, NodeId, Style};
 use crate::render::{Cell, CellBuffer, RenderResult, Renderer, Style as CellStyle};
+use crate::terminal::KeyEvent;
 use crate::{Rect, Size};
+
+mod input;
 
 /// The application: its state, and the one place its messages arrive.
 pub trait App: Sized + 'static {
     type Msg: 'static;
 
     fn update(&mut self, ui: &mut Ui<Self>, msg: Self::Msg);
+
+    /// Sees every key first, ahead of the focused widget; `true` keeps it.
+    fn key_preview(&mut self, _ui: &mut Ui<Self>, _key: &KeyEvent) -> bool {
+        false
+    }
+
+    /// A key nothing before wanted.
+    fn on_key(&mut self, _ui: &mut Ui<Self>, _key: &KeyEvent) {}
+
+    /// A key came up and the focused widget did not keep it.
+    fn on_key_release(&mut self, _ui: &mut Ui<Self>, _key: &KeyEvent) {}
+
+    /// Text was pasted. `false`: it is typed as keys instead.
+    fn on_paste(&mut self, _ui: &mut Ui<Self>, _text: &str) -> bool {
+        false
+    }
+
+    /// The keyboard went to another widget, or to none.
+    fn focus_changed(&mut self, _ui: &mut Ui<Self>, _to: Option<WidgetId>) {}
 }
 
 /// How long the terminal has to hold still after a resize before the screen is sent once more:
@@ -131,6 +153,8 @@ pub(crate) struct Store<A: App> {
     tag: u32,
     slots: Vec<Slot<A>>,
     pub(crate) theme: Theme,
+    /// May be stale: read it through [`Ui::focused`].
+    pub(crate) focus: Option<WidgetId>,
 }
 
 impl<A: App> Store<A> {
@@ -140,9 +164,19 @@ impl<A: App> Store<A> {
             .then_some(id.index as usize)
     }
 
-    fn id(&self, index: u32) -> WidgetId {
+    pub(crate) fn id(&self, index: u32) -> WidgetId {
         let generation = self.slots[index as usize].generation;
         WidgetId { ui: self.tag, index, generation }
+    }
+
+    /// Whether `id` is the widget in `slot` or lies under it.
+    pub(crate) fn within(&self, id: WidgetId, slot: u32) -> bool {
+        let Some(at) = self.find(id) else { return false };
+        let mut at = at as u32;
+        while at != NONE && at != slot {
+            at = self.slots[at as usize].parent;
+        }
+        at == slot
     }
 
     pub(crate) fn rect(&self, index: u32) -> Rect {
@@ -168,6 +202,9 @@ enum Task {
     /// With whether it left inside [`Ui::quietly`].
     Detached(WidgetId, bool),
     Resized(WidgetId, Rect, Rect),
+    /// With the widget under it that took the keyboard.
+    DescendantFocused(WidgetId, WidgetId),
+    FocusChanged(Option<WidgetId>),
 }
 
 pub struct Ui<A: App> {
@@ -195,6 +232,7 @@ pub struct Ui<A: App> {
     needs_layout: bool,
 
     size: Size,
+    tab_cycles: bool,
 
     /// A resize the next frame has to take on.
     resized: bool,
@@ -281,6 +319,7 @@ impl<A: App> Ui<A> {
                 tag: TAG.fetch_add(1, Ordering::Relaxed),
                 slots: Vec::new(),
                 theme: Theme::default(),
+                focus: None,
             },
             layout: Layout::new(),
             node_slots: Vec::new(),
@@ -297,6 +336,7 @@ impl<A: App> Ui<A> {
             tree_changed: false,
             needs_layout: false,
             size: Size::new(width, height),
+            tab_cycles: true,
             resized: false,
             base: CellBuffer::new(width, height),
             renderer: Renderer::new(width, height),
@@ -416,6 +456,7 @@ impl<A: App> Ui<A> {
         let cover = self.store.slots[top].rect;
         vacate(&mut self.vacated, cover, self.size);
         let mut leaving = Vec::new();
+        let mut unfocused = false;
         self.stack.clear();
         self.stack.push(top as u32);
         while let Some(index) = self.stack.pop() {
@@ -426,10 +467,16 @@ impl<A: App> Ui<A> {
                 vacate(&mut self.vacated, slot.rect, self.size);
             }
             self.stack.extend(slot.children.iter());
-            leaving.push(self.store.id(index));
+            let id = self.store.id(index);
+            unfocused |= self.store.focus == Some(id);
+            leaving.push(id);
         }
         // `leaving` has parents first
         self.tasks.extend(leaving.into_iter().rev().map(|id| Task::Detached(id, quiet)));
+        // keys must not go on into a widget that is off the screen
+        if unfocused {
+            self.blur();
+        }
         self.tree_changed = true;
         self.needs_layout = true;
     }
@@ -699,6 +746,9 @@ impl<A: App> Ui<A> {
             return;
         }
         self.store.slots[index].flags ^= DISABLED;
+        if self.focused().is_some_and(|id| !self.enabled(id)) {
+            self.blur();
+        }
         self.stack.clear();
         self.stack.push(index as u32);
         while let Some(index) = self.stack.pop() {
@@ -834,6 +884,10 @@ impl<A: App> Ui<A> {
             Task::Resized(id, from, to) => {
                 self.call(id, |w, ui| w.resized(app, ui, id, from, to));
             }
+            Task::DescendantFocused(id, focused) => {
+                self.call(id, |w, ui| w.descendant_focused(app, ui, id, focused));
+            }
+            Task::FocusChanged(to) => self.with_app(app, |app, ui| app.focus_changed(ui, to)),
         }
     }
 

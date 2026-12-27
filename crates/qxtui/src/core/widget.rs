@@ -9,7 +9,15 @@ use crate::core::canvas::Canvas;
 use crate::core::theme::Theme;
 use crate::core::ui::{App, Id, Store, Ui, WidgetId};
 use crate::layout::Style;
+use crate::terminal::KeyEvent;
 use crate::{Rect, Size};
+
+/// What a widget is: asked when it matters, so it may change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Flags {
+    /// Takes the keyboard: from Tab, a press on it and [`Ui::focus`].
+    pub focusable: bool,
+}
 
 /// A thing on screen. The [`Ui`] owns it; the app holds its [`Id`].
 ///
@@ -28,6 +36,34 @@ pub trait Widget<A: App>: Any {
     fn measure(&mut self, _cx: &View<'_, A>, _room: Size) -> Size {
         Size::default()
     }
+
+    fn flags(&self) -> Flags {
+        Flags::default()
+    }
+
+    /// A key, offered to the focused widget. `true` when it used it, which also paints the
+    /// widget again.
+    fn key(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _key: &KeyEvent) -> bool {
+        false
+    }
+
+    /// A key came up while it has the focus. `true` keeps it from [`App::on_key_release`].
+    fn key_release(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _key: &KeyEvent) -> bool {
+        false
+    }
+
+    /// Text pasted to it through [`Ui::send_paste`].
+    fn paste(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _text: &str) -> bool {
+        false
+    }
+
+    /// Ctrl+A that [`Widget::key`] did not use. `true` when it selected something.
+    fn select_all(&mut self, _cx: &mut Cx<'_, A, Self::Event>) -> bool {
+        false
+    }
+
+    /// The keyboard went to a widget under it: what a view that scrolls shows it.
+    fn descendant_focused(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _focused: WidgetId) {}
 
     /// Something under it said `event`. `true` ends the event here.
     fn child(
@@ -74,6 +110,12 @@ pub(crate) trait Erased<A: App>: Any {
     fn prepare(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId);
     fn paint(&mut self, cx: &View<'_, A>, canvas: &mut Canvas<'_>);
     fn measure(&mut self, cx: &View<'_, A>, room: Size) -> Size;
+    fn flags(&self) -> Flags;
+    fn key(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, key: &KeyEvent) -> bool;
+    fn key_release(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, key: &KeyEvent) -> bool;
+    fn paste(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, text: &str) -> bool;
+    fn select_all(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId) -> bool;
+    fn descendant_focused(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, focused: WidgetId);
     fn child(
         &mut self,
         app: &mut A,
@@ -101,6 +143,30 @@ impl<A: App, W: Widget<A>> Erased<A> for W {
 
     fn measure(&mut self, cx: &View<'_, A>, room: Size) -> Size {
         Widget::measure(self, cx, room)
+    }
+
+    fn flags(&self) -> Flags {
+        Widget::flags(self)
+    }
+
+    fn key(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, key: &KeyEvent) -> bool {
+        Widget::key(self, &mut Cx::new(app, ui, me), key)
+    }
+
+    fn key_release(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, key: &KeyEvent) -> bool {
+        Widget::key_release(self, &mut Cx::new(app, ui, me), key)
+    }
+
+    fn paste(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, text: &str) -> bool {
+        Widget::paste(self, &mut Cx::new(app, ui, me), text)
+    }
+
+    fn select_all(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId) -> bool {
+        Widget::select_all(self, &mut Cx::new(app, ui, me))
+    }
+
+    fn descendant_focused(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, focused: WidgetId) {
+        Widget::descendant_focused(self, &mut Cx::new(app, ui, me), focused);
     }
 
     fn child(
@@ -168,6 +234,17 @@ impl<'a, A: App> View<'a, A> {
     /// changed.
     pub fn intact(&self) -> bool {
         self.intact
+    }
+
+    /// Whether the widget has the keyboard.
+    pub fn focused(&self) -> bool {
+        self.store.focus == Some(self.store.id(self.slot))
+    }
+
+    /// Whether the widget or one under it has the keyboard: frames light up around the
+    /// focused part.
+    pub fn has_focus_within(&self) -> bool {
+        self.store.focus.is_some_and(|id| self.store.within(id, self.slot))
     }
 
     /// Another widget, to read. `None` for a stale id, another type, or the widget itself.
