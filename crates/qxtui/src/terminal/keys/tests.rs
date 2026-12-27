@@ -329,6 +329,11 @@ fn modify_other_keys() {
 }
 
 #[test]
+fn modify_other_keys_takes_exactly_three_fields() {
+    assert_eq!(keys("\x1b[27;2~\x1b[27;2;13;5~\x1b[27;2;13;~"), []);
+}
+
+#[test]
 fn flags_reply_and_focus_events_are_not_keys() {
     let mut p = parser(b"\x1b[?31u\x1b[O\x1b[I");
     assert_eq!(p.read_key(), None);

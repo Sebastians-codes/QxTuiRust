@@ -5,6 +5,7 @@ mod input;
 mod layout;
 mod paint;
 mod render;
+mod text;
 mod theme;
 mod time;
 
@@ -22,9 +23,14 @@ pub trait Scene {
 /// Every scene by name, built when asked for.
 pub fn scenes() -> Vec<(String, Build)> {
     let mut scenes = render::scenes();
-    for more in
-        [paint::scenes(), layout::scenes(), time::scenes(), input::scenes(), theme::scenes()]
-    {
+    for more in [
+        paint::scenes(),
+        layout::scenes(),
+        time::scenes(),
+        input::scenes(),
+        theme::scenes(),
+        text::scenes(),
+    ] {
         scenes.extend(more);
     }
     scenes

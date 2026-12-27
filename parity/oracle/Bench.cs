@@ -10,11 +10,22 @@ public delegate ReadOnlySpan<byte> Step(int frame);
 /// the hashes agree, so neither side can win by doing less.</summary>
 public static class Bench
 {
-    private static readonly Dictionary<string, Func<Step>> Scenes = new[]
+    private static readonly Dictionary<string, Func<Step>> Scenes = All();
+
+    private static Dictionary<string, Func<Step>> All()
     {
-        BenchRender.Scenes(), BenchPaint.Scenes(), BenchLayout.Scenes(), BenchTime.Scenes(),
-        BenchInput.Scenes(), BenchTheme.Scenes(),
-    }.SelectMany(s => s).ToDictionary();
+        var scenes = BenchRender.Scenes();
+        foreach (var more in new[]
+        {
+            BenchPaint.Scenes(), BenchLayout.Scenes(), BenchTime.Scenes(),
+            BenchInput.Scenes(), BenchTheme.Scenes(),
+        })
+        {
+            foreach (var (name, scene) in more) scenes.Add(name, scene);
+        }
+        BenchText.Add(scenes);
+        return scenes;
+    }
 
     /// <summary>Set by a scene whose writing out would swamp the step's own time: read after
     /// the clock has stopped, and hashed like what the step wrote.</summary>

@@ -16,8 +16,10 @@ C# paths are under `parity/.ref/src/QxTui` after `make oracle`; tests under
 | Animation/*, Reactive/Signal, Core/SmoothedSampler | anim, signal | anim | done |
 | Terminal/KeyParser, MouseEvent, CprSniffer | terminal/{keys,mouse,cpr} | keys, caps | done |
 | Terminal/TerminalCaps, TerminalSequences | terminal/{caps,sequences} | caps | done |
-| Render/Syntax, SyntaxLines | text/syntax | syntax | — |
-| Render/Markdown, LineDiff, Core/Fuzzy | text/{markdown,diff,fuzzy} | text tools | — |
+| Render/Syntax, SyntaxLines | text/syntax | syntax | done |
+| Core/Fuzzy | text/{fuzzy,chars} | fuzzy, chars | done |
+| Render/LineDiff | text/diff | diff | done |
+| Render/Markdown | text/markdown | markdown | done |
 | Core/Theme, ThemeFile | core/theme | theme | done |
 | Render/KeyHints, StatusLine, HalfBlockSurface, Sparkline, Bar, RingHistory | render/… | painters | done (the menu test comes with the menus) |
 
@@ -34,6 +36,9 @@ is designed before this starts.
 ## 3. Widgets (after 2)
 
 First those xidian and Edi use, then the rest.
+
+Plasma brings its allocation case with it: a steady frame makes none (`PlasmaTests.cs:175`), in
+`crates/qxtui/tests/alloc.rs`.
 
 ## Left out for now
 

@@ -20,9 +20,14 @@ var modules = new Dictionary<string, Action<Script, Reply>>
     ["layout"] = Layouts.Run,
     ["anim"] = Anims.Run,
     ["theme"] = Themes.Run,
+    ["chars"] = Chars.Run,
+    ["fuzzy"] = Fuzz.Run,
+    ["diff"] = LineDiffs.Run,
+    ["syntax"] = Syntaxes.Run,
+    ["text"] = Texts.Run,
+    ["markdown"] = Markdowns.Run,
     ["render"] = Renders.Run,
     ["cores"] = Renders.Cores,
-    ["text"] = Texts.Run,
     ["painters"] = Painters.Run,
 };
 
