@@ -1,0 +1,213 @@
+//! `PosixTerminal` on a pseudo terminal. A file of its own: its panic hook belongs to the
+//! whole process, and a test elsewhere that panics on purpose would restore these terminals.
+
+use std::io::Write;
+use std::os::fd::OwnedFd;
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use qxtui::geom::Size;
+use qxtui::terminal::{PosixTerminal, Presenter, Terminal, restore, sequences};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
+
+fn alone() -> MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    ALONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The emulator's side of a pseudo terminal.
+struct Emulator {
+    master: OwnedFd,
+    path: PathBuf,
+}
+
+impl Emulator {
+    fn new(size: Size) -> Self {
+        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        grantpt(&master).unwrap();
+        unlockpt(&master).unwrap();
+        let name = ptsname(&master, Vec::new()).unwrap();
+        let path = PathBuf::from(name.into_string().unwrap());
+        let emulator = Self { master, path };
+        emulator.set_size(size);
+        emulator
+    }
+
+    fn set_size(&self, size: Size) {
+        let size =
+            Winsize { ws_col: size.w as u16, ws_row: size.h as u16, ws_xpixel: 0, ws_ypixel: 0 };
+        tcsetwinsize(&self.master, size).unwrap();
+    }
+
+    fn raw(&self) -> bool {
+        !tcgetattr(&self.master)
+            .unwrap()
+            .local_modes
+            .intersects(LocalModes::ICANON | LocalModes::ECHO)
+    }
+
+    fn typed(&self, bytes: &[u8]) {
+        assert_eq!(rustix::io::write(&self.master, bytes).unwrap(), bytes.len());
+    }
+
+    /// Everything that was written to the terminal.
+    fn read(&self) -> Vec<u8> {
+        let mut all = Vec::new();
+        let mut buffer = [0; 4096];
+        loop {
+            let mut fds = [PollFd::new(&self.master, PollFlags::IN)];
+            let soon = Timespec { tv_sec: 0, tv_nsec: 20_000_000 };
+            if poll(&mut fds, Some(&soon)).unwrap() == 0 {
+                return all;
+            }
+            match rustix::io::read(&self.master, &mut buffer) {
+                Ok(n @ 1..) => all.extend_from_slice(&buffer[..n]),
+                _ => return all,
+            }
+        }
+    }
+}
+
+fn read(terminal: &mut PosixTerminal) -> Vec<u8> {
+    let mut into = [0; 64];
+    let n = terminal.read(&mut into);
+    into[..n].to_vec()
+}
+
+const SIZE: Size = Size { w: 100, h: 30 };
+
+#[test]
+fn entering_makes_it_raw_and_leaving_puts_it_back() {
+    let _alone = alone();
+    let emulator = Emulator::new(SIZE);
+    let mut terminal = PosixTerminal::at(&emulator.path).unwrap();
+    assert_eq!(terminal.size(), SIZE);
+    assert!(!emulator.raw());
+    terminal.enter().unwrap();
+    assert!(emulator.raw());
+    assert_eq!(emulator.read(), sequences::ENTER);
+
+    // raw: a key arrives without a line end, byte for byte
+    emulator.typed(b"\x03q\r");
+    terminal.wait(None);
+    assert_eq!(read(&mut terminal), b"\x03q\r");
+    assert_eq!(read(&mut terminal), b"", "reading never waits");
+
+    terminal.writer().write_all(b"frame\n").unwrap();
+    assert_eq!(emulator.read(), b"frame\n", "no line end translation");
+
+    terminal.exit(true).unwrap();
+    assert!(!emulator.raw());
+    assert_eq!(emulator.read(), sequences::EXIT_MODES);
+    terminal.enter().unwrap();
+    emulator.read();
+    drop(terminal);
+    assert!(!emulator.raw());
+    assert_eq!(emulator.read(), sequences::EXIT);
+}
+
+#[test]
+fn suspended_it_leaves_every_byte_for_the_other_program() {
+    let _alone = alone();
+    let emulator = Emulator::new(SIZE);
+    let mut terminal = PosixTerminal::at(&emulator.path).unwrap();
+    terminal.enter().unwrap();
+    terminal.suspend();
+    emulator.typed(b"x");
+    assert_eq!(read(&mut terminal), b"");
+    terminal.wait(Some(Duration::from_millis(5)));
+    terminal.resume();
+    terminal.wait(None);
+    assert_eq!(read(&mut terminal), b"x");
+}
+
+#[test]
+fn a_resize_signal_ends_the_wait_and_every_terminal_asks_its_size() {
+    let _alone = alone();
+    let (one, two) = (Emulator::new(SIZE), Emulator::new(SIZE));
+    let mut first = PosixTerminal::at(&one.path).unwrap();
+    let mut second = PosixTerminal::at(&two.path).unwrap();
+    assert!(!first.take_resize() && !first.resize_pending());
+
+    let new = Size { w: 120, h: 40 };
+    one.set_size(new);
+    let me = rustix::process::getpid();
+    rustix::process::kill_process(me, rustix::process::Signal::WINCH).unwrap();
+    first.wait(None);
+    second.wait(None);
+    assert!(first.resize_pending() && second.resize_pending());
+    assert!(first.take_resize() && second.take_resize());
+    assert!(!first.take_resize());
+    assert_eq!((first.size(), second.size()), (new, SIZE));
+}
+
+/// What the panic hook leaves behind.
+fn given_back() -> Vec<u8> {
+    [&b"\x18\x1b[?2026l"[..], sequences::EXIT].concat()
+}
+
+#[test]
+fn a_panic_on_any_thread_gives_the_terminal_back_at_once() {
+    let _alone = alone();
+    let emulator = Emulator::new(SIZE);
+    let mut terminal = PosixTerminal::at(&emulator.path).unwrap();
+    terminal.enter().unwrap();
+    let mut writer = terminal.writer();
+    emulator.read();
+    assert!(std::thread::spawn(|| panic!("elsewhere")).join().is_err());
+    assert!(!emulator.raw());
+    assert_eq!(emulator.read(), given_back());
+    assert!(terminal.closed());
+    // nothing may follow the restoring bytes
+    assert!(writer.write_all(b"late frame").is_err());
+    terminal.exit(false).unwrap();
+    assert_eq!(emulator.read(), b"");
+    // and it can be taken over again
+    terminal.enter().unwrap();
+    assert!(!terminal.closed());
+    writer.write_all(b"again").unwrap();
+    assert_eq!(emulator.read(), [sequences::ENTER, b"again"].concat());
+}
+
+struct Panicking;
+
+impl Write for Panicking {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        panic!("in the writer")
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_panic_of_the_writer_thread_gives_the_terminal_back() {
+    let _alone = alone();
+    let emulator = Emulator::new(SIZE);
+    let mut terminal = PosixTerminal::at(&emulator.path).unwrap();
+    terminal.enter().unwrap();
+    emulator.read();
+    let presenter = Presenter::new(Box::new(Panicking), Some(terminal.waker())).unwrap();
+    presenter.submit(&mut b"frame".to_vec(), 1);
+    terminal.wait(None);
+    presenter.drain(Duration::from_secs(5));
+    assert!(presenter.ended() && terminal.closed() && !emulator.raw());
+    assert_eq!(emulator.read(), given_back());
+}
+
+#[test]
+fn a_panic_that_is_caught_leaves_the_terminal_alone() {
+    let _alone = alone();
+    let emulator = Emulator::new(SIZE);
+    let mut terminal = PosixTerminal::at(&emulator.path).unwrap();
+    terminal.enter().unwrap();
+    emulator.read();
+    let caught = restore::catching(|| std::panic::catch_unwind(|| panic!("caught")));
+    assert!(caught.is_err());
+    assert!(emulator.raw() && !terminal.closed());
+    assert_eq!(emulator.read(), b"");
+}

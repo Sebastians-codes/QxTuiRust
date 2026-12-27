@@ -1,0 +1,176 @@
+//! The terminal of this process on Linux and macOS: raw mode, the alternate screen, and the
+//! tty that the frame loop polls itself, so that a key reaches it with no thread between.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
+use std::os::fd::AsFd;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use rustix::fs::OFlags;
+use rustix::termios::{OptionalActions, Termios, tcgetattr, tcgetwinsize, tcsetattr};
+
+use super::restore::Gate;
+use super::wake::{Wake, readable};
+use super::winch::Resizes;
+use super::{Terminal, Waker, restore, sequences};
+use crate::geom::Size;
+
+pub struct PosixTerminal {
+    tty: File,
+    wake: Wake,
+    /// The mode found, put back on exit.
+    mode: Termios,
+    size: Size,
+    resizes: Resizes,
+    /// Another program has the terminal: every byte stays for it.
+    paused: bool,
+    /// The entry for the panic hook, while entered.
+    entered: Option<u64>,
+    gate: Arc<Gate>,
+}
+
+impl PosixTerminal {
+    /// The controlling terminal.
+    pub fn new() -> io::Result<Self> {
+        Self::at(Path::new("/dev/tty"))
+    }
+
+    pub fn at(path: &Path) -> io::Result<Self> {
+        let mut how = OpenOptions::new();
+        how.read(true).write(true).custom_flags(OFlags::NOCTTY.bits() as i32);
+        let tty = how.open(path)?;
+        let mode = tcgetattr(&tty)?;
+        // listening before the size is asked: a resize between the two would otherwise be
+        // lost, as to a pane still being laid out while it opens
+        let resizes = Resizes::listen()?;
+        let mut terminal = Self {
+            tty,
+            wake: Wake::new()?,
+            mode,
+            size: Size { w: 80, h: 24 },
+            resizes,
+            paused: false,
+            entered: None,
+            gate: Arc::default(),
+        };
+        terminal.query_size();
+        Ok(terminal)
+    }
+
+    fn query_size(&mut self) {
+        if let Ok(size) = tcgetwinsize(&self.tty)
+            && size.ws_col > 0
+            && size.ws_row > 0
+        {
+            self.size = Size { w: size.ws_col.into(), h: size.ws_row.into() };
+        }
+    }
+
+    fn forget(&mut self) {
+        if let Some(id) = self.entered.take() {
+            restore::remove(id);
+        }
+    }
+}
+
+impl Terminal for PosixTerminal {
+    fn size(&self) -> Size {
+        self.size
+    }
+
+    fn enter(&mut self) -> io::Result<()> {
+        self.forget();
+        let spare = self.tty.as_fd().try_clone_to_owned()?;
+        self.gate.open();
+        self.entered = Some(restore::add(spare, self.mode.clone(), self.gate.clone()));
+        let mut raw = self.mode.clone();
+        raw.make_raw();
+        tcsetattr(&self.tty, OptionalActions::Drain, &raw)?;
+        self.tty.write_all(sequences::ENTER)
+    }
+
+    fn exit(&mut self, keep_screen: bool) -> io::Result<()> {
+        let bytes = if keep_screen { sequences::EXIT_MODES } else { sequences::EXIT };
+        // after a panic the terminal has been put back already
+        let written = self.gate.write(|| self.tty.write_all(bytes)).unwrap_or(Ok(()));
+        // the mode is put back also when the sequences could not be written
+        tcsetattr(&self.tty, OptionalActions::Drain, &self.mode)?;
+        self.forget();
+        written
+    }
+
+    fn writer(&self) -> Box<dyn Write + Send> {
+        Box::new(Writer { tty: self.tty.try_clone(), gate: self.gate.clone() })
+    }
+
+    fn read(&mut self, into: &mut [u8]) -> usize {
+        if self.paused || !readable(self.tty.as_fd()) {
+            return 0;
+        }
+        rustix::io::read(&self.tty, into).unwrap_or(0)
+    }
+
+    fn wait(&mut self, limit: Option<Duration>) {
+        let input = (!self.paused).then(|| self.tty.as_fd());
+        self.wake.wait([input, Some(self.resizes.fd())], limit);
+    }
+
+    fn waker(&self) -> Waker {
+        self.wake.waker()
+    }
+
+    fn take_resize(&mut self) -> bool {
+        let resized = self.resizes.take();
+        if resized {
+            self.query_size();
+        }
+        resized
+    }
+
+    fn resize_pending(&self) -> bool {
+        self.resizes.pending()
+    }
+
+    fn suspend(&mut self) {
+        self.paused = true;
+    }
+
+    fn resume(&mut self) {
+        self.paused = false;
+    }
+
+    /// True after a panic elsewhere gave the terminal back: the loop has nothing to draw on.
+    fn closed(&self) -> bool {
+        self.gate.given_back()
+    }
+}
+
+impl Drop for PosixTerminal {
+    fn drop(&mut self) {
+        if self.entered.is_some() {
+            // nothing can be told of a failure here
+            let _ = self.exit(false);
+        }
+    }
+}
+
+/// The writer thread's handle on the tty.
+struct Writer {
+    tty: io::Result<File>,
+    gate: Arc<Gate>,
+}
+
+impl Write for Writer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        // out of descriptors: whoever writes is told so
+        let tty = self.tty.as_mut().map_err(|error| io::Error::from(error.kind()))?;
+        self.gate.write(|| tty.write(bytes)).unwrap_or(Err(io::ErrorKind::BrokenPipe.into()))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}

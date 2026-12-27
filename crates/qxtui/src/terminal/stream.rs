@@ -1,0 +1,353 @@
+//! A terminal that is only a pair of streams: input arrives on one, output goes to the other.
+//! No raw mode: entering and leaving only write the sequences. Its size and identity come from
+//! whoever is on the far end, through a [`StreamHandle`].
+
+use std::io::{self, Write};
+use std::os::fd::{AsFd, OwnedFd};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use super::wake::{Wake, readable};
+use super::{Identity, Terminal, Waker, sequences};
+use crate::geom::Size;
+
+type Output = Arc<Mutex<Box<dyn Write + Send>>>;
+type OnClosed = Box<dyn FnOnce() + Send>;
+
+#[derive(Default)]
+struct Told {
+    size: Size,
+    identity: Identity,
+}
+
+struct Shared {
+    told: Mutex<Told>,
+    resized: AtomicBool,
+    /// A dead client must not take its app down, so these and the call below are all that
+    /// comes of one.
+    input_closed: AtomicBool,
+    output_closed: AtomicBool,
+    on_closed: Mutex<Option<OnClosed>>,
+    waker: Waker,
+}
+
+impl Shared {
+    fn told(&self) -> MutexGuard<'_, Told> {
+        self.told.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn closed(&self) -> bool {
+        self.input_closed.load(Ordering::SeqCst) || self.output_closed.load(Ordering::SeqCst)
+    }
+
+    fn close(&self, side: &AtomicBool) {
+        side.store(true, Ordering::SeqCst);
+        // taken, so that it is called once
+        let call = self.on_closed.lock().unwrap_or_else(PoisonError::into_inner).take();
+        self.waker.wake();
+        if let Some(call) = call {
+            call();
+        }
+    }
+}
+
+/// What the far end has to say about its terminal. Any thread.
+#[derive(Clone)]
+pub struct StreamHandle(Arc<Shared>);
+
+impl StreamHandle {
+    /// The far terminal changed size: the app repaints the whole screen.
+    pub fn resize(&self, size: Size) {
+        self.0.told().size = at_least_one(size);
+        self.0.resized.store(true, Ordering::SeqCst);
+        self.0.waker.wake();
+    }
+
+    pub fn set_identity(&self, mut identity: Identity) {
+        identity.cell = Size { w: identity.cell.w.max(0), h: identity.cell.h.max(0) };
+        self.0.told().identity = identity;
+        self.0.waker.wake();
+    }
+
+    pub fn closed(&self) -> bool {
+        self.0.closed()
+    }
+
+    pub fn input_closed(&self) -> bool {
+        self.0.input_closed.load(Ordering::SeqCst)
+    }
+
+    pub fn output_closed(&self) -> bool {
+        self.0.output_closed.load(Ordering::SeqCst)
+    }
+
+    /// Calls `call` once, when the far end is found gone, on the thread that found it; at
+    /// once if it is gone already.
+    pub fn on_closed(&self, call: impl FnOnce() + Send + 'static) {
+        let mut slot = self.0.on_closed.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.0.closed() {
+            drop(slot);
+            call();
+        } else {
+            *slot = Some(Box::new(call));
+        }
+    }
+}
+
+fn at_least_one(size: Size) -> Size {
+    Size { w: size.w.max(1), h: size.h.max(1) }
+}
+
+pub struct StreamTerminal {
+    input: OwnedFd,
+    output: Output,
+    wake: Wake,
+    shared: Arc<Shared>,
+    suspended: bool,
+}
+
+impl StreamTerminal {
+    /// `input` is anything that can be polled: a socket, a pipe.
+    pub fn new(
+        input: OwnedFd,
+        output: impl Write + Send + 'static,
+        size: Size,
+    ) -> io::Result<Self> {
+        let wake = Wake::new()?;
+        let shared = Arc::new(Shared {
+            told: Mutex::new(Told { size: at_least_one(size), identity: Identity::default() }),
+            resized: AtomicBool::new(false),
+            input_closed: AtomicBool::new(false),
+            output_closed: AtomicBool::new(false),
+            on_closed: Mutex::new(None),
+            waker: wake.waker(),
+        });
+        let output: Output = Arc::new(Mutex::new(Box::new(output)));
+        Ok(Self { input, output, wake, shared, suspended: false })
+    }
+
+    pub fn handle(&self) -> StreamHandle {
+        StreamHandle(self.shared.clone())
+    }
+
+    fn send(&self, bytes: &[u8]) {
+        // never fails: a failure closes the terminal instead
+        let _ = self.writer().write_all(bytes);
+    }
+}
+
+impl Terminal for StreamTerminal {
+    fn size(&self) -> Size {
+        self.shared.told().size
+    }
+
+    fn enter(&mut self) -> io::Result<()> {
+        self.send(sequences::ENTER);
+        Ok(())
+    }
+
+    fn exit(&mut self, keep_screen: bool) -> io::Result<()> {
+        self.send(if keep_screen { sequences::EXIT_MODES } else { sequences::EXIT });
+        Ok(())
+    }
+
+    fn writer(&self) -> Box<dyn Write + Send> {
+        Box::new(Writer { output: self.output.clone(), shared: self.shared.clone() })
+    }
+
+    fn read(&mut self, into: &mut [u8]) -> usize {
+        if self.suspended || into.is_empty() || self.closed() || !readable(self.input.as_fd()) {
+            return 0;
+        }
+        match rustix::io::read(&self.input, into) {
+            Ok(n @ 1..) => n,
+            Err(rustix::io::Errno::INTR | rustix::io::Errno::AGAIN) => 0,
+            _ => {
+                self.shared.close(&self.shared.input_closed);
+                0
+            }
+        }
+    }
+
+    fn wait(&mut self, limit: Option<Duration>) {
+        // an ended input is always readable: waiting on it would spin
+        let input = (!self.suspended && !self.closed()).then(|| self.input.as_fd());
+        self.wake.wait([input, None], limit);
+    }
+
+    fn waker(&self) -> Waker {
+        self.wake.waker()
+    }
+
+    fn take_resize(&mut self) -> bool {
+        self.shared.resized.swap(false, Ordering::SeqCst)
+    }
+
+    fn resize_pending(&self) -> bool {
+        self.shared.resized.load(Ordering::SeqCst)
+    }
+
+    fn suspend(&mut self) {
+        self.suspended = true;
+    }
+
+    fn resume(&mut self) {
+        self.suspended = false;
+    }
+
+    fn identity(&self) -> Option<Identity> {
+        Some(self.shared.told().identity.clone())
+    }
+
+    fn closed(&self) -> bool {
+        self.shared.closed()
+    }
+}
+
+/// Writes to the output; after a failure it takes everything and writes nothing.
+struct Writer {
+    output: Output,
+    shared: Arc<Shared>,
+}
+
+impl Write for Writer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if !self.shared.output_closed.load(Ordering::SeqCst) {
+            let mut output = self.output.lock().unwrap_or_else(PoisonError::into_inner);
+            if output.write_all(bytes).and_then(|()| output.flush()).is_err() {
+                self.shared.close(&self.shared.output_closed);
+            }
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
+    use std::sync::atomic::AtomicUsize;
+
+    /// A terminal on one end of a socket pair, and the far end.
+    fn pair() -> (StreamTerminal, UnixStream) {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let input = ours.try_clone().unwrap().into();
+        let terminal = StreamTerminal::new(input, ours, Size { w: 20, h: 5 }).unwrap();
+        (terminal, theirs)
+    }
+
+    fn counting(handle: &StreamHandle) -> Arc<AtomicUsize> {
+        let count = Arc::new(AtomicUsize::new(0));
+        let theirs = count.clone();
+        handle.on_closed(move || {
+            theirs.fetch_add(1, Ordering::SeqCst);
+        });
+        count
+    }
+
+    fn read(terminal: &mut StreamTerminal) -> Vec<u8> {
+        let mut into = [0; 64];
+        let n = terminal.read(&mut into);
+        into[..n].to_vec()
+    }
+
+    #[test]
+    fn enter_exit_suspend_and_resume_write_only_the_sequences() {
+        let (mut terminal, mut far) = pair();
+        terminal.suspend();
+        terminal.resume();
+        terminal.enter().unwrap();
+        terminal.exit(false).unwrap();
+        terminal.exit(true).unwrap();
+        drop(terminal);
+        let mut all = Vec::new();
+        far.read_to_end(&mut all).unwrap();
+        let expected = [sequences::ENTER, sequences::EXIT, sequences::EXIT_MODES].concat();
+        assert_eq!(all, expected);
+    }
+
+    #[test]
+    fn suspended_it_reads_nothing_until_resumed() {
+        let (mut terminal, mut far) = pair();
+        terminal.suspend();
+        far.write_all(b"x").unwrap();
+        assert_eq!(read(&mut terminal), b"");
+        terminal.wait(Some(Duration::from_millis(1)));
+        terminal.resume();
+        terminal.wait(None);
+        assert_eq!(read(&mut terminal), b"x");
+        assert_eq!(read(&mut terminal), b"", "reading never waits");
+    }
+
+    #[test]
+    fn size_and_identity_are_what_the_far_end_says() {
+        let (mut terminal, _far) = pair();
+        let handle = terminal.handle();
+        assert_eq!(terminal.identity(), Some(Identity::default()));
+        assert!(!terminal.take_resize());
+        let identity = Identity {
+            term: Some("xterm-256color".into()),
+            term_program: Some("ghostty".into()),
+            color_term: Some("truecolor".into()),
+            cell: Size { w: 9, h: 18 },
+        };
+        handle.set_identity(identity.clone());
+        assert_eq!(terminal.identity(), Some(identity));
+        handle.resize(Size { w: 30, h: 0 });
+        terminal.wait(None);
+        assert!(terminal.resize_pending());
+        assert!(terminal.take_resize());
+        assert!(!terminal.resize_pending() && !terminal.take_resize());
+        assert_eq!(terminal.size(), Size { w: 30, h: 1 });
+    }
+
+    #[test]
+    fn the_end_of_input_closes_once() {
+        let (mut terminal, far) = pair();
+        let handle = terminal.handle();
+        let calls = counting(&handle);
+        assert!(!terminal.closed());
+        drop(far);
+        terminal.wait(None);
+        assert_eq!(read(&mut terminal), b"");
+        assert_eq!(read(&mut terminal), b"");
+        assert!(terminal.closed() && handle.input_closed() && !handle.output_closed());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // the input stays readable for ever: waiting must not spin on it
+        terminal.wait(Some(Duration::from_millis(1)));
+        terminal.wait(Some(Duration::from_millis(20)));
+        assert_eq!(counting(&handle).load(Ordering::SeqCst), 1, "gone already: called at once");
+    }
+
+    struct Failing;
+
+    impl Write for Failing {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_write_that_fails_closes_and_is_never_an_error() {
+        let (ours, _far) = UnixStream::pair().unwrap();
+        let size = Size { w: 20, h: 5 };
+        let mut terminal = StreamTerminal::new(ours.into(), Failing, size).unwrap();
+        let handle = terminal.handle();
+        let calls = counting(&handle);
+        terminal.writer().write_all(b"hello").unwrap();
+        assert!(terminal.closed() && handle.output_closed() && !handle.input_closed());
+        terminal.writer().write_all(b"again").unwrap();
+        terminal.enter().unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+}

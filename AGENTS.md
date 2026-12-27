@@ -64,6 +64,7 @@ Nothing depends upward or sideways except on geom and color.
   not panic here.
 - `unsafe` only where a measurement shows it pays or the system needs it, in as few lines as
   possible, with a `// SAFETY:` comment.
-- Dependencies: `rustix` for the terminal. Any other needs the overseer's yes.
+- Dependencies: `rustix` for the terminal, `libc` for signals only. Any other needs the
+  overseer's yes.
 - Comments say why, never what, and never tell the port's history ("in C# this was…").
 - Tests never touch a real terminal, clock, home folder or config.
