@@ -27,7 +27,11 @@ pub fn ellipsize(text: &str, max_width: i32) -> Cow<'_, str> {
         }
         end = next;
     }
-    Cow::Owned(format!("{}…", &text[..end]))
+    // sized once, without the formatting machinery
+    let mut cut = String::with_capacity(end + '…'.len_utf8());
+    cut.push_str(&text[..end]);
+    cut.push('…');
+    Cow::Owned(cut)
 }
 
 /// Exactly `width` columns: ellipsized when longer, padded with blanks when shorter, on the
