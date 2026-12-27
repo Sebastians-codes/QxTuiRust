@@ -10,6 +10,7 @@
 use std::cell::RefCell;
 
 use super::chars::{self, Class};
+use super::find;
 
 /// The most positions a match reports (letters past it still count for the score).
 pub const MAX_POSITIONS: usize = 256;
@@ -43,11 +44,20 @@ enum CharClass {
 /// which give an emoji the weight of two characters.
 trait Unit: Copy + Eq + Into<u16> {
     fn lower(self) -> Self;
+
+    /// The first unit that is `q`, or has it as its lower case when case is ignored.
+    fn find(units: &[Self], q: Self, case_sensitive: bool) -> Option<usize>;
 }
 
 impl Unit for u8 {
     fn lower(self) -> Self {
         self.to_ascii_lowercase()
+    }
+
+    #[inline]
+    fn find(units: &[u8], q: u8, case_sensitive: bool) -> Option<usize> {
+        let other = if case_sensitive { q } else { q.to_ascii_uppercase() };
+        find::either(units, q, other)
     }
 }
 
@@ -55,6 +65,10 @@ impl Unit for u16 {
     #[inline]
     fn lower(self) -> Self {
         chars::to_lower(self)
+    }
+
+    fn find(units: &[u16], q: u16, case_sensitive: bool) -> Option<usize> {
+        units.iter().position(|&t| t == q || (!case_sensitive && t.lower() == q))
     }
 }
 
@@ -65,6 +79,8 @@ struct Table {
     from: Vec<bool>,
     bonus: Vec<i32>,
     back: Vec<usize>,
+    /// The first place each letter of the term can take.
+    earliest: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -98,6 +114,10 @@ pub fn score_into(text: &str, query: &str, positions: &mut [usize]) -> Option<(i
     let case_sensitive = query.encode_utf16().any(|u| chars::class(u) == Class::Upper);
     SCRATCH.with_borrow_mut(|s| {
         let ascii = text.is_ascii() && query.is_ascii();
+        // most rows do not match: see that before the text is rewritten as UTF-16
+        if !ascii && !has_plain_letters(text.as_bytes(), query, case_sensitive) {
+            return None;
+        }
         if !ascii {
             s.wide.clear();
             s.starts.clear();
@@ -161,6 +181,19 @@ pub fn score_into(text: &str, query: &str, positions: &mut [usize]) -> Option<(i
             }
         }
         Some((total, kept))
+    })
+}
+
+/// Whether each term's ASCII letters are in the text in order, which a match needs. The Kelvin
+/// sign is a `k` in lower case, so a `k` is not looked for when case is ignored.
+fn has_plain_letters(text: &[u8], query: &str, case_sensitive: bool) -> bool {
+    query.split(' ').all(|term| {
+        let mut rest = text;
+        let mut wanted = term.bytes().filter(|&b| b.is_ascii() && (case_sensitive || b != b'k'));
+        wanted.all(|q| {
+            let other = if case_sensitive { q } else { q.to_ascii_uppercase() };
+            find::either(rest, q, other).map(|i| rest = &rest[i + 1..]).is_some()
+        })
     })
 }
 
@@ -238,21 +271,20 @@ fn match_term<U: Unit>(
 ) -> Option<(i32, usize)> {
     let m = term.len();
     // the window: from the first letter's first place to the last letter's last place
-    let (mut first, mut j) = (0, 0);
-    for i in 0..text.len() {
-        if eq(text, i, term, j, case_sensitive) {
-            if j == 0 {
-                first = i;
-            }
-            j += 1;
-            if j == m {
+    table.earliest.clear();
+    let mut from = 0;
+    for (j, &q) in term.iter().enumerate() {
+        loop {
+            let i = from + U::find(&text[from..], q, case_sensitive)?;
+            from = i + 1;
+            // half an emoji may be the wrong one's
+            if eq(text, i, term, j, case_sensitive) {
+                table.earliest.push(i);
                 break;
             }
         }
     }
-    if j < m {
-        return None;
-    }
+    let first = table.earliest[0];
     let last = (first..text.len())
         .rev()
         .find(|&i| eq(text, i, term, m - 1, case_sensitive))
@@ -279,7 +311,7 @@ fn align<U: Unit>(
 ) -> Option<(i32, usize)> {
     let m = term.len();
     let cells = n * m;
-    let Table { h, c, from, bonus, back } = table;
+    let Table { h, c, from, bonus, back, earliest } = table;
     if h.len() < cells {
         h.resize(cells.max(256), 0);
         c.resize(cells.max(256), 0);
@@ -296,11 +328,13 @@ fn align<U: Unit>(
         bonus
     }));
 
-    for j in 0..m {
+    for (j, &place) in earliest.iter().enumerate() {
         let row = j * n;
         let mut in_gap = false;
-        for i in 0..n {
-            let left = if i > 0 && h[row + i - 1] > NO_SCORE {
+        // before its earliest place a letter has no score, and no later step looks there
+        let start = place - first;
+        for i in start..n {
+            let left = if i > start && h[row + i - 1] > NO_SCORE {
                 h[row + i - 1] + if in_gap { GAP_EXTENSION } else { GAP_START }
             } else {
                 NO_SCORE
@@ -336,7 +370,8 @@ fn align<U: Unit>(
     }
 
     let (mut best, mut at) = (NO_SCORE, None);
-    for (i, &score) in h[(m - 1) * n..].iter().enumerate() {
+    let start = earliest[m - 1] - first;
+    for (i, &score) in (start..).zip(&h[(m - 1) * n + start..]) {
         if score > best {
             (best, at) = (score, Some(i));
         }
@@ -429,6 +464,14 @@ mod tests {
         let mut at = [0; MAX_POSITIONS];
         let (_, n) = score_into(text, query, &mut at).expect("a match");
         at[..n].to_vec()
+    }
+
+    // what has_plain_letters takes for granted
+    #[test]
+    fn no_letter_outside_ascii_but_the_kelvin_sign_is_ascii_in_lower_case() {
+        let mut odd = (0x80..=u16::MAX).filter(|&u| u.lower() < 0x80).map(Unit::lower);
+        assert!(odd.all(|u: u16| u == u16::from(b'k')));
+        assert_eq!(is_match("5 \u{212a}", "k"), 0x212a_u16.lower() == u16::from(b'k'));
     }
 
     #[test]

@@ -680,3 +680,18 @@ fn holes_nested_too_deep_stay_string_instead_of_overflowing_the_stack() {
         .unwrap();
     assert_eq!(tokens.iter().filter(|t| t.kind == Escape).count(), 1000);
 }
+
+// plain blanks and words are stepped over, so a marker that begins with one must still be found
+#[test]
+fn a_marker_may_begin_with_a_blank_or_a_letter() {
+    let language =
+        Language { line_comments: vec![" --".into(), "note".into()], ..Language::default() };
+    for (line, at) in [("a -- b", 1), ("a note b", 2)] {
+        let mut tokens = Vec::new();
+        tokenize(line, 0, &language, &mut { START }, &mut tokens);
+        assert_eq!(
+            tokens.iter().map(|t| (t.start, t.kind)).collect::<Vec<_>>(),
+            [(at, TokenKind::Comment)]
+        );
+    }
+}

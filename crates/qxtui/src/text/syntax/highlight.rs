@@ -139,12 +139,14 @@ fn is_letter_or_digit(c: char) -> bool {
     is_letter(c) || is_digit(c)
 }
 
+// code is mostly ASCII, where the classes are ranges
+
 fn is_word_start(c: char) -> bool {
-    is_letter(c) || c == '_'
+    if c.is_ascii() { c.is_ascii_alphabetic() || c == '_' } else { is_letter(c) }
 }
 
 fn is_word_char(c: char) -> bool {
-    is_letter_or_digit(c) || c == '_'
+    if c.is_ascii() { c.is_ascii_alphanumeric() || c == '_' } else { is_letter_or_digit(c) }
 }
 
 fn char_at(line: &str, i: usize) -> Option<char> {
@@ -156,11 +158,30 @@ fn char_before(line: &str, i: usize) -> Option<char> {
 }
 
 fn matches_at(line: &str, i: usize, text: &str) -> bool {
-    line.as_bytes().get(i..).is_some_and(|rest| rest.starts_with(text.as_bytes()))
+    // asked at every place of a line: the first byte turns most down before a call to compare
+    line.as_bytes().get(i..).is_some_and(|rest| {
+        text.as_bytes().first().is_none_or(|first| rest.first() == Some(first))
+            && rest.starts_with(text.as_bytes())
+    })
+}
+
+/// Whether `c` is one of `set`'s characters: nearly all are ASCII, which is a byte.
+fn has(set: &str, c: char) -> bool {
+    match u8::try_from(c) {
+        Ok(byte @ ..0x80) => set.as_bytes().contains(&byte),
+        _ => set.contains(c),
+    }
 }
 
 fn word_end(line: &str, i: usize) -> usize {
-    line[i..].find(|c| !is_word_char(c)).map_or(line.len(), |n| i + n)
+    let bytes = &line.as_bytes()[i..];
+    let plain = bytes.iter().position(|&b| !(b.is_ascii_alphanumeric() || b == b'_'));
+    let Some(plain) = plain else { return line.len() };
+    let at = i + plain;
+    if bytes[plain].is_ascii() {
+        return at;
+    }
+    line[at..].find(|c| !is_word_char(c)).map_or(line.len(), |n| at + n)
 }
 
 // ---- rules of an application's own -----------------------------------
@@ -318,6 +339,30 @@ fn diff_line(line: &str, start: usize, tokens: &mut Vec<Token>) {
 
 // ---- code ------------------------------------------------------------
 
+/// The ASCII bytes, as bits, that a comment, a string, a variable or a directive of the language
+/// can begin with.
+fn starts(language: &Language) -> u128 {
+    let markers = language.blocks.iter().map(|b| &b.open).chain(&language.line_comments);
+    let mut bits = 0;
+    for marker in markers {
+        match marker.as_bytes().first() {
+            // an empty marker is found everywhere
+            None => return u128::MAX,
+            Some(&b @ ..0x80) => bits |= 1 << b,
+            Some(_) => {}
+        }
+    }
+    let sets = [
+        &language.string_prefixes,
+        &language.quotes,
+        &language.variable_prefixes,
+        &language.directive_chars,
+    ];
+    let own = [language.lifetimes.then_some(b'\''), language.symbols.then_some(b':')];
+    let set_bytes = sets.iter().flat_map(|set| set.bytes()).filter(u8::is_ascii);
+    set_bytes.chain(own.into_iter().flatten()).fold(bits, |bits, b| bits | 1 << b)
+}
+
 /// Reads `line[start..end]` as code. No token passes `end`: what follows belongs to whoever
 /// asked (the string around a hole, the markup around a script).
 fn code(
@@ -331,22 +376,39 @@ fn code(
 ) {
     let mut i = start;
     let mut naming = false; // the last word was a definer: the next one is a function's name
+    let starts = starts(language);
     while i < end {
         if *block != START {
             i = finish_block(line, i, end, language, block, tokens, 0);
             continue;
         }
+        // most places are blanks and words that nothing of the language's own begins at
+        if let Some(&b @ ..0x80) = line.as_bytes().get(i)
+            && starts & (1 << b) == 0
+        {
+            if b == b' ' || b == b'\t' {
+                i += 1;
+                continue;
+            }
+            if b.is_ascii_alphabetic() || b == b'_' {
+                let to = word_end(line, i);
+                if let Some(kind) = word_kind(line, i, to, end, language, &mut naming) {
+                    push(tokens, i, to - i, kind);
+                }
+                i = to;
+                continue;
+            }
+        }
         let Some(c) = char_at(line, i) else { break };
         let mut opened = block_at(language, line, i, None);
         let mut skip = opened.map_or(0, |b| language.blocks[b].open.len());
         if opened.is_none()
-            && language.string_prefixes.contains(c)
+            && has(&language.string_prefixes, c)
             && (i == start || !char_before(line, i).is_some_and(is_word_char))
         {
             // a prefixed string block: $"""…""", the prefix part of the string
             let mut p = i;
-            while p < end && char_at(line, p).is_some_and(|c| language.string_prefixes.contains(c))
-            {
+            while p < end && char_at(line, p).is_some_and(|c| has(&language.string_prefixes, c)) {
                 p += char_at(line, p).map_or(1, char::len_utf8);
             }
             opened = block_at(language, line, p, Some(TokenKind::String));
@@ -367,11 +429,11 @@ fn code(
             break;
         } else if let Some(quote) = string_start(line, i, start, end, language) {
             i = scan_string(line, i, quote, end, language, tokens, holes);
-        } else if language.quotes.contains(c) {
+        } else if has(&language.quotes, c) {
             i = scan_string(line, i, i, end, language, tokens, holes);
         } else if c == '\'' && language.lifetimes {
             i = char_or_lifetime(line, i, end, language, tokens, holes);
-        } else if language.variable_prefixes.contains(c)
+        } else if has(&language.variable_prefixes, c)
             && let Some(to) = variable_end(line, i, end)
         {
             push(tokens, i, to - i, TokenKind::Variable);
@@ -385,7 +447,7 @@ fn code(
             let to = word_end(line, i + 1);
             push(tokens, i, to - i, TokenKind::Constant);
             i = to;
-        } else if language.directive_chars.contains(c)
+        } else if has(&language.directive_chars, c)
             && (i == start || char_before(line, i).is_some_and(|p| p.is_whitespace() || p == '['))
         {
             let to = word_end(line, i + c.len_utf8());
@@ -408,7 +470,7 @@ fn code(
                 naming = false; // "func (r *T)": a receiver, not a name
             }
             if matches!(language.mode, Mode::Code | Mode::Json) {
-                if "()[]{},;".contains(c) {
+                if matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';') {
                     push(tokens, i, 1, TokenKind::Punctuation);
                 } else if language.operators && is_operator(c) {
                     let mut to = i + 1;
@@ -430,7 +492,10 @@ fn code(
 }
 
 fn is_operator(c: char) -> bool {
-    "+-*/%=<>!&|^~?:".contains(c)
+    matches!(
+        c,
+        '+' | '-' | '*' | '/' | '%' | '=' | '<' | '>' | '!' | '&' | '|' | '^' | '~' | '?' | ':'
+    )
 }
 
 /// The word of ASCII letters after the spaces at `from`.
@@ -549,7 +614,7 @@ fn string_start(
     end: usize,
     language: &Language,
 ) -> Option<usize> {
-    let prefix = |j: usize| char_at(line, j).filter(|&c| language.string_prefixes.contains(c));
+    let prefix = |j: usize| char_at(line, j).filter(|&c| has(&language.string_prefixes, c));
     prefix(i)?;
     if i > start && char_before(line, i).is_some_and(is_word_char) {
         return None; // "elif" is no f-string
@@ -561,7 +626,7 @@ fn string_start(
             _ => break,
         }
     }
-    (j > i && j < end && char_at(line, j).is_some_and(|c| language.quotes.contains(c))).then_some(j)
+    (j > i && j < end && char_at(line, j).is_some_and(|c| has(&language.quotes, c))).then_some(j)
 }
 
 /// A string's plain stretches and what stands out in it.
@@ -1114,6 +1179,10 @@ fn line_comment_at(language: &Language, line: &str, i: usize, start: usize) -> b
 
 /// SCREAMING_SNAKE or ALLCAPS, two characters or more: a constant or a macro.
 fn is_constant(word: &str) -> bool {
+    // most words are turned down by their first letters
+    if word.bytes().take(2).any(|b| b.is_ascii_lowercase()) {
+        return false;
+    }
     let mut any_letter = false;
     for c in word.chars() {
         if class(unit(c)) == Class::Lower {
