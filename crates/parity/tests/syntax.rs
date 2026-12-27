@@ -156,7 +156,6 @@ fn write(out: &mut String, line: &str, tokens: &[Token]) {
     }
 }
 
-/// What the port answers, and for each part the line whose tokens it holds.
 /// The port's answers, and for each the line it read and whether its language has lifetimes.
 fn port(script: &Script) -> (Reply, Vec<(String, bool)>) {
     let mut language: Option<Arc<Language>> = None;

@@ -16,6 +16,7 @@ internal static class BenchText
         scenes["fuzzy-swedish"] = FuzzySwedish;
         scenes["diff-edits"] = () => Diff(6);
         scenes["diff-scattered"] = () => Diff(200);
+        scenes["diff-different"] = Rewritten;
         scenes["syntax-file-cs"] = () => SyntaxFile("cs", CsLines);
         scenes["syntax-file-rust"] = () => SyntaxFile("rust", RustLines);
         scenes["syntax-file-markdown"] = () => SyntaxFile("markdown", MarkdownLines);
@@ -126,6 +127,20 @@ internal static class BenchText
             }
             versions[v] = [.. now];
         }
+        return Diffed(old, versions);
+    }
+
+    // no line in common: as far as the search goes before giving up
+    private static Step Rewritten()
+    {
+        var old = new int[2000];
+        var now = new int[2000];
+        for (int i = 0; i < old.Length; i++) (old[i], now[i]) = (i, 10000 + i);
+        return Diffed(old, [now]);
+    }
+
+    private static Step Diffed(int[] old, int[][] versions)
+    {
         var o = new ArrayBufferWriter<byte>(1 << 16);
         return frame =>
         {

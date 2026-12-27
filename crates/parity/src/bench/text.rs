@@ -54,11 +54,12 @@ const TEXTS: [(&str, [&str; 10]); 4] = [
 ];
 
 pub(super) fn scenes() -> Vec<(String, Build)> {
-    let fixed: [(&str, Make); 12] = [
+    let fixed: [(&str, Make); 13] = [
         ("fuzzy-paths", fuzzy_paths),
         ("fuzzy-swedish", fuzzy_swedish),
         ("diff-edits", || diffs(6)),
         ("diff-scattered", || diffs(200)),
+        ("diff-different", rewritten),
         ("syntax-file-cs", || syntax_file("cs", &CS_LINES)),
         ("syntax-file-rust", || syntax_file("rust", &RUST_LINES)),
         ("syntax-file-markdown", || syntax_file("markdown", &MARKDOWN_LINES)),
@@ -157,6 +158,15 @@ fn diffs(edits: i32) -> Box<dyn Scene> {
             now
         })
         .collect();
+    diffed(old, versions)
+}
+
+/// No line in common: as far as the search goes before giving up.
+fn rewritten() -> Box<dyn Scene> {
+    diffed((0..2000).collect(), vec![(10000..12000).collect()])
+}
+
+fn diffed(old: Vec<i32>, versions: Vec<Vec<i32>>) -> Box<dyn Scene> {
     work(move |out, frame| {
         for h in diff(&old, &versions[frame as usize % versions.len()], MAX_COST) {
             put(out, h.old_start as i32);

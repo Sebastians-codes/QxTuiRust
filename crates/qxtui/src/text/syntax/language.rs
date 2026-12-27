@@ -1,10 +1,11 @@
 //! What a language is, the ones that come with the toolkit, and the lookup by name.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use super::TokenKind::{self, Comment, String as Text};
+use super::Words;
 use super::highlight::Token;
 use crate::text::chars::to_lower;
 
@@ -77,7 +78,7 @@ pub struct Language {
     pub line_comments: Vec<String>,
     pub blocks: Vec<Block>,
     pub quotes: String,
-    pub keywords: HashSet<String>,
+    pub keywords: Words,
     /// A word right before `(` is a function. Off where that is prose or data.
     pub has_calls: bool,
     /// Prefixes that start a preprocessor or decorator token (`#if`, `@app.route`).
@@ -86,9 +87,9 @@ pub struct Language {
     /// `x.Name`: the name is a member (a property, or a call before `(`).
     pub members: bool,
     /// Type names that look like plain words (`i32`, `string`).
-    pub types: HashSet<String>,
+    pub types: Words,
     /// Keywords that name what follows: `fn main`, `def run`.
-    pub definers: HashSet<String>,
+    pub definers: Words,
     pub interpolations: Vec<Interpolation>,
     /// Characters that can sit right before a quote and belong to the string: `f"…"`, `@"…"`.
     pub string_prefixes: String,
@@ -113,9 +114,9 @@ pub struct Language {
     /// Line comments that document.
     pub doc_comments: Vec<String>,
     /// The keywords that branch or loop. None: those of most languages.
-    pub control: Option<HashSet<String>>,
+    pub control: Option<Words>,
     /// The keywords that leave the flow or catch what leaves it. None: those of most languages.
-    pub jump: Option<HashSet<String>>,
+    pub jump: Option<Words>,
     /// Applied after the language's reading of a line, in order.
     pub rules: Vec<Rule>,
     pub scanner: Option<Arc<Scanner>>,
@@ -172,7 +173,7 @@ pub(super) fn is_jump_word(word: &str) -> bool {
 }
 
 /// A set of words from a blank-separated list.
-pub fn word_set(words: &str) -> HashSet<String> {
+pub fn word_set(words: &str) -> Words {
     words.split(' ').filter(|w| !w.is_empty()).map(String::from).collect()
 }
 
