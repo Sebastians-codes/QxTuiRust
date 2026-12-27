@@ -373,6 +373,7 @@ pub struct Ui<A: App> {
 
     // kept for their capacity
     stack: Vec<u32>,
+    changed_nodes: Vec<NodeId>,
     moved: Vec<(u32, Rect)>,
     /// What the next layout has to blank.
     vacated: Vec<Rect>,
@@ -516,6 +517,7 @@ impl<A: App> Ui<A> {
             unsent: false,
             settle_at: None,
             stack: Vec::new(),
+            changed_nodes: Vec::new(),
             moved: Vec::new(),
             vacated: Vec::new(),
             unseen: Vec::new(),
@@ -900,6 +902,7 @@ impl<A: App> Ui<A> {
     pub fn get_mut<W: Widget<A>>(&mut self, id: Id<W>) -> Option<&mut W> {
         let index = self.store.find(id.raw)?;
         self.mark(index);
+        self.layout.content_changed(self.store.slots[index].node);
         let widget = self.store.slots[index].widget.as_deref_mut()?;
         (widget as &mut dyn Any).downcast_mut()
     }
@@ -1100,6 +1103,7 @@ impl<A: App> Ui<A> {
 
     /// Lays out again in the next frame: for content that now measures differently.
     pub fn request_layout(&mut self) {
+        self.layout.all_content_changed();
         self.needs_layout = true;
     }
 
@@ -1109,6 +1113,7 @@ impl<A: App> Ui<A> {
 
     pub fn set_theme(&mut self, theme: Theme) {
         self.store.theme = theme;
+        self.layout.all_content_changed();
         // a shadow reaches rows that no widget paints
         self.overlays.lay_again();
         if self.store.ground.is_some() {
@@ -1194,7 +1199,10 @@ impl<A: App> Ui<A> {
         f: impl FnOnce(&mut dyn Erased<A>, &mut Self) -> R,
     ) -> Option<R> {
         let mut widget = match self.store.find(id) {
-            Some(index) => self.store.slots[index].widget.take()?,
+            Some(index) => {
+                self.layout.content_changed(self.store.slots[index].node);
+                self.store.slots[index].widget.take()?
+            }
             None => self.buried.get_mut(&id)?.widget.take()?,
         };
         self.running += 1;
@@ -1432,6 +1440,7 @@ impl<A: App> Ui<A> {
             }
             if slot.watched != Some(value) {
                 slot.watched = Some(value);
+                self.layout.content_changed(slot.node);
                 self.mark(i);
             }
             self.watchers[kept] = index;
@@ -1509,13 +1518,22 @@ impl<A: App> Ui<A> {
     /// blanks what they left.
     fn take_rects(&mut self, first: usize) {
         self.moved.clear();
-        for &index in &self.order[first..] {
-            let slot = &mut self.store.slots[index as usize];
-            if !self.layout.changed(slot.node) {
-                continue;
+        self.changed_nodes.clear();
+        // the page and each overlay is a tree of its own
+        if first == 0 && self.root != NONE {
+            let root = self.store.slots[self.root as usize].node;
+            self.layout.collect_changed(root, &mut self.changed_nodes);
+        }
+        for layer in 0..self.overlays.len() {
+            let slot = &self.store.slots[self.overlays.root(layer) as usize];
+            if slot.pos as usize >= first {
+                self.layout.collect_changed(slot.node, &mut self.changed_nodes);
             }
-            let (from, to) = (slot.rect, self.layout.rect(slot.node));
-            slot.rect = to;
+        }
+        for &node in &self.changed_nodes {
+            let index = self.node_slots[node.index()];
+            let slot = &mut self.store.slots[index as usize];
+            let from = std::mem::replace(&mut slot.rect, self.layout.rect(node));
             self.moved.push((index, from));
         }
         for at in 0..self.moved.len() {
