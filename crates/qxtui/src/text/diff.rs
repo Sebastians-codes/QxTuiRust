@@ -81,13 +81,14 @@ pub fn diff<T: PartialEq>(old: &[T], new: &[T], max_cost: usize) -> Vec<Hunk> {
 /// How many lines the two begin with alike. Whole blocks go first: the standard library
 /// compares slices of plain numbers as memory.
 fn common_start<T: PartialEq>(a: &[T], b: &[T]) -> usize {
-    let same = 32 * a.chunks_exact(32).zip(b.chunks_exact(32)).take_while(|(a, b)| a == b).count();
+    let blocks = a.as_chunks::<32>().0.iter().zip(b.as_chunks::<32>().0);
+    let same = 32 * blocks.take_while(|(a, b)| a == b).count();
     same + a[same..].iter().zip(&b[same..]).take_while(|(a, b)| a == b).count()
 }
 
 /// [`common_start`] from the other end.
 fn common_end<T: PartialEq>(a: &[T], b: &[T]) -> usize {
-    let blocks = a.rchunks_exact(32).zip(b.rchunks_exact(32));
+    let blocks = a.as_rchunks::<32>().1.iter().rev().zip(b.as_rchunks::<32>().1.iter().rev());
     let same = 32 * blocks.take_while(|(a, b)| a == b).count();
     let (a, b) = (&a[..a.len() - same], &b[..b.len() - same]);
     same + a.iter().rev().zip(b.iter().rev()).take_while(|(a, b)| a == b).count()
