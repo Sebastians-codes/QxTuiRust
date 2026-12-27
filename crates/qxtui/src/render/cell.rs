@@ -90,6 +90,21 @@ impl Cell {
         Self { fg, bg, underline: Color::DEFAULT, glyph: PAD }
     }
 
+    /// Makes this cell the right half of `wide`; colours and style stay.
+    ///
+    /// A pad remembers the low half of a character past U+FFFF: two such pads differ, so the
+    /// diff sees the same cells change as the C# does.
+    pub const fn set_pad(&mut self, wide: char) {
+        let cp = wide as u32;
+        let low = if cp > 0xFFFF { 0xDC00 | (cp & 0x3FF) } else { 0 };
+        self.glyph = self.glyph & !(CHAR | PLACE) | PAD | low;
+    }
+
+    /// What [`Cell::set_pad`] remembered: the low UTF-16 half of the wide character, or 0.
+    pub const fn pad_low(&self) -> u16 {
+        if self.glyph & PAD == 0 { 0 } else { (self.glyph & CHAR) as u16 }
+    }
+
     /// One cell of a kitty image: its row and column in the image (each below 1024), with
     /// the image's id as an RGB foreground.
     pub const fn image(row: u32, col: u32, id: Color, bg: Color) -> Self {

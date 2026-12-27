@@ -1,0 +1,646 @@
+//! The grid of cells widgets paint into, kept between frames.
+
+use super::{Cell, Style, width};
+use crate::{Color, Rect};
+
+/// A screenful of cells, row by row.
+///
+/// Every way of writing marks the rows it wrote, so the renderer compares only those: a screen
+/// that doesn't change costs nothing. A wide character is two cells, the second a pad; writing
+/// over either half blanks the other, because a terminal erases a wide glyph whole and a half
+/// left behind would leave stale pixels on screen.
+pub struct CellBuffer {
+    cells: Vec<Cell>,
+    row_dirty: Vec<bool>,
+    width: i32,
+    height: i32,
+    // the paint clip: from (cx0, cy0) up to (cx1, cy1); i32::MAX is "no limit", which also
+    // survives a resize
+    cx0: i32,
+    cy0: i32,
+    cx1: i32,
+    cy1: i32,
+}
+
+/// What the text writers paint with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextStyle {
+    pub fg: Color,
+    pub bg: Color,
+    pub bold: bool,
+}
+
+impl CellBuffer {
+    /// A buffer of blank cells.
+    ///
+    /// # Panics
+    /// When a side isn't positive.
+    pub fn new(width: i32, height: i32) -> Self {
+        assert!(width > 0 && height > 0, "a buffer of {width}x{height}");
+        Self {
+            cells: vec![Cell::EMPTY; width as usize * height as usize],
+            row_dirty: vec![true; height as usize],
+            width,
+            height,
+            cx0: 0,
+            cy0: 0,
+            cx1: i32::MAX,
+            cy1: i32::MAX,
+        }
+    }
+
+    pub fn width(&self) -> i32 {
+        self.width
+    }
+
+    pub fn height(&self) -> i32 {
+        self.height
+    }
+
+    /// Limits painting to `clip` (cut to the buffer) and answers the clip set before, to put
+    /// back afterwards. A width or height of `i32::MAX` is unlimited.
+    pub fn set_clip(&mut self, clip: Rect) -> Rect {
+        let span = |from: i32, to: i32| if to == i32::MAX { to } else { to - from };
+        let old = Rect::new(self.cx0, self.cy0, span(self.cx0, self.cx1), span(self.cy0, self.cy1));
+        self.cx0 = clip.x.max(0);
+        self.cy0 = clip.y.max(0);
+        let end = |from: i32, at: i32, len: i32| {
+            if len == i32::MAX { len } else { from.max(at.wrapping_add(len)) }
+        };
+        self.cx1 = end(self.cx0, clip.x, clip.w);
+        self.cy1 = end(self.cy0, clip.y, clip.h);
+        old
+    }
+
+    /// Painting may reach the whole buffer again.
+    pub fn reset_clip(&mut self) {
+        (self.cx0, self.cy0, self.cx1, self.cy1) = (0, 0, i32::MAX, i32::MAX);
+    }
+
+    /// Whether a clip narrower than the buffer is set.
+    pub fn is_clipped(&self) -> bool {
+        self.cx0 > 0 || self.cy0 > 0 || self.cx1 < self.width || self.cy1 < self.height
+    }
+
+    pub fn in_bounds(&self, x: i32, y: i32) -> bool {
+        x >= 0 && x < self.width && y >= 0 && y < self.height
+    }
+
+    /// The cell at (x, y), if the buffer has one. The clip doesn't limit reading.
+    pub fn get(&self, x: i32, y: i32) -> Option<&Cell> {
+        self.in_bounds(x, y).then(|| &self.cells[self.index(x, y)])
+    }
+
+    /// The cell at (x, y) to write, if it is in the buffer and inside the clip.
+    pub fn get_mut(&mut self, x: i32, y: i32) -> Option<&mut Cell> {
+        let inside = x >= self.cx0 && y >= self.cy0 && x < self.cx1 && y < self.cy1;
+        if !inside || !self.in_bounds(x, y) {
+            return None;
+        }
+        self.row_dirty[y as usize] = true;
+        let at = self.index(x, y);
+        Some(&mut self.cells[at])
+    }
+
+    /// All cells, row by row.
+    pub fn cells(&self) -> &[Cell] {
+        &self.cells
+    }
+
+    /// All cells to write any way the caller likes (rows from several threads, say): every row
+    /// counts as written, and the clip doesn't apply.
+    pub fn cells_mut(&mut self) -> &mut [Cell] {
+        self.mark_all_dirty();
+        &mut self.cells
+    }
+
+    /// Which rows were written since the marks were last cleared.
+    pub fn row_dirty(&self) -> &[bool] {
+        &self.row_dirty
+    }
+
+    /// Marks every row written.
+    pub fn mark_all_dirty(&mut self) {
+        self.row_dirty.fill(true);
+    }
+
+    /// Marks one row written; a row the buffer doesn't have is ignored.
+    pub fn mark_row(&mut self, y: i32) {
+        if let Some(mark) = usize::try_from(y).ok().and_then(|y| self.row_dirty.get_mut(y)) {
+            *mark = true;
+        }
+    }
+
+    /// The marks have been acted on.
+    pub fn clear_dirty(&mut self) {
+        self.row_dirty.fill(false);
+    }
+
+    /// Blanks every cell, clip or no clip.
+    pub fn clear(&mut self) {
+        self.cells.fill(Cell::EMPTY);
+        self.mark_all_dirty();
+    }
+
+    /// Copies the cells of a rect from `src`, at the same place (an overlay's painted rect over
+    /// the scene). The clip doesn't apply.
+    pub fn blit_from(&mut self, src: &CellBuffer, rect: Rect) {
+        let x0 = rect.x.max(0);
+        let y0 = rect.y.max(0);
+        let x1 = self.width.min(src.width).min(rect.x.wrapping_add(rect.w)).max(x0);
+        let y1 = self.height.min(src.height).min(rect.y.wrapping_add(rect.h)).max(y0);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        self.row_dirty[y0 as usize..y1 as usize].fill(true);
+        let (x0, x1) = (x0 as usize, x1 as usize);
+        let (width, src_width) = (self.width as usize, src.width as usize);
+        for row in y0 as usize..y1 as usize {
+            let at = row * width;
+            // a wide char below whose right half the rect covers loses its left half too:
+            // the terminal draws a wide char whole, so a half left behind would push the
+            // rect's first cell (a window's border) one column right, and the row after it
+            let cuts_below_left = x0 > 0 && self.cells[at + x0].is_pad();
+            let cuts_below_right = x1 < width && self.cells[at + x1].is_pad();
+            let from = row * src_width;
+            self.cells[at + x0..at + x1].copy_from_slice(&src.cells[from + x0..from + x1]);
+            if cuts_below_left {
+                self.blank(at + x0 - 1);
+            }
+            if cuts_below_right {
+                self.blank(at + x1);
+            }
+            // the rect's own wide chars cut by its edges: the same, from inside
+            if self.cells[at + x0].is_pad() {
+                self.blank(at + x0);
+            }
+            if x1 < src_width && src.cells[from + x1].is_pad() {
+                self.blank(at + x1 - 1);
+            }
+        }
+    }
+
+    /// Moves the rows of a rect by `delta`: positive moves them up (the content scrolled
+    /// forward), negative down. The rows moved out of are left as they were, to be painted
+    /// over. The clip doesn't apply.
+    pub fn move_rows(&mut self, rect: Rect, delta: i32) {
+        let x0 = rect.x.max(0);
+        let x1 = self.width.min(rect.x.wrapping_add(rect.w));
+        let y0 = rect.y.max(0);
+        let y1 = self.height.min(rect.y.wrapping_add(rect.h));
+        let n = i64::from(y1) - i64::from(y0) - i64::from(delta).abs();
+        if delta == 0 || x1 <= x0 || n <= 0 {
+            return;
+        }
+        let (n, by) = (n as usize, delta.unsigned_abs() as usize);
+        let (x0, len) = (x0 as usize, (x1 - x0) as usize);
+        let (y0, width) = (y0 as usize, self.width as usize);
+        let mut copy = |from: usize, to: usize| {
+            let start = from * width + x0;
+            self.cells.copy_within(start..start + len, to * width + x0);
+            self.row_dirty[to] = true;
+        };
+        if delta > 0 {
+            (y0..y0 + n).for_each(|to| copy(to + by, to));
+        } else {
+            (y0..y0 + n).rev().for_each(|from| copy(from, from + by));
+        }
+    }
+
+    /// Fills a rect, cut to the buffer and the clip. A rect from an older, larger layout may
+    /// start past the edge: it paints nothing.
+    pub fn fill_rect(&mut self, rect: Rect, cell: Cell) {
+        let x0 = self.cx0.max(rect.x);
+        let y0 = self.cy0.max(rect.y);
+        let x1 = self.width.min(self.cx1).min(rect.x.wrapping_add(rect.w)).max(x0);
+        let y1 = self.height.min(self.cy1).min(rect.y.wrapping_add(rect.h)).max(y0);
+        if x1 <= x0 || y1 <= y0 || x0 >= self.width || y0 >= self.height {
+            return;
+        }
+        let (x0, x1) = (x0 as usize, x1 as usize);
+        let width = self.width as usize;
+        for row in y0 as usize..y1 as usize {
+            let at = row * width;
+            let was_pad = self.cells[at + x0].is_pad();
+            self.cells[at + x0..at + x1].fill(cell);
+            self.row_dirty[row] = true;
+            if !cell.is_pad() {
+                self.heal_span(row, x0, x1, was_pad);
+            }
+        }
+    }
+
+    /// Writes text at (x, y), cut at the buffer's edges and the clip. Answers the cells written.
+    pub fn write_text(&mut self, x: i32, y: i32, text: &str, style: TextStyle) -> i32 {
+        self.write_text_clipped(Rect::new(0, 0, self.width, self.height), x, y, text, style)
+    }
+
+    /// Writes one line of text inside `clip` (a widget's rect) as well as the buffer and its
+    /// clip; answers the cells written. A wide character takes two cells and is never cut in
+    /// two; marks take none; a tab goes to the next column divisible by 8, as blanks; other
+    /// control characters are blanks, never sent as they are (a stray `\r` would return the
+    /// terminal's cursor mid-row). The cells keep their other styles.
+    pub fn write_text_clipped(
+        &mut self,
+        mut clip: Rect,
+        x: i32,
+        y: i32,
+        text: &str,
+        style: TextStyle,
+    ) -> i32 {
+        if self.is_clipped() {
+            let left = clip.x.max(self.cx0);
+            let top = clip.y.max(self.cy0);
+            let right = clip.x.wrapping_add(clip.w).min(self.cx1);
+            let bottom = clip.y.wrapping_add(clip.h).min(self.cy1);
+            if right <= left || bottom <= top {
+                return 0;
+            }
+            clip = Rect::new(left, top, right - left, bottom - top);
+        }
+        let right = clip.x.wrapping_add(clip.w);
+        let bottom = clip.y.wrapping_add(clip.h);
+        if y < 0 || y >= self.height || y < clip.y || y >= bottom {
+            return 0;
+        }
+        let row = y as usize;
+        self.row_dirty[row] = true;
+        let at = row * self.width as usize;
+        // the columns that may be written
+        let low = clip.x.max(0);
+        let end = right.min(self.width);
+
+        let mut written = 0;
+        let mut cx = x;
+        let mut joined = false;
+        // the first cell written, and whether it was a pad before
+        let mut first = None;
+        for c in text.chars() {
+            if c == '\t' {
+                let stop = (cx / 8).wrapping_add(1).wrapping_mul(8);
+                if cx < low {
+                    cx = stop.min(low);
+                }
+                while cx < stop && cx < end {
+                    let i = at + cx as usize;
+                    first.get_or_insert((cx as usize, self.cells[i].is_pad()));
+                    paint(&mut self.cells[i], ' ', style);
+                    cx += 1;
+                    written += 1;
+                }
+                if cx >= end {
+                    break;
+                }
+                continue;
+            }
+            // the other C0 controls, and DEL
+            if c < ' ' || c == '\u{7F}' {
+                if cx >= low && cx < end {
+                    let i = at + cx as usize;
+                    first.get_or_insert((cx as usize, self.cells[i].is_pad()));
+                    paint(&mut self.cells[i], ' ', style);
+                    written += 1;
+                }
+                cx = cx.saturating_add(1);
+                continue;
+            }
+            // a ZWJ sequence is one glyph, measured as its first emoji (width::of_text):
+            // draw only that one, or the line runs long
+            if c == '\u{200D}' {
+                joined = true;
+                continue;
+            }
+            let w = width::of(c);
+            if w == 0 {
+                continue;
+            }
+            if joined {
+                joined = false;
+                continue;
+            }
+            if cx < low {
+                cx += w;
+                continue;
+            }
+            if cx.saturating_add(w) > end {
+                break;
+            }
+            let i = at + cx as usize;
+            first.get_or_insert((cx as usize, self.cells[i].is_pad()));
+            paint(&mut self.cells[i], c, style);
+            if w == 2 {
+                let pad = &mut self.cells[i + 1];
+                pad.set_pad(c);
+                paint_attributes(pad, style);
+            }
+            cx += w;
+            written += w;
+        }
+        if let Some((first, was_pad)) = first {
+            self.heal_span(row, first, cx.min(end).max(0) as usize, was_pad);
+        }
+        written
+    }
+
+    /// Resizes. With `preserve`, the part both sizes have keeps its content, so only what is
+    /// new needs painting after the terminal changed size; without, every cell is blank.
+    ///
+    /// # Panics
+    /// When a side isn't positive.
+    pub fn resize(&mut self, width: i32, height: i32, preserve: bool) {
+        assert!(width > 0 && height > 0, "a buffer of {width}x{height}");
+        let (old_w, old_h) = (self.width as usize, self.height as usize);
+        let (w, h) = (width as usize, height as usize);
+        // in place: a window dragged smaller and back touches no new memory
+        if preserve {
+            let (copy_w, copy_h) = (old_w.min(w), old_h.min(h));
+            if w < old_w {
+                for y in 1..copy_h {
+                    self.cells.copy_within(y * old_w..y * old_w + copy_w, y * w);
+                }
+            }
+            self.cells.resize(self.cells.len().max(w * h), Cell::EMPTY);
+            if w > old_w {
+                // bottom up: each row moves to a later place than the ones above it hold
+                for y in (0..copy_h).rev() {
+                    self.cells.copy_within(y * old_w..y * old_w + copy_w, y * w);
+                    self.cells[y * w + copy_w..(y + 1) * w].fill(Cell::EMPTY);
+                }
+            }
+            self.cells.truncate(w * h);
+            self.cells[copy_h * w..].fill(Cell::EMPTY);
+        } else {
+            self.cells.clear();
+            self.cells.resize(w * h, Cell::EMPTY);
+        }
+        self.width = width;
+        self.height = height;
+        self.row_dirty.clear();
+        self.row_dirty.resize(h, true);
+    }
+
+    fn index(&self, x: i32, y: i32) -> usize {
+        y as usize * self.width as usize + x as usize
+    }
+
+    /// Half of a wide char cut apart becomes a plain space (its colours stay).
+    fn blank(&mut self, i: usize) {
+        self.cells[i].set_ch(' ');
+    }
+
+    /// After writing the cells [x0, x1) of a row: a wide character whose other half lay just
+    /// outside has lost it, so that half is blanked too. `first_was_pad`: the first cell was
+    /// a right half before the write, so its left neighbour is that character.
+    fn heal_span(&mut self, row: usize, x0: usize, x1: usize, first_was_pad: bool) {
+        if x1 <= x0 {
+            return;
+        }
+        let width = self.width as usize;
+        let at = row * width;
+        if first_was_pad
+            && x0 > 0
+            && !self.cells[at + x0].is_pad()
+            && !self.cells[at + x0 - 1].is_pad()
+        {
+            self.blank(at + x0 - 1);
+        }
+        if x1 < width && self.cells[at + x1].is_pad() && !is_wide(&self.cells[at + x1 - 1]) {
+            self.blank(at + x1);
+        }
+    }
+}
+
+/// Whether the cell is the left half of a wide character (its pad follows).
+fn is_wide(cell: &Cell) -> bool {
+    !cell.is_pad() && width::of(cell.ch()) == 2
+}
+
+fn paint(cell: &mut Cell, ch: char, style: TextStyle) {
+    cell.set_ch(ch);
+    paint_attributes(cell, style);
+}
+
+/// Text sets colours and boldness; what else a cell is styled with stays.
+fn paint_attributes(cell: &mut Cell, style: TextStyle) {
+    cell.fg = style.fg;
+    cell.bg = style.bg;
+    let kept = cell.style().without(Style::BOLD);
+    cell.set_style(if style.bold { kept | Style::BOLD } else { kept });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fg(fg: u8) -> TextStyle {
+        TextStyle { fg: Color::palette(fg), ..TextStyle::default() }
+    }
+
+    fn cell(ch: char, fg: u8) -> Cell {
+        Cell::new(ch, Color::palette(fg), Color::DEFAULT)
+    }
+
+    fn at(b: &CellBuffer, x: i32, y: i32) -> Cell {
+        *b.get(x, y).expect("in the buffer")
+    }
+
+    fn rows(b: &CellBuffer) -> String {
+        let rows: Vec<String> = b
+            .cells()
+            .chunks(b.width() as usize)
+            .map(|row| row.iter().map(Cell::ch).collect())
+            .collect();
+        rows.join("|")
+    }
+
+    #[test]
+    fn a_cell_written_is_read_back() {
+        let mut b = CellBuffer::new(10, 5);
+        *b.get_mut(3, 2).unwrap() = cell('X', 9);
+        assert_eq!(at(&b, 3, 2), cell('X', 9));
+    }
+
+    #[test]
+    fn there_is_no_cell_outside_the_buffer() {
+        let mut b = CellBuffer::new(10, 5);
+        assert!(b.get(10, 0).is_none() && b.get(0, 5).is_none());
+        assert!(b.get_mut(-1, 0).is_none() && b.get_mut(0, 5).is_none());
+    }
+
+    #[test]
+    fn a_new_buffer_is_blank() {
+        let b = CellBuffer::new(4, 4);
+        assert!(b.cells().iter().all(|&c| c == Cell::EMPTY));
+    }
+
+    #[test]
+    fn write_text_clips_to_the_buffer() {
+        let mut b = CellBuffer::new(5, 2);
+        assert_eq!(b.write_text(3, 0, "hello", TextStyle::default()), 2);
+        assert_eq!((at(&b, 3, 0).ch(), at(&b, 4, 0).ch()), ('h', 'e'));
+        assert_eq!(b.write_text(0, 5, "offscreen", TextStyle::default()), 0);
+        assert_eq!(b.write_text(0, -1, "offscreen", TextStyle::default()), 0);
+    }
+
+    #[test]
+    fn write_text_clips_a_negative_start() {
+        let mut b = CellBuffer::new(5, 1);
+        assert_eq!(b.write_text(-2, 0, "abcd", TextStyle::default()), 2);
+        assert_eq!(at(&b, 0, 0).ch(), 'c');
+    }
+
+    #[test]
+    fn write_text_stops_at_the_clip_edge() {
+        let mut b = CellBuffer::new(40, 5);
+        let written = b.write_text_clipped(Rect::new(10, 0, 5, 5), 12, 1, "hello world", fg(7));
+        assert_eq!(written, 3);
+        assert_eq!(at(&b, 14, 1).ch(), 'l');
+        assert_eq!((at(&b, 15, 1), at(&b, 11, 1)), (Cell::EMPTY, Cell::EMPTY));
+    }
+
+    #[test]
+    fn fill_rect_clips() {
+        let mut b = CellBuffer::new(6, 4);
+        b.fill_rect(Rect::new(4, 2, 10, 10), cell('#', 1));
+        assert_eq!((at(&b, 5, 3).ch(), at(&b, 4, 2).ch()), ('#', '#'));
+        assert_eq!((at(&b, 3, 2), at(&b, 4, 1)), (Cell::EMPTY, Cell::EMPTY));
+    }
+
+    #[test]
+    fn a_stale_rect_beyond_a_shrunk_buffer_paints_nothing() {
+        let mut b = CellBuffer::new(40, 10);
+        b.fill_rect(Rect::new(75, 2, 25, 5), cell('X', 1));
+        assert!(b.cells().iter().all(|&c| c == Cell::EMPTY));
+        b.fill_rect(Rect::new(35, 0, 20, 3), cell('Y', 1));
+        assert_eq!((at(&b, 39, 2).ch(), at(&b, 34, 2)), ('Y', Cell::EMPTY));
+    }
+
+    #[test]
+    fn resize_with_preserve_keeps_the_overlap() {
+        let mut b = CellBuffer::new(4, 4);
+        *b.get_mut(1, 1).unwrap() = cell('K', 5);
+        *b.get_mut(3, 3).unwrap() = cell('L', 6);
+        b.resize(6, 3, true);
+        assert_eq!(at(&b, 1, 1).ch(), 'K');
+        assert_eq!((at(&b, 4, 0), at(&b, 5, 2)), (Cell::EMPTY, Cell::EMPTY));
+    }
+
+    #[test]
+    fn resize_without_preserve_clears() {
+        let mut b = CellBuffer::new(4, 4);
+        *b.get_mut(1, 1).unwrap() = cell('K', 5);
+        b.resize(4, 4, false);
+        assert_eq!(at(&b, 1, 1), Cell::EMPTY);
+    }
+
+    #[test]
+    fn move_rows_shifts_a_rects_rows_either_way() {
+        let mut b = CellBuffer::new(6, 5);
+        for y in 0..5 {
+            b.write_text(0, y, &y.to_string().repeat(6), TextStyle::default());
+        }
+        b.move_rows(Rect::new(1, 1, 4, 3), 1);
+        assert_eq!(rows(&b), "000000|122221|233332|333333|444444");
+        b.move_rows(Rect::new(1, 1, 4, 3), -2);
+        assert_eq!(rows(&b), "000000|122221|233332|322223|444444");
+    }
+
+    #[test]
+    fn move_rows_with_a_bottom_edge_past_the_largest_number_does_nothing() {
+        let mut b = CellBuffer::new(3, 4);
+        b.write_text(0, 2, "abc", TextStyle::default());
+        b.clear_dirty();
+        b.move_rows(Rect::new(0, 1, 3, i32::MAX), 1);
+        assert_eq!(rows(&b), "   |   |abc|   ");
+        assert!(!b.row_dirty().contains(&true));
+    }
+
+    #[test]
+    fn tabs_become_blanks_up_to_the_next_stop() {
+        let mut b = CellBuffer::new(20, 3);
+        b.write_text(0, 0, "a\tb", TextStyle::default());
+        assert_eq!(&rows(&b)[..9], "a       b");
+    }
+
+    #[test]
+    fn control_characters_never_reach_a_cell() {
+        let mut b = CellBuffer::new(20, 3);
+        b.write_text(0, 0, "a\r b", TextStyle::default());
+        assert!(b.cells().iter().all(|c| c.ch() >= ' '));
+        assert_eq!(&rows(&b)[..4], "a  b");
+    }
+
+    #[test]
+    fn a_tab_stops_at_the_clip_edge() {
+        let mut b = CellBuffer::new(20, 3);
+        b.write_text_clipped(Rect::new(0, 0, 6, 3), 4, 0, "a\tb", fg(5));
+        assert_eq!((at(&b, 4, 0).fg, at(&b, 5, 0).fg), (Color::palette(5), Color::palette(5)));
+        assert_eq!(at(&b, 6, 0), Cell::EMPTY);
+    }
+
+    #[test]
+    fn a_tab_or_control_left_of_column_0_paints_nothing_there() {
+        // a caller clip that starts left of the buffer, on the first row and on a later one
+        for y in [0, 1] {
+            for (text, x) in [("\t", -3), ("\r", -1), ("\u{7F}\n", -2)] {
+                let mut b = CellBuffer::new(4, 2);
+                let clip = Rect::new(-5, 0, 20, 2);
+                let written = b.write_text_clipped(clip, x, y, text, fg(5));
+                let painted: Vec<usize> = (0..8).filter(|&i| b.cells()[i] != Cell::EMPTY).collect();
+                // what a tab or control covers from column 0 on is painted, on its own row
+                let row = y as usize * 4;
+                assert!(painted.iter().all(|&i| i >= row && i < row + 4), "{text:?} row {y}");
+                assert_eq!(written as usize, painted.len(), "{text:?} row {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn text_at_the_largest_column_paints_nothing() {
+        let mut b = CellBuffer::new(4, 1);
+        for text in ["ab", "\u{4F60}", "\r\ra", "\ta"] {
+            assert_eq!(b.write_text(i32::MAX, 0, text, fg(5)), 0, "{text:?}");
+        }
+        assert!(b.cells().iter().all(|&c| c == Cell::EMPTY));
+    }
+
+    #[test]
+    fn a_wide_character_takes_a_cell_and_a_pad() {
+        let mut b = CellBuffer::new(10, 3);
+        b.write_text(0, 0, "你a", fg(7));
+        assert_eq!(at(&b, 0, 0).ch(), '你');
+        assert!(!at(&b, 0, 0).is_pad() && at(&b, 1, 0).is_pad());
+        assert_eq!(at(&b, 2, 0).ch(), 'a');
+    }
+
+    #[test]
+    fn narrow_characters_past_the_first_plane_take_one_column() {
+        let mut b = CellBuffer::new(12, 1);
+        assert_eq!(b.write_text(0, 0, "𝓣𝓮𝓪𝓶|x", fg(7)), 6);
+        assert!(!at(&b, 1, 0).is_pad());
+        assert_eq!(at(&b, 4, 0).ch(), '|');
+    }
+
+    #[test]
+    fn what_is_written_takes_what_was_measured() {
+        for text in ["a🙌🏾|", "a❤\u{FE0F}|", "a👨\u{200D}👩\u{200D}👧|"] {
+            let mut b = CellBuffer::new(20, 1);
+            let written = b.write_text(0, 0, text, fg(7));
+            assert_eq!(written, width::of_text(text), "{text:?}");
+            assert_eq!(at(&b, written - 1, 0).ch(), '|', "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_window_edge_on_half_a_wide_character_leaves_no_half_behind() {
+        let mut below = CellBuffer::new(10, 1);
+        below.write_text(0, 0, "aイウム|", fg(7));
+        let mut window = CellBuffer::new(10, 1);
+        window.fill_rect(Rect::new(4, 0, 2, 1), cell('#', 1));
+        below.blit_from(&window, Rect::new(4, 0, 2, 1));
+        assert_eq!((at(&below, 3, 0).ch(), at(&below, 4, 0).ch()), (' ', '#'));
+        assert_eq!((at(&below, 5, 0).ch(), at(&below, 6, 0).ch()), ('#', ' '));
+        assert!(!at(&below, 6, 0).is_pad());
+        assert_eq!(at(&below, 7, 0).ch(), '|');
+    }
+}

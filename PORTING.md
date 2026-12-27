@@ -10,7 +10,7 @@ C# paths are under `parity/.ref/src/QxTui` after `make oracle`; tests under
 | Core/Color | color | color | done (no C# unit tests for it) |
 | Layout/Primitives | geom | — | done (plain data) |
 | Render/Cell | render/cell | through render | done |
-| Render/CellBuffer, RenderClip, UnicodeWidth, Text, TextWrap, Box | render/{buffer,width,text,wrap,frame} | width, buffer, text | — |
+| Render/CellBuffer, RenderClip, UnicodeWidth, Text, TextWrap, Box | render/{buffer,width,text,wrap,frame} | width, buffer, text | wip: buffer and width done |
 | Render/Renderer, SpanWriter, DamageRect, KittyPlaceholder, Caret | render/{renderer,writer,damage,image,caret} | render | — |
 | Layout/LayoutNode, Placement, Dsl | layout | layout | — |
 | Animation/*, Reactive/Signal, Core/SmoothedSampler | anim, signal | anim | — |

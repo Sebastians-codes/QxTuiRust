@@ -30,6 +30,16 @@ internal static class Basics
                         digits.Append(Rune.IsValid(cp) ? (char)('0' + UnicodeWidth.Of(new Rune(cp))) : '-');
                     r.Add(digits.ToString());
                     break;
+                case "marks": // the Mn and Me characters from U+0483 on, as "from to" ranges
+                    var ranges = new StringBuilder();
+                    for (int cp = 0x483, start = -1; cp <= 0x110000; cp++)
+                    {
+                        bool mark = cp <= 0x10FFFF && Rune.IsValid(cp) && UnicodeWidth.IsCombining(new Rune(cp));
+                        if (mark && start < 0) start = cp;
+                        if (!mark && start >= 0) { ranges.Append($"{start:X} {cp - 1:X}\n"); start = -1; }
+                    }
+                    r.Add(ranges.ToString());
+                    break;
                 default: throw new ArgumentException(l.Verb);
             }
     }
