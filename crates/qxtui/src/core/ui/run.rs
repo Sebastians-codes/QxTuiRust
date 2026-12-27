@@ -21,13 +21,18 @@ pub(super) type Runner = Box<dyn FnMut(&mut Command) -> Option<i32>>;
 
 pub(super) struct Host {
     terminal: Box<dyn Terminal>,
-    presenter: Presenter,
-    parser: KeyParser,
+    pub(super) presenter: Presenter,
+    pub(super) parser: KeyParser,
     pacer: Option<FramePacer>,
     out: Vec<u8>,
     frames: u64,
     /// The modes asked for beyond what entering turns on, to ask for again.
     modes: Vec<&'static [u8]>,
+    /// The keyboard protocol flags pushed on the terminal; 0 for none.
+    pub(super) flags: u8,
+    /// Set by the first frame: the protocol keeps its flags per screen, so none are pushed
+    /// before the app is on the one it runs on.
+    pub(super) framed: bool,
 }
 
 impl Host {
@@ -91,6 +96,8 @@ impl<A: App> Ui<A> {
             out: Vec::new(),
             frames: 0,
             modes: Vec::new(),
+            flags: 0,
+            framed: false,
         }));
         Ok(())
     }
@@ -127,6 +134,12 @@ impl<A: App> Ui<A> {
     /// waits.
     pub fn turn(&mut self, app: &mut A) {
         let now = self.timers.clock.now().as_millis() as u64;
+        if let Some(host) = &mut self.host
+            && !host.framed
+        {
+            host.framed = true;
+            self.ask_keyboard(false);
+        }
         let Some(host) = &mut self.host else { return };
         let mut read = [0; 4096];
         loop {
@@ -160,10 +173,14 @@ impl<A: App> Ui<A> {
         let Some(host) = &mut self.host else { return };
         host.parser.flush(now);
         self.hand_out_pastes(app);
+        self.begin_keys(app);
         while !self.quitting
             && let Some(key) = self.host.as_mut().and_then(|host| host.parser.read_key())
         {
-            self.dispatch_key(app, &key);
+            // a release of a key not held is heard by nobody
+            if self.store.keys.apply(&key) || !key.is_release() {
+                self.dispatch_key(app, &key);
+            }
         }
         while !self.quitting {
             self.hand_out_pastes(app);
@@ -272,6 +289,9 @@ impl<A: App> Ui<A> {
                 host.presenter.submit_control(on);
             }
         }
+        self.ask_keyboard(true);
+        // keys went up while the terminal was away
+        self.release_keys();
         self.renderer.resync();
         self.needs_layout = true;
         self.invalidate_all();

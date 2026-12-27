@@ -114,13 +114,7 @@ impl<A: App> Ui<A> {
 
     fn route_key(&mut self, app: &mut A, key: &KeyEvent) {
         if key.kind == KeyKind::Release {
-            if let Some(id) = self.focused()
-                && self.call(id, |w, ui| w.key_release(app, ui, id, key)) == Some(true)
-            {
-                self.invalidate(id);
-                return;
-            }
-            self.with_app(app, |app, ui| app.on_key_release(ui, key));
+            self.hand_out_release(app, key);
             return;
         }
         if key.key == Key::Escape && self.dragging {
@@ -150,6 +144,17 @@ impl<A: App> Ui<A> {
             return;
         }
         self.with_app(app, |app, ui| app.on_key(ui, key));
+    }
+
+    /// To the focused widget, disabled or not, and past it to the app.
+    pub(super) fn hand_out_release(&mut self, app: &mut A, key: &KeyEvent) {
+        if let Some(id) = self.focused()
+            && self.call(id, |w, ui| w.key_release(app, ui, id, key)) == Some(true)
+        {
+            self.invalidate(id);
+            return;
+        }
+        self.with_app(app, |app, ui| app.on_key_release(ui, key));
     }
 
     /// Runs one of the app's own handlers: what widgets say in it arrives after it.

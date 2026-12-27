@@ -19,7 +19,9 @@ use qxtui::core::theme::ThemeRole;
 use qxtui::core::{App, Cx, Id, Node, Resizable, Styled, Ui, View, Widget, WidgetId};
 use qxtui::geom::Size;
 use qxtui::layout::{Direction, Style};
-use qxtui::terminal::{HeadlessHandle, HeadlessTerminal, KeyEvent, MouseEvent, Terminal, Waker};
+use qxtui::terminal::{
+    HeadlessHandle, HeadlessTerminal, Key, KeyEvent, MouseEvent, Terminal, Waker,
+};
 use qxtui::widgets::{Container, LiveLabel};
 
 use controls::{Control, told_key, told_mouse};
@@ -134,7 +136,8 @@ impl App for Texts {
     }
 
     fn key_preview(&mut self, _ui: &mut Ui<Self>, key: &KeyEvent) -> bool {
-        self.say(format_args!("preview {}", told_key(key)));
+        let held = held(_ui);
+        self.say(format_args!("preview {} {held}", told_key(key)));
         key.ch == 'q'
     }
 
@@ -142,8 +145,9 @@ impl App for Texts {
         self.say(format_args!("app key {}", told_key(key)));
     }
 
-    fn on_key_release(&mut self, _ui: &mut Ui<Self>, key: &KeyEvent) {
-        self.say(format_args!("app release {}", told_key(key)));
+    fn on_key_release(&mut self, ui: &mut Ui<Self>, key: &KeyEvent) {
+        let held = held(ui);
+        self.say(format_args!("app release {} {held}", told_key(key)));
     }
 
     fn on_paste(&mut self, _ui: &mut Ui<Self>, text: &str) -> bool {
@@ -224,6 +228,35 @@ impl Terminal for Scripted {
     }
 }
 
+fn held(ui: &Ui<Texts>) -> String {
+    let k = ui.keys();
+    let down = |key| k.is_down(key);
+    let char_down = |c| k.is_char_down(c);
+    let bits = [
+        k.shift(),
+        k.ctrl(),
+        k.alt(),
+        k.any_down(),
+        down(Key::Enter),
+        down(Key::Tab),
+        down(Key::BackTab),
+        down(Key::Space),
+        down(Key::Up),
+        down(Key::Shift),
+        down(Key::Char),
+        char_down(' '),
+        char_down('a'),
+        char_down('A'),
+        char_down('b'),
+        char_down('é'),
+        char_down('É'),
+        char_down('1'),
+        char_down('q'),
+    ];
+    let bits: String = bits.iter().map(|&b| if b { '1' } else { '0' }).collect();
+    format!("held {} {bits}", k.count())
+}
+
 fn id(l: &mut Line) -> usize {
     l.int() as usize
 }
@@ -276,6 +309,13 @@ fn add(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
 }
 
 /// One line of a script, from the test or from inside the app.
+/// Tells the app what a call without it owes: the original calls back inside the call, the
+/// port once it has the app and no handler runs.
+fn deliver(app: &mut Texts, ui: &mut Ui<Texts>) {
+    let root = app.ids[0].cast::<Container>();
+    ui.with(app, root, |_, _| {});
+}
+
 fn run(app: &mut Texts, ui: &mut Ui<Texts>, l: &mut Line) {
     let verb = l.verb().to_owned();
     let widget = |app: &Texts, l: &mut Line| app.ids[id(l)];
@@ -380,10 +420,27 @@ fn run(app: &mut Texts, ui: &mut Ui<Texts>, l: &mut Line) {
             let (keep, code) = (l.bool(), l.int());
             let mut program = Command::new("/bin/sh");
             program.args(["-c", &format!("exit {code}")]);
+            deliver(app, ui);
             let code = ui.run_external(&mut program, keep).expect("it ran");
+            deliver(app, ui);
             app.log.say(format!("external {code}"));
         }
-        "reattach" => ui.reattach(),
+        "reattach" => {
+            deliver(app, ui);
+            ui.reattach();
+            deliver(app, ui);
+        }
+        "releases" => {
+            deliver(app, ui);
+            ui.key_releases(l.bool());
+            deliver(app, ui);
+        }
+        "kitty" => ui.kitty_keyboard(l.bool()),
+        "held" => {
+            deliver(app, ui);
+            let available = u8::from(ui.key_releases_available());
+            app.log.say(format!("{} available {available}", held(ui)));
+        }
         "break" => {
             let at = widget(app, l).cast::<Probe>();
             let broken = l.bool();
@@ -834,8 +891,56 @@ impl Gen {
         Self::said(&bytes)
     }
 
+    /// Keys as a terminal that reports releases sends them: going down, repeating, coming
+    /// up, many at once, and now and then the focus leaving with them held.
+    fn held_keys(&mut self) -> String {
+        const CODES: &[&str] = &[
+            "97", "97", "98", "233", "49", "113", "32", "13", "9", "57441", "57442", "57443",
+            "1089::99", "65",
+        ];
+        let mut bytes = String::new();
+        for _ in 0..self.rng.range(1, 6) {
+            let mods = *self.rng.pick(&[1, 1, 1, 2, 3, 5]);
+            let kind = *self.rng.pick(&[1, 1, 1, 2, 3, 3, 3]);
+            match self.rng.below(16) {
+                0 => _ = write!(bytes, "\x1b[1;{mods}:{kind}A"),
+                1 => bytes.push_str(self.rng.pick(&["a", "\x1b[O", "\x1b[O", "\x1b[I"])),
+                // more than there is room for at first
+                2 => {
+                    for code in 100..100 + self.rng.range(8, 30) {
+                        _ = write!(bytes, "\x1b[{code};1:{kind}u");
+                    }
+                }
+                _ => {
+                    let code = self.rng.pick(CODES);
+                    _ = write!(bytes, "\x1b[{code};{mods}:{kind}u");
+                }
+            }
+        }
+        let frame = if self.rng.one_in(4) { "" } else { "\nframe" };
+        format!("{}{frame}\nheld", Self::said(&bytes))
+    }
+
+    /// Releases asked for, and most of the time the terminal saying it will.
+    fn releases(&mut self) -> String {
+        if self.rng.one_in(6) {
+            return format!("releases 0\nkitty {}", u8::from(self.rng.one_in(2)));
+        }
+        let flags = *self.rng.pick(&[31, 31, 31, 31, 1]);
+        let reply = if self.rng.one_in(8) { "a".into() } else { format!("\x1b[?{flags}u") };
+        format!("releases 1\n{}\nframe", Self::said(&reply))
+    }
+
     fn input_step(&mut self) -> Option<String> {
-        Some(match self.rng.below(24) {
+        Some(match self.rng.below(34) {
+            24..=29 => self.held_keys(),
+            30 => self.releases(),
+            31 => format!("kitty {}", u8::from(self.rng.one_in(2))),
+            32 if self.rng.one_in(2) => "reattach\nheld".into(),
+            // each starts a program
+            33 if self.rng.one_in(8) => {
+                format!("external {} 0\nheld", u8::from(self.rng.one_in(2)))
+            }
             0..=6 => self.gesture(),
             7..=10 => self.typed() + "\nframe",
             11 => {
@@ -860,8 +965,7 @@ impl Gen {
                 format!("resizable {at} {}", self.rng.below(4))
             }
             // without the timers: the original has its own for dragging and tooltips among
-            // them, and releases held keys as the terminal is handed on, neither of which the
-            // port does yet
+            // them, which the port does not yet
             _ => self.untimed_step()?,
         })
     }
@@ -927,7 +1031,11 @@ fn keys_mouse_and_paste_reach_the_widgets_the_csharp_one_gives_them_to() {
             push(&mut script, lines);
         }
         script.push("frame");
-        for _ in 0..24 {
+        if g.rng.one_in(2) {
+            let lines = g.releases();
+            push(&mut script, lines);
+        }
+        for _ in 0..30 {
             if let Some(lines) = g.input_step() {
                 push(&mut script, lines);
             }
