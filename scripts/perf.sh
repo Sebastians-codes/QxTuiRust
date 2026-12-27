@@ -14,7 +14,7 @@ printf '%-22s %12s %12s %6s %12s %12s\n' scene 'C# p50 µs' 'Rust p50 µs' ratio
 for scene; do
     case $scene in
         *600x180) warm=50 frames=300 ;;
-        diff-different) warm=5 frames=60 ;;
+        diff-different | *1920x540) warm=5 frames=60 ;;
         *) warm=200 frames=2000 ;;
     esac
     a=$($cs bench "$scene" $warm $frames)

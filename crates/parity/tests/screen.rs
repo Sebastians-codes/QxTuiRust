@@ -1,7 +1,11 @@
 //! A whole app driven by a script, against `Screens.cs`: what happened, the bytes and the
 //! cells of every frame.
 
+#[path = "screen/controls.rs"]
+mod controls;
+
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -9,14 +13,16 @@ use std::time::Duration;
 
 use parity::dump;
 use parity::{Line, Oracle, Reply, Rng, Script, assert_replies};
+use qxtui::anim::{AnimId, Easing, Repeat, Transition};
 use qxtui::core::canvas::Canvas;
 use qxtui::core::theme::ThemeRole;
-use qxtui::anim::{AnimId, Easing, Repeat, Transition};
-use qxtui::core::{App, Cx, Node, Sender, Styled, Ui, View, Widget, WidgetId};
+use qxtui::core::{App, Cx, Id, Node, Resizable, Styled, Ui, View, Widget, WidgetId};
 use qxtui::geom::Size;
 use qxtui::layout::{Direction, Style};
-use qxtui::terminal::{HeadlessHandle, HeadlessTerminal, Terminal, Waker};
+use qxtui::terminal::{HeadlessHandle, HeadlessTerminal, KeyEvent, MouseEvent, Terminal, Waker};
 use qxtui::widgets::{Container, LiveLabel};
+
+use controls::{Control, told_key, told_mouse};
 
 const ROLES: [ThemeRole; 11] = [
     ThemeRole::Border,
@@ -47,8 +53,10 @@ impl Log {
 #[derive(Default)]
 struct Texts {
     texts: Vec<String>,
-    ids: Vec<WidgetId>,
     log: Log,
+    ids: Vec<WidgetId>,
+    numbers: HashMap<WidgetId, usize>,
+    controls: HashMap<usize, Id<Control>>,
     timers: HashMap<i32, AnimId>,
 }
 
@@ -57,6 +65,12 @@ enum Msg {
     Every(i32, String),
     After(i32, String),
     Value(i32, usize, f32),
+}
+
+impl Texts {
+    fn say(&mut self, what: std::fmt::Arguments<'_>) {
+        self.log.say(what.to_string());
+    }
 }
 
 /// Paints nothing; the widget the script's messages and timers are about.
@@ -115,8 +129,46 @@ impl App for Texts {
     }
 
     fn widget_error(&mut self, _ui: &mut Ui<Self>, id: WidgetId, what: &str) {
-        let at = self.ids.iter().position(|&of| of == id).expect("one the script made");
-        self.log.say(format!("widget error {at} {what}"));
+        let at = self.numbers[&id];
+        self.say(format_args!("widget error {at} {what}"));
+    }
+
+    fn key_preview(&mut self, _ui: &mut Ui<Self>, key: &KeyEvent) -> bool {
+        self.say(format_args!("preview {}", told_key(key)));
+        key.ch == 'q'
+    }
+
+    fn on_key(&mut self, _ui: &mut Ui<Self>, key: &KeyEvent) {
+        self.say(format_args!("app key {}", told_key(key)));
+    }
+
+    fn on_key_release(&mut self, _ui: &mut Ui<Self>, key: &KeyEvent) {
+        self.say(format_args!("app release {}", told_key(key)));
+    }
+
+    fn on_paste(&mut self, _ui: &mut Ui<Self>, text: &str) -> bool {
+        self.say(format_args!("paste {text}"));
+        text.starts_with('y')
+    }
+
+    fn mouse_preview(&mut self, _ui: &mut Ui<Self>, event: &MouseEvent) -> bool {
+        self.say(format_args!("mouse preview {}", told_mouse(event)));
+        event.button == 1
+    }
+
+    fn on_ctrl_wheel(&mut self, _ui: &mut Ui<Self>, turn: i32) -> bool {
+        self.say(format_args!("ctrl wheel {turn}"));
+        true
+    }
+
+    fn focus_changed(&mut self, _ui: &mut Ui<Self>, to: Option<WidgetId>) {
+        match to {
+            Some(to) => {
+                let to = self.numbers[&to];
+                self.say(format_args!("focus {to}"));
+            }
+            None => self.say(format_args!("focus -")),
+        }
     }
 }
 
@@ -206,6 +258,11 @@ fn add(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
             label = label.bg(ROLES[bg as usize]);
         }
         ui.add(parent, label.styled(|s| *s = style)).raw()
+    } else if kind == 4 {
+        style.direction = Direction::Row;
+        let control = ui.add(parent, Node { widget: Control::new(new), style });
+        app.controls.insert(new, control);
+        control.raw()
     } else if kind == 3 {
         style.direction = Direction::Row;
         ui.add(parent, Node { widget: Probe { id: new, broken: false }, style }).raw()
@@ -215,6 +272,7 @@ fn add(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
         ui.add(parent, flex).raw()
     };
     app.ids.push(added);
+    app.numbers.insert(added, new);
 }
 
 /// One line of a script, from the test or from inside the app.
@@ -248,6 +306,19 @@ fn run(app: &mut Texts, ui: &mut Ui<Texts>, l: &mut Line) {
             let at = widget(app, l);
             ui.set_enabled(at, l.bool());
         }
+        "flags" => {
+            let control = app.controls[&id(l)];
+            ui.get_mut(control).expect("a live control").set(l.int());
+            ui.invalidate(control);
+        }
+        "resizable" => {
+            let at = widget(app, l);
+            let how = [Resizable::No, Resizable::Width, Resizable::Height, Resizable::Both];
+            ui.set_resizable(at, how[id(l)]);
+        }
+        "focus" => ui.focus(widget(app, l)),
+        "blur" => ui.blur(),
+        "tabs" => ui.tab_cycles_focus(l.bool()),
         "tick" => ui.clock_mut().advance(ms(l)),
         "post" => ui.sender().post(Msg::Do(l.text().to_owned())),
         "every" => {
@@ -353,13 +424,27 @@ fn port(script: &Script) -> Reply {
                 ui.hold_jobs();
                 // the other side's terminal is entered by its run, which a script has none of
                 app.log.0.lock().unwrap().clear();
+                // as the other side does for an app that takes pastes
+                ui.ask_mode(b"\x1b[?2004h");
+                ui.drain();
+                terminal.as_ref().expect("new comes first").take_output();
+                app.numbers.clear();
+                app.ids.clear();
+                app.texts.clear();
+                app.controls.clear();
+                app.timers.clear();
                 app.ids.push(ui.root(Container::column()).raw());
+                app.numbers.insert(app.ids[0], 0);
                 app.texts.push(String::new());
             }
             "resize" => {
                 l.verb();
                 let size = Size { w: l.int(), h: l.int() };
                 terminal.as_ref().expect("new comes first").resize(size);
+            }
+            "input" => {
+                l.verb();
+                terminal.as_ref().expect("new comes first").input(l.text().as_bytes());
             }
             "frame" => {
                 ui.turn(&mut app);
@@ -388,6 +473,7 @@ struct Gen {
     rng: Rng,
     made: Vec<Made>,
     size: (i32, i32),
+    ctrl_wheel: bool,
     /// Timers and jobs made, so that no key is used twice.
     keys: i32,
     jobs: Vec<i32>,
@@ -546,6 +632,11 @@ impl Gen {
         if self.rng.one_in(3) {
             return self.timed();
         }
+        self.untimed_step()
+    }
+
+    /// A change to the tree or the screen.
+    fn untimed_step(&mut self) -> Option<String> {
         Some(match self.rng.below(24) {
             0..=4 => self.add(),
             5 => {
@@ -607,11 +698,15 @@ impl Gen {
     }
 }
 
+fn generator(seed: u64) -> Gen {
+    let rng = Rng::new(seed);
+    Gen { rng, made: Vec::new(), size: (0, 0), ctrl_wheel: false, keys: 0, jobs: Vec::new() }
+}
+
 #[test]
 fn a_whole_app_shows_and_writes_what_the_csharp_one_does() {
     let mut oracle = Oracle::start();
-    let rng = Rng::new(0x0c1b);
-    let mut g = Gen { rng, made: Vec::new(), size: (0, 0), keys: 0, jobs: Vec::new() };
+    let mut g = generator(0x0c1b);
     for _ in 0..2500 {
         g.made = vec![Made { parent: None, label: false, probe: false, gone: false }];
         (g.keys, g.jobs) = (0, Vec::new());
@@ -637,5 +732,212 @@ fn a_whole_app_shows_and_writes_what_the_csharp_one_does() {
             *bytes = unparked(std::mem::take(bytes));
         }
         assert_replies(&script, &want, &port(&script));
+    }
+}
+
+/// The script's words for input, on top of [`Gen`]'s.
+impl Gen {
+    fn control(&mut self) -> String {
+        let parent = self.pick_shown(|m| !m.label).expect("the root stays");
+        let id = self.made.len();
+        self.made.push(Made { parent: Some(parent), label: false, probe: false, gone: false });
+        let size = self.size();
+        let mut lines = format!("add {id} {parent} 4 {size} 0 0 -1 0 \"\"");
+        _ = write!(lines, "\nflags {id} {}", self.rng.below(512));
+        if self.rng.one_in(3) {
+            _ = write!(lines, "\nresizable {id} {}", self.rng.below(4));
+        }
+        lines
+    }
+
+    fn cell(&mut self) -> (i32, i32) {
+        // now and then off the screen: terminals report a held button beyond their window
+        let beyond = i32::from(self.rng.one_in(8)) * 5;
+        (self.rng.below(self.size.0 + beyond) + 1, self.rng.below(self.size.1 + beyond) + 1)
+    }
+
+    fn near(&mut self, (x, y): (i32, i32)) -> (i32, i32) {
+        ((x + self.rng.range(-3, 4)).max(1), (y + self.rng.range(-2, 3)).max(1))
+    }
+
+    fn report((x, y): (i32, i32), button: i32, up: bool) -> String {
+        let end = if up { 'm' } else { 'M' };
+        format!("\x1b[<{button};{x};{y}{end}")
+    }
+
+    fn said(bytes: &str) -> String {
+        format!("input {}", Script::quote(bytes))
+    }
+
+    /// A button going down, moving and coming up, with frames here and there.
+    fn gesture(&mut self) -> String {
+        let button = *self.rng.pick(&[0, 0, 0, 0, 2, 2, 2, 1, 128]);
+        let held = if self.rng.one_in(6) { *self.rng.pick(&[4, 8, 16]) } else { 0 };
+        let mut at = self.cell();
+        let mut lines = vec![Self::said(&Self::report(at, button + held, false))];
+        for _ in 0..self.rng.below(4) {
+            at = if self.rng.one_in(3) { self.cell() } else { self.near(at) };
+            let mods = if self.rng.one_in(6) { 16 } else { held };
+            lines.push(Self::said(&Self::report(at, button + 32 + mods, false)));
+            if self.rng.one_in(3) {
+                lines.push("frame".into());
+            }
+            if self.rng.one_in(12) {
+                lines.push(Self::said(self.rng.pick(&["\x1b[27u", "\t", "a"])));
+            }
+        }
+        match self.rng.below(10) {
+            // the release is lost
+            0 => lines.push(Self::said(&Self::report(at, 35, false))),
+            1 => {}
+            _ => {
+                let mods = if self.rng.one_in(6) { 16 } else { held };
+                lines.push(Self::said(&Self::report(at, button + mods, true)));
+                // a second click in the same place
+                if self.rng.one_in(4) {
+                    lines.push(format!("tick {}", self.rng.pick(&[0, 200, 449, 450, 600])));
+                    lines.push(Self::said(&Self::report(at, button, false)));
+                    lines.push(Self::said(&Self::report(at, button, true)));
+                }
+            }
+        }
+        lines.push("frame".into());
+        lines.join("\n")
+    }
+
+    fn typed(&mut self) -> String {
+        const KEYS: &[&str] = &[
+            "a",
+            "b",
+            "q",
+            "A",
+            "é",
+            "\r",
+            "\t",
+            "\t",
+            "\x1b[Z",
+            "\x1b[27u",
+            "\x1b[A",
+            "\x1b[1;5C",
+            "\x01",
+            "\x7f",
+            " ",
+            "\x1b[97u\x1b[97;1:3u",
+            "\x1b[9u\x1b[9;1:3u",
+            "\x1b[200~yes\x1b[201~",
+            "\x1b[200~no\ta\x1b[201~",
+        ];
+        let mut bytes = String::new();
+        for _ in 0..self.rng.range(1, 4) {
+            bytes.push_str(self.rng.pick(KEYS));
+        }
+        Self::said(&bytes)
+    }
+
+    fn input_step(&mut self) -> Option<String> {
+        Some(match self.rng.below(24) {
+            0..=6 => self.gesture(),
+            7..=10 => self.typed() + "\nframe",
+            11 => {
+                let at = self.cell();
+                // a script turns either with Ctrl or without: the original times a Ctrl
+                // flick's trailing turns with the real clock, which no `tick` moves
+                let ctrl = self.ctrl_wheel;
+                let turns: &[i32] = if ctrl { &[80, 81, 66] } else { &[64, 65, 66] };
+                let turn = *self.rng.pick(turns);
+                Self::said(&Self::report(at, turn, false))
+            }
+            12 => {
+                let at = self.cell();
+                Self::said(&Self::report(at, 35, false)) + "\nframe"
+            }
+            13 => format!("focus {}", self.pick_shown(|_| true)?),
+            14 => "blur".into(),
+            15 => format!("tabs {}", u8::from(self.rng.one_in(2))),
+            16 => self.control(),
+            17 => {
+                let at = self.pick_shown(|_| true)?;
+                format!("resizable {at} {}", self.rng.below(4))
+            }
+            // without the timers: the original has its own for dragging and tooltips among
+            // them, and releases held keys as the terminal is handed on, neither of which the
+            // port does yet
+            _ => self.untimed_step()?,
+        })
+    }
+}
+
+/// The C#'s last line of what happened says when a timer is next due: it has one while a drag
+/// runs and flashes what is clicked, neither of which the port does yet.
+fn untimed(mut reply: Reply) -> Reply {
+    for part in reply.iter_mut().step_by(3) {
+        let end = part.len().saturating_sub(1);
+        let from = part[..end].iter().rposition(|&b| b == b'\n').map_or(0, |at| at + 1);
+        part.truncate(from);
+    }
+    reply
+}
+
+/// The script and the replies without the `attach` steps the oracle says it left out.
+fn without_refused(script: &Script, mut reply: Reply) -> (Script, Reply) {
+    let mut refused = Vec::new();
+    for part in reply.iter_mut().step_by(3) {
+        let mut kept = Vec::new();
+        for line in part.split_inclusive(|&b| b == b'\n') {
+            match line.strip_prefix(b"not attached ") {
+                Some(n) => refused.push(
+                    std::str::from_utf8(n.trim_ascii())
+                        .ok()
+                        .and_then(|n| n.parse::<usize>().ok())
+                        .expect("a count"),
+                ),
+                None => kept.extend_from_slice(line),
+            }
+        }
+        *part = kept;
+    }
+    let mut attaches = 0..;
+    let mut run = Script::new("screen");
+    for line in script.lines() {
+        if !line.starts_with("attach ") || !refused.contains(&attaches.next().expect("endless")) {
+            run.push(line.clone());
+        }
+    }
+    (run, reply)
+}
+
+#[test]
+fn keys_mouse_and_paste_reach_the_widgets_the_csharp_one_gives_them_to() {
+    let mut oracle = Oracle::start();
+    let mut g = generator(0x0a2);
+    for _ in 0..2500 {
+        g.made = vec![Made { parent: None, label: false, probe: false, gone: false }];
+        (g.keys, g.jobs) = (0, Vec::new());
+        g.size = (g.rng.range(4, 40), g.rng.range(2, 12));
+        g.ctrl_wheel = g.rng.one_in(2);
+        let mut script = Script::new("screen");
+        let push = |script: &mut Script, lines: String| {
+            for line in lines.split('\n') {
+                script.push(line);
+            }
+        };
+        script.push(format!("new {} {}", g.size.0, g.size.1));
+        for _ in 0..g.rng.range(1, 7) {
+            let lines = g.control();
+            push(&mut script, lines);
+        }
+        script.push("frame");
+        for _ in 0..24 {
+            if let Some(lines) = g.input_step() {
+                push(&mut script, lines);
+            }
+        }
+        script.push("frame");
+        let mut want: Reply = oracle.ask(&script);
+        for bytes in want.iter_mut().skip(1).step_by(3) {
+            *bytes = unparked(std::mem::take(bytes));
+        }
+        let (script, want) = without_refused(&script, untimed(want));
+        assert_replies(&script, &want, &untimed(port(&script)));
     }
 }

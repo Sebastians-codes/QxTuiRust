@@ -11,16 +11,22 @@ use crate::anim::{Clock, Scheduler};
 use crate::core::canvas::Canvas;
 use crate::core::jobs::message;
 use crate::core::theme::{Theme, ThemeRole};
-use crate::core::widget::{Cx, Erased, Node, Place, View, Widget};
+use crate::core::widget::{Cx, Erased, Flags, Node, Place, View, Widget};
 use crate::layout::{Content, Layout, NodeId, Style};
 use crate::render::{Cell, CellBuffer, RenderResult, Renderer, Style as CellStyle, TextStyle};
-use crate::terminal::restore;
+use crate::terminal::{KeyEvent, MouseEvent, restore};
 use crate::{Rect, Size};
 
+mod drag;
+mod input;
+mod mouse;
+mod resize;
 mod run;
 mod time;
 mod work;
 
+pub use drag::{Drag, DragData, DropEffect};
+pub use resize::Resizable;
 use time::{Due, Timer};
 pub use work::Sender;
 
@@ -41,6 +47,35 @@ pub trait App: Sized + 'static {
 
     /// A job panicked, or no thread could be had for it: `what` it said.
     fn fault(&mut self, _ui: &mut Ui<Self>, _what: String) {}
+
+    /// Sees every key first, ahead of the focused widget; `true` keeps it.
+    fn key_preview(&mut self, _ui: &mut Ui<Self>, _key: &KeyEvent) -> bool {
+        false
+    }
+
+    /// A key nothing before wanted.
+    fn on_key(&mut self, _ui: &mut Ui<Self>, _key: &KeyEvent) {}
+
+    /// A key came up and the focused widget did not keep it.
+    fn on_key_release(&mut self, _ui: &mut Ui<Self>, _key: &KeyEvent) {}
+
+    /// Text was pasted. `false`: it is typed as keys instead.
+    fn on_paste(&mut self, _ui: &mut Ui<Self>, _text: &str) -> bool {
+        false
+    }
+
+    /// Sees every mouse event first; `true` keeps it.
+    fn mouse_preview(&mut self, _ui: &mut Ui<Self>, _event: &MouseEvent) -> bool {
+        false
+    }
+
+    /// Ctrl and a turn of the wheel: 1 up, -1 down. `false`: it scrolls as any turn does.
+    fn on_ctrl_wheel(&mut self, _ui: &mut Ui<Self>, _turn: i32) -> bool {
+        false
+    }
+
+    /// The keyboard went to another widget, or to none.
+    fn focus_changed(&mut self, _ui: &mut Ui<Self>, _to: Option<WidgetId>) {}
 }
 
 /// How long the terminal has to hold still after a resize before the screen is sent once more:
@@ -132,6 +167,7 @@ struct Slot<A: App> {
     children: Vec<u32>,
     parent: u32,
     generation: u32,
+    resizable: Resizable,
     flags: u8,
     /// Its place in the paint order.
     pos: u32,
@@ -155,6 +191,13 @@ pub(crate) struct Store<A: App> {
     tag: u32,
     slots: Vec<Slot<A>>,
     pub(crate) theme: Theme,
+    /// May be stale: read it through [`Ui::focused`].
+    pub(crate) focus: Option<WidgetId>,
+    /// Under the pointer, and held down by a button. May be stale.
+    pub(crate) hovered: Option<WidgetId>,
+    pub(crate) pressed: Option<WidgetId>,
+    /// Out while a handler is handed it.
+    pub(crate) drag: Option<Drag>,
 }
 
 impl<A: App> Store<A> {
@@ -164,9 +207,19 @@ impl<A: App> Store<A> {
             .then_some(id.index as usize)
     }
 
-    fn id(&self, index: u32) -> WidgetId {
+    pub(crate) fn id(&self, index: u32) -> WidgetId {
         let generation = self.slots[index as usize].generation;
         WidgetId { ui: self.tag, index, generation }
+    }
+
+    /// Whether `id` is the widget in `slot` or lies under it.
+    pub(crate) fn within(&self, id: WidgetId, slot: u32) -> bool {
+        let Some(at) = self.find(id) else { return false };
+        let mut at = at as u32;
+        while at != NONE && at != slot {
+            at = self.slots[at as usize].parent;
+        }
+        at == slot
     }
 
     pub(crate) fn rect(&self, index: u32) -> Rect {
@@ -192,6 +245,11 @@ enum Task {
     /// With whether it left inside [`Ui::quietly`].
     Detached(WidgetId, bool),
     Resized(WidgetId, Rect, Rect),
+    /// With the widget under it that took the keyboard.
+    DescendantFocused(WidgetId, WidgetId),
+    FocusChanged(Option<WidgetId>),
+    DragStarted,
+    DragCancel,
 }
 
 pub struct Ui<A: App> {
@@ -219,6 +277,10 @@ pub struct Ui<A: App> {
     needs_layout: bool,
 
     size: Size,
+    tab_cycles: bool,
+    mouse: mouse::Mouse,
+    /// From a drag's start to its end, whether it is at home or handed to a handler.
+    dragging: bool,
 
     /// A resize the next frame has to take on.
     resized: bool,
@@ -239,6 +301,9 @@ pub struct Ui<A: App> {
     /// Runs external programs in place of the `Ui`.
     runner: Option<run::Runner>,
     quitting: bool,
+    /// Whether [`Ui::run`] wakes every 250 ms to ask the widgets on screen that have a
+    /// [`Widget::watch`], for values that another thread changes without a word.
+    pub live_poll: bool,
     /// A change the writer had no room for yet: it goes with a later frame.
     unsent: bool,
     settle_at: Option<Duration>,
@@ -285,8 +350,11 @@ fn around(a: Rect, b: Rect) -> Rect {
     Rect::new(x, y, w, h)
 }
 
-/// Adds `rect` to the rects to blank, growing the last one where the two make one rect.
-fn vacate(vacated: &mut Vec<Rect>, rect: Rect) {
+/// Adds what of `rect` is on a screen of `size` to the rects to blank, growing the last one
+/// where the two make one rect.
+fn vacate(vacated: &mut Vec<Rect>, rect: Rect, size: Size) {
+    // there is nothing to blank off the screen, and a long list is mostly off it
+    let rect = rect.intersect(Rect::new(0, 0, size.w, size.h));
     if rect.is_empty() {
         return;
     }
@@ -306,7 +374,6 @@ fn vacate(vacated: &mut Vec<Rect>, rect: Rect) {
 
 impl<A: App> Ui<A> {
     /// An empty screen of `width` × `height` cells.
-    ///
     pub fn new(width: i32, height: i32) -> Self {
         // as `resize` does: there is no screen of no cells
         let (width, height) = (width.max(1), height.max(1));
@@ -316,6 +383,10 @@ impl<A: App> Ui<A> {
                 tag: TAG.fetch_add(1, Ordering::Relaxed),
                 slots: Vec::new(),
                 theme: Theme::default(),
+                focus: None,
+                hovered: None,
+                pressed: None,
+                drag: None,
             },
             layout: Layout::new(),
             node_slots: Vec::new(),
@@ -332,6 +403,9 @@ impl<A: App> Ui<A> {
             tree_changed: false,
             needs_layout: false,
             size: Size::new(width, height),
+            tab_cycles: true,
+            mouse: mouse::Mouse::default(),
+            dragging: false,
             resized: false,
             base: CellBuffer::new(width, height),
             renderer: Renderer::new(width, height),
@@ -344,6 +418,7 @@ impl<A: App> Ui<A> {
             host: None,
             runner: None,
             quitting: false,
+            live_poll: true,
             unsent: false,
             settle_at: None,
             stack: Vec::new(),
@@ -390,6 +465,7 @@ impl<A: App> Ui<A> {
                 slot.widget = Some(widget);
                 slot.flags = LIVE | DIRTY;
                 slot.node = layout;
+                slot.resizable = Resizable::No;
                 index
             }
             None => {
@@ -400,6 +476,7 @@ impl<A: App> Ui<A> {
                     children: Vec::new(),
                     parent: NONE,
                     generation: 0,
+                    resizable: Resizable::No,
                     flags: LIVE | DIRTY,
                     pos: NONE,
                     node: layout,
@@ -457,8 +534,9 @@ impl<A: App> Ui<A> {
         }
         let quiet = self.quiet > 0;
         let cover = self.store.slots[top].rect;
-        vacate(&mut self.vacated, cover);
+        vacate(&mut self.vacated, cover, self.size);
         let mut leaving = Vec::new();
+        let mut unfocused = false;
         self.stack.clear();
         self.stack.push(top as u32);
         while let Some(index) = self.stack.pop() {
@@ -466,13 +544,26 @@ impl<A: App> Ui<A> {
             slot.flags &= !MOUNTED;
             slot.pos = NONE;
             if slot.rect.intersect(cover) != slot.rect {
-                vacate(&mut self.vacated, slot.rect);
+                vacate(&mut self.vacated, slot.rect, self.size);
             }
             self.stack.extend(slot.children.iter());
-            leaving.push(self.store.id(index));
+            let id = self.store.id(index);
+            unfocused |= self.store.focus == Some(id);
+            // nor may a gesture go on into it
+            self.store.hovered.take_if(|held| *held == id);
+            self.store.pressed.take_if(|held| *held == id);
+            self.mouse.resizing.take_if(|resize| resize.id == id);
+            if let Some(drag) = &mut self.store.drag {
+                drag.forget(id);
+            }
+            leaving.push(id);
         }
         // `leaving` has parents first
         self.tasks.extend(leaving.into_iter().rev().map(|id| Task::Detached(id, quiet)));
+        // keys must not go on into a widget that is off the screen
+        if unfocused {
+            self.blur();
+        }
         self.tree_changed = true;
         self.needs_layout = true;
     }
@@ -745,6 +836,9 @@ impl<A: App> Ui<A> {
             return;
         }
         self.store.slots[index].flags ^= DISABLED;
+        if self.focused().is_some_and(|id| !self.enabled(id)) {
+            self.blur();
+        }
         self.stack.clear();
         self.stack.push(index as u32);
         while let Some(index) = self.stack.pop() {
@@ -880,6 +974,12 @@ impl<A: App> Ui<A> {
             Task::Resized(id, from, to) => {
                 self.call(id, |w, ui| w.resized(app, ui, id, from, to));
             }
+            Task::DescendantFocused(id, focused) => {
+                self.call(id, |w, ui| w.descendant_focused(app, ui, id, focused));
+            }
+            Task::FocusChanged(to) => self.with_app(app, |app, ui| app.focus_changed(ui, to)),
+            Task::DragStarted => self.resolve_drag(app),
+            Task::DragCancel => self.end_cancelled(app),
         }
     }
 
@@ -1011,6 +1111,14 @@ impl<A: App> Ui<A> {
         self.watchers.truncate(kept);
     }
 
+    /// Whether a widget that is on screen has a watch.
+    pub(super) fn watching(&self) -> bool {
+        let screen = Rect::new(0, 0, self.size.w, self.size.h);
+        self.watchers
+            .iter()
+            .any(|&at| !self.store.slots[at as usize].rect.intersect(screen).is_empty())
+    }
+
     /// The paint order, the watchers and the dirty bits, from the tree as it now is.
     fn rebuild_order(&mut self) {
         self.tree_changed = false;
@@ -1068,7 +1176,7 @@ impl<A: App> Ui<A> {
             let to = self.store.slots[index as usize].rect;
             self.mark(index as usize);
             if from != to {
-                vacate(&mut self.vacated, from);
+                vacate(&mut self.vacated, from, self.size);
                 if self.store.slots[index as usize].flags & SEEN != 0 {
                     let id = self.store.id(index);
                     self.tasks.push_back(Task::Resized(id, from, to));
@@ -1189,6 +1297,24 @@ impl<A: App> Ui<A> {
             self.widget_failed(app, id, &what);
         }
         true
+    }
+
+    /// Hands a widget input. One that panics is reported and has used it: nothing else
+    /// should act on what it took half.
+    fn input_to(
+        &mut self,
+        app: &mut A,
+        id: WidgetId,
+        f: impl FnOnce(&mut dyn Erased<A>, &mut A, &mut Self) -> bool,
+    ) -> bool {
+        match self.call(id, |w, ui| guarded::<A, _>(|| f(w, app, ui))) {
+            Some(Ok(used)) => used,
+            Some(Err(what)) => {
+                self.widget_failed(app, id, &what);
+                true
+            }
+            None => false,
+        }
     }
 
     pub(super) fn widget_failed(&mut self, app: &mut A, id: WidgetId, what: &str) {

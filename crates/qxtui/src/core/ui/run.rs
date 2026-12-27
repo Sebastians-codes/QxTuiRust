@@ -14,6 +14,8 @@ use crate::terminal::{KeyParser, Presenter, Terminal};
 const DRAIN: Duration = Duration::from_secs(1);
 /// How often a lone Esc is looked at again.
 const ESC_WAIT: Duration = Duration::from_millis(16);
+/// How often watched values are asked for while nothing else wakes the loop.
+const LIVE_POLL: Duration = Duration::from_millis(250);
 
 pub(super) type Runner = Box<dyn FnMut(&mut Command) -> Option<i32>>;
 
@@ -137,7 +139,7 @@ impl<A: App> Ui<A> {
         }
         self.settle(app);
         self.deliver_posted(app);
-        self.hand_out_input(now);
+        self.hand_out_input(app, now);
 
         let Some(host) = &mut self.host else { return };
         let mut out = std::mem::take(&mut host.out);
@@ -150,12 +152,31 @@ impl<A: App> Ui<A> {
         host.out = out;
     }
 
-    fn hand_out_input(&mut self, now: u64) {
+    fn hand_out_input(&mut self, app: &mut A, now: u64) {
         let Some(host) = &mut self.host else { return };
         host.parser.flush(now);
-        while host.parser.read_key().is_some() {}
-        while host.parser.read_mouse().is_some() {}
-        while host.parser.read_paste().is_some() {}
+        self.hand_out_pastes(app);
+        while let Some(key) = self.host.as_mut().and_then(|host| host.parser.read_key()) {
+            self.dispatch_key(app, &key);
+        }
+        loop {
+            self.hand_out_pastes(app);
+            let Some(event) = self.host.as_mut().and_then(|host| host.parser.read_mouse()) else {
+                break;
+            };
+            self.dispatch_mouse(app, &event);
+        }
+    }
+
+    /// Pastes nobody takes are typed as keys.
+    fn hand_out_pastes(&mut self, app: &mut A) {
+        while let Some(text) = self.host.as_mut().and_then(|host| host.parser.read_paste()) {
+            if !self.dispatch_paste(app, &text)
+                && let Some(host) = &mut self.host
+            {
+                host.parser.feed_as_keys(&text);
+            }
+        }
     }
 
     /// How long the loop may sleep; `None` until something wakes it.
@@ -169,7 +190,10 @@ impl<A: App> Ui<A> {
         }
         let due = [self.next_deadline(), self.settle_at].into_iter().flatten().min();
         let now = self.timers.clock.now();
-        let due = due.map(|at| at.saturating_sub(now).max(Duration::from_millis(1)));
+        let mut due = due.map(|at| at.saturating_sub(now).max(Duration::from_millis(1)));
+        if self.live_poll && self.watching() {
+            due = Some(due.map_or(LIVE_POLL, |due| due.min(LIVE_POLL)));
+        }
         if self.host.as_ref().is_some_and(|host| host.parser.has_pending()) {
             return Some(due.map_or(ESC_WAIT, |due| due.min(ESC_WAIT)));
         }

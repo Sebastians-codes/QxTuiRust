@@ -123,17 +123,23 @@ impl Write for Gated {
 
 /// An app showing `app.title` over a line that never changes, after its first frame.
 fn connected() -> (Bench, Shared) {
+    let (b, seen, _) = labelled();
+    (b, seen)
+}
+
+/// [`connected`], with the label that shows the title.
+fn labelled() -> (Bench, Shared, WidgetId) {
     let mut b = Bench::new(30, 6);
     b.app.title = "one".into();
     let seen = Shared::default();
     let root = b.ui.root(Container::column());
-    b.ui.add(root, LiveLabel::new(|app: &Mine, out| out.push_str(&app.title)));
+    let title = b.ui.add(root, LiveLabel::new(|app: &Mine, out| out.push_str(&app.title)));
     b.ui.add(root, Label::new("steady"));
     let inner = HeadlessTerminal::new(Size { w: 30, h: 6 }).unwrap();
     let terminal = Recording { seen: seen.clone(), inner };
     b.ui.connect(terminal).unwrap();
     b.turn();
-    (b, seen)
+    (b, seen, title.raw())
 }
 
 impl Bench {
@@ -273,6 +279,8 @@ fn a_repaint_owed_behind_an_older_waiting_frame_is_not_lost() {
 #[test]
 fn an_idle_app_sleeps_until_something_wakes_it() {
     let (mut b, _seen) = connected();
+    // the label's watch is another matter
+    b.ui.live_poll = false;
     b.turn();
     assert_eq!(b.ui.sleep_limit(), None);
     b.ui.after(Duration::from_millis(300), || "later".into());
@@ -290,4 +298,34 @@ fn run_ends_when_the_app_quits() {
     });
     b.ui.run(&mut b.app);
     poster.join().unwrap();
+}
+
+#[test]
+fn the_loop_wakes_for_watched_values_only_while_one_is_on_screen() {
+    const POLL: Option<Duration> = Some(Duration::from_millis(250));
+    let (mut b, _seen, label) = labelled();
+    b.ui.drain();
+    b.turn();
+    assert_eq!(b.ui.sleep_limit(), POLL);
+    b.ui.live_poll = false;
+    assert_eq!(b.ui.sleep_limit(), None);
+    b.ui.live_poll = true;
+
+    // collapsed, its value would not be seen
+    b.ui.set_collapsed(label, true);
+    b.turn();
+    b.turn();
+    assert_eq!(b.ui.sleep_limit(), None);
+}
+
+#[test]
+fn a_screen_without_watches_is_never_woken_for_them() {
+    let mut b = Bench::new(30, 6);
+    b.ui.root(Label::new("steady"));
+    let inner = HeadlessTerminal::new(Size { w: 30, h: 6 }).unwrap();
+    b.ui.connect(Recording { seen: Shared::default(), inner }).unwrap();
+    b.turn();
+    b.ui.drain();
+    b.turn();
+    assert_eq!(b.ui.sleep_limit(), None);
 }
