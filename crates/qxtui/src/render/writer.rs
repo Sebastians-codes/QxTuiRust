@@ -234,6 +234,41 @@ pub(super) fn cup(out: &mut Sink<'_>, row: i32, column: i32) {
     });
 }
 
+/// [`cup`] to one column after another of the same row.
+pub(super) struct Row {
+    row: i32,
+    /// `ESC [ row ;`, for a row below 1000.
+    start: [u8; 8],
+    len: usize,
+}
+
+impl Row {
+    pub(super) fn new(row: i32) -> Self {
+        let mut start = [0; 8];
+        let mut len = 0;
+        if (0..1000).contains(&row) {
+            let (text, digits) = number(row as usize);
+            start[..2].copy_from_slice(b"\x1b[");
+            start[2..6].copy_from_slice(&text);
+            len = 2 + digits;
+        }
+        Self { row, start, len }
+    }
+
+    #[inline(always)]
+    pub(super) fn cup(&self, out: &mut Sink<'_>, column: i32) {
+        if self.len == 0 || !(0..1000).contains(&column) {
+            return out.apart(|out| cup(out, self.row, column));
+        }
+        out.sequence(|mut s| {
+            s.text(&self.start);
+            s.len = self.len;
+            s.number(column as usize);
+            s.end(b'H')
+        });
+    }
+}
+
 /// The SGR parameters of a colour that isn't the default: `kind` is 38 (text), 48
 /// (background) or 58 (underline).
 pub(super) fn color(out: &mut Sink<'_>, kind: &[u8; 2], c: Color) {
@@ -316,6 +351,19 @@ mod tests {
         write(&mut sink);
         sink.flush();
         String::from_utf8(out).expect("UTF-8")
+    }
+
+    #[test]
+    fn a_kept_row_moves_the_cursor_as_the_whole_sequence_does() {
+        let edges = [i32::MIN, -1, 0, 1, 9, 10, 99, 100, 999, 1000, 1001, i32::MAX];
+        for row in edges {
+            let kept = Row::new(row);
+            for column in edges {
+                let sent = written(|out| kept.cup(out, column));
+                assert_eq!(sent, written(|out| cup(out, row, column)));
+                assert_eq!(sent, format!("x\x1b[{row};{column}H"));
+            }
+        }
     }
 
     #[test]

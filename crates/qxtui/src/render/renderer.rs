@@ -1029,6 +1029,7 @@ fn wide_cells(out: &mut Sink<'_>, pen: &mut Ink, line: Line<'_>, x: i32) -> usiz
         return 0;
     }
     let row = &row[x as usize..to as usize];
+    let line = writer::Row::new(y + 1);
     let mut n = 0;
     out.apart(|out| {
         while let Some([cell, half]) = row.get(n..n + 2)
@@ -1042,7 +1043,7 @@ fn wide_cells(out: &mut Sink<'_>, pen: &mut Ink, line: Line<'_>, x: i32) -> usiz
             // a terminal may give it another width, so the next column is said outright
             let next = x + n as i32;
             if next < right {
-                writer::cup(out, y + 1, next + 1);
+                line.cup(out, next + 1);
             }
         }
     });
