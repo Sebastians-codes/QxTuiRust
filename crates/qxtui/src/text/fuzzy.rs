@@ -65,6 +65,8 @@ struct Table {
     from: Vec<bool>,
     bonus: Vec<i32>,
     back: Vec<usize>,
+    /// The first place each letter of the term can take.
+    earliest: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -238,12 +240,11 @@ fn match_term<U: Unit>(
 ) -> Option<(i32, usize)> {
     let m = term.len();
     // the window: from the first letter's first place to the last letter's last place
-    let (mut first, mut j) = (0, 0);
+    let mut j = 0;
+    table.earliest.clear();
     for i in 0..text.len() {
         if eq(text, i, term, j, case_sensitive) {
-            if j == 0 {
-                first = i;
-            }
+            table.earliest.push(i);
             j += 1;
             if j == m {
                 break;
@@ -253,6 +254,7 @@ fn match_term<U: Unit>(
     if j < m {
         return None;
     }
+    let first = table.earliest[0];
     let last = (first..text.len())
         .rev()
         .find(|&i| eq(text, i, term, m - 1, case_sensitive))
@@ -279,7 +281,7 @@ fn align<U: Unit>(
 ) -> Option<(i32, usize)> {
     let m = term.len();
     let cells = n * m;
-    let Table { h, c, from, bonus, back } = table;
+    let Table { h, c, from, bonus, back, earliest } = table;
     if h.len() < cells {
         h.resize(cells.max(256), 0);
         c.resize(cells.max(256), 0);
@@ -299,8 +301,10 @@ fn align<U: Unit>(
     for j in 0..m {
         let row = j * n;
         let mut in_gap = false;
-        for i in 0..n {
-            let left = if i > 0 && h[row + i - 1] > NO_SCORE {
+        // before its earliest place a letter has no score, and no later step looks there
+        let start = earliest[j] - first;
+        for i in start..n {
+            let left = if i > start && h[row + i - 1] > NO_SCORE {
                 h[row + i - 1] + if in_gap { GAP_EXTENSION } else { GAP_START }
             } else {
                 NO_SCORE
@@ -336,7 +340,8 @@ fn align<U: Unit>(
     }
 
     let (mut best, mut at) = (NO_SCORE, None);
-    for (i, &score) in h[(m - 1) * n..].iter().enumerate() {
+    let start = earliest[m - 1] - first;
+    for (i, &score) in (start..).zip(&h[(m - 1) * n + start..]) {
         if score > best {
             (best, at) = (score, Some(i));
         }
