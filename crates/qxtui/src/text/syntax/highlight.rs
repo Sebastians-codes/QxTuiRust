@@ -169,8 +169,8 @@ fn matches_at(line: &str, i: usize, text: &str) -> bool {
     })
 }
 
-/// Where `marker` first is in `text`; an empty one is nowhere. The standard library's substring search sets itself up
-/// for long needles and texts; these are a few bytes in a line.
+/// Where `marker` first is in `text`; an empty one is nowhere. The standard library's substring
+/// search sets itself up for long needles and texts; these are a few bytes in a line.
 fn find_marker(text: &str, marker: &str) -> Option<usize> {
     let (text, marker) = (text.as_bytes(), marker.as_bytes());
     let &first = marker.first()?;

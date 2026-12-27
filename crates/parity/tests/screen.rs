@@ -171,8 +171,8 @@ impl Gen {
         (!fit.is_empty()).then(|| *self.rng.pick(&fit))
     }
 
-    /// Whether `at` is in the tree. What is done to a subtree off it goes unsaid: the C#
-    /// lays out for it (parity/DIVERGENCES.md).
+    /// Whether `at` is in the tree. Nothing is added to, removed from, detached from or
+    /// attached under a subtree off it: there the C# differs (parity/DIVERGENCES.md).
     fn shown(&self, at: usize) -> bool {
         !self.made[at].gone && self.under(at, 0)
     }
