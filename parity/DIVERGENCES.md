@@ -349,6 +349,13 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   collapsing one there asks for a layout in both. The C# also mounts (`OnMount`) a widget
   added under a detached one.
   Test: `what_is_added_off_screen_asks_for_no_layout`. Agreed.
+- **Taken out under the pointer** (`Core/App.cs`, the unmounting's `CheckFocus`, a C# bug). A
+  widget detached or moved while hovered or pressed is forgotten by the app but keeps its own
+  `Hovered` and `Pressed`, so when it is back it looks hovered or pressed for good. The port
+  clears both. The input scripts leave out only the `attach` of such a widget, or of one with
+  such a widget under it (`parity/oracle/Screens.cs`).
+  Test: `a_widget_taken_out_under_the_pointer_comes_back_neither_hovered_nor_pressed`. Agreed
+  by the overseer.
 
 ## Tree view
 
@@ -371,6 +378,10 @@ selection and of closing a folder with selected nodes in it. Tests are in
 - **The mark on what a selected folder holds** is there when the folder is scrolled above the
   view, and under a selected folder inside a selected folder. The C# drops it in both. Test:
   `a_selected_folder_above_the_view_marks_the_rows_under_it`.
+- **A used key paints the tree again**, as a used key or mouse event does every widget here. The
+  C# paints only what changed, so a row lit under a pointer that the wheel has since taken
+  elsewhere stays lit there longer. The input scripts light no row; the mouse script does. Test:
+  `a_key_the_tree_uses_takes_the_light_off_a_row_the_pointer_has_left`.
 - **A pointer that never moved** (`Core/App.cs:1152`, a C# bug). It starts at (0, 0), so a tree
   in the top left corner lights its first row before any mouse is there. In the port the pointer
   is nowhere until it moves; the scripts put the C# one off screen. Test:

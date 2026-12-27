@@ -177,6 +177,26 @@ impl<'a> Canvas<'a> {
         self.buf.get_mut(x, y)
     }
 
+    /// Softly lights the cells of `area`: a backdrop on the plain ones, and those with a colour
+    /// of their own a step toward the text's, so that the colour shows through.
+    pub fn hover_band(&mut self, area: Rect) {
+        const LIFT: f32 = 0.1;
+        let bg = self.color(ThemeRole::Faint);
+        let text = self.color(ThemeRole::Text);
+        let toward = if text.is_rgb() { text } else { Color::rgb(255, 255, 255) };
+        for y in area.y.max(0)..area.bottom().min(self.rect.h) {
+            for x in area.x.max(0)..area.right().min(self.rect.w) {
+                if let Some(cell) = self.cell(x, y) {
+                    if cell.bg.is_default() {
+                        cell.bg = bg;
+                    } else if cell.bg.is_rgb() {
+                        cell.bg = cell.bg.mix(toward, LIFT);
+                    }
+                }
+            }
+        }
+    }
+
     /// Adds `style` to a run of cells already written.
     pub fn style(&mut self, x: i32, y: i32, columns: i32, style: Style) {
         for i in x.max(0)..self.rect.w.min(x.saturating_add(columns)) {

@@ -74,6 +74,8 @@ pub(super) struct Node<K> {
     pub glyph_role: Option<ThemeRole>,
     pub expanded: bool,
     pub marked: bool,
+    /// Which node of those its slot has held: a new one there is not the one before.
+    pub generation: u32,
     parent: u32,
     /// Below the root, which is at 0.
     level: i32,
@@ -206,6 +208,7 @@ impl<K: Clone + Eq + Hash> Model<K> {
             glyph_role: item.glyph_role,
             expanded: item.expanded,
             marked: false,
+            generation: 0,
             parent,
             level,
             children: Vec::new(),
@@ -213,7 +216,8 @@ impl<K: Clone + Eq + Hash> Model<K> {
         let key = node.key.clone();
         let at = match self.free.pop() {
             Some(at) => {
-                self.nodes[at as usize] = node;
+                let generation = self.nodes[at as usize].generation.wrapping_add(1);
+                self.nodes[at as usize] = Node { generation, ..node };
                 at
             }
             None => {
@@ -516,6 +520,48 @@ impl<K: Clone + Eq + Hash> Model<K> {
             self.select_only(node);
         }
         Some(node)
+    }
+
+    /// A press on `row` with Ctrl: the cursor comes to it and it goes in or out of the
+    /// selection. The node, if the cursor moved.
+    pub fn press_toggle(&mut self, row: usize) -> Option<u32> {
+        let moved = self.move_to_row(row as i64, false);
+        let node = *self.rows.get(row)?;
+        let marked = self.node(node).marked;
+        self.mark(node, !marked);
+        self.anchor = node;
+        moved
+    }
+
+    /// A press on `row` with Shift: all from the anchor to it is the selection.
+    pub fn press_range(&mut self, row: usize) -> Option<u32> {
+        if row >= self.rows.len() {
+            return None;
+        }
+        let from = self.row_of(self.anchor).unwrap_or(row);
+        self.unmark_all();
+        for at in from.min(row)..=from.max(row) {
+            self.mark(self.rows[at], true);
+        }
+        self.move_to_row(row as i64, false)
+    }
+
+    /// A plain press on `row`. On one of several selected they all stay, for they may be
+    /// about to be dragged: `true`, and letting go without a drag selects it alone.
+    pub fn press_plain(&mut self, row: usize) -> (Option<u32>, bool) {
+        let Some(&node) = self.rows.get(row) else { return (None, false) };
+        let keep = self.node(node).marked && self.marked.len() > 1;
+        if !keep {
+            self.select_only(node);
+        }
+        (self.move_to_row(row as i64, false), keep)
+    }
+
+    /// Selects a node in view alone, the cursor staying.
+    pub fn select_only_key(&mut self, key: &K) {
+        if let Some(node) = self.find(key).filter(|&node| self.visible(node)) {
+            self.select_only(node);
+        }
     }
 
     pub fn selection_is_the_cursor(&self) -> bool {

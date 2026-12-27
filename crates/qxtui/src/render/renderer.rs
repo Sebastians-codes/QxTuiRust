@@ -7,8 +7,10 @@ use super::buffer::is_wide;
 use super::damage::{DamageRect, coalesce};
 use super::pool::Pool;
 use super::scan;
-use super::{Caret, Cell, CellBuffer, Style, image, width, writer};
+use super::writer::{self, BLOCK, Block, Sink};
+use super::{Caret, Cell, CellBuffer, Style, image, width};
 use crate::{Color, Rect};
+use std::ops::Range;
 use std::sync::{Mutex, PoisonError};
 
 #[cfg(test)]
@@ -16,16 +18,16 @@ mod tests;
 
 /// More changed runs than this: the whole screen is one rect (merging is quadratic).
 const MAX_DIRTY_RUNS: usize = 256;
-/// From this many cells a frame that changed little is copied back cell by cell: it no
-/// longer fits the caches.
-const SPARSE_CELLS: usize = 1 << 15;
 /// The fewest trailing blanks worth an erase (`ESC[K`) instead of writing them.
 const MIN_ERASE: i32 = 4;
 /// Moving the cursor forward costs about 5 bytes: only runs of unchanged palette cells this
 /// long are jumped (a truecolor cell costs about 35 to send again: even one is worth it).
 const MIN_SKIP: i32 = 4;
 /// Rects at least this large are serialized in bands on several cores.
-const PARALLEL_CELLS: i64 = 20_000;
+pub(super) const PARALLEL_CELLS: usize = 20_000;
+const MAX_BANDS: usize = 64;
+/// What the bands wrote is joined on several cores from this many bytes on.
+const PARALLEL_BYTES: usize = 512 * 1024;
 
 const BOLD: Style = Style::BOLD;
 const UNDERLINES: Style =
@@ -65,6 +67,7 @@ pub struct Renderer {
     sent_caret: Option<Caret>,
     caret_shown: bool,
     bands: Bands,
+    block: Box<Block>,
 
     /// The terminal's cursor for the next frame, in screen cells; `None` hides it.
     pub caret: Option<Caret>,
@@ -107,6 +110,7 @@ impl Renderer {
             sent_caret: None,
             caret_shown: false,
             bands: Bands::default(),
+            block: Box::new([0; BLOCK]),
             caret: None,
             synchronized_output: true,
             use_rep: false,
@@ -133,7 +137,7 @@ impl Renderer {
     pub fn resize(&mut self, width: i32, height: i32) {
         assert!(width > 0 && height > 0, "a renderer of {width}x{height}");
         (self.width, self.height) = (width, height);
-        self.prev.clear();
+        // what it holds is not looked at before the next frame has replaced it
         self.prev.resize(width as usize * height as usize, Cell::EMPTY);
         self.request_clear();
     }
@@ -250,15 +254,15 @@ impl Renderer {
         }
 
         let unknown = force_full || self.resync;
-        // every row compared: every row must be copied back too
         let scanned_all = self.scan_all || unknown;
         self.scan_all = false;
         self.damage.clear();
         let (width, height) = (self.width, self.height);
-        let (dirty_cells, mut full_repaint) = if unknown {
-            (width as usize * height as usize, true)
+        let split = if self.relative_rows { 1 } else { self.threads };
+        let Changes { cells: dirty_cells, too_many: mut full_repaint, passed_over } = if unknown {
+            Changes { cells: back.cells().len(), too_many: true, passed_over: false }
         } else {
-            self.diff(back, scanned_all)
+            self.diff(back, scanned_all, split)
         };
         // too many scattered changes for rects of their own: the screen is one rect, but
         // unchanged cells inside are jumped over (a moving scene changes every row, yet much
@@ -270,37 +274,40 @@ impl Renderer {
             scrolled = None;
         }
 
+        let mut sink = Sink::new(out, &mut self.block);
+        let out = &mut sink;
         let start = out.len();
         if self.synchronized_output {
-            out.extend_from_slice(b"\x1b[?2026h");
+            out.text(b"\x1b[?2026h");
         }
         let frame_start = out.len();
         // the caret stands where the last frame left it: without synchronized output it is
         // hidden while the frame draws, or it is seen jumping along the rows
         if self.caret_shown && !self.relative_rows && !self.synchronized_output {
-            out.extend_from_slice(b"\x1b[?25l");
+            out.text(b"\x1b[?25l");
         }
         let draw_start = out.len();
 
+        let mut erased = false;
         if unknown && self.clear_pending {
             if self.clear_screen {
                 // default colours first: terminals erase in the current background. The
                 // screen is then known to be blank, so only what isn't needs sending
-                out.extend_from_slice(b"\x1b[0m\x1b[2J");
-                self.prev.fill(Cell::EMPTY);
+                out.text(b"\x1b[0m\x1b[2J");
+                erased = true;
                 skip_unchanged = true;
             }
             self.clear_pending = false;
         }
 
         if let Some((r, delta)) = scrolled {
-            out.extend_from_slice(b"\x1b[");
+            out.text(b"\x1b[");
             writer::int(out, r.y + 1);
             out.push(b';');
             writer::int(out, r.bottom());
             out.push(b'r');
             writer::csi(out, delta.abs(), if delta > 0 { b'S' } else { b'T' });
-            out.extend_from_slice(b"\x1b[r");
+            out.text(b"\x1b[r");
         }
 
         // one pen for the whole frame: colours and the cursor carry over between rects
@@ -309,30 +316,34 @@ impl Renderer {
         if self.relative_rows {
             pen.y = Some(0);
         }
+        // rows never written equal prev: with unchanged cells skipped anyway, scanning them is
+        // pure cost, as long as prev is trusted
+        let only_written = full_repaint && skip_unchanged && !scanned_all;
         let frame = Frame {
             cells: back.cells(),
-            prev: &self.prev,
             width,
             relative_rows: self.relative_rows,
             use_rep: self.use_rep,
             erase_with_background: self.erase_with_background,
+            skip_unchanged,
+            erased,
+            rows: only_written.then(|| back.row_dirty()),
         };
-        let split = if self.relative_rows { 1 } else { self.threads };
+        // half of it is remembered if this panics
+        self.resync = true;
         if full_repaint {
             // a bare ESC[H marks a full repaint; an inline band is already on its row 0
-            out.extend_from_slice(if self.relative_rows { b"\r" } else { b"\x1b[H" });
+            out.bytes(if self.relative_rows { b"\r" } else { b"\x1b[H" });
             pen.x = Some(0);
             pen.y = Some(0);
-            // rows never written equal prev: with unchanged cells skipped anyway, scanning
-            // them is pure cost, as long as prev is trusted
-            let rows = (skip_unchanged && !scanned_all).then(|| back.row_dirty());
             let all = DamageRect::new(0, 0, width, height);
-            frame.serialize(out, &mut pen, all, skip_unchanged, rows, split, &mut self.bands);
+            frame.serialize(out, &mut pen, all, &mut self.prev, split, &mut self.bands);
         } else {
             for &rect in &self.damage {
-                frame.serialize(out, &mut pen, rect, false, None, split, &mut self.bands);
+                frame.serialize(out, &mut pen, rect, &mut self.prev, split, &mut self.bands);
             }
         }
+        self.resync = false;
 
         let caret = if self.relative_rows { None } else { self.caret };
         if self.relative_rows {
@@ -343,7 +354,7 @@ impl Renderer {
             if out.len() > body_start {
                 let last = height - 1;
                 move_rows(out, last - pen.y.unwrap_or(0));
-                out.extend_from_slice(b"\r\x1b7");
+                out.text(b"\r\x1b7");
                 move_rows(out, -last);
                 out.push(b'\r');
             }
@@ -351,7 +362,7 @@ impl Renderer {
             // park the hidden cursor top left: left low, a terminal getting shorter would
             // push rows off the top to keep the cursor's on screen. (Spelled 1;1H: a bare
             // ESC[H marks a full repaint.)
-            out.extend_from_slice(b"\x1b[1;1H");
+            out.text(b"\x1b[1;1H");
         }
 
         // the caret last: when the frame drew anything (which moved the cursor) or the
@@ -360,20 +371,20 @@ impl Renderer {
         let caret_sent = drew || caret != self.sent_caret;
         if caret_sent {
             if let Some(c) = caret {
-                out.extend_from_slice(b"\x1b[");
+                out.text(b"\x1b[");
                 writer::int(out, c.y.wrapping_add(1));
                 out.push(b';');
                 writer::int(out, c.x.wrapping_add(1));
                 out.push(b'H');
                 if self.sent_caret.is_none_or(|was| was.decscusr() != c.decscusr()) {
-                    out.extend_from_slice(b"\x1b[");
+                    out.text(b"\x1b[");
                     writer::int(out, c.decscusr());
-                    out.extend_from_slice(b" q");
+                    out.text(b" q");
                 }
-                out.extend_from_slice(b"\x1b[?25h");
+                out.text(b"\x1b[?25h");
                 self.caret_shown = true;
             } else if self.caret_shown {
-                out.extend_from_slice(b"\x1b[?25l");
+                out.text(b"\x1b[?25l");
                 self.caret_shown = false;
             }
             self.sent_caret = caret;
@@ -382,82 +393,64 @@ impl Renderer {
         // a frame that changed nothing is not sent at all: an empty synchronized pair per
         // tick is bytes, a wake-up and a parse in the terminal for nothing
         if out.len() == frame_start || !caret_sent {
-            out.truncate(start);
+            out.cut(start);
         } else if self.synchronized_output {
-            out.extend_from_slice(b"\x1b[?2026l");
+            out.text(b"\x1b[?2026l");
         }
 
         let damage_rects = if full_repaint { 1 } else { self.damage.len() };
-        let w = width as usize;
-        // a big frame that came out as few bytes changed little, and writing over all of
-        // `prev` would send megabytes back to memory
-        let cells = back.cells().len();
-        let sparse = cells >= SPARSE_CELLS && out.len() - start < cells / 4;
-        let rows = back.cells().chunks_exact(w).zip(self.prev.chunks_exact_mut(w));
-        for ((new, old), &dirty) in rows.zip(back.row_dirty()) {
-            if !dirty && !scanned_all {
-                continue;
-            }
-            if sparse {
-                copy_changed(new, old);
-            } else {
-                old.copy_from_slice(new);
+        // what was sent was remembered as it was written
+        if passed_over && !full_repaint {
+            let w = width as usize;
+            let rows = back.cells().chunks_exact(w).zip(self.prev.chunks_exact_mut(w));
+            for ((new, old), &dirty) in rows.zip(back.row_dirty()) {
+                if dirty || scanned_all {
+                    copy_changed(new, old);
+                }
             }
         }
         back.clear_dirty();
         debug_assert!(back.cells() == &self.prev[..], "a write missed its row's mark");
 
+        out.flush();
+
         RenderResult { bytes_written: out.len() - start, dirty_cells, damage_rects, full_repaint }
     }
 
-    /// The changed runs of the rows written, merged into `self.damage`; answers how many
-    /// cells differ, and whether there are too many runs to bother.
-    fn diff(&mut self, back: &CellBuffer, scan_all: bool) -> (usize, bool) {
+    /// The changed runs of the rows written, merged into `self.damage`.
+    fn diff(&mut self, back: &CellBuffer, scan_all: bool, split: usize) -> Changes {
         let width = self.width as usize;
-        let mut dirty = 0;
-        let rows = back.cells().chunks_exact(width).zip(self.prev.chunks_exact(width));
-        for (y, ((new, old), &written)) in rows.zip(back.row_dirty()).enumerate() {
-            if !written && !scan_all {
-                continue;
+        let marks = back.row_dirty();
+        let next = |y| if scan_all { y } else { scan::next_marked(marks, y) };
+        let compared = Compared { new: back.cells(), old: &self.prev, width };
+        let damage = &mut self.damage;
+        let mut changes = Changes { cells: 0, too_many: false, passed_over: false };
+        let mut looked_at = 0;
+        let mut y = next(0);
+        while y < marks.len() && !changes.too_many {
+            // most frames that change all over have shown it by now
+            if looked_at >= PARALLEL_CELLS
+                && (marks.len() - y) * width >= PARALLEL_CELLS
+                && split > 1
+            {
+                compared.on_threads(y, &next, damage, &mut changes, split, &mut self.bands);
+                break;
             }
-            let mut x = 0;
-            while x < width {
-                x += scan::equal_run(&new[x..], &old[x..]);
-                if x >= width {
-                    break;
-                }
-                // two emoji that count as the same are sent from their pads; beside a pad
-                // that stayed, another emoji's, the change is the lead's own
-                if same(&new[x], &old[x])
-                    && (new[x] == old[x]
-                        || new.get(x + 1).is_none_or(|next| !next.is_pad() || *next != old[x + 1]))
-                {
-                    x += 1;
-                    continue;
-                }
-                let run = x;
-                x += 1;
-                while x < width && !same(&new[x], &old[x]) {
-                    x += 1;
-                }
-                dirty += x - run;
-                // cells beside the run that look different for it: a wide character that
-                // lost its right half, and a right half that lost its character
-                let lost_pad =
-                    run > 0 && old[run].is_pad() && !new[run].is_pad() && is_wide(&new[run - 1]);
-                let from = run - usize::from(lost_pad);
-                if x < width && new[x].is_pad() && is_wide(&old[x - 1]) && !is_wide(&new[x - 1]) {
-                    x += 1;
-                }
-                self.damage.push(DamageRect::new(from as i32, y as i32, (x - from) as i32, 1));
-                if self.damage.len() > MAX_DIRTY_RUNS {
-                    self.damage.clear();
-                    return (dirty, true);
-                }
-            }
+            looked_at += width;
+            changes.passed_over |= compared.row(y, |run, cells| {
+                changes.cells += cells;
+                damage.push(run);
+                changes.too_many = damage.len() > MAX_DIRTY_RUNS;
+                !changes.too_many
+            });
+            y = next(y + 1);
         }
-        coalesce(&mut self.damage);
-        (dirty, false)
+        if changes.too_many {
+            damage.clear();
+        } else {
+            coalesce(damage);
+        }
+        changes
     }
 
     /// Does to `prev` what SU/SD do on the terminal to the rows of `r`.
@@ -479,6 +472,119 @@ impl Renderer {
     }
 }
 
+/// What a comparison with the last frame found.
+struct Changes {
+    /// How many cells differ.
+    cells: usize,
+    /// There are more runs of them than is worth merging.
+    too_many: bool,
+    /// Some cells differ, yet are shown as they are: they are in no rect.
+    passed_over: bool,
+}
+
+/// A frame and the one before it.
+#[derive(Clone, Copy)]
+struct Compared<'a> {
+    new: &'a [Cell],
+    old: &'a [Cell],
+    width: usize,
+}
+
+impl Compared<'_> {
+    /// Gives `found` each changed run of a row, and how many cells differ in it, until it
+    /// answers false. Answers whether cells were passed over, see [`Changes`].
+    fn row(self, y: usize, mut found: impl FnMut(DamageRect, usize) -> bool) -> bool {
+        let row = y * self.width..(y + 1) * self.width;
+        let (new, old) = (&self.new[row.clone()], &self.old[row]);
+        let width = new.len();
+        let mut passed_over = false;
+        let mut x = 0;
+        while x < width {
+            x += scan::equal_run(&new[x..], &old[x..]);
+            if x >= width {
+                break;
+            }
+            // two emoji that count as the same are sent from their pads; beside a pad
+            // that stayed, another emoji's, the change is the lead's own
+            if same(&new[x], &old[x])
+                && (new[x] == old[x]
+                    || new.get(x + 1).is_none_or(|next| !next.is_pad() || *next != old[x + 1]))
+            {
+                passed_over = true;
+                x += 1;
+                continue;
+            }
+            let run = x;
+            x += 1;
+            loop {
+                x += scan::changed_run(&new[x..], &old[x..]);
+                if x >= width || same(&new[x], &old[x]) {
+                    break;
+                }
+                x += 1;
+            }
+            let cells = x - run;
+            // cells beside the run that look different for it: a wide character that
+            // lost its right half, and a right half that lost its character
+            let lost_pad =
+                run > 0 && old[run].is_pad() && !new[run].is_pad() && is_wide(&new[run - 1]);
+            let from = run - usize::from(lost_pad);
+            if x < width && new[x].is_pad() && is_wide(&old[x - 1]) && !is_wide(&new[x - 1]) {
+                x += 1;
+            }
+            let rect = DamageRect::new(from as i32, y as i32, (x - from) as i32, 1);
+            if !found(rect, cells) {
+                break;
+            }
+        }
+        passed_over
+    }
+
+    /// The rest of a diff, from row `from` on: the bands find their own runs, which are then
+    /// taken in row order up to where one thread would have stopped.
+    fn on_threads(
+        self,
+        from: usize,
+        next: &(impl Fn(usize) -> usize + Sync),
+        damage: &mut Vec<DamageRect>,
+        changes: &mut Changes,
+        threads: usize,
+        kept: &mut Bands,
+    ) {
+        let height = self.new.len() / self.width;
+        let bands = band_count(threads, height);
+        let (pool, slots) = kept.first(bands);
+        pool.run(bands, &|b| {
+            let mut band = slots[b].lock().unwrap_or_else(PoisonError::into_inner);
+            let Band { runs, passed_over, .. } = &mut *band;
+            runs.clear();
+            *passed_over = false;
+            // the rows this thread writes too: they are in its cache then
+            let rows = band_rows(height, b, bands);
+            let mut y = next(rows.start.max(from));
+            while y < rows.end && runs.len() <= MAX_DIRTY_RUNS {
+                *passed_over |= self.row(y, |run, cells| {
+                    runs.push((run, cells as u32));
+                    runs.len() <= MAX_DIRTY_RUNS
+                });
+                y = next(y + 1);
+            }
+        });
+        for band in slots {
+            let band = band.get_mut().unwrap_or_else(PoisonError::into_inner);
+            changes.passed_over |= band.passed_over;
+            for &(run, cells) in &band.runs {
+                changes.cells += cells as usize;
+                damage.push(run);
+                if damage.len() > MAX_DIRTY_RUNS {
+                    changes.too_many = true;
+                    return;
+                }
+            }
+        }
+    }
+}
+
 /// Makes `old` equal to `new`, writing only near the cells that differ.
 fn copy_changed(new: &[Cell], old: &mut [Cell]) {
     let mut x = 0;
@@ -495,8 +601,11 @@ fn copy_changed(new: &[Cell], old: &mut [Cell]) {
 /// Two wide characters from the same block of 1024 past U+FFFF count as the same cell: their
 /// pads differ, so the diff still sends the character, starting from the pad.
 fn same(new: &Cell, old: &Cell) -> bool {
-    if new == old {
+    if new.equals(old) {
         return true;
+    }
+    if !new.may_be_past_bmp() || !old.may_be_past_bmp() {
+        return false;
     }
     let (a, b) = (new.ch(), old.ch());
     let block = |c: char| (u32::from(c) - 0x1_0000) >> 10;
@@ -509,7 +618,7 @@ fn same(new: &Cell, old: &Cell) -> bool {
 }
 
 /// CUD (positive) or CUU (negative) by `dy` rows; nothing for 0.
-fn move_rows(out: &mut Vec<u8>, dy: i32) {
+fn move_rows(out: &mut Sink<'_>, dy: i32) {
     if dy != 0 {
         writer::csi_count(out, dy.abs(), if dy > 0 { b'B' } else { b'A' });
     }
@@ -519,7 +628,72 @@ fn move_rows(out: &mut Vec<u8>, dy: i32) {
 #[derive(Default)]
 struct Bands {
     pool: Pool,
-    out: Vec<Mutex<Vec<u8>>>,
+    out: Vec<Mutex<Band>>,
+}
+
+struct Band {
+    out: Vec<u8>,
+    block: Block,
+    /// The changed runs of its rows, with the cells that differ in each.
+    runs: Vec<(DamageRect, u32)>,
+    passed_over: bool,
+}
+
+impl Bands {
+    /// The threads, and what so many bands keep.
+    fn first(&mut self, bands: usize) -> (&mut Pool, &mut [Mutex<Band>]) {
+        if self.out.len() < bands {
+            self.out.resize_with(bands, || {
+                Mutex::new(Band {
+                    out: Vec::with_capacity(64 * 1024),
+                    block: [0; BLOCK],
+                    runs: Vec::with_capacity(MAX_DIRTY_RUNS + 1),
+                    passed_over: false,
+                })
+            });
+        }
+        (&mut self.pool, &mut self.out[..bands])
+    }
+}
+
+fn band_count(threads: usize, rows: usize) -> usize {
+    threads.min(rows / 8).clamp(1, MAX_BANDS)
+}
+
+fn band_rows(rows: usize, band: usize, bands: usize) -> Range<usize> {
+    rows * band / bands..rows * (band + 1) / bands
+}
+
+/// Appends what the bands wrote, in their order. A moving picture is megabytes: each thread
+/// copies what it wrote, which is still in its own cache.
+fn join(out: &mut Vec<u8>, pool: &mut Pool, bands: &mut [Mutex<Band>]) {
+    let mut lengths = [0; MAX_BANDS];
+    for (len, band) in lengths.iter_mut().zip(&mut *bands) {
+        *len = band.get_mut().unwrap_or_else(PoisonError::into_inner).out.len();
+    }
+    let total = lengths.iter().sum();
+    out.reserve(total);
+    if total < PARALLEL_BYTES {
+        for band in bands {
+            out.extend_from_slice(&band.get_mut().unwrap_or_else(PoisonError::into_inner).out);
+        }
+        return;
+    }
+    let mut rest = &mut out.spare_capacity_mut()[..total];
+    let places = lengths.map(|len| {
+        let (own, after) = std::mem::take(&mut rest).split_at_mut(len);
+        rest = after;
+        Mutex::new(own)
+    });
+    let bands = &*bands;
+    pool.run(bands.len(), &|b| {
+        let band = bands[b].lock().unwrap_or_else(PoisonError::into_inner);
+        let mut place = places[b].lock().unwrap_or_else(PoisonError::into_inner);
+        place.write_copy_of_slice(&band.out);
+    });
+    // SAFETY: `total` bytes past the end were reserved and split into the places, and each was
+    // written whole: a copy of another length panics, and `run` passes a panic on.
+    unsafe { out.set_len(out.len() + total) };
 }
 
 /// What the terminal's pen holds while a frame is written; `None` until said outright.
@@ -552,54 +726,62 @@ impl Ink {
 #[derive(Clone, Copy)]
 struct Frame<'a> {
     cells: &'a [Cell],
-    prev: &'a [Cell],
     width: i32,
     relative_rows: bool,
     use_rep: bool,
     erase_with_background: bool,
+    /// Cells that are as in the last frame are jumped over.
+    skip_unchanged: bool,
+    /// The terminal was just erased: it shows blanks, whatever the last frame was.
+    erased: bool,
+    /// The rows to look at; all of them when `None`.
+    rows: Option<&'a [bool]>,
 }
 
 impl Frame<'_> {
     /// Writes a rect, split into bands of rows on several threads when it is big (a
     /// full-screen animation is megabytes a frame). Each band starts from an unknown pen, so
     /// it is right whatever the one before it left; they are joined in row order.
-    #[allow(clippy::too_many_arguments)]
     fn serialize(
         self,
-        out: &mut Vec<u8>,
+        out: &mut Sink<'_>,
         pen: &mut Pen,
         rect: DamageRect,
-        skip_unchanged: bool,
-        rows: Option<&[bool]>,
+        prev: &mut [Cell],
         threads: usize,
         kept: &mut Bands,
     ) {
-        let cells = i64::from(rect.w) * i64::from(rect.h);
+        let w = self.width as usize;
+        let prev = &mut prev[rect.y as usize * w..rect.bottom() as usize * w];
+        let cells = rect.w as usize * rect.h as usize;
         if cells < PARALLEL_CELLS || rect.h < 16 || threads < 2 {
-            return self.serialize_rect(out, pen, rect, skip_unchanged, rows);
+            return self.serialize_rect(out, pen, rect, prev);
         }
-        let bands = threads.min(rect.h as usize / 8).clamp(1, 64);
-        if kept.out.len() < bands {
-            kept.out.resize_with(bands, || Mutex::new(Vec::with_capacity(64 * 1024)));
-        }
-        let slots = &kept.out[..bands];
-        kept.pool.run(bands, &|b| {
-            // nothing else locks a band's slot while it is written
+        let height = rect.h as usize;
+        let bands = band_count(threads, height);
+        let (pool, slots) = kept.first(bands);
+        let mut rest = prev;
+        let prev: [_; MAX_BANDS] = std::array::from_fn(|b| {
+            let rows = if b < bands { band_rows(height, b, bands).len() } else { 0 };
+            let (own, below) = std::mem::take(&mut rest).split_at_mut(rows * w);
+            rest = below;
+            Mutex::new(own)
+        });
+        pool.run(bands, &|b| {
+            // nothing else locks what is a band's own while it is written
+            let mut prev = prev[b].lock().unwrap_or_else(PoisonError::into_inner);
             let mut slot = slots[b].lock().unwrap_or_else(PoisonError::into_inner);
-            // written from a local: the slots' lengths share cache lines, and every push
-            // on one core would take the line from the others
-            let mut out = std::mem::take(&mut *slot);
+            let Band { out, block, .. } = &mut *slot;
             out.clear();
-            let y0 = rect.y + rect.h * b as i32 / bands as i32;
-            let y1 = rect.y + rect.h * (b as i32 + 1) / bands as i32;
-            let part = DamageRect::new(rect.x, y0, rect.w, y1 - y0);
-            self.serialize_rect(&mut out, &mut Pen::default(), part, skip_unchanged, rows);
-            *slot = out;
+            let mut out = Sink::new(out, block);
+            let rows = band_rows(height, b, bands);
+            let part =
+                DamageRect::new(rect.x, rect.y + rows.start as i32, rect.w, rows.len() as i32);
+            self.serialize_rect(&mut out, &mut Pen::default(), part, &mut prev);
+            out.flush();
         });
         let before = out.len();
-        for part in &mut kept.out[..bands] {
-            out.extend_from_slice(part.get_mut().unwrap_or_else(PoisonError::into_inner));
-        }
+        join(out.whole(), pool, slots);
         // The terminal's pen is whatever the last band left. Its cursor is low if any band
         // wrote, which the frame must still know to park it.
         let low = out.len() > before || pen.y.is_some_and(|y| y > 0);
@@ -607,7 +789,7 @@ impl Frame<'_> {
     }
 
     /// Puts the cursor at (x, y) with the shortest sequence that is certain.
-    fn move_to(self, out: &mut Vec<u8>, pen: &mut Pen, x: i32, y: i32) {
+    fn move_to(self, out: &mut Sink<'_>, pen: &mut Pen, x: i32, y: i32) {
         if self.relative_rows {
             move_rows(out, y - pen.y.unwrap_or(0));
             match pen.x {
@@ -624,23 +806,28 @@ impl Frame<'_> {
         (pen.x, pen.y) = (Some(x), Some(y));
     }
 
+    /// Writes a rect, and copies it to `prev`, its rows of the last frame: a second pass over a
+    /// big frame would fetch both from memory again, on one core.
     fn serialize_rect(
         self,
-        out: &mut Vec<u8>,
+        out: &mut Sink<'_>,
         pen: &mut Pen,
         rect: DamageRect,
-        skip_unchanged: bool,
-        rows: Option<&[bool]>,
+        prev: &mut [Cell],
     ) {
         let bw = self.width;
         let w = bw as usize;
-        for y in rect.y..rect.bottom() {
-            if rows.is_some_and(|rows| !rows[y as usize]) {
+        let skip_unchanged = self.skip_unchanged;
+        for (y, prev) in (rect.y..rect.bottom()).zip(prev.chunks_exact_mut(w)) {
+            if self.rows.is_some_and(|rows| !rows[y as usize]) {
                 continue;
             }
+            let row_start = out.len();
             let at = y as usize * w;
             let row = &self.cells[at..at + w];
-            let prev = &self.prev[at..at + w];
+            if self.erased {
+                prev.fill(Cell::EMPTY);
+            }
             // an image cell just past the damage takes its place from the last cell inside
             // it (see `settled`): it is part of this row's work
             let mut right = rect.right();
@@ -656,7 +843,16 @@ impl Frame<'_> {
             let (content_end, erase_bg) = self.blank_tail(row, right);
             // the column right after the last image cell written in this row
             let mut place_run_end = -1;
+            let prev_shown = skip_unchanged.then_some(&*prev);
+            let line = Line { row, prev: prev_shown, y, to: right.min(content_end), right };
             while x < right {
+                // a repeat is looked for from each cell, so with REP they go one at a time
+                if !self.use_rep {
+                    x = self.usual_cells(out, pen, line, x);
+                    if x >= right {
+                        break;
+                    }
+                }
                 let i = x as usize;
                 let mut cell = row[i];
                 // a right half is stepped over with its character, so one met here has lost it,
@@ -680,18 +876,7 @@ impl Frame<'_> {
 
                 if skip_unchanged && plain(&cell) && cell.equals(&prev[i]) && settled(row, prev, i)
                 {
-                    // the cells after it need no `settled`: their left neighbour is unchanged
-                    let mut end = i + 1;
-                    let limit = right as usize;
-                    loop {
-                        end += scan::unchanged_simple_run(&row[end..limit], &prev[end..limit]);
-                        // the few plain cells that aren't simple, one at a time
-                        if end >= limit || !row[end].equals(&prev[end]) || !plain(&row[end]) {
-                            break;
-                        }
-                        end += 1;
-                    }
-                    let end = end as i32;
+                    let end = unchanged_run(row, prev, i, right as usize) as i32;
                     if end >= right {
                         break;
                     }
@@ -706,21 +891,7 @@ impl Frame<'_> {
                     self.move_to(out, pen, x, y);
                 }
 
-                // a blank shows only its background: the foreground and weight stay as the
-                // terminal has them, so solid cells don't force a colour change. (Not so for
-                // a full block: terminals may draw it a pixel short of the cell, and the
-                // background shows in the gap.)
-                let blank = cell.is_blank();
-                let (fg, style) = match pen.ink {
-                    Some(ink) if blank => (
-                        ink.fg,
-                        Style::from_bits(
-                            ink.style.bits() & KEEP_ON_BLANK.bits()
-                                | cell.style().without(KEEP_ON_BLANK).bits(),
-                        ),
-                    ),
-                    _ => (cell.fg, cell.style()),
-                };
+                let (fg, style) = pen.ink.map_or((cell.fg, cell.style()), |ink| look(&cell, ink));
                 let ink = set_ink(out, &mut pen.ink, fg, cell.bg, style);
                 // the underline's colour only where a line is drawn, so an underlined word
                 // costs one change, not two
@@ -790,19 +961,113 @@ impl Frame<'_> {
                     }
                 }
                 x += 1 + i32::from(next_is_pad);
-                // a repeat is looked for from each cell, so with REP they go one at a time
-                if ch.is_ascii()
+                if next_is_pad
                     && !self.use_rep
-                    && pen.x == Some(x)
-                    && let Some(ink) = &pen.ink
+                    && !self.relative_rows
+                    && let Pen { ink: Some(ink), x: Some(at), .. } = pen
                 {
-                    let (from, to) = (x as usize, right.min(content_end) as usize);
-                    let unchanged = skip_unchanged.then(|| &prev[from..to.max(from)]);
-                    x += characters(out, ink, &row[from..to.max(from)], unchanged) as i32;
-                    pen.x = (x < bw).then_some(x);
+                    x += wide_cells(out, ink, line, x) as i32;
+                    *at = x;
+                    if x >= right {
+                        pen.x = None;
+                    }
                 }
             }
+            let sent = rect.x as usize..rect.right() as usize;
+            let (new, old) = (&row[sent.clone()], &mut prev[sent]);
+            // few bytes: few cells changed, and the others need no write back to memory
+            if skip_unchanged && out.len() - row_start < w / 4 {
+                copy_changed(new, old);
+            } else {
+                old.copy_from_slice(new);
+            }
         }
+    }
+
+    /// Sends the cells from column `x` on for as long as they are the usual ones: changed or not,
+    /// in any look, but one column wide. Answers where it stopped. Nearly every cell of a frame
+    /// is one, and the loop that knows them all has far more to ask.
+    #[inline(never)]
+    fn usual_cells(self, out: &mut Sink<'_>, pen: &mut Pen, line: Line<'_>, x: i32) -> i32 {
+        let Line { row, prev, y, to, right } = line;
+        let Some(mut ink) = pen.ink else { return x };
+        let (to, right) = (to as usize, right as usize);
+        let row = &row[..right];
+        let prev = prev.map(|prev| &prev[..right]);
+        let mut x = x as usize;
+        out.apart(|out| {
+            while x < to {
+                let cell = &row[x];
+                if !is_usual(cell) {
+                    break;
+                }
+                if let Some(prev) = prev
+                    && cell.equals(&prev[x])
+                    && plain(cell)
+                {
+                    let near = if cell.fg.is_rgb() || cell.bg.is_rgb() { 1 } else { MIN_SKIP };
+                    let near = near as usize;
+                    // mostly a letter or two that happen to be the same
+                    if near == 1
+                        || x + near > right
+                        || scan::equal_run(&row[x..x + near], &prev[x..x + near]) == near
+                    {
+                        let end = unchanged_run(row, prev, x, right);
+                        if end >= right {
+                            x = right;
+                            break;
+                        }
+                        if end - x >= near {
+                            x = end;
+                            continue;
+                        }
+                    }
+                }
+                if pen.y != Some(y) || pen.x != Some(x as i32) {
+                    match pen.x {
+                        Some(at) if pen.y == Some(y) && x as i32 > at => {
+                            writer::csi_count(out, x as i32 - at, b'C');
+                        }
+                        _ => out.apart(|out| self.move_to(out, pen, x as i32, y)),
+                    }
+                    pen.y = Some(y);
+                }
+                let (fg, style) = look(cell, ink);
+                change_ink(out, &mut ink, fg, cell.bg, style);
+                let lined = style.has(UNDERLINES);
+                if lined && cell.underline != ink.underline {
+                    out.apart(|out| underline_color(out, cell.underline));
+                    ink.underline = cell.underline;
+                }
+                writer::code(out, cell.code());
+                x += 1;
+                // most that follow need nothing or other colours
+                while x < to
+                    && let cell = &row[x]
+                    && prev.is_none_or(|prev| !cell.equals(&prev[x]))
+                {
+                    if cell.is_printable_in(style)
+                        && cell.fg == ink.fg
+                        && cell.bg == ink.bg
+                        && (!lined || cell.underline == ink.underline)
+                    {
+                        out.push(cell.ascii());
+                    } else if cell.style() == style && !lined && is_usual(cell) {
+                        let fg = if cell.is_blank() { ink.fg } else { cell.fg };
+                        change_ink(out, &mut ink, fg, cell.bg, style);
+                        writer::code(out, cell.code());
+                    } else {
+                        break;
+                    }
+                    x += 1;
+                }
+                pen.x = Some(x as i32);
+            }
+        });
+        pen.ink = Some(ink);
+        // past the last column the cursor stays on it, or wraps late: unknown
+        pen.x = pen.x.filter(|&x| x < self.width);
+        x as i32
     }
 
     /// Where a row's trailing blanks start that are erased (`ESC[K`) instead of written, and
@@ -830,12 +1095,12 @@ impl Frame<'_> {
     }
 
     /// Erases from (x, y) to the end of the row.
-    fn erase(self, out: &mut Vec<u8>, pen: &mut Pen, x: i32, y: i32, bg: Color) {
+    fn erase(self, out: &mut Sink<'_>, pen: &mut Pen, x: i32, y: i32, bg: Color) {
         if pen.y != Some(y) || pen.x != Some(x) {
             self.move_to(out, pen, x, y);
         }
         if self.relative_rows {
-            out.extend_from_slice(b"\x1b[0m\x1b[K");
+            out.text(b"\x1b[0m\x1b[K");
             pen.ink = Some(Ink::PLAIN);
             return;
         }
@@ -845,30 +1110,85 @@ impl Frame<'_> {
             (ink.fg, Style::from_bits(ink.style.bits() & KEEP_ON_BLANK.bits()))
         });
         set_ink(out, &mut pen.ink, fg, bg, style);
-        out.extend_from_slice(b"\x1b[K");
+        out.text(b"\x1b[K");
     }
 }
 
-/// Sends the characters of the cells from the front that need nothing else: printable ASCII
-/// that the pen is already right for, and changed since `prev`, where that is given. Answers
-/// how many. Text is mostly such runs, and the loop around them has far more to ask.
-fn characters(out: &mut Vec<u8>, pen: &Ink, row: &[Cell], prev: Option<&[Cell]>) -> usize {
-    let lined = pen.style.has(UNDERLINES);
-    let fits = |cell: &Cell| {
-        cell.fg == pen.fg
-            && cell.bg == pen.bg
-            && (!lined || cell.underline == pen.underline)
-            && cell.is_printable_in(pen.style)
-    };
-    let mut n = 0;
-    while let Some(cell) = row.get(n) {
-        if !fits(cell) || prev.is_some_and(|prev| cell.equals(&prev[n])) {
-            break;
-        }
-        out.push(cell.ascii());
-        n += 1;
+/// The part of a row that a rect covers.
+#[derive(Clone, Copy)]
+struct Line<'a> {
+    row: &'a [Cell],
+    /// What the row showed, where cells that are as they were are jumped over.
+    prev: Option<&'a [Cell]>,
+    y: i32,
+    /// The column where the row's erased tail starts, or its part of the rect ends.
+    to: i32,
+    /// The column where its part of the rect ends.
+    right: i32,
+}
+
+/// Sends the wide characters from column `x` on that need no more than other colours. Answers
+/// how many columns.
+#[inline(never)]
+fn wide_cells(out: &mut Sink<'_>, pen: &mut Ink, line: Line<'_>, x: i32) -> usize {
+    let Line { row, y, to, right, .. } = line;
+    let style = pen.style;
+    if style.has(UNDERLINES) || x >= to {
+        return 0;
     }
+    let row = &row[x as usize..to as usize];
+    let line = writer::Row::new(y + 1);
+    let mut n = 0;
+    out.apart(|out| {
+        while let Some([cell, half]) = row.get(n..n + 2)
+            && half.is_pad()
+            && cell.style() == style
+            && is_wide(cell)
+        {
+            change_ink(out, pen, cell.fg, cell.bg, style);
+            writer::char(out, cell.ch());
+            n += 2;
+            // a terminal may give it another width, so the next column is said outright
+            let next = x + n as i32;
+            if next < right {
+                line.cup(out, next + 1);
+            }
+        }
+    });
     n
+}
+
+/// Where the cells from `x` on that are as they were, and may be jumped over, end. The first is
+/// known to be one; those after it need no [`settled`], as their left neighbour is unchanged.
+fn unchanged_run(row: &[Cell], prev: &[Cell], x: usize, right: usize) -> usize {
+    let mut end = x + 1;
+    loop {
+        end += scan::unchanged_simple_run(&row[end..right], &prev[end..right]);
+        // the few plain cells that aren't simple, one at a time
+        if end >= right || !row[end].equals(&prev[end]) || !plain(&row[end]) {
+            return end;
+        }
+        end += 1;
+    }
+}
+
+/// The text colour and style that `cell` needs. A blank shows only its background: the
+/// foreground and weight stay as the terminal has them, so solid cells don't force a colour
+/// change. (Not so for a full block: terminals may draw it a pixel short of the cell, and the
+/// background shows in the gap.)
+#[inline(always)]
+fn look(cell: &Cell, pen: Ink) -> (Color, Style) {
+    if !cell.is_blank() {
+        return (cell.fg, cell.style());
+    }
+    let kept = pen.style.bits() & KEEP_ON_BLANK.bits();
+    (pen.fg, Style::from_bits(kept | cell.style().without(KEEP_ON_BLANK).bits()))
+}
+
+/// A character that every terminal draws one column wide.
+#[inline(always)]
+fn is_usual(c: &Cell) -> bool {
+    matches!(c.code(), ..0x1100 | 0x1160..0x2100 | 0x2500..0x25A0 | 0x2800..0x2900)
 }
 
 /// A plain blank in the default background: nothing to see.
@@ -906,52 +1226,59 @@ fn plain(c: &Cell) -> bool {
 }
 
 fn plain_past_latin(c: &Cell) -> bool {
-    !c.is_pad()
-        && (c.place().is_some()
-            || matches!(c.ch(), '\u{2500}'..='\u{259F}' | '\u{2800}'..='\u{28FF}'))
+    !c.is_pad() && (c.place().is_some() || is_drawing(c.ch()))
+}
+
+/// Box drawing, blocks and braille, which every frame is made of and every terminal draws one
+/// column wide.
+fn is_drawing(c: char) -> bool {
+    matches!(c, '\u{2500}'..='\u{259F}' | '\u{2800}'..='\u{28FF}')
 }
 
 /// Whether a terminal might give this character another width than we did: emoji, anything
-/// wide, and the symbol blocks terminals and Unicode versions disagree on. Not box drawing,
-/// blocks or braille, which every frame is made of and every terminal draws one column wide.
+/// wide, and the symbol blocks terminals and Unicode versions disagree on.
 fn measures_oddly(c: char, next_is_pad: bool) -> bool {
     next_is_pad
         || c > '\u{FFFF}'
         || matches!(c, '\u{2100}'..='\u{2BFF}' | '\u{FE00}'..='\u{FE0F}' | '\u{3000}'..)
-            && !matches!(c, '\u{2500}'..='\u{259F}' | '\u{2800}'..='\u{28FF}')
+            && !is_drawing(c)
 }
 
 /// Brings the pen to these colours and styles, sending only what changes (a moving picture
 /// changes one colour far more often than both), and answers what it then holds.
 #[inline(always)]
 fn set_ink<'a>(
-    out: &mut Vec<u8>,
+    out: &mut Sink<'_>,
     held: &'a mut Option<Ink>,
     fg: Color,
     bg: Color,
     style: Style,
 ) -> &'a mut Ink {
-    // changed where it lies: handed back by value, it is stored in words and read back in
-    // pairs, and the processor waits for that on every cell of a moving picture
     match held {
         Some(ink) => {
-            if (fg, bg, style) != (ink.fg, ink.bg, ink.style) {
-                if style == ink.style && fg != ink.fg && bg != ink.bg && fg.is_rgb() && bg.is_rgb()
-                {
-                    writer::rgb_both(out, fg, bg);
-                } else if style == ink.style && bg == ink.bg && fg.is_rgb() {
-                    writer::rgb_alone(out, b"38", fg);
-                } else {
-                    changed_sgr(out, *ink, fg, bg, style);
-                }
-                (ink.fg, ink.bg, ink.style) = (fg, bg, style);
-            }
+            change_ink(out, ink, fg, bg, style);
             ink
         }
         None => {
             full_sgr(out, fg, bg, style);
             held.insert(Ink { fg, bg, style, underline: Color::DEFAULT })
         }
+    }
+}
+
+#[inline(always)]
+fn change_ink(out: &mut Sink<'_>, ink: &mut Ink, fg: Color, bg: Color, style: Style) {
+    // changed where it lies: handed back by value, it is stored in words and read back in
+    // pairs, and the processor waits for that on every cell of a moving picture
+    if (fg, bg, style) != (ink.fg, ink.bg, ink.style) {
+        if style == ink.style && fg != ink.fg && bg != ink.bg && fg.is_rgb() && bg.is_rgb() {
+            writer::rgb_both(out, fg, bg);
+        } else if style == ink.style && bg == ink.bg && fg.is_rgb() {
+            writer::rgb_alone(out, b"38", fg);
+        } else {
+            out.apart(|out| changed_sgr(out, *ink, fg, bg, style));
+        }
+        (ink.fg, ink.bg, ink.style) = (fg, bg, style);
     }
 }
 
@@ -966,22 +1293,22 @@ fn underline_code(style: Style) -> &'static [u8] {
 }
 
 /// The pen is unknown: a reset, then everything.
-fn full_sgr(out: &mut Vec<u8>, fg: Color, bg: Color, style: Style) {
-    out.extend_from_slice(b"\x1b[0");
+fn full_sgr(out: &mut Sink<'_>, fg: Color, bg: Color, style: Style) {
+    out.text(b"\x1b[0");
     for (flag, code) in [(BOLD, &b";1"[..]), (Style::FAINT, b";2"), (Style::ITALIC, b";3")] {
         if style.has(flag) {
-            out.extend_from_slice(code);
+            out.bytes(code);
         }
     }
     if style.has(UNDERLINES) {
         out.push(b';');
-        out.extend_from_slice(underline_code(style));
+        out.bytes(underline_code(style));
     }
     if style.has(Style::BLINK) {
-        out.extend_from_slice(b";5");
+        out.text(b";5");
     }
     if style.has(Style::STRIKE) {
-        out.extend_from_slice(b";9");
+        out.text(b";9");
     }
     for (kind, c) in [(b"38", fg), (b"48", bg)] {
         if !c.is_default() {
@@ -992,17 +1319,17 @@ fn full_sgr(out: &mut Vec<u8>, fg: Color, bg: Color, style: Style) {
     out.push(b'm');
 }
 
-fn changed_sgr(out: &mut Vec<u8>, ink: Ink, fg: Color, bg: Color, style: Style) {
-    out.extend_from_slice(b"\x1b[");
+fn changed_sgr(out: &mut Sink<'_>, ink: Ink, fg: Color, bg: Color, style: Style) {
+    out.text(b"\x1b[");
     let first = out.len();
-    let sep = |out: &mut Vec<u8>| {
+    let sep = |out: &mut Sink<'_>| {
         if out.len() > first {
             out.push(b';');
         }
     };
-    let param = |out: &mut Vec<u8>, code: &[u8]| {
+    let param = |out: &mut Sink<'_>, code: &[u8]| {
         sep(out);
-        out.extend_from_slice(code);
+        out.bytes(code);
     };
     let was = ink.style;
     let changed = Style::from_bits(was.bits() ^ style.bits());
@@ -1047,11 +1374,11 @@ fn changed_sgr(out: &mut Vec<u8>, ink: Ink, fg: Color, bg: Color, style: Style) 
 }
 
 /// SGR 58 (the underline's colour) or 59 (the text's own again).
-fn underline_color(out: &mut Vec<u8>, c: Color) {
+fn underline_color(out: &mut Sink<'_>, c: Color) {
     if c.is_default() {
-        out.extend_from_slice(b"\x1b[59m");
+        out.text(b"\x1b[59m");
     } else {
-        out.extend_from_slice(b"\x1b[");
+        out.text(b"\x1b[");
         writer::color(out, b"58", c);
         out.push(b'm');
     }
@@ -1061,6 +1388,8 @@ fn underline_color(out: &mut Vec<u8>, c: Color) {
 /// clears or modes. With `color`, each row is SGR runs as in a frame, reset at its end;
 /// without, no escape at all. Trailing blanks in the default background are left out.
 pub fn write_lines(back: &CellBuffer, out: &mut Vec<u8>, color: bool) {
+    let mut block = [0; BLOCK];
+    let out = &mut Sink::new(out, &mut block);
     for row in back.cells().chunks_exact(back.width() as usize) {
         let end = row.iter().rposition(|c| !is_empty_tail(c)).map_or(0, |i| i + 1);
         // each line starts on the default pen, so one in default colours has no escape
@@ -1096,10 +1425,11 @@ pub fn write_lines(back: &CellBuffer, out: &mut Vec<u8>, color: bool) {
             }
         }
         if held != Some(Ink::PLAIN) {
-            out.extend_from_slice(b"\x1b[0m");
+            out.text(b"\x1b[0m");
         }
         out.push(b'\n');
     }
+    out.flush();
 }
 
 /// Out of line: changed in place, the copy of every cell costs the writing loop more.

@@ -3,6 +3,7 @@ using System.Text;
 using QxTui.Core;
 using QxTui.Animation;
 using QxTui.Layout;
+using QxTui.Terminal;
 using QxTui.Widgets;
 
 namespace Oracle;
@@ -36,7 +37,7 @@ internal static class BenchTyped
         return scenes;
     }
 
-    private static Step Frames(int width, int height, Widget widget, Action<int> change)
+    private static Step Frames(int width, int height, Widget widget, Action<int> change, bool focus = false)
     {
         var term = new BenchWidgets.Sink();
         term.Resize(width, height);
@@ -44,11 +45,8 @@ internal static class BenchTyped
         var app = new App(term, widget.Node, targetFps: 60, time: clock, asyncPresenting: false);
         // no mouse has moved, so it is nowhere (parity/DIVERGENCES.md)
         SetPointer(app, new Point(-1, -1));
-        app.RunFrame();
-        // the repaint it owes a moment after the first size would else fall among the timed
-        // frames of a slow scene
-        clock.Advance(TimeSpan.FromSeconds(1));
-        app.RunFrame();
+        if (focus) app.Focus(widget);
+        BenchWidgets.Settle(app, clock);
         return frame =>
         {
             term.Written.ResetWrittenCount();
@@ -73,7 +71,6 @@ internal static class BenchTyped
 
     /// <summary>A key goes into the field, which starts over every 32 frames so as not to
     /// grow.</summary>
-    // TODO a key through the focused field, once the port's Ui has focus
     private static Step Field(int width, int height, bool multiline)
     {
         string initial = multiline
@@ -84,8 +81,8 @@ internal static class BenchTyped
         return Frames(width, height, field, frame =>
         {
             if (frame % 32 == 0) field.SetText(initial);
-            field.InsertText(frame % 5 == 4 ? " " : "a");
-        });
+            field.HandleKey(KeyEvent.OfChar(frame % 5 == 4 ? ' ' : 'a'));
+        }, focus: true);
     }
 
     /// <summary>A thousand open folders of 99 files each: 100,000 rows.</summary>

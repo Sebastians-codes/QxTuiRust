@@ -260,7 +260,8 @@ fn wrapped(text: &str, width: usize) -> Vec<std::ops::Range<usize>> {
 
 #[test]
 fn long_texts_wrap_as_they_would_a_character_at_a_time() {
-    let pieces = ["a", "word ", "a-much-longer-run-of-letters", " ", "  ", "中", "\n", "plain text "];
+    let pieces =
+        ["a", "word ", "a-much-longer-run-of-letters", " ", "  ", "中", "\n", "plain text "];
     let mut seed = 7u32;
     for round in 0..3000 {
         let mut text = String::new();

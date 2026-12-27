@@ -1,8 +1,12 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use super::{TextEvent, TextField};
 use crate::Color;
 use crate::core::theme::ThemeRole;
 use crate::core::{App, Id, Ui};
 use crate::terminal::keys::{Key, KeyEvent};
+use crate::terminal::{MouseEvent, MouseKind};
 
 #[derive(Default)]
 struct Mine {
@@ -28,6 +32,7 @@ impl Desk {
         let mut ui = Ui::new(width, height);
         let field = ui.root(field);
         ui.on(field, Some);
+        ui.focus(field);
         let mut desk = Self { app: Mine::default(), ui, field };
         desk.frame();
         desk
@@ -205,5 +210,104 @@ fn one_line_turns_newlines_into_spaces_and_many_keep_them() {
         let field = desk.field;
         desk.ui.with(&mut desk.app, field, |view, cx| view.insert_text(cx, put));
         assert_eq!(desk.view().text(), kept);
+    }
+}
+
+impl Desk {
+    fn key(&mut self, key: KeyEvent) {
+        self.ui.dispatch_key(&mut self.app, &key);
+        self.frame();
+    }
+
+    fn mouse(&mut self, kind: MouseKind, x: i32) {
+        let event = MouseEvent {
+            x,
+            y: 0,
+            button: 0,
+            kind,
+            px: -1,
+            py: -1,
+            shift: false,
+            ctrl: false,
+            alt: false,
+        };
+        self.ui.dispatch_mouse(&mut self.app, &event);
+        self.frame();
+    }
+
+    /// Has the clipboard keep what is copied in the list given back, and paste `text`.
+    fn clipboard(&mut self, text: &'static str) -> Rc<RefCell<Vec<String>>> {
+        let copied = Rc::new(RefCell::new(Vec::new()));
+        let into = copied.clone();
+        self.ui.set_clipboard(
+            move |text| into.borrow_mut().push(text.to_owned()),
+            move || Some(text.to_owned()),
+        );
+        copied
+    }
+
+    fn focused(&self) -> bool {
+        self.ui.focused().is_some()
+    }
+}
+
+#[test]
+fn enter_keeps_the_keyboard_only_when_asked() {
+    for keep in [false, true] {
+        let mut field = TextField::new();
+        field.keep_focus_on_submit = keep;
+        let mut desk = Desk::new(field, 20, 1);
+        desk.key(KeyEvent::of_char('a'));
+        desk.key(KeyEvent::of(Key::Enter));
+        assert_eq!(desk.focused(), keep);
+        assert_eq!(desk.app.told.last(), Some(&TextEvent::Submitted("a".to_owned())));
+    }
+}
+
+#[test]
+fn a_field_without_the_keyboard_takes_no_keys() {
+    let mut desk = Desk::new(TextField::new(), 20, 1);
+    desk.ui.blur();
+    let field = desk.field;
+    let key = KeyEvent::of_char('a');
+    let used = desk.ui.with(&mut desk.app, field, |view, cx| view.handle_key(cx, &key));
+    assert_eq!(used, Some(false));
+    assert_eq!(desk.view().text(), "");
+}
+
+#[test]
+fn a_drag_selects_and_ctrl_c_copies_it() {
+    let mut desk = Desk::new(TextField::new(), 20, 1);
+    let copied = desk.clipboard("");
+    desk.view().set_text("hello world");
+    desk.mouse(MouseKind::Press, 1);
+    desk.mouse(MouseKind::Motion, 6);
+    desk.mouse(MouseKind::Release, 6);
+    desk.key(KeyEvent::of_char('\u{3}'));
+    assert_eq!(*copied.borrow(), ["hello"]);
+}
+
+#[test]
+fn a_double_click_selects_a_word_and_ctrl_x_cuts_it() {
+    let mut desk = Desk::new(TextField::new(), 20, 1);
+    let copied = desk.clipboard("");
+    desk.view().set_text("hello world");
+    for _ in 0..2 {
+        desk.mouse(MouseKind::Press, 8);
+        desk.mouse(MouseKind::Release, 8);
+    }
+    desk.key(KeyEvent::of_char('\u{18}'));
+    assert_eq!(*copied.borrow(), ["world"]);
+    assert_eq!(desk.view().text(), "hello ");
+}
+
+#[test]
+fn ctrl_v_puts_in_what_the_clipboard_holds() {
+    for key in ['\u{16}', 'v'] {
+        let mut desk = Desk::new(TextField::new(), 20, 1);
+        desk.clipboard("pasted");
+        desk.key(KeyEvent::of_char('a'));
+        desk.key(KeyEvent { ctrl: key == 'v', ..KeyEvent::of_char(key) });
+        assert_eq!(desk.view().text(), "apasted");
     }
 }

@@ -4,11 +4,12 @@ use std::ops::Range;
 
 use crate::core::canvas::Canvas;
 use crate::core::theme::ThemeRole;
-use crate::core::{App, Cx, Styled, View, Widget};
+use crate::core::{App, Cx, Flags, Styled, View, Widget};
 use crate::render::{TextStyle, grapheme};
 use crate::terminal::keys::KeyEvent;
+use crate::terminal::{MouseEvent, MouseKind};
 use crate::widgets::line_edit::{Edit, LineEdit};
-use crate::{Color, Rect, Size};
+use crate::{Color, Point, Rect, Size};
 
 /// Dark text on the accent background.
 const SELECTED_FG: Color = Color::palette(232);
@@ -34,6 +35,8 @@ pub struct TextField {
     shown_rows: Vec<Range<usize>>,
     /// The half of the blink the caret is in.
     blink_on: bool,
+    /// The button went down in the field and is not up again.
+    dragging: bool,
     /// Enter leaves the field focused.
     pub keep_focus_on_submit: bool,
 }
@@ -52,6 +55,7 @@ impl TextField {
             masked: String::new(),
             shown_rows: Vec::new(),
             blink_on: true,
+            dragging: false,
             keep_focus_on_submit: false,
         }
     }
@@ -123,12 +127,30 @@ impl TextField {
 
     /// What a key does to the focused field; `false` for a key that is not its.
     pub fn handle_key<A: App>(&mut self, cx: &mut Cx<'_, A, TextEvent>, key: &KeyEvent) -> bool {
+        if cx.ui.focused() != Some(cx.ui.me()) {
+            return false;
+        }
         let edit = self.edit.key(key, inner(cx.ui.rect().w));
         match edit {
             Edit::Ignored => return false,
-            Edit::Submit => cx.ui.emit(TextEvent::Submitted(self.edit.text().to_owned())),
-            // TODO the clipboard
-            Edit::Paste => {}
+            Edit::Submit => {
+                cx.ui.emit(TextEvent::Submitted(self.edit.text().to_owned()));
+                // Enter confirms and hands the keyboard back, as in a search box, unless
+                // whoever heard of it has sent it somewhere else
+                if !self.keep_focus_on_submit {
+                    let me = cx.ui.me();
+                    cx.ui.let_go(me);
+                }
+            }
+            Edit::Paste => {
+                if let Some(text) = cx.ui.read_clipboard() {
+                    self.insert_text(cx, &text);
+                }
+            }
+            Edit::Cut(ref text) => {
+                cx.ui.copy(text);
+                self.edited(cx, &edit);
+            }
             _ => self.edited(cx, &edit),
         }
         true
@@ -149,6 +171,19 @@ impl TextField {
         if matches!(edit, Edit::Changed | Edit::Cut(_)) {
             cx.ui.emit(TextEvent::Changed(self.edit.text().to_owned()));
         }
+    }
+
+    /// The text index under the screen cell `at`, of a field at `rect`.
+    fn index_at(&mut self, at: Point, rect: Rect) -> usize {
+        let column = at.x.wrapping_sub(rect.x).wrapping_sub(1);
+        self.edit.index_at(column, at.y.wrapping_sub(rect.y), inner(rect.w))
+    }
+
+    fn move_to<A: App>(&mut self, cx: &mut Cx<'_, A, TextEvent>, event: &MouseEvent, select: bool) {
+        let index = self.index_at(Point::new(event.x, event.y), cx.ui.rect());
+        self.edit.move_to(index, select);
+        self.blink_on = true;
+        cx.ui.repaint();
     }
 
     /// One row of the text, its selected part marked, and the caret if it is in this row.
@@ -238,9 +273,57 @@ impl<A: App> Widget<A> for TextField {
         Size::new(room.w, rows)
     }
 
-    fn paint(&mut self, _cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
-        // TODO the Ui's focus
-        let focused = false;
+    fn flags(&self) -> Flags {
+        // the mouse is held so that a drag goes on selecting once it has left the field
+        Flags { focusable: true, clickable: true, captures_mouse: true, ..Flags::default() }
+    }
+
+    fn key(&mut self, cx: &mut Cx<'_, A, TextEvent>, key: &KeyEvent) -> bool {
+        self.handle_key(cx, key)
+    }
+
+    fn paste(&mut self, cx: &mut Cx<'_, A, TextEvent>, text: &str) -> bool {
+        self.insert_text(cx, text);
+        true
+    }
+
+    fn select_all(&mut self, _cx: &mut Cx<'_, A, TextEvent>) -> bool {
+        self.blink_on = true;
+        self.edit.select_all()
+    }
+
+    fn selected_text(&self) -> Option<&str> {
+        self.edit.selected_text()
+    }
+
+    fn mouse(&mut self, cx: &mut Cx<'_, A, TextEvent>, event: &MouseEvent) -> bool {
+        match event.kind {
+            MouseKind::Press if event.button == 0 => {
+                self.move_to(cx, event, event.shift);
+                self.dragging = true;
+            }
+            MouseKind::Motion if self.dragging => {
+                self.move_to(cx, event, true);
+                return true;
+            }
+            MouseKind::Release => self.dragging = false,
+            _ => {}
+        }
+        false
+    }
+
+    fn double_click(&mut self, cx: &mut Cx<'_, A, TextEvent>, at: Point) {
+        let rect = cx.ui.rect();
+        let index = self.index_at(Point::new(rect.x + at.x, rect.y + at.y), rect);
+        if self.edit.select_word(index) {
+            self.dragging = false;
+            self.blink_on = true;
+            cx.ui.repaint();
+        }
+    }
+
+    fn paint(&mut self, cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
+        let focused = cx.focused();
         let width = inner(canvas.width());
         let height = canvas.height().max(1);
         let bg = canvas.color(ThemeRole::Field);

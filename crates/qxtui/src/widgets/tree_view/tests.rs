@@ -1,6 +1,10 @@
 use super::{TreeEvent, TreeItem, TreeView};
-use crate::core::{App, Id, Ui};
+use crate::anim::Clock;
+use crate::core::{App, DragData, DropEffect, Id, Ui};
 use crate::terminal::keys::{Key, KeyEvent};
+use crate::terminal::{MouseEvent, MouseKind};
+use crate::widgets::Container;
+use std::time::Duration;
 
 type Name = &'static str;
 
@@ -49,6 +53,8 @@ impl Desk {
         let mut ui = Ui::new(width, height);
         let tree = ui.root(tree);
         ui.on(tree, Some);
+        ui.set_clock(Clock::Virtual(Duration::ZERO));
+        ui.focus(tree);
         let mut desk = Self { app: Mine::default(), ui, tree };
         desk.frame();
         desk
@@ -85,9 +91,51 @@ fn a_tree_shows_its_hierarchy_with_glyphs() {
     assert_eq!(desk.row(1), "  ▾ src");
     assert_eq!(desk.row(2), "    · main.cs");
     assert_eq!(desk.row(4), "  · readme.md");
-    // no mouse has moved: no row is lit
+    // no mouse has moved: no row but the cursor's is lit
     let screen = desk.ui.screen();
-    assert!((0..6).all(|y| screen.get(0, y).unwrap().bg.is_default()));
+    assert!((1..6).all(|y| screen.get(0, y).unwrap().bg.is_default()));
+}
+
+#[test]
+fn a_key_the_tree_uses_takes_the_light_off_a_row_the_pointer_has_left() {
+    let mut ui = Ui::new(20, 8);
+    let column = ui.root(Container::column());
+    let upper = ui.add(column, TreeView::new(letters()).without_root());
+    let lower = ui.add(column, TreeView::new(project()));
+    for tree in [upper.raw(), lower.raw()] {
+        ui.style_mut(tree).unwrap().height = Some(4);
+    }
+    ui.focus(upper);
+    let mut app = Mine::default();
+    ui.frame(&mut app, &mut Vec::new());
+    let mut send = |ui: &mut Ui<Mine>, kind, y| {
+        let event = MouseEvent {
+            x: 4,
+            y,
+            button: if kind == MouseKind::Motion { 3 } else { 0 },
+            kind,
+            px: -1,
+            py: -1,
+            shift: false,
+            ctrl: false,
+            alt: false,
+        };
+        ui.dispatch_mouse(&mut app, &event);
+        ui.frame(&mut app, &mut Vec::new());
+    };
+    let band = |ui: &Ui<Mine>| !ui.screen().get(4, 2).unwrap().bg.is_default();
+
+    send(&mut ui, MouseKind::Motion, 2);
+    assert!(band(&ui));
+    // the wheel takes the pointer on without a hover: the row stays lit
+    send(&mut ui, MouseKind::WheelDown, 6);
+    assert!(band(&ui));
+    // Right on a leaf changes nothing, but the tree used it and paints again
+    ui.focus(upper);
+    ui.send_key(&mut Mine::default(), upper, &KeyEvent::of(Key::Down));
+    ui.send_key(&mut Mine::default(), upper, &KeyEvent::of(Key::Right));
+    ui.frame(&mut Mine::default(), &mut Vec::new());
+    assert!(!band(&ui));
 }
 
 #[test]
@@ -319,4 +367,108 @@ fn the_content_size_counts_what_is_open_and_its_detail() {
         });
     // "file" at depth 1: 2 indent + 2 glyph + 4 name + 2 gap + 4 detail, + 1 scrollbar
     assert_eq!(tree.content_size(&(), 100), (15, 2));
+}
+
+impl Desk {
+    fn send(&mut self, kind: MouseKind, x: i32, y: i32, ctrl: bool, shift: bool) {
+        let button = 0;
+        let event = MouseEvent { x, y, button, kind, px: -1, py: -1, shift, ctrl, alt: false };
+        self.ui.dispatch_mouse(&mut self.app, &event);
+        self.frame();
+    }
+
+    fn click(&mut self, x: i32, y: i32) {
+        self.send(MouseKind::Press, x, y, false, false);
+        self.send(MouseKind::Release, x, y, false, false);
+    }
+}
+
+#[test]
+fn a_click_on_a_mark_toggles_and_one_on_a_label_selects() {
+    let mut desk = Desk::new(TreeView::new(project()), 20, 10);
+    desk.click(2, 1);
+    assert_eq!(desk.rows(), ["proj", "src", "readme.md"]);
+    assert_eq!(desk.view().selected(), Some(&"src"));
+    desk.click(4, 2);
+    assert_eq!(desk.view().selected(), Some(&"readme.md"));
+}
+
+#[test]
+fn a_double_click_activates_a_leaf_and_not_a_folder() {
+    let mut desk = Desk::new(TreeView::new(project()), 20, 10);
+    desk.click(5, 4);
+    desk.click(5, 4);
+    assert!(desk.app.told.contains(&TreeEvent::Activated("readme.md")));
+    desk.app.told.clear();
+    desk.click(5, 1);
+    desk.click(5, 1);
+    assert!(desk.app.told.contains(&TreeEvent::DoubleClicked("src")));
+    assert!(!desk.app.told.iter().any(|event| matches!(event, TreeEvent::Activated(_))));
+}
+
+#[test]
+fn a_click_on_a_node_that_took_anothers_place_is_a_first_click() {
+    let mut desk = Desk::new(TreeView::new(letters()).without_root(), 20, 10);
+    desk.click(5, 1);
+    // loaded again, and once more so that each is back in the slot it had
+    for _ in 0..2 {
+        desk.view().set_children(&"a", [TreeItem::new("a1", "a1"), TreeItem::new("a2", "a2")]);
+    }
+    desk.frame();
+    desk.app.told.clear();
+    desk.click(5, 1);
+    assert!(!desk.app.told.iter().any(|event| matches!(event, TreeEvent::DoubleClicked(_))));
+}
+
+#[test]
+fn ctrl_and_shift_presses_pick_several_and_a_plain_click_narrows_them() {
+    let mut desk = Desk::new(TreeView::new(letters()).without_root(), 20, 10);
+    // rows: a a1 a2 b c c1 d
+    desk.click(4, 1);
+    desk.send(MouseKind::Press, 4, 3, true, false);
+    desk.send(MouseKind::Release, 4, 3, true, false);
+    assert_eq!(desk.marked(), ["a1", "b"]);
+    desk.send(MouseKind::Press, 4, 4, false, true);
+    assert_eq!(desk.marked(), ["b", "c"]);
+    desk.send(MouseKind::Press, 4, 3, false, false);
+    assert_eq!(desk.marked(), ["b", "c"], "all stay for a drag");
+    desk.send(MouseKind::Release, 4, 3, false, false);
+    assert_eq!(desk.marked(), ["b"]);
+}
+
+#[test]
+fn the_wheel_and_the_scrollbar_move_the_view() {
+    let root = folder("r", ["a", "b", "c", "d", "e", "f", "g", "h"].map(leaf));
+    let mut desk = Desk::new(TreeView::new(root).without_root(), 10, 4);
+    desk.send(MouseKind::WheelDown, 0, 0, false, false);
+    assert_eq!(desk.view().offset(), 3);
+    desk.send(MouseKind::WheelUp, 0, 0, false, false);
+    assert_eq!(desk.view().offset(), 0);
+    desk.send(MouseKind::Press, 9, 3, false, false);
+    desk.send(MouseKind::Release, 9, 3, false, false);
+    assert_eq!(desk.view().offset(), 4);
+    assert_eq!(desk.view().selected(), Some(&"a"), "the scrollbar selects nothing");
+}
+
+#[test]
+fn a_row_dragged_onto_a_folder_is_told_of_with_where() {
+    let tree = TreeView::new(project())
+        .drag_source(|_: &Mine, keys: &[Name]| {
+            let payload = Box::new(keys.to_vec());
+            Some(DragData { payload, label: keys.join(" "), count: 1 })
+        })
+        .accept_drop(|_: &Mine, _, onto: Option<&Name>| match onto {
+            Some(&"src") => DropEffect::Move,
+            _ => DropEffect::None,
+        });
+    let mut desk = Desk::new(tree, 20, 10);
+    desk.send(MouseKind::Press, 5, 4, false, false);
+    desk.send(MouseKind::Motion, 5, 3, false, false);
+    desk.send(MouseKind::Motion, 5, 1, false, false);
+    desk.send(MouseKind::Release, 5, 1, false, false);
+    assert!(desk.app.told.contains(&TreeEvent::Dropped {
+        keys: vec!["readme.md"],
+        onto: Some("src"),
+        effect: DropEffect::Move,
+    }));
 }

@@ -3,6 +3,7 @@
 use std::fmt::Write;
 
 use qxtui::core::{App, Id, Ui};
+use qxtui::terminal::KeyEvent;
 use qxtui::widgets::{TextField, TreeItem, TreeView};
 
 use super::{Build, Scene};
@@ -51,15 +52,14 @@ fn words(from: usize, columns: i32) -> String {
 }
 
 /// A key goes into the field, which starts over every 32 frames so as not to grow.
-// TODO a key through the focused field, once the Ui has focus
 fn typed(s: &mut Frames<TextField>, frame: i32) {
     if frame % 32 == 0
         && let Some(field) = s.ui.get_mut(s.widget)
     {
         field.set_text(&s.base);
     }
-    let key = if frame % 5 == 4 { " " } else { "a" };
-    s.ui.with(&mut s.app, s.widget, |field, cx| field.insert_text(cx, key));
+    let key = KeyEvent::of_char(if frame % 5 == 4 { ' ' } else { 'a' });
+    s.ui.with(&mut s.app, s.widget, |field, cx| field.handle_key(cx, &key));
 }
 
 fn field(width: i32, height: i32, multiline: bool) -> Box<dyn Scene> {
@@ -75,6 +75,7 @@ fn field(width: i32, height: i32, multiline: bool) -> Box<dyn Scene> {
     if let Some(field) = ui.get_mut(widget) {
         field.set_text(&base);
     }
+    ui.focus(widget);
     let out = Vec::with_capacity(1 << 20);
     let mut frames = Frames { app: Nothing, ui, out, widget, base, change: typed };
     frames.ui.frame(&mut frames.app, &mut frames.out);

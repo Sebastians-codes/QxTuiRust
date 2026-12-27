@@ -1,16 +1,25 @@
 //! A whole app driven by a script, against `Screens.cs`: what happened, the bytes and the
 //! cells of every frame.
 
+#[path = "screen/controls.rs"]
+mod controls;
+
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::rc::Rc;
 use std::time::Duration;
 
 use parity::dump;
 use parity::{Line, Oracle, Reply, Rng, Script, assert_replies};
 use qxtui::core::canvas::Canvas;
 use qxtui::core::theme::ThemeRole;
-use qxtui::core::{App, Id, Node, Styled, Ui, View, Widget, WidgetId};
+use qxtui::core::{App, DropEffect, Id, Node, Resizable, Styled, Ui, View, Widget, WidgetId};
 use qxtui::layout::{Direction, Style};
-use qxtui::widgets::{Container, LiveLabel, TextField, TreeItem, TreeView};
+use qxtui::terminal::{KeyEvent, KeyParser, MouseEvent};
+use qxtui::widgets::{Container, LiveLabel, TextEvent, TextField, TreeEvent, TreeItem, TreeView};
+
+use controls::{Control, told_key, told_mouse};
 
 const ROLES: [ThemeRole; 11] = [
     ThemeRole::Border,
@@ -32,11 +41,36 @@ struct Texts {
     texts: Vec<String>,
     /// Each tree node's, by its key.
     details: HashMap<i32, String>,
+    /// What happened since the last frame.
+    log: String,
+    /// What fields and trees said since then, and what was copied.
+    events: Rc<RefCell<String>>,
+    /// What a paste reads.
+    clipboard: Rc<RefCell<String>>,
+    numbers: HashMap<WidgetId, usize>,
+}
+
+impl Texts {
+    fn say(&mut self, what: std::fmt::Arguments<'_>) {
+        // writing to a String cannot fail
+        _ = writeln!(self.log, "{what}");
+    }
+
+    fn event(&self, what: std::fmt::Arguments<'_>) {
+        // writing to a String cannot fail
+        _ = writeln!(self.events.borrow_mut(), "{what}");
+    }
+}
+
+fn hex(text: &str) -> String {
+    text.bytes().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The widgets a script reaches into.
 #[derive(Default)]
 struct Typed {
+    /// Trees light no row under the pointer.
+    unlit: bool,
     trees: HashMap<usize, Id<TreeView<i32>>>,
     fields: HashMap<usize, Id<TextField>>,
 }
@@ -54,6 +88,44 @@ impl App for Texts {
     type Msg = ();
 
     fn update(&mut self, _ui: &mut Ui<Self>, (): ()) {}
+
+    fn key_preview(&mut self, _ui: &mut Ui<Self>, key: &KeyEvent) -> bool {
+        self.say(format_args!("preview {}", told_key(key)));
+        key.ch == 'q'
+    }
+
+    fn on_key(&mut self, _ui: &mut Ui<Self>, key: &KeyEvent) {
+        self.say(format_args!("app key {}", told_key(key)));
+    }
+
+    fn on_key_release(&mut self, _ui: &mut Ui<Self>, key: &KeyEvent) {
+        self.say(format_args!("app release {}", told_key(key)));
+    }
+
+    fn on_paste(&mut self, _ui: &mut Ui<Self>, text: &str) -> bool {
+        self.say(format_args!("paste {text}"));
+        text.starts_with('y')
+    }
+
+    fn mouse_preview(&mut self, _ui: &mut Ui<Self>, event: &MouseEvent) -> bool {
+        self.say(format_args!("mouse preview {}", told_mouse(event)));
+        event.button == 1
+    }
+
+    fn on_ctrl_wheel(&mut self, _ui: &mut Ui<Self>, turn: i32) -> bool {
+        self.say(format_args!("ctrl wheel {turn}"));
+        true
+    }
+
+    fn focus_changed(&mut self, _ui: &mut Ui<Self>, to: Option<WidgetId>) {
+        match to {
+            Some(to) => {
+                let to = self.numbers[&to];
+                self.say(format_args!("focus {to}"));
+            }
+            None => self.say(format_args!("focus -")),
+        }
+    }
 }
 
 fn id(l: &mut Line) -> usize {
@@ -68,7 +140,13 @@ fn size(style: &mut Style, l: &mut Line) {
     style.gap = l.int();
 }
 
-fn add(ui: &mut Ui<Texts>, app: &mut Texts, ids: &mut Vec<WidgetId>, l: &mut Line) {
+fn add(
+    ui: &mut Ui<Texts>,
+    app: &mut Texts,
+    ids: &mut Vec<WidgetId>,
+    controls: &mut HashMap<usize, Id<Control>>,
+    l: &mut Line,
+) {
     let (new, parent, kind) = (id(l), id(l), l.int());
     let mut style = Style::default();
     size(&mut style, l);
@@ -90,6 +168,11 @@ fn add(ui: &mut Ui<Texts>, app: &mut Texts, ids: &mut Vec<WidgetId>, l: &mut Lin
             label = label.bg(ROLES[bg as usize]);
         }
         ui.add(parent, label.styled(|s| *s = style)).raw()
+    } else if kind == 4 {
+        style.direction = Direction::Row;
+        let control = ui.add(parent, Node { widget: Control::new(new), style });
+        controls.insert(new, control);
+        control.raw()
     } else if kind == 3 {
         style.direction = Direction::Row;
         ui.add(parent, Node { widget: Probe, style }).raw()
@@ -99,6 +182,29 @@ fn add(ui: &mut Ui<Texts>, app: &mut Texts, ids: &mut Vec<WidgetId>, l: &mut Lin
         ui.add(parent, flex).raw()
     };
     ids.push(added);
+    app.numbers.insert(added, new);
+}
+
+/// The pastes that are due, typed as keys when the app leaves them.
+fn pastes(ui: &mut Ui<Texts>, app: &mut Texts, parser: &mut KeyParser) {
+    while let Some(text) = parser.read_paste() {
+        if !ui.dispatch_paste(app, &text) {
+            parser.feed_as_keys(&text);
+        }
+    }
+}
+
+/// What the terminal sent, in the order the original's frame hands it out.
+fn input(ui: &mut Ui<Texts>, app: &mut Texts, parser: &mut KeyParser) {
+    pastes(ui, app, parser);
+    while let Some(key) = parser.read_key() {
+        ui.dispatch_key(app, &key);
+    }
+    loop {
+        pastes(ui, app, parser);
+        let Some(event) = parser.read_mouse() else { break };
+        ui.dispatch_mouse(app, &event);
+    }
 }
 
 /// The next node of a script and how deep it is.
@@ -173,8 +279,19 @@ fn add_typed(
             field = field.placeholder(hint);
         }
         let added = ui.add(parent, field.styled(|s| *s = style));
+        let events = app.events.clone();
+        ui.on(added, move |said| {
+            let (what, text) = match said {
+                TextEvent::Changed(text) => ("changed", text),
+                TextEvent::Submitted(text) => ("submitted", text),
+            };
+            // writing to a String cannot fail
+            _ = writeln!(events.borrow_mut(), "{what} {new} {}", hex(&text));
+            None
+        });
         typed.fields.insert(new, added);
         ids.push(added.raw());
+        app.numbers.insert(added.raw(), new);
         return;
     }
     let (root_shown, descend, bar, unfocused) = (l.bool(), l.bool(), l.bool(), l.bool());
@@ -183,22 +300,47 @@ fn add_typed(
     let count = id(l);
     let (_, mut root) = node(app, l);
     root.children = items(app, l, count - 1);
-    let mut tree = TreeView::new(root).detail(|app: &Texts, key, out| {
-        if let Some(detail) = app.details.get(key) {
-            out.push_str(detail);
-        }
-    });
+    let mut tree = TreeView::new(root)
+        .detail(|app: &Texts, key, out| {
+            if let Some(detail) = app.details.get(key) {
+                out.push_str(detail);
+            }
+        })
+        .accept_drop(|_: &Texts, _, onto: Option<&i32>| match onto {
+            Some(key) if key % 2 == 0 => DropEffect::Move,
+            _ => DropEffect::None,
+        })
+        .on_drop(move |app: &mut Texts, _, onto, effect| {
+            let onto = onto.copied().unwrap_or(-1);
+            app.event(format_args!("dropped {new} {onto} {}", effect as i32));
+        });
     if !root_shown {
         tree = tree.without_root();
     }
     tree.mark_descendants = descend;
+    tree.highlight_hover_row = !typed.unlit;
     tree.show_scrollbar = bar;
     tree.cursor_visible_unfocused = unfocused;
     tree.scroll_off = scroll_off;
     tree.empty_text = (!empty.is_empty()).then_some(empty);
     let added = ui.add(parent, tree.styled(|s| *s = style));
+    let events = app.events.clone();
+    ui.on(added, move |said| {
+        let (what, key) = match said {
+            TreeEvent::Activated(key) => ("activated", key),
+            TreeEvent::DoubleClicked(key) => ("double clicked", key),
+            TreeEvent::Toggled(key) => ("toggled", key),
+            TreeEvent::SelectionChanged(key) => ("selection", key),
+            // no tree of a script is a drag source, and `on_drop` takes the others
+            TreeEvent::Dropped { .. } => return None,
+        };
+        // writing to a String cannot fail
+        _ = writeln!(events.borrow_mut(), "{what} {new} {key}");
+        None
+    });
     typed.trees.insert(new, added);
     ids.push(added.raw());
+    app.numbers.insert(added.raw(), new);
 }
 
 /// What a script does to a tree or a field.
@@ -285,6 +427,8 @@ fn port(script: &Script) -> Reply {
     let mut ui: Ui<Texts> = Ui::new(1, 1);
     let mut ids: Vec<WidgetId> = Vec::new();
     let mut typed = Typed::default();
+    let mut controls = HashMap::new();
+    let mut parser = KeyParser::new();
     let mut reply = Reply::new();
     for line in script.lines() {
         let mut l = Line::new(line);
@@ -296,10 +440,35 @@ fn port(script: &Script) -> Reply {
                 ids.clear();
                 ids.push(ui.root(Container::column()).raw());
                 app = Texts::default();
+                app.numbers.insert(ids[0], 0);
                 app.texts.push(String::new());
                 typed = Typed::default();
+                let (events, clipboard) = (app.events.clone(), app.clipboard.clone());
+                ui.set_clipboard(
+                    move |text| {
+                        // writing to a String cannot fail
+                        _ = writeln!(events.borrow_mut(), "copy {}", hex(text));
+                    },
+                    move || Some(clipboard.borrow().clone()),
+                );
             }
-            "add" => add(&mut ui, &mut app, &mut ids, &mut l),
+            "unlit" => typed.unlit = true,
+            "clipboard" => l.text().clone_into(&mut app.clipboard.borrow_mut()),
+            "add" => add(&mut ui, &mut app, &mut ids, &mut controls, &mut l),
+            "flags" => {
+                let control = controls[&id(&mut l)];
+                ui.get_mut(control).expect("a live control").set(l.int());
+                ui.invalidate(control);
+            }
+            "resizable" => {
+                let at = ids[id(&mut l)];
+                let how = [Resizable::No, Resizable::Width, Resizable::Height, Resizable::Both];
+                ui.set_resizable(at, how[id(&mut l)]);
+            }
+            "focus" => ui.focus(ids[id(&mut l)]),
+            "blur" => ui.blur(),
+            "tabs" => ui.tab_cycles_focus(l.bool()),
+            "input" => parser.feed(l.text().as_bytes(), 0),
             "remove" => ui.remove(ids[id(&mut l)]),
             "detach" => ui.detach(ids[id(&mut l)]),
             "attach" => {
@@ -326,9 +495,13 @@ fn port(script: &Script) -> Reply {
             "tick" => ui.clock_mut().advance(Duration::from_millis(l.int() as u64)),
             "frame" => {
                 let mut out = Vec::new();
+                input(&mut ui, &mut app, &mut parser);
                 ui.frame(&mut app, &mut out);
+                let events = std::mem::take(&mut *app.events.borrow_mut());
+                app.log.push_str(&events);
                 // nothing to report yet: no timers, nothing animating
-                reply.push("next - animating 0\n".into());
+                app.log.push_str("next - animating 0\n");
+                reply.push(std::mem::take(&mut app.log).into_bytes());
                 reply.push(unparked(out));
                 reply.push(dump(ui.screen()).into_bytes());
             }
@@ -341,8 +514,11 @@ fn port(script: &Script) -> Reply {
 
 /// The kinds of `add`, and the two that have verbs of their own.
 const LABEL: i32 = 2;
-const FIELD: i32 = 4;
-const TREE: i32 = 5;
+/// A `Control` of the input steps: what `add` calls it.
+const CONTROL: i32 = 4;
+// made by verbs of their own, these two only have to differ from what `add` makes
+const FIELD: i32 = 5;
+const TREE: i32 = 6;
 
 struct Made {
     parent: Option<usize>,
@@ -383,6 +559,15 @@ struct Gen {
     size: (i32, i32),
     /// The last key given to a tree's node.
     keys: i32,
+    ctrl_wheel: bool,
+    /// Trees without folders, so that a gesture may come up anywhere. A click opens or closes
+    /// the folder under the release, and were that above the cursor, the original's selection,
+    /// a row number, would move to another node (parity/DIVERGENCES.md).
+    flat: bool,
+    /// A gesture comes up where it went down, and no more than one node is ever selected: a
+    /// folder closed over all of a selection is itself selected in the port
+    /// (parity/DIVERGENCES.md). Flat trees are where several are.
+    homing: bool,
 }
 
 impl Gen {
@@ -454,7 +639,7 @@ impl Gen {
         let mut line = String::new();
         let mut depth = top;
         for i in 0..count {
-            if i > 0 {
+            if i > 0 && !self.flat {
                 depth = match self.rng.below(5) {
                     0 | 1 => depth + 1,
                     2 | 3 => depth,
@@ -492,7 +677,8 @@ impl Gen {
             )
         } else {
             let root_shown = u8::from(!self.rng.one_in(3));
-            made.tree.descend = self.rng.one_in(2);
+            // nor do the input scripts, whose wheel and clicks go where they please
+            made.tree.descend = self.rng.one_in(2) && !(self.flat || self.homing);
             let bar = u8::from(!self.rng.one_in(4));
             let unfocused = u8::from(self.rng.one_in(2));
             let scroll_off = if self.rng.one_in(4) { self.rng.below(4) } else { 0 };
@@ -559,13 +745,20 @@ impl Gen {
             4 => format!("clear {at}"),
             5 => format!("goto {at} {}", self.key(at)),
             6 => {
-                let count = self.rng.below(4);
+                let count = self.rng.below(if self.homing { 2 } else { 4 });
                 let keys: String = (0..count).map(|_| format!(" {}", self.key(at))).collect();
                 format!("pick {at} {count}{keys}")
             }
-            7 => format!("mark {at} {} {}", self.key(at), self.rng.below(2)),
+            7 => {
+                let on = self.rng.below(2) * i32::from(!self.homing);
+                format!("mark {at} {} {on}", self.key(at))
+            }
             8 | 9 => format!("scroll {at} {}", self.rng.range(-8, 8)),
-            _ => format!("move {at} {}", self.rng.range(-8, 8)),
+            // a move that leaves the selection where it is, so that the two part
+            _ => {
+                let verb = if self.homing { "scroll" } else { "move" };
+                format!("{verb} {at} {}", self.rng.range(-8, 8))
+            }
         })
     }
 
@@ -656,7 +849,15 @@ impl Gen {
 #[test]
 fn a_whole_app_shows_and_writes_what_the_csharp_one_does() {
     let mut oracle = Oracle::start();
-    let mut g = Gen { rng: Rng::new(0x0c1b), made: Vec::new(), size: (0, 0), keys: 0 };
+    let mut g = Gen {
+        rng: Rng::new(0x0c1b),
+        made: Vec::new(),
+        size: (0, 0),
+        keys: 0,
+        ctrl_wheel: false,
+        flat: false,
+        homing: false,
+    };
     for _ in 0..2500 {
         g.made = vec![Made::new(None, 1)];
         g.size = (g.rng.range(1, 40), g.rng.range(1, 12));
@@ -681,5 +882,354 @@ fn a_whole_app_shows_and_writes_what_the_csharp_one_does() {
             *bytes = unparked(std::mem::take(bytes));
         }
         assert_replies(&script, &want, &port(&script));
+    }
+}
+
+/// The script's words for input, on top of [`Gen`]'s.
+impl Gen {
+    fn control(&mut self) -> String {
+        let parent = self.pick_shown(Made::holds).expect("the root stays");
+        let id = self.made.len();
+        self.made.push(Made::new(Some(parent), CONTROL));
+        let size = self.size();
+        let mut lines = format!("add {id} {parent} 4 {size} 0 0 -1 0 \"\"");
+        _ = write!(lines, "\nflags {id} {}", self.rng.below(512));
+        if self.rng.one_in(3) {
+            _ = write!(lines, "\nresizable {id} {}", self.rng.below(4));
+        }
+        lines
+    }
+
+    fn cell(&mut self) -> (i32, i32) {
+        // now and then off the screen: terminals report a held button beyond their window
+        let beyond = i32::from(self.rng.one_in(8)) * 5;
+        (self.rng.below(self.size.0 + beyond) + 1, self.rng.below(self.size.1 + beyond) + 1)
+    }
+
+    fn near(&mut self, (x, y): (i32, i32)) -> (i32, i32) {
+        ((x + self.rng.range(-3, 4)).max(1), (y + self.rng.range(-2, 3)).max(1))
+    }
+
+    fn report((x, y): (i32, i32), button: i32, up: bool) -> String {
+        let end = if up { 'm' } else { 'M' };
+        format!("\x1b[<{button};{x};{y}{end}")
+    }
+
+    fn said(bytes: &str) -> String {
+        format!("input {}", Script::quote(bytes))
+    }
+
+    /// A button going down, moving and coming up, with frames here and there.
+    fn gesture(&mut self) -> String {
+        let button = *self.rng.pick(&[0, 0, 0, 0, 2, 2, 2, 1, 128]);
+        // flat trees are where a run of rows is selected from an anchor
+        let mut held = if self.rng.one_in(if self.flat { 2 } else { 6 }) {
+            *self.rng.pick(if self.flat { &[4, 4, 8, 16][..] } else { &[4, 8, 16] })
+        } else {
+            0
+        };
+        // Shift and Ctrl select several
+        if self.homing && held != 8 {
+            held = 0;
+        }
+        let mut at = self.cell();
+        let down = at;
+        let mut lines = vec![Self::said(&Self::report(at, button + held, false))];
+        for _ in 0..self.rng.below(4) {
+            at = if self.rng.one_in(3) { self.cell() } else { self.near(at) };
+            let mods = if self.rng.one_in(6) { 16 } else { held };
+            lines.push(Self::said(&Self::report(at, button + 32 + mods, false)));
+            if self.rng.one_in(3) {
+                lines.push("frame".into());
+            }
+            if self.rng.one_in(12) {
+                lines.push(Self::said(self.rng.pick(&["\x1b[27u", "\t", "a"])));
+            }
+        }
+        match self.rng.below(10) {
+            // the release is lost
+            0 => lines.push(Self::said(&Self::report(at, 35, false))),
+            1 => {}
+            _ => {
+                let mods = if self.rng.one_in(6) { 16 } else { held };
+                if self.homing {
+                    at = down;
+                }
+                lines.push(Self::said(&Self::report(at, button + mods, true)));
+                // a second click in the same place
+                if self.rng.one_in(4) {
+                    lines.push(format!("tick {}", self.rng.pick(&[0, 200, 449, 450, 600])));
+                    lines.push(Self::said(&Self::report(at, button, false)));
+                    lines.push(Self::said(&Self::report(at, button, true)));
+                }
+            }
+        }
+        lines.push("frame".into());
+        lines.join("\n")
+    }
+
+    fn typed(&mut self) -> String {
+        const KEYS: &[&str] = &[
+            "a",
+            "b",
+            "q",
+            "A",
+            "é",
+            "\r",
+            "\t",
+            "\t",
+            "\x1b[Z",
+            "\x1b[27u",
+            "\x1b[A",
+            "\x1b[1;5C",
+            "\x01",
+            "\x7f",
+            " ",
+            "\x1b[97u\x1b[97;1:3u",
+            "\x1b[9u\x1b[9;1:3u",
+            "\x1b[200~yes\x1b[201~",
+            "\x1b[200~no\ta\x1b[201~",
+        ];
+        let mut bytes = String::new();
+        for _ in 0..self.rng.range(1, 4) {
+            bytes.push_str(self.rng.pick(KEYS));
+        }
+        Self::said(&bytes)
+    }
+
+    fn input_step(&mut self) -> Option<String> {
+        Some(match self.rng.below(24) {
+            0..=6 => self.gesture(),
+            7..=10 => self.typed() + "\nframe",
+            11 => {
+                let at = self.cell();
+                // a script turns either with Ctrl or without: the original times a Ctrl
+                // flick's trailing turns with the real clock, which no `tick` moves
+                let ctrl = self.ctrl_wheel;
+                let turns: &[i32] = if ctrl { &[80, 81, 66] } else { &[64, 65, 66] };
+                let turn = *self.rng.pick(turns);
+                Self::said(&Self::report(at, turn, false))
+            }
+            12 => {
+                let at = self.cell();
+                Self::said(&Self::report(at, 35, false)) + "\nframe"
+            }
+            13 => format!("focus {}", self.pick_shown(|_| true)?),
+            14 => "blur".into(),
+            15 => format!("tabs {}", u8::from(self.rng.one_in(2))),
+            16 => self.control(),
+            17 => {
+                let at = self.pick_shown(|_| true)?;
+                format!("resizable {at} {}", self.rng.below(4))
+            }
+            _ => self.step()?,
+        })
+    }
+}
+
+/// The C#'s last line of what happened says when a timer is next due: it has one while a drag
+/// runs and flashes what is clicked, neither of which the port does yet.
+fn untimed(mut reply: Reply) -> Reply {
+    for part in reply.iter_mut().step_by(3) {
+        let end = part.len().saturating_sub(1);
+        let from = part[..end].iter().rposition(|&b| b == b'\n').map_or(0, |at| at + 1);
+        part.truncate(from);
+    }
+    reply
+}
+
+/// The script and the replies without the `attach` steps the oracle says it left out.
+fn without_refused(script: &Script, mut reply: Reply) -> (Script, Reply) {
+    let mut refused = Vec::new();
+    for part in reply.iter_mut().step_by(3) {
+        let mut kept = Vec::new();
+        for line in part.split_inclusive(|&b| b == b'\n') {
+            match line.strip_prefix(b"not attached ") {
+                Some(n) => refused.push(
+                    std::str::from_utf8(n.trim_ascii())
+                        .ok()
+                        .and_then(|n| n.parse::<usize>().ok())
+                        .expect("a count"),
+                ),
+                None => kept.extend_from_slice(line),
+            }
+        }
+        *part = kept;
+    }
+    let mut attaches = 0..;
+    let mut run = Script::new("screen");
+    for line in script.lines() {
+        if !line.starts_with("attach ") || !refused.contains(&attaches.next().expect("endless")) {
+            run.push(line.clone());
+        }
+    }
+    (run, reply)
+}
+
+#[test]
+fn keys_mouse_and_paste_reach_the_widgets_the_csharp_one_gives_them_to() {
+    let mut oracle = Oracle::start();
+    let mut g = Gen {
+        rng: Rng::new(0x0a2),
+        made: Vec::new(),
+        size: (0, 0),
+        keys: 0,
+        ctrl_wheel: false,
+        flat: false,
+        homing: false,
+    };
+    for _ in 0..2500 {
+        g.made = vec![Made::new(None, 1)];
+        g.size = (g.rng.range(4, 40), g.rng.range(2, 12));
+        g.ctrl_wheel = g.rng.one_in(2);
+        let mut script = Script::new("screen");
+        let push = |script: &mut Script, lines: String| {
+            for line in lines.split('\n') {
+                script.push(line);
+            }
+        };
+        script.push(format!("new {} {}", g.size.0, g.size.1));
+        for _ in 0..g.rng.range(1, 7) {
+            let lines = g.control();
+            push(&mut script, lines);
+        }
+        script.push("frame");
+        for _ in 0..24 {
+            if let Some(lines) = g.input_step() {
+                push(&mut script, lines);
+            }
+        }
+        script.push("frame");
+        let mut want: Reply = oracle.ask(&script);
+        for bytes in want.iter_mut().skip(1).step_by(3) {
+            *bytes = unparked(std::mem::take(bytes));
+        }
+        let (script, want) = without_refused(&script, untimed(want));
+        assert_replies(&script, &want, &untimed(port(&script)));
+    }
+}
+
+/// Words for the fields and trees to take.
+impl Gen {
+    fn editing(&mut self) -> String {
+        const KEYS: &[&str] = &[
+            "a",
+            "b",
+            "x y",
+            " ",
+            "中",
+            "é",
+            "\r",
+            "\r",
+            "\t",
+            "\x1b[Z",
+            "\x1b[27u",
+            "\x1b[13;2u",
+            "\x1b[A",
+            "\x1b[B",
+            "\x1b[C",
+            "\x1b[D",
+            "\x1b[H",
+            "\x1b[F",
+            "\x1b[5~",
+            "\x1b[6~",
+            "\x1b[1;2D",
+            "\x1b[1;2C",
+            "\x1b[1;2A",
+            "\x1b[1;2B",
+            "\x1b[1;5D",
+            "\x1b[1;6C",
+            "\x7f",
+            "\x1b[3~",
+            "\x01",
+            "\x16",
+            "\x18",
+            "\x1a",
+            "\x19",
+            "\x17",
+            "\x15",
+            "\x1b[200~two\nlines\x1b[201~",
+        ];
+        let mut bytes = String::new();
+        for _ in 0..self.rng.range(1, 5) {
+            bytes.push_str(self.rng.pick(KEYS));
+        }
+        Self::said(&bytes)
+    }
+
+    fn editing_step(&mut self) -> Option<String> {
+        Some(match self.rng.below(20) {
+            0..=5 => self.gesture(),
+            6..=10 => self.editing() + "\nframe",
+            11 => {
+                let at = self.cell();
+                let turn = *self.rng.pick(&[64, 65, 65]);
+                Self::said(&Self::report(at, turn, false))
+            }
+            12 => {
+                let at = self.cell();
+                Self::said(&Self::report(at, 35, false)) + "\nframe"
+            }
+            13 => format!("focus {}", self.pick_shown(|m| m.kind == FIELD || m.kind == TREE)?),
+            14 => format!("clipboard {}", Script::quote(&self.value())),
+            15 | 16 => self.drive_tree()?,
+            17 => self.drive_field()?,
+            _ => self.step()?,
+        })
+    }
+}
+
+#[test]
+fn fields_and_trees_take_keys_and_mouse_as_the_csharp_ones_do() {
+    let mut oracle = Oracle::start();
+    let mut g = Gen {
+        rng: Rng::new(0x0c2),
+        made: Vec::new(),
+        size: (0, 0),
+        keys: 0,
+        ctrl_wheel: false,
+        flat: false,
+        homing: false,
+    };
+    for _ in 0..2500 {
+        g.made = vec![Made::new(None, 1)];
+        g.size = (g.rng.range(4, 40), g.rng.range(2, 12));
+        // something to drag onto the trees, which then have no folders
+        g.flat = g.rng.one_in(3);
+        g.homing = !g.flat;
+        let mut script = Script::new("screen");
+        let push = |script: &mut Script, lines: String| {
+            for line in lines.split('\n') {
+                script.push(line);
+            }
+        };
+        script.push(format!("new {} {}", g.size.0, g.size.1));
+        // the port paints a tree again for any key it used, the original only when it changed:
+        // a band left behind by the pointer goes sooner (the mouse test lights the rows)
+        script.push("unlit");
+        for _ in 0..g.rng.range(1, 4) {
+            let kind = if g.rng.one_in(2) { FIELD } else { TREE };
+            let lines = g.add_typed(kind);
+            push(&mut script, lines);
+        }
+        if g.flat {
+            let lines = g.control();
+            push(&mut script, lines);
+            // a source of drags that keeps the pointer
+            script.push(format!("flags {} {}", g.made.len() - 1, 64 + 4 + 2));
+        }
+        script.push("frame");
+        for _ in 0..24 {
+            if let Some(lines) = g.editing_step() {
+                push(&mut script, lines);
+            }
+        }
+        script.push("frame");
+        let mut want: Reply = oracle.ask(&script);
+        for bytes in want.iter_mut().skip(1).step_by(3) {
+            *bytes = unparked(std::mem::take(bytes));
+        }
+        let (script, want) = without_refused(&script, untimed(want));
+        assert_replies(&script, &want, &untimed(port(&script)));
     }
 }

@@ -1,4 +1,7 @@
+using System.Collections;
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 using QxTui.Animation;
@@ -37,11 +40,15 @@ namespace Oracle;
 /// external KEEP CODE    hands the terminal to a program that exits with CODE
 /// reattach
 /// break ID 0|1          probe ID's painting throws
+/// flags ID BITS         of a control, KIND 4 (see Control)
+/// resizable ID 0..3     no, width, height, both
+/// focus ID | blur | tabs 0|1
+/// input "bytes"         what the terminal sends, read by the next frame
 /// frame                 runs one
 /// </code>
 /// A frame answers three parts: what happened since the last one, one line each, ending with the
 /// next timer's time and whether anything animates; the bytes written since the last one; and the
-/// cells. Keys, mouse and paste are to come as further verbs.</summary>
+/// cells.</summary>
 internal static class Screens
 {
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_inbox")]
@@ -49,6 +56,34 @@ internal static class Screens
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_Pointer")]
     private static extern void SetPointer(App app, Point at);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_blink")]
+    private static extern ref IDisposable? Blink(TextField field);
+
+    /// <summary>Drops the repaints a click's flash keeps asking of fields and trees: the port
+    /// does not flash yet, and a tree repainted by it would show the pointer where it has
+    /// since gone.</summary>
+    [DynamicDependency(DynamicallyAccessedMemberTypes.PublicProperties,
+        "QxTui.Animation.AnimationScheduler.Running", "QxTui")]
+    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "kept by the line above")]
+    private static void EndFlashes(AnimationScheduler scheduler)
+    {
+        var running = (IList)typeof(AnimationScheduler)
+            .GetField("_running", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(scheduler)!;
+        for (int i = running.Count - 1; i >= 0; i--)
+        {
+            var write = (Delegate)running[i]!.GetType().GetProperty("Write")!.GetValue(running[i])!;
+            if (write.Target is TreeView or TextField) running.RemoveAt(i);
+        }
+    }
+
+    /// <summary>Stands where a field keeps its blink timer, so that it arms none: the port's
+    /// cursor does not blink yet.</summary>
+    private sealed class Steady : IDisposable
+    {
+        public void Dispose() { }
+    }
 
     private sealed record Do(string Line);
 
@@ -73,9 +108,14 @@ internal static class Screens
         private readonly Dictionary<int, IDisposable> _timers = [];
         private readonly Dictionary<int, TaskCompletionSource<string>> _jobs = [];
         private readonly StringBuilder _log = new();
+        // what fields and trees said, apart from the rest: the port's are delivered later
+        private readonly List<string> _events = [];
+        private bool _unlit;
+        private readonly Dictionary<TreeNode, int> _keys = [];
         private readonly Dictionary<int, TreeNode> _nodes = [];
         private readonly Dictionary<int, string> _labels = [];
         private readonly Dictionary<TreeNode, string> _details = [];
+        private int _attaches;
 
         public World(int width, int height)
         {
@@ -84,6 +124,9 @@ internal static class Screens
             _widgets[0] = root;
             _desk = new Desk(width, height, root.Node);
             _desk.Terminal.Said = Say;
+            App.ClipboardWriter = text => _events.Add($"copy {Hex(text)}");
+            // nor does a drag resting at an edge scroll in the port yet
+            App.DragAutoScrollInterval = TimeSpan.FromDays(1);
             // no mouse has moved, so it is nowhere (parity/DIVERGENCES.md)
             SetPointer(App, new Point(-1, -1));
             App.OnMessage<Do>(m =>
@@ -93,16 +136,46 @@ internal static class Screens
             });
             App.OnMessage<EffectFault>(f => Say($"fault {f.Error.Message}"));
             App.WidgetError = (w, e) => Say($"widget error {Id(w)} {e.Message}");
+            App.KeyPreview = k =>
+            {
+                Say($"preview {Control.Told(k)}");
+                return k.Char == 'q';
+            };
+            App.OnKey = k =>
+            {
+                Say($"app key {Control.Told(k)}");
+                return true;
+            };
+            App.OnKeyRelease = k => Say($"app release {Control.Told(k)}");
+            App.OnPaste = text =>
+            {
+                Say($"paste {text}");
+                return text.StartsWith('y');
+            };
+            App.MousePreview = m =>
+            {
+                Say($"mouse preview {Control.Told(m)}");
+                return m.Button == 1;
+            };
+            App.CtrlWheel += turn => Say($"ctrl wheel {turn}");
+            App.FocusChanged += w => Say(w is null ? "focus -" : $"focus {Id(w)}");
+            // asking for pastes writes to the terminal, which is no part of a frame
+            _desk.Terminal.Written.ResetWrittenCount();
         }
 
         private App App => _desk.App;
 
         private void Say(string what) => _log.Append(what).Append('\n');
 
+        private static string Hex(string text) =>
+            Convert.ToHexStringLower(Encoding.UTF8.GetBytes(text));
+
         private int Id(Widget widget) => _widgets.First(p => p.Value == widget).Key;
 
         public void Run(Line l)
         {
+            foreach (var field in _widgets.Values.OfType<TextField>()) Blink(field) ??= new Steady();
+            EndFlashes(App.Scheduler);
             switch (l.Verb)
             {
                 case "add": Add(l); break;
@@ -123,6 +196,17 @@ internal static class Screens
                 {
                     var parent = _widgets[l.Int()];
                     var w = _widgets[l.Int()];
+                    int attach = _attaches++;
+                    // left out, and said so the port leaves it out too: a widget taken out
+                    // while hovered or pressed keeps looking so here when it comes back
+                    // (parity/DIVERGENCES.md)
+                    bool under = false;
+                    for (var up = parent; up is not null; up = up.Parent) under |= up == w;
+                    if (under || Stale(w))
+                    {
+                        Say($"not attached {attach}");
+                        break;
+                    }
                     w.Parent?.RemoveChild(w, dispose: false);
                     parent.AddChild(w);
                     break;
@@ -227,6 +311,24 @@ internal static class Screens
                     break;
                 }
                 case "reattach": App.Reattach(); break;
+                case "flags":
+                {
+                    var control = (Control)_widgets[l.Int()];
+                    control.Set(l.Int());
+                    break;
+                }
+                case "resizable":
+                {
+                    var w = _widgets[l.Int()];
+                    int axes = l.Int();
+                    w.Resizable = axes != 0;
+                    w.ResizeAxes = (ResizeAxis)axes;
+                    break;
+                }
+                case "focus": App.Focus(_widgets[l.Int()]); break;
+                case "blur": App.Focus(null); break;
+                case "tabs": App.TabCyclesFocus = l.Bool(); break;
+                case "input": _desk.Terminal.Input(Encoding.UTF8.GetBytes(l.Text())); break;
                 case "break":
                 {
                     var probe = (Probe)_widgets[l.Int()];
@@ -234,6 +336,8 @@ internal static class Screens
                     probe.Invalidate();
                     break;
                 }
+                case "unlit": _unlit = true; break;
+                case "clipboard": _desk.Clipboard = l.Text(); break;
                 case "field": Field(l); break;
                 case "value": ((TextField)_widgets[l.Int()]).SetText(l.Text()); break;
                 case "range":
@@ -324,6 +428,8 @@ internal static class Screens
                 throw new TimeoutException("a job posted nothing");
         }
 
+        private static bool Stale(Widget w) => w.Hovered || w.Pressed || w.Children.Any(Stale);
+
         private void Add(Line l)
         {
             int id = l.Int(), parent = l.Int(), kind = l.Int();
@@ -335,6 +441,7 @@ internal static class Screens
             {
                 2 => new Label(() => _texts[id], fg, bg < 0 ? null : (ThemeRole)bg) { Inset = inset },
                 3 => new Probe(),
+                4 => new Control(id, Say, Id),
                 _ => new Container(),
             };
             if (kind != 2) w.Node.Direction = kind == 1 ? FlexDirection.Column : FlexDirection.Row;
@@ -353,6 +460,10 @@ internal static class Screens
             if (mask.Length > 0) field.Mask = mask[0];
             string hint = l.Text();
             if (hint.Length > 0) field.Placeholder = hint;
+            // the port has no overlays yet, so no edit menu
+            field.MenuAt = null;
+            field.Changed += text => _events.Add($"changed {id} {Hex(text)}");
+            field.Submitted += text => _events.Add($"submitted {id} {Hex(text)}");
             Size(field, width, height, grow, 0);
             _widgets[id] = field;
             _widgets[parent].AddChild(field);
@@ -376,7 +487,18 @@ internal static class Screens
                 ScrollOff = scrollOff,
                 EmptyText = empty.Length > 0 ? empty : null,
                 Detail = n => _details.GetValueOrDefault(n),
+                HighlightHoverRow = !_unlit,
+                // the port has no timers yet
+                DragExpandDelay = TimeSpan.Zero,
+                NodeDragOver = (_, node) =>
+                    node is not null && _keys[node] % 2 == 0 ? DropEffect.Move : DropEffect.None,
             };
+            tree.NodeDropped = (_, node, effect) =>
+                _events.Add($"dropped {id} {(node is null ? -1 : _keys[node])} {(int)effect}");
+            tree.Activated += node => _events.Add($"activated {id} {_keys[node]}");
+            tree.DoubleClicked += node => _events.Add($"double clicked {id} {_keys[node]}");
+            tree.Toggled += node => _events.Add($"toggled {id} {_keys[node]}");
+            tree.SelectionChanged += node => _events.Add($"selection {id} {_keys[node]}");
             Under(l, root, count - 1);
             Size(tree, width, height, grow, 0);
             _widgets[id] = tree;
@@ -419,6 +541,7 @@ internal static class Screens
                 GlyphRole = glyphRole < 0 ? null : (ThemeRole)glyphRole,
             };
             _nodes[key] = node;
+            _keys[node] = key;
             if (detail.Length > 0) _details[node] = detail;
             return node;
         }
@@ -440,6 +563,8 @@ internal static class Screens
         public void Frame(Reply r)
         {
             App.RunFrame();
+            foreach (var said in _events) Say(said);
+            _events.Clear();
             var next = App.Scheduler.NextDiscreteDeadline() is { } at ? $"{(long)at.TotalMilliseconds}" : "-";
             Say($"next {next} animating {(App.Scheduler.HasContinuousActive ? 1 : 0)}");
             r.Add(_log.ToString());

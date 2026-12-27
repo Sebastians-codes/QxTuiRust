@@ -1,7 +1,9 @@
 //! The grid of cells widgets paint into, kept between frames.
 
-use super::{Cell, Style, width};
+use super::renderer::PARALLEL_CELLS;
+use super::{Cell, Style, scan, width};
 use crate::{Color, Rect};
+use std::ops::Range;
 
 /// A screenful of cells, row by row.
 ///
@@ -138,7 +140,7 @@ impl CellBuffer {
 
     /// Blanks every cell, clip or no clip.
     pub fn clear(&mut self) {
-        self.cells.fill(Cell::EMPTY);
+        blank_all(&mut self.cells);
         self.mark_all_dirty();
     }
 
@@ -218,15 +220,15 @@ impl CellBuffer {
             return;
         }
         let (x0, x1) = (x0 as usize, x1 as usize);
+        let (y0, y1) = (y0 as usize, y1 as usize);
         let width = self.width as usize;
-        for row in y0 as usize..y1 as usize {
-            let at = row * width;
-            let was_pad = self.cells[at + x0].is_pad();
-            fill(&mut self.cells[at + x0..at + x1], cell);
-            self.row_dirty[row] = true;
-            if !cell.is_pad() {
-                self.heal_span(row, x0, x1, was_pad);
-            }
+        self.row_dirty[y0..y1].fill(true);
+        let big = self.cells.len() >= PARALLEL_CELLS;
+        let rows = &mut self.cells[y0 * width..y1 * width];
+        if big {
+            fill_rows(rows, width, x0..x1, &cell, refill);
+        } else {
+            fill_rows(rows, width, x0..x1, &cell, store);
         }
     }
 
@@ -424,7 +426,8 @@ impl CellBuffer {
             self.cells.truncate(w * h);
             self.cells[copy_h * w..].fill(Cell::EMPTY);
         } else {
-            self.cells.clear();
+            self.cells.truncate(w * h);
+            blank_all(&mut self.cells);
             self.cells.resize(w * h, Cell::EMPTY);
         }
         self.width = width;
@@ -442,25 +445,26 @@ impl CellBuffer {
         self.cells[i].set_ch(' ');
     }
 
-    /// After writing the cells [x0, x1) of a row: a wide character whose other half lay just
-    /// outside has lost it, so that half is blanked too. `first_was_pad`: the first cell was
-    /// a right half before the write, so its left neighbour is that character.
+    /// [`heal`] for the cells [x0, x1) of row `row`.
     fn heal_span(&mut self, row: usize, x0: usize, x1: usize, first_was_pad: bool) {
-        if x1 <= x0 {
-            return;
-        }
         let width = self.width as usize;
-        let at = row * width;
-        if first_was_pad
-            && x0 > 0
-            && !self.cells[at + x0].is_pad()
-            && !self.cells[at + x0 - 1].is_pad()
-        {
-            self.blank(at + x0 - 1);
-        }
-        if x1 < width && self.cells[at + x1].is_pad() && !is_wide(&self.cells[at + x1 - 1]) {
-            self.blank(at + x1);
-        }
+        heal(&mut self.cells[row * width..(row + 1) * width], x0, x1, first_was_pad);
+    }
+}
+
+/// After writing the cells [x0, x1) of a row: a wide character whose other half lay just
+/// outside has lost it, so that half is blanked too. `first_was_pad`: the first cell was
+/// a right half before the write, so its left neighbour is that character.
+#[inline]
+fn heal(row: &mut [Cell], x0: usize, x1: usize, first_was_pad: bool) {
+    if x1 <= x0 {
+        return;
+    }
+    if first_was_pad && x0 > 0 && !row[x0].is_pad() && !row[x0 - 1].is_pad() {
+        row[x0 - 1].set_ch(' ');
+    }
+    if row.get(x1).is_some_and(Cell::is_pad) && !is_wide(&row[x1 - 1]) {
+        row[x1].set_ch(' ');
     }
 }
 
@@ -470,14 +474,71 @@ pub(super) fn fits_one_cell(c: char) -> bool {
     c >= ' ' && c != '\u{7F}' && c != '\u{200D}' && width::of(c) == 1
 }
 
-/// `slice::fill` four cells a turn: it stores one a turn, and the loop is then what a fill
-/// costs.
-fn fill(cells: &mut [Cell], cell: Cell) {
+fn fill_rows(
+    rows: &mut [Cell],
+    width: usize,
+    columns: Range<usize>,
+    cell: &Cell,
+    fill: impl Fn(&mut [Cell], &Cell),
+) {
+    for row in rows.chunks_exact_mut(width) {
+        let was_pad = row[columns.start].is_pad();
+        fill(&mut row[columns.clone()], cell);
+        if !cell.is_pad() {
+            heal(row, columns.start, columns.end, was_pad);
+        }
+    }
+}
+
+fn blank_all(cells: &mut [Cell]) {
+    if cells.len() >= PARALLEL_CELLS {
+        refill(cells, &Cell::EMPTY);
+    } else {
+        store(cells, &Cell::EMPTY);
+    }
+}
+
+/// `slice::fill` that writes only the blocks with something else in them. A frame is cleared
+/// and drawn again with most cells as they were, and memory that isn't written stays in the
+/// caches of the threads that send a big frame. Where one thread both draws and sends it,
+/// comparing costs more than it saves: a few changes strewn about are each a wrong guess for
+/// the processor.
+fn refill(cells: &mut [Cell], cell: &Cell) {
     let (blocks, rest) = cells.as_chunks_mut::<4>();
     for block in blocks {
-        *block = [cell; 4];
+        if !scan::all_are(block, cell) {
+            store(block, cell);
+        }
     }
-    rest.fill(cell);
+    store(rest, cell);
+}
+
+/// `slice::fill` with the cell held in a register: that one reads it from memory again for
+/// every cell it stores.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn store(cells: &mut [Cell], cell: &Cell) {
+    use std::arch::x86_64::{__m128i, _mm_load_si128, _mm_store_si128};
+    // SAFETY: SSE2 is part of every x86_64; a `Cell` is 16 initialised bytes with no padding,
+    // aligned to 16.
+    let held = unsafe { _mm_load_si128(std::ptr::from_ref(cell).cast::<__m128i>()) };
+    let store = |to: &mut Cell| {
+        // SAFETY: as above, and `held` is a whole `Cell`.
+        unsafe { _mm_store_si128(std::ptr::from_mut(to).cast::<__m128i>(), held) }
+    };
+    let (blocks, rest) = cells.as_chunks_mut::<4>();
+    for [a, b, c, d] in blocks {
+        store(a);
+        store(b);
+        store(c);
+        store(d);
+    }
+    rest.iter_mut().for_each(store);
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn store(cells: &mut [Cell], cell: &Cell) {
+    cells.fill(*cell);
 }
 
 /// Whether the cell is the left half of a wide character (its pad follows).
@@ -541,6 +602,54 @@ mod tests {
     fn a_new_buffer_is_blank() {
         let b = CellBuffer::new(4, 4);
         assert!(b.cells().iter().all(|&c| c == Cell::EMPTY));
+    }
+
+    #[test]
+    fn a_fill_stores_the_cell_in_every_place_and_no_other() {
+        let new = Cell::new('é', Color::rgb(1, 2, 3), Color::palette(4)).styled(Style::ITALIC);
+        for len in 0..20 {
+            for from in 0..=len {
+                let mut cells = vec![Cell::EMPTY; len];
+                let mut plain = cells.clone();
+                store(&mut cells[from..], &new);
+                plain[from..].fill(new);
+                assert_eq!(cells, plain);
+                // over itself, and with one cell of another kind in any place
+                for other in from..len {
+                    cells[other] = Cell::EMPTY;
+                    refill(&mut cells[from..], &new);
+                    assert_eq!(cells, plain);
+                }
+                cells.fill(Cell::EMPTY);
+                refill(&mut cells[from..], &new);
+                assert_eq!(cells, plain);
+            }
+        }
+    }
+
+    #[test]
+    fn a_big_buffer_is_filled_as_a_small_one_is() {
+        let (w, h) = (250, 90);
+        let wide = TextStyle::default();
+        let mut big = CellBuffer::new(w, h);
+        for y in 0..h {
+            big.write_text(y % 7, y, "中文 and what is not 漢字", wide);
+        }
+        for (x, y, rw, rh) in [(1, 0, 9, 30), (0, 20, 250, 3), (4, 60, 1, 30), (6, 3, 13, 80)] {
+            // the same rows in a buffer too small to be sent by several threads
+            let mut small = CellBuffer::new(w, 1);
+            let mut expected = big.cells().to_vec();
+            for row in y..y + rh {
+                let at = (row * w) as usize..((row + 1) * w) as usize;
+                small.cells_mut().copy_from_slice(&expected[at.clone()]);
+                small.fill_rect(Rect::new(x, 0, rw, 1), cell('#', 1));
+                expected[at].copy_from_slice(small.cells());
+            }
+            big.fill_rect(Rect::new(x, y, rw, rh), cell('#', 1));
+            assert!(big.cells() == expected, "{x},{y} {rw}x{rh}");
+        }
+        big.clear();
+        assert!(big.cells().iter().all(|c| *c == Cell::EMPTY));
     }
 
     #[test]

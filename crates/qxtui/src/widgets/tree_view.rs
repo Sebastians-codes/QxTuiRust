@@ -10,13 +10,14 @@ mod model;
 use std::any::Any;
 use std::hash::Hash;
 
-use crate::Color;
 use crate::core::canvas::Canvas;
 use crate::core::theme::ThemeRole;
-use crate::core::{App, Cx, Styled, View, Widget};
+use crate::core::{App, Cx, Drag, DragData, DropEffect, Flags, Styled, View, Widget};
 use crate::render::{TextStyle, width};
 use crate::terminal::keys::{Key, KeyEvent};
-use crate::widgets::vscroll::{self, Scroll, Track};
+use crate::terminal::{MouseEvent, MouseKind};
+use crate::widgets::vscroll::{self, Grab, Scroll, Track};
+use crate::{Color, Point, Rect};
 use model::Model;
 pub use model::TreeItem;
 
@@ -34,9 +35,15 @@ pub enum TreeEvent<K> {
     Toggled(K),
     /// The user moved the cursor.
     SelectionChanged(K),
+    /// Nodes of a tree with this key were dropped `onto` a node, or below the last row. A
+    /// drag of anything else is for [`TreeView::on_drop`].
+    Dropped { keys: Vec<K>, onto: Option<K>, effect: DropEffect },
 }
 
 type Detail<K> = Box<dyn Fn(&dyn Any, &K, &mut String)>;
+type Source<K> = Box<dyn Fn(&dyn Any, &[K]) -> Option<DragData>>;
+type Over<K> = Box<dyn Fn(&dyn Any, &Drag, Option<&K>) -> DropEffect>;
+type Take<K> = Box<dyn Fn(&mut dyn Any, &Drag, Option<&K>, DropEffect)>;
 
 /// See the module.
 pub struct TreeView<K> {
@@ -44,6 +51,19 @@ pub struct TreeView<K> {
     /// The first row shown.
     offset: i32,
     detail: Option<Detail<K>>,
+    source: Option<Source<K>>,
+    over: Option<Over<K>>,
+    take: Option<Take<K>>,
+    /// The node a drop would land on now.
+    drop: Option<K>,
+    /// The press a drag may yet come of, in cells.
+    armed: Option<Point>,
+    /// A node pressed among several selected, to be left alone selected if no drag comes.
+    collapse_to: Option<K>,
+    /// The scrollbar's thumb, while the button holds it.
+    grab: Option<Grab>,
+    /// The screen row the pointer was last seen on.
+    hover_row: i32,
     /// The last row's detail, kept for its room.
     detail_text: String,
     pub show_scrollbar: bool,
@@ -59,6 +79,8 @@ pub struct TreeView<K> {
     pub scroll_off: i32,
     /// Moving the cursor leaves a selection of more than the cursor's row as it is.
     pub sticky_selection: bool,
+    /// The row under the pointer is softly lit.
+    pub highlight_hover_row: bool,
 }
 
 impl<K: Clone + Eq + Hash + 'static> TreeView<K> {
@@ -67,6 +89,14 @@ impl<K: Clone + Eq + Hash + 'static> TreeView<K> {
             model: Model::new(root, true),
             offset: 0,
             detail: None,
+            source: None,
+            over: None,
+            take: None,
+            drop: None,
+            armed: None,
+            collapse_to: None,
+            grab: None,
+            hover_row: i32::MIN,
             detail_text: String::new(),
             show_scrollbar: true,
             mark_descendants: true,
@@ -75,6 +105,7 @@ impl<K: Clone + Eq + Hash + 'static> TreeView<K> {
             empty_text: None,
             scroll_off: 0,
             sticky_selection: false,
+            highlight_hover_row: true,
         }
     }
 
@@ -90,6 +121,43 @@ impl<K: Clone + Eq + Hash + 'static> TreeView<K> {
         self.detail = Some(Box::new(move |app: &dyn Any, key: &K, out: &mut String| {
             if let Some(app) = app.downcast_ref::<A>() {
                 write(app, key, out);
+            }
+        }));
+        self
+    }
+
+    /// Lets its nodes be dragged: `data` says what a drag of these, the selected ones without
+    /// what lies inside one another, carries, or `None` to refuse it.
+    pub fn drag_source<A: 'static>(
+        mut self,
+        data: impl Fn(&A, &[K]) -> Option<DragData> + 'static,
+    ) -> Self {
+        self.source = Some(Box::new(move |app: &dyn Any, keys: &[K]| {
+            app.downcast_ref::<A>().and_then(|app| data(app, keys))
+        }));
+        self
+    }
+
+    /// What dropping a drag on a node, or below the last row, would do.
+    pub fn accept_drop<A: 'static>(
+        mut self,
+        effect: impl Fn(&A, &Drag, Option<&K>) -> DropEffect + 'static,
+    ) -> Self {
+        self.over = Some(Box::new(move |app: &dyn Any, drag: &Drag, onto: Option<&K>| {
+            app.downcast_ref::<A>().map_or(DropEffect::None, |app| effect(app, drag, onto))
+        }));
+        self
+    }
+
+    /// Takes what [`TreeView::accept_drop`] accepted, whatever it carries, in place of
+    /// [`TreeEvent::Dropped`].
+    pub fn on_drop<A: 'static>(
+        mut self,
+        take: impl Fn(&mut A, &Drag, Option<&K>, DropEffect) + 'static,
+    ) -> Self {
+        self.take = Some(Box::new(move |app: &mut dyn Any, drag, onto, effect| {
+            if let Some(app) = app.downcast_mut::<A>() {
+                take(app, drag, onto, effect);
             }
         }));
         self
@@ -237,6 +305,9 @@ impl<K: Clone + Eq + Hash + 'static> TreeView<K> {
 
     /// What a key does to the focused tree; `false` for a key that is not its.
     pub fn handle_key<A: App>(&mut self, cx: &mut Cx<'_, A, TreeEvent<K>>, key: &KeyEvent) -> bool {
+        if cx.ui.focused() != Some(cx.ui.me()) {
+            return false;
+        }
         let Some(row) = self.model.cursor_row() else { return false };
         let node = self.model.rows()[row];
         let (parent, open) = {
@@ -271,6 +342,75 @@ impl<K: Clone + Eq + Hash + 'static> TreeView<K> {
             _ => return false,
         }
         true
+    }
+
+    fn scroll(&self, height: i32) -> Scroll {
+        let total = i32::try_from(self.model.rows().len()).unwrap_or(i32::MAX);
+        Scroll { offset: self.offset, visible: height, total }
+    }
+
+    /// Where the columns of the rows end, on screen.
+    fn rows_right(&self, rect: Rect) -> i32 {
+        rect.right().saturating_sub(i32::from(self.show_scrollbar))
+    }
+
+    /// The node in view at a row of the widget, past the last column of the rows none.
+    fn node_in_row(&self, at: Point, width: i32) -> Option<u32> {
+        let row = usize::try_from(self.offset.checked_add(at.y)?).ok()?;
+        let inside = at.x < width - i32::from(self.show_scrollbar);
+        self.model.rows().get(row).copied().filter(|_| inside)
+    }
+
+    fn drag_thumb<A: App>(&mut self, cx: &mut Cx<'_, A, TreeEvent<K>>, event: &MouseEvent) {
+        let Some(grab) = self.grab else { return };
+        let rect = cx.ui.rect();
+        let track = Track { top: rect.y, height: rect.h };
+        let at = vscroll::Point { y: event.y, pixel: None };
+        let to = track.drag(at, 0, grab, self.scroll(rect.h));
+        self.scroll_to(cx, to);
+    }
+
+    /// The selection gesture is the press's: only it has the modifiers.
+    fn press<A: App>(&mut self, cx: &mut Cx<'_, A, TreeEvent<K>>, event: &MouseEvent) {
+        let rect = cx.ui.rect();
+        self.collapse_to = None;
+        self.armed = None;
+        let Some(row) = event
+            .y
+            .checked_sub(rect.y)
+            .and_then(|y| self.offset.checked_add(y))
+            .and_then(|row| usize::try_from(row).ok())
+            .filter(|&row| row < self.model.rows().len() && event.x < self.rows_right(rect))
+        else {
+            return;
+        };
+        let moved = if event.ctrl {
+            self.model.press_toggle(row)
+        } else if event.shift {
+            self.model.press_range(row)
+        } else {
+            let (moved, keep) = self.model.press_plain(row);
+            if keep {
+                self.collapse_to = Some(self.model.key(self.model.rows()[row]).clone());
+            }
+            moved
+        };
+        if let Some(node) = moved {
+            cx.ui.emit(TreeEvent::SelectionChanged(self.model.key(node).clone()));
+            self.ensure_visible(cx);
+        }
+        self.armed = self.source.is_some().then_some(Point::new(event.x, event.y));
+        cx.ui.repaint();
+    }
+
+    fn begin_drag<A: App>(&mut self, cx: &mut Cx<'_, A, TreeEvent<K>>, at: Point) {
+        let roots = self.model.selected_roots();
+        let data = self.source.as_ref().and_then(|source| source(&*cx.app, &roots));
+        if let Some(mut data) = data {
+            data.count = data.count.max(roots.len());
+            let me = cx.ui.me();
+            cx.ui.begin_drag(me, data, at);
+        }
     }
 
     /// Opens or closes a node with children, as the user does.
@@ -318,13 +458,141 @@ impl<K> Styled for TreeView<K> {}
 impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
     type Event = TreeEvent<K>;
 
+    fn flags(&self) -> Flags {
+        // the mouse is held so that the thumb and a drag's start are followed off the tree
+        Flags { focusable: true, clickable: true, captures_mouse: true, ..Flags::default() }
+    }
+
+    fn key(&mut self, cx: &mut Cx<'_, A, TreeEvent<K>>, key: &KeyEvent) -> bool {
+        self.handle_key(cx, key)
+    }
+
+    fn mouse(&mut self, cx: &mut Cx<'_, A, TreeEvent<K>>, event: &MouseEvent) -> bool {
+        if event.kind == MouseKind::Motion && event.y != self.hover_row {
+            self.hover_row = event.y;
+            if self.highlight_hover_row {
+                cx.ui.repaint();
+            }
+        }
+        match event.kind {
+            MouseKind::WheelUp => {
+                self.scroll_by(cx, -3);
+                true
+            }
+            MouseKind::WheelDown => {
+                self.scroll_by(cx, 3);
+                true
+            }
+            MouseKind::Press => {
+                let rect = cx.ui.rect();
+                if self.show_scrollbar && event.x >= rect.right() - 1 {
+                    let at = vscroll::Point { y: event.y, pixel: None };
+                    let track = Track { top: rect.y, height: rect.h };
+                    self.grab = Some(track.grab(at, 0, self.scroll(rect.h)));
+                    self.drag_thumb(cx, event);
+                    return true;
+                }
+                self.press(cx, event);
+                false
+            }
+            MouseKind::Motion => {
+                if let Some(from) = self.armed
+                    && event.button == 0
+                    && Point::new(event.x, event.y) != from
+                {
+                    self.armed = None;
+                    self.collapse_to = None;
+                    self.begin_drag(cx, Point::new(event.x, event.y));
+                    return true;
+                }
+                self.drag_thumb(cx, event);
+                self.grab.is_some()
+            }
+            MouseKind::Release => {
+                self.grab = None;
+                self.armed = None;
+                if let Some(key) = self.collapse_to.take() {
+                    self.model.select_only_key(&key);
+                    cx.ui.repaint();
+                }
+                false
+            }
+            MouseKind::WheelLeft | MouseKind::WheelRight => false,
+        }
+    }
+
+    /// A click on a node's own mark opens or closes it.
+    fn click(&mut self, cx: &mut Cx<'_, A, TreeEvent<K>>, at: Point) {
+        let width = cx.ui.rect().w;
+        if let Some(node) = self.node_in_row(at, width)
+            && at.x == self.model.depth(node).saturating_mul(2)
+        {
+            self.toggle(cx, node);
+        }
+    }
+
+    fn click_element(&self, _cx: &View<'_, A>, at: Point) -> u64 {
+        let row = self.offset.checked_add(at.y).and_then(|row| usize::try_from(row).ok());
+        row.and_then(|row| self.model.rows().get(row)).map_or(u64::MAX, |&node| {
+            u64::from(self.model.node(node).generation) << 32 | u64::from(node)
+        })
+    }
+
+    fn double_click(&mut self, cx: &mut Cx<'_, A, TreeEvent<K>>, _at: Point) {
+        let Some(node) = self.model.cursor() else { return };
+        cx.ui.emit(TreeEvent::DoubleClicked(self.model.key(node).clone()));
+        if !self.model.node(node).has_children() {
+            cx.ui.emit(TreeEvent::Activated(self.model.key(node).clone()));
+        }
+    }
+
+    fn drag_over(
+        &mut self,
+        cx: &mut Cx<'_, A, TreeEvent<K>>,
+        drag: &mut Drag,
+        at: Point,
+    ) -> DropEffect {
+        let node = self.node_in_row(at, cx.ui.rect().w);
+        let onto = node.map(|node| self.model.key(node));
+        let effect = self.over.as_ref().map_or(DropEffect::None, |over| over(&*cx.app, drag, onto));
+        let lit = onto.filter(|_| effect != DropEffect::None);
+        if self.drop.as_ref() != lit {
+            self.drop = lit.cloned();
+            cx.ui.repaint();
+        }
+        effect
+    }
+
+    fn drag_leave(&mut self, cx: &mut Cx<'_, A, TreeEvent<K>>, _drag: &Drag) {
+        if self.drop.take().is_some() {
+            cx.ui.repaint();
+        }
+    }
+
+    fn dropped(
+        &mut self,
+        cx: &mut Cx<'_, A, TreeEvent<K>>,
+        drag: &Drag,
+        at: Point,
+        effect: DropEffect,
+    ) {
+        let node = self.node_in_row(at, cx.ui.rect().w);
+        let onto = node.map(|node| self.model.key(node).clone());
+        if let Some(take) = &self.take {
+            take(&mut *cx.app, drag, onto.as_ref(), effect);
+        } else if let Some(keys) = drag.payload().downcast_ref::<Vec<K>>() {
+            cx.ui.emit(TreeEvent::Dropped { keys: keys.clone(), onto, effect });
+        }
+    }
+
     fn paint(&mut self, cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
         let (width, height) = (canvas.width(), canvas.height());
         if width <= 0 || height <= 0 {
             return;
         }
-        // TODO the Ui's focus
-        let focused = false;
+        let focused = cx.focused();
+        // the rows lifted by a drag in flight fade
+        let dragged_from = cx.drag().is_some_and(|drag| drag.source() == cx.me());
         let theme = cx.theme();
         canvas.fill(Color::DEFAULT);
 
@@ -366,7 +634,12 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             let current = cursor == Some(index);
             let bar = current && (focused || self.cursor_visible_unfocused);
             let bar_bg = if focused { accent } else { theme.get(ThemeRole::Border) };
-            let row_bg = if bar {
+            // a drop target is as loud as the cursor's bar
+            let drop_here = self.drop.as_ref() == Some(&node.key);
+            let bar = bar || drop_here;
+            let row_bg = if drop_here {
+                theme.get(ThemeRole::Title)
+            } else if bar {
                 bar_bg
             } else if selected {
                 set_bg
@@ -374,7 +647,7 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
                 Color::DEFAULT
             };
             if !row_bg.is_default() {
-                canvas.fill_rect(crate::Rect::new(0, y, content, 1), row_bg);
+                canvas.fill_rect(Rect::new(0, y, content, 1), row_bg);
             }
             let indent = depth.saturating_mul(2);
             // the edge marker sits left of the glyph; at depth 0 the glyph is in column 0, so
@@ -399,8 +672,11 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             };
             canvas.text(indent, y, glyph, TextStyle { fg, bg: row_bg, bold: false });
 
+            let lifted = selected && !drop_here && dragged_from;
             let fg = if bar {
                 DARK
+            } else if lifted {
+                theme.get(ThemeRole::Dim)
             } else if selected {
                 accent
             } else {
@@ -417,12 +693,24 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
                 width::of_text(&self.detail_text).saturating_add(1)
             };
             let room = content.saturating_sub(indent).saturating_sub(2 + detail_width).max(0);
-            let style = TextStyle { fg, bg: row_bg, bold: current || selected };
+            let style = TextStyle { fg, bg: row_bg, bold: current || selected && !lifted };
             canvas.text_fit(indent.saturating_add(2), y, room, &node.label, style);
             if detail_width > 0 {
                 let fg = if bar { DARK } else { theme.get(ThemeRole::Dim) };
                 let style = TextStyle { fg, bg: row_bg, bold: false };
                 canvas.text(content.saturating_sub(detail_width), y, &self.detail_text, style);
+            }
+        }
+
+        // the row under the pointer, softly lit
+        if self.highlight_hover_row
+            && cx.hovered()
+            && let Some(pointer) = cx.pointer()
+        {
+            let rect = cx.rect();
+            let (x, y) = (pointer.x.wrapping_sub(rect.x), pointer.y.wrapping_sub(rect.y));
+            if (0..content).contains(&x) && (0..height.min(total - self.offset)).contains(&y) {
+                canvas.hover_band(Rect::new(0, y, content, 1));
             }
         }
 

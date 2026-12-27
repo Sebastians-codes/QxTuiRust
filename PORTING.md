@@ -36,16 +36,18 @@ is designed before this starts.
 
 | C# | Rust | parity | state |
 |---|---|---|---|
-| Core/{App, Widget}: the tree, messages, layout, painting | core/{ui,widget} | ui | wip: input, timers, overlays to come |
+| Core/{App, Widget}: the tree, messages, layout, painting | core/{ui,widget} | ui | wip: timers, overlays to come |
 | Widgets/{Container, Label} | widgets/{container,label} | ui | done |
-| The whole screen, driven by a script (`parity/oracle/Screens.cs`) | core/ui | screen | wip: cells, bytes, resize, ticks; timers, messages, jobs, keys and mouse to come |
+| The whole screen, driven by a script (`parity/oracle/Screens.cs`) | core/ui | screen | wip: cells, bytes, resize, ticks, keys, mouse, paste; timers, messages and jobs to come |
 
 ## 3. Widgets (after 2)
 
-`widgets/line_edit` is the editing half of Widgets/TextField, drawn by no one yet; parity
-`lineedit`.
-
 First those xidian and Edi use, then the rest.
+
+| C# | Rust | parity | state |
+|---|---|---|---|
+| Widgets/TextField | widgets/{text_field,line_edit} | screen, lineedit | wip: blink, edit menu, suggestions, copy toast |
+| Widgets/{VScroll, TreeView} | widgets/{vscroll,tree_view} | screen | wip: drag timers, click flash, pixel thumb |
 
 Plasma brings its allocation case with it: a steady frame makes none (`PlasmaTests.cs:175`), in
 `crates/qxtui/tests/alloc.rs`.
