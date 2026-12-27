@@ -411,11 +411,12 @@ impl Renderer {
     fn diff(&mut self, back: &CellBuffer, scan_all: bool) -> Changes {
         let width = self.width as usize;
         let mut changes = Changes { cells: 0, too_many: false, passed_over: false };
-        let rows = back.cells().chunks_exact(width).zip(self.prev.chunks_exact(width));
-        for (y, ((new, old), &written)) in rows.zip(back.row_dirty()).enumerate() {
-            if !written && !scan_all {
-                continue;
-            }
+        let marks = back.row_dirty();
+        let next = |y| if scan_all { y } else { scan::next_marked(marks, y) };
+        let mut y = next(0);
+        while y < marks.len() {
+            let row = y * width..(y + 1) * width;
+            let (new, old) = (&back.cells()[row.clone()], &self.prev[row]);
             let mut x = 0;
             while x < width {
                 x += scan::equal_run(&new[x..], &old[x..]);
@@ -453,6 +454,7 @@ impl Renderer {
                     return changes;
                 }
             }
+            y = next(y + 1);
         }
         coalesce(&mut self.damage);
         changes

@@ -17,6 +17,17 @@ pub(super) fn unchanged_simple_run(a: &[Cell], b: &[Cell]) -> usize {
     run::<true>(a, b)
 }
 
+/// The first row from `from` on that is marked, or how many rows there are: on a quiet screen
+/// nearly none is, and looking for them is most of the frame.
+#[inline]
+pub(super) fn next_marked(rows: &[bool], from: usize) -> usize {
+    const BLOCK: usize = 16;
+    let (blocks, _) = rows[from..].as_chunks::<BLOCK>();
+    let clean = BLOCK * blocks.iter().take_while(|&&block| block == [false; BLOCK]).count();
+    let left = &rows[from + clean..];
+    from + clean + left.iter().position(|&marked| marked).unwrap_or(left.len())
+}
+
 #[inline(always)]
 fn holds<const SIMPLE: bool>(a: &Cell, b: &Cell) -> bool {
     a.equals(b) && (!SIMPLE || a.is_simple())

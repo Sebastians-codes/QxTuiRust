@@ -68,6 +68,18 @@ fn runs_end_where_a_cell_by_cell_count_ends() {
 }
 
 #[test]
+fn the_next_marked_row_is_the_one_a_plain_search_finds() {
+    let mut r = Random(3);
+    for round in 0..20_000 {
+        let few = 1 + r.below(60);
+        let rows: Vec<bool> = (0..r.below(70)).map(|_| r.below(few) == 0).collect();
+        let from = r.below(rows.len() as u64 + 1) as usize;
+        let plain = (from..rows.len()).find(|&y| rows[y]).unwrap_or(rows.len());
+        assert_eq!(next_marked(&rows, from), plain, "round {round}: from {from} in {rows:?}");
+    }
+}
+
+#[test]
 fn both_block_comparisons_agree() {
     let mut r = Random(2);
     for round in 0..20_000 {
