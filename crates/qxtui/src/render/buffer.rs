@@ -222,7 +222,7 @@ impl CellBuffer {
         for row in y0 as usize..y1 as usize {
             let at = row * width;
             let was_pad = self.cells[at + x0].is_pad();
-            self.cells[at + x0..at + x1].fill(cell);
+            fill(&mut self.cells[at + x0..at + x1], cell);
             self.row_dirty[row] = true;
             if !cell.is_pad() {
                 self.heal_span(row, x0, x1, was_pad);
@@ -256,30 +256,32 @@ impl CellBuffer {
         let mut joined = false;
         // the first cell written, and whether it was a pad before
         let mut first = None;
-        // printable ASCII is one cell each, so the run a text starts with, most often all
-        // of it, needs its ends worked out only once
-        let run = text.bytes().position(|b| !(b' '..0x7F).contains(&b));
-        let (run, mut rest) = text.split_at(run.unwrap_or(text.len()));
-        if !run.is_empty() {
-            let skip = (i64::from(low) - i64::from(cx)).clamp(0, run.len() as i64) as usize;
-            cx = cx.saturating_add(skip as i32);
-            let left = run.len() - skip;
-            let fit = (i64::from(end) - i64::from(cx)).clamp(0, left as i64) as usize;
-            if fit > 0 {
-                let i = at + cx as usize;
-                first = Some((cx as usize, self.cells[i].is_pad()));
-                let cells = &mut self.cells[i..i + fit];
-                for (cell, b) in cells.iter_mut().zip(&run.as_bytes()[skip..]) {
-                    paint(cell, char::from(*b), style);
+        let mut chars = text.chars();
+        loop {
+            // printable ASCII, which text mostly is, has a column each and nothing to ask
+            let ascii = chars.as_str().as_bytes().first().is_some_and(u8::is_ascii);
+            if ascii && !joined && cx >= low && cx < end {
+                let rest = chars.as_str();
+                let cells = &mut self.cells[at + cx as usize..at + end as usize];
+                let was_pad = cells[0].is_pad();
+                let mut n = 0;
+                for (cell, &byte) in cells.iter_mut().zip(rest.as_bytes()) {
+                    if !(b' '..0x7F).contains(&byte) {
+                        break;
+                    }
+                    paint(cell, char::from(byte), style);
+                    n += 1;
                 }
-                cx += fit as i32;
-                written += fit as i32;
+                if n > 0 {
+                    first.get_or_insert((cx as usize, was_pad));
+                    chars = rest[n..].chars();
+                    cx += n as i32;
+                    written += n as i32;
+                }
             }
-            if fit < left {
-                rest = "";
-            }
-        }
-        for c in rest.chars() {
+            let Some(c) = chars.next() else {
+                break;
+            };
             if c == '\t' {
                 let stop = cx.div_euclid(8).wrapping_add(1).wrapping_mul(8);
                 if cx < low {
@@ -468,8 +470,18 @@ pub(super) fn fits_one_cell(c: char) -> bool {
     c >= ' ' && c != '\u{7F}' && c != '\u{200D}' && width::of(c) == 1
 }
 
+/// `slice::fill` four cells a turn: it stores one a turn, and the loop is then what a fill
+/// costs.
+fn fill(cells: &mut [Cell], cell: Cell) {
+    let (blocks, rest) = cells.as_chunks_mut::<4>();
+    for block in blocks {
+        *block = [cell; 4];
+    }
+    rest.fill(cell);
+}
+
 /// Whether the cell is the left half of a wide character (its pad follows).
-fn is_wide(cell: &Cell) -> bool {
+pub(super) fn is_wide(cell: &Cell) -> bool {
     !cell.is_pad() && width::of(cell.ch()) == 2
 }
 

@@ -3,7 +3,9 @@
 //! merged into rects, and each is written with as few bytes as we can manage, one write per
 //! frame. No terminal is needed for any of it.
 
+use super::buffer::is_wide;
 use super::damage::{DamageRect, coalesce};
+use super::scan;
 use super::{Caret, Cell, CellBuffer, Style, image, width, writer};
 use crate::{Color, Rect};
 
@@ -410,20 +412,34 @@ impl Renderer {
             }
             let mut x = 0;
             while x < width {
-                x += new[x..].iter().zip(&old[x..]).take_while(|(a, b)| a.equals(b)).count();
+                x += scan::equal_run(&new[x..], &old[x..]);
                 if x >= width {
                     break;
                 }
-                if same(&new[x], &old[x]) {
+                // two emoji that count as the same are sent from their pads; beside a pad
+                // that stayed, another emoji's, the change is the lead's own
+                if same(&new[x], &old[x])
+                    && (new[x] == old[x]
+                        || new.get(x + 1).is_none_or(|next| !next.is_pad() || *next != old[x + 1]))
+                {
                     x += 1;
                     continue;
                 }
                 let run = x;
+                x += 1;
                 while x < width && !same(&new[x], &old[x]) {
                     x += 1;
                 }
                 dirty += x - run;
-                self.damage.push(DamageRect::new(run as i32, y as i32, (x - run) as i32, 1));
+                // cells beside the run that look different for it: a wide character that
+                // lost its right half, and a right half that lost its character
+                let lost_pad =
+                    run > 0 && old[run].is_pad() && !new[run].is_pad() && is_wide(&new[run - 1]);
+                let from = run - usize::from(lost_pad);
+                if x < width && new[x].is_pad() && is_wide(&old[x - 1]) && !is_wide(&new[x - 1]) {
+                    x += 1;
+                }
+                self.damage.push(DamageRect::new(from as i32, y as i32, (x - from) as i32, 1));
                 if self.damage.len() > MAX_DIRTY_RUNS {
                     self.damage.clear();
                     return (dirty, true);
@@ -624,16 +640,21 @@ impl Frame<'_> {
             let mut place_run_end = -1;
             while x < right {
                 let i = x as usize;
-                let cell = row[i];
-                if cell.is_pad() {
-                    // the wide character before it moved the cursor past
-                    x += 1;
-                    continue;
+                let mut cell = row[i];
+                // a right half is stepped over with its character, so one met here has lost it,
+                // or belongs to a character that was not written. Asked of the row: a byte read
+                // back from the copy just made stalls the loop
+                if row[i].is_pad() {
+                    if x > 0 && is_wide(&row[i - 1]) {
+                        x += 1;
+                        continue;
+                    }
+                    cell = blanked(cell);
                 }
 
                 // the cursor moves only right before something is written
                 if x >= content_end {
-                    if !skip_unchanged || row[i..] != prev[i..] {
+                    if !skip_unchanged || scan::equal_run(&row[i..], &prev[i..]) < w - i {
                         self.erase(out, pen, x, y, erase_bg);
                     }
                     break;
@@ -643,7 +664,13 @@ impl Frame<'_> {
                 {
                     // the cells after it need no `settled`: their left neighbour is unchanged
                     let mut end = i + 1;
-                    while end < right as usize && row[end].equals(&prev[end]) && plain(&row[end]) {
+                    let limit = right as usize;
+                    loop {
+                        end += scan::unchanged_simple_run(&row[end..limit], &prev[end..limit]);
+                        // the few plain cells that aren't simple, one at a time
+                        if end >= limit || !row[end].equals(&prev[end]) || !plain(&row[end]) {
+                            break;
+                        }
                         end += 1;
                     }
                     let end = end as i32;
@@ -676,14 +703,13 @@ impl Frame<'_> {
                     ),
                     _ => (cell.fg, cell.style()),
                 };
-                let mut ink = set_ink(out, pen.ink, fg, cell.bg, style);
+                let ink = set_ink(out, &mut pen.ink, fg, cell.bg, style);
                 // the underline's colour only where a line is drawn, so an underlined word
                 // costs one change, not two
                 if style.has(UNDERLINES) && cell.underline != ink.underline {
                     underline_color(out, cell.underline);
                     ink.underline = cell.underline;
                 }
-                pen.ink = Some(ink);
 
                 if let Some((image_row, col)) = cell.place() {
                     // a cell that goes on the run just written (same image and row, the next
@@ -714,11 +740,17 @@ impl Frame<'_> {
                 }
 
                 let ch = cell.ch();
-                writer::char(out, shown(row, i));
-
-                // after a character terminals may measure differently from us, the next
-                // position is said outright: a wrong width then spoils that glyph only
-                let next_is_pad = x + 1 < bw && row[i + 1].is_pad();
+                // ASCII apart from the rest: with one call for both, every frame runs more instructions
+                let after_pad = x + 1 < bw && row[i + 1].is_pad();
+                if ch.is_ascii() {
+                    out.push(ch as u8);
+                } else {
+                    writer::char(
+                        out,
+                        if after_pad || !width::may_be_wide(ch) { ch } else { alone(ch) },
+                    );
+                }
+                let next_is_pad = after_pad && is_wide(&cell);
                 let next = x + 1 + i32::from(next_is_pad);
                 if measures_oddly(ch, next_is_pad) {
                     pen.x = None;
@@ -739,7 +771,18 @@ impl Frame<'_> {
                         }
                     }
                 }
-                x += 1;
+                x += 1 + i32::from(next_is_pad);
+                // a repeat is looked for from each cell, so with REP they go one at a time
+                if ch.is_ascii()
+                    && !self.use_rep
+                    && pen.x == Some(x)
+                    && let Some(ink) = &pen.ink
+                {
+                    let (from, to) = (x as usize, right.min(content_end) as usize);
+                    let unchanged = skip_unchanged.then(|| &prev[from..to.max(from)]);
+                    x += characters(out, ink, &row[from..to.max(from)], unchanged) as i32;
+                    pen.x = (x < bw).then_some(x);
+                }
             }
         }
     }
@@ -783,9 +826,31 @@ impl Frame<'_> {
         let (fg, style) = pen.ink.map_or((Color::DEFAULT, Style::NONE), |ink| {
             (ink.fg, Style::from_bits(ink.style.bits() & KEEP_ON_BLANK.bits()))
         });
-        pen.ink = Some(set_ink(out, pen.ink, fg, bg, style));
+        set_ink(out, &mut pen.ink, fg, bg, style);
         out.extend_from_slice(b"\x1b[K");
     }
+}
+
+/// Sends the characters of the cells from the front that need nothing else: printable ASCII
+/// that the pen is already right for, and changed since `prev`, where that is given. Answers
+/// how many. Text is mostly such runs, and the loop around them has far more to ask.
+fn characters(out: &mut Vec<u8>, pen: &Ink, row: &[Cell], prev: Option<&[Cell]>) -> usize {
+    let lined = pen.style.has(UNDERLINES);
+    let fits = |cell: &Cell| {
+        cell.fg == pen.fg
+            && cell.bg == pen.bg
+            && (!lined || cell.underline == pen.underline)
+            && cell.is_printable_in(pen.style)
+    };
+    let mut n = 0;
+    while let Some(cell) = row.get(n) {
+        if !fits(cell) || prev.is_some_and(|prev| cell.equals(&prev[n])) {
+            break;
+        }
+        out.push(cell.ascii());
+        n += 1;
+    }
+    n
 }
 
 /// A plain blank in the default background: nothing to see.
@@ -793,14 +858,19 @@ fn is_empty_tail(c: &Cell) -> bool {
     c.is_blank() && c.style().without(BOLD) == Style::NONE && c.bg.is_default()
 }
 
-/// The character to send for the cell at `i`. An emoji with any right half beside it, its own
-/// or what a move left there of another, has its two columns and is drawn as itself; with none
-/// there is no room for it, and it is a `?`.
+/// The character to send for the cell at `i`; a blank for a right half. A wide character
+/// has its two columns only with a right half beside it, its own or what a move left there of
+/// another; with none there is room for one column, and it is a `?`.
 fn shown(row: &[Cell], i: usize) -> char {
     let ch = row[i].ch();
-    let orphaned =
-        ch > '\u{FFFF}' && width::of(ch) == 2 && !row.get(i + 1).is_some_and(Cell::is_pad);
-    if orphaned { '?' } else { ch }
+    if width::may_be_wide(ch) && !row.get(i + 1).is_some_and(Cell::is_pad) { alone(ch) } else { ch }
+}
+
+/// The character to send for one that has no right half beside it. Out of line, as nearly no
+/// cell gets here.
+#[inline(never)]
+fn alone(ch: char) -> char {
+    if width::of(ch) == 2 { '?' } else { ch }
 }
 
 /// An unchanged cell may be skipped, unless it is an image's whose left neighbour changed: a
@@ -835,19 +905,36 @@ fn measures_oddly(c: char, next_is_pad: bool) -> bool {
 
 /// Brings the pen to these colours and styles, sending only what changes (a moving picture
 /// changes one colour far more often than both), and answers what it then holds.
-fn set_ink(out: &mut Vec<u8>, held: Option<Ink>, fg: Color, bg: Color, style: Style) -> Ink {
-    let Some(ink) = held else {
-        full_sgr(out, fg, bg, style);
-        return Ink { fg, bg, style, underline: Color::DEFAULT };
-    };
-    if (fg, bg, style) != (ink.fg, ink.bg, ink.style) {
-        if style == ink.style && fg != ink.fg && bg != ink.bg && fg.is_rgb() && bg.is_rgb() {
-            writer::rgb_both(out, fg, bg);
-        } else {
-            changed_sgr(out, ink, fg, bg, style);
+#[inline(always)]
+fn set_ink<'a>(
+    out: &mut Vec<u8>,
+    held: &'a mut Option<Ink>,
+    fg: Color,
+    bg: Color,
+    style: Style,
+) -> &'a mut Ink {
+    // changed where it lies: handed back by value, it is stored in words and read back in
+    // pairs, and the processor waits for that on every cell of a moving picture
+    match held {
+        Some(ink) => {
+            if (fg, bg, style) != (ink.fg, ink.bg, ink.style) {
+                if style == ink.style && fg != ink.fg && bg != ink.bg && fg.is_rgb() && bg.is_rgb()
+                {
+                    writer::rgb_both(out, fg, bg);
+                } else if style == ink.style && bg == ink.bg && fg.is_rgb() {
+                    writer::rgb_alone(out, b"38", fg);
+                } else {
+                    changed_sgr(out, *ink, fg, bg, style);
+                }
+                (ink.fg, ink.bg, ink.style) = (fg, bg, style);
+            }
+            ink
+        }
+        None => {
+            full_sgr(out, fg, bg, style);
+            held.insert(Ink { fg, bg, style, underline: Color::DEFAULT })
         }
     }
-    Ink { fg, bg, style, ..ink }
 }
 
 fn underline_code(style: Style) -> &'static [u8] {
@@ -959,19 +1046,25 @@ pub fn write_lines(back: &CellBuffer, out: &mut Vec<u8>, color: bool) {
     for row in back.cells().chunks_exact(back.width() as usize) {
         let end = row.iter().rposition(|c| !is_empty_tail(c)).map_or(0, |i| i + 1);
         // each line starts on the default pen, so one in default colours has no escape
-        let mut ink = Ink::PLAIN;
+        let mut held = Some(Ink::PLAIN);
         for (x, cell) in row[..end].iter().enumerate() {
+            let mut cell = *cell;
             if cell.is_pad() {
-                continue;
+                if x > 0 && is_wide(&row[x - 1]) {
+                    continue;
+                }
+                cell.set_ch(' ');
             }
             if color {
                 let (fg, style) = if cell.is_blank() {
-                    let kept = ink.style.bits() & KEEP_ON_BLANK.bits();
-                    (ink.fg, Style::from_bits(kept | cell.style().without(KEEP_ON_BLANK).bits()))
+                    let (last_fg, last) =
+                        held.map_or((Color::DEFAULT, Style::NONE), |ink| (ink.fg, ink.style));
+                    let kept = last.bits() & KEEP_ON_BLANK.bits();
+                    (last_fg, Style::from_bits(kept | cell.style().without(KEEP_ON_BLANK).bits()))
                 } else {
                     (cell.fg, cell.style())
                 };
-                ink = set_ink(out, Some(ink), fg, cell.bg, style);
+                let ink = set_ink(out, &mut held, fg, cell.bg, style);
                 if style.has(UNDERLINES) && cell.underline != ink.underline {
                     underline_color(out, cell.underline);
                     ink.underline = cell.underline;
@@ -984,9 +1077,17 @@ pub fn write_lines(back: &CellBuffer, out: &mut Vec<u8>, color: bool) {
                 None => writer::char(out, shown(row, x)),
             }
         }
-        if ink != Ink::PLAIN {
+        if held != Some(Ink::PLAIN) {
             out.extend_from_slice(b"\x1b[0m");
         }
         out.push(b'\n');
     }
+}
+
+/// Out of line: changed in place, the copy of every cell costs the writing loop more.
+#[cold]
+#[inline(never)]
+fn blanked(mut cell: Cell) -> Cell {
+    cell.set_ch(' ');
+    cell
 }

@@ -87,6 +87,7 @@ internal static class Renders
                     break;
                 }
                 case "snap":
+                    Halve(back);
                     if (snap.Width != back.Width || snap.Height != back.Height) snap.Resize(back.Width, back.Height);
                     back.Raw.CopyTo(snap.Raw);
                     break;
@@ -95,6 +96,7 @@ internal static class Renders
                 case "request_clear": renderer.RequestClear(); break;
                 case "render":
                 {
+                    Halve(back);
                     output.ResetWrittenCount();
                     var res = renderer.Render(back, output, l.Bool());
                     r.Add(output.WrittenSpan);
@@ -103,6 +105,7 @@ internal static class Renders
                     break;
                 }
                 case "lines":
+                    Halve(back);
                     output.ResetWrittenCount();
                     Renderer.WriteLines(back, output, l.Bool());
                     r.Add(output.WrittenSpan);
@@ -124,6 +127,30 @@ internal static class Renders
         foreach (ref var c in b.Raw)
             if (!char.IsHighSurrogate(c.Char)) c.Low = '\0';
     }
+
+    /// <summary>Writes what the port shows for half a wide character in its place
+    /// (parity/DIVERGENCES.md): a "?" for a left half without a right one, a blank for a right
+    /// half without a left one.</summary>
+    private static void Halve(CellBuffer b)
+    {
+        var cells = b.Raw;
+        for (int i = 0; i < cells.Length; i++)
+        {
+            int x = i % b.Width;
+            ref var c = ref cells[i];
+            if (c.WidePad)
+            {
+                if (x > 0 && Wide(cells[i - 1])) continue;
+                c.Char = ' ';
+                c.WidePad = false;
+            }
+            else if (Wide(c) && !(x + 1 < b.Width && cells[i + 1].WidePad)) c.Char = '?';
+        }
+    }
+
+    // a high surrogate without a Low of its own is half of a two-column character
+    private static bool Wide(in Cell c) => !c.WidePad && c.Place == 0 &&
+        (char.IsHighSurrogate(c.Char) ? c.Low == '\0' : UnicodeWidth.Of(new Rune(c.Char)) == 2);
 
     private static void Noise(CellBuffer b, ulong seed, int percent)
     {
