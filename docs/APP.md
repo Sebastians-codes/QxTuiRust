@@ -49,11 +49,15 @@ impl App for Xidian {
 
 Using the framework must be a lot faster than in C#, not only the parts below it.
 
-- For whole frames, a scene takes **at most half the C#'s time** (the C# built native).
-- A scene above half is profiled and explained. A scene above 1 fails.
+- Whole frames are **as fast as possible**. There is no number to stop at. A scene slower than the
+  C# (built native) fails.
+- Each scene is tuned until its profile is flat and two ideas in a row give under 3%. A scene
+  still above half the C#'s time when handed in comes with its profile and what was tried.
+- Data layouts are chosen for speed from the start, each backed by a measurement.
 - A steady frame allocates nothing, and a frame with nothing to do costs next to nothing.
 - The scenes come with A1 and grow with each task, for a deep and a wide tree: a steady frame,
   one label changed, everything changed, a resize, adding and removing 1,000 widgets.
+- A review also looks for time left lying around, not only for mistakes.
 
 ## The design and its one real alternative
 
