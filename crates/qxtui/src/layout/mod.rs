@@ -452,12 +452,15 @@ impl Layout {
         self.flex(at, main_room, total_gap, grow_sum);
 
         // hard limits, then one correction pass for what the limited ones gave up
-        self.limit(at, base, row);
-        self.redistribute(at, base, row, main_room, total_gap);
-        self.limit(at, base, row);
+        let mut used = self.limit(at, base, row, total_gap);
+        let left = main_room.saturating_sub(used);
+        // a limit holds what it has limited: with nothing shared out there is no second round
+        if left != 0 && self.redistribute(at, base, row, left) {
+            used = self.limit(at, base, row, total_gap);
+        }
 
         // what growing and the limits left over is packed
-        let free = main_room.saturating_sub(self.used(base, total_gap)).max(0);
+        let free = main_room.saturating_sub(used).max(0);
         let mut lead = 0;
         // the extra each gap gets: `between`, and one more for the first `odd` gaps
         let (mut between, mut odd) = (0, 0);
@@ -611,16 +614,19 @@ impl Layout {
         // a deficit left after this overflows the parent and is clipped
     }
 
-    fn limit(&mut self, at: usize, base: usize, row: bool) {
-        for (i, &id) in self.nodes[at].children.iter().enumerate() {
-            let size = &mut self.sizes[base + i];
+    /// Holds each size to its limits and answers what they take with the gaps.
+    fn limit(&mut self, at: usize, base: usize, row: bool, total_gap: i32) -> i32 {
+        let mut used = total_gap;
+        for (size, id) in self.sizes[base..].iter_mut().zip(&self.nodes[at].children) {
             *size = self.nodes[id.index as usize].style.limited(*size, row);
+            used = used.saturating_add(*size);
         }
+        used
     }
 
-    fn redistribute(&mut self, at: usize, base: usize, row: bool, main_room: i32, total_gap: i32) {
+    /// Shares out what the limits left `free`; false when no size can have moved.
+    fn redistribute(&mut self, at: usize, base: usize, row: bool, free: i32) -> bool {
         let n = self.nodes[at].children.len();
-        let free = main_room.saturating_sub(self.used(base, total_gap));
         if free > 0 {
             let open = |s: &Style, size: i32| s.grows() && !s.at_max(size, row);
             let mut grow_sum = 0.0;
@@ -632,8 +638,10 @@ impl Layout {
             }
             if grow_sum > 0.0 {
                 self.grow(at, free, grow_sum, |s, size| s.grows() && !s.at_max(size, row));
+                return true;
             }
-        } else if free < 0 {
+            false
+        } else {
             let open = |s: &Style, size: i32| !s.collapsed && !s.at_min(size, row);
             let mut shrink_sum = 0.0;
             for i in 0..n {
@@ -643,6 +651,7 @@ impl Layout {
                 }
             }
             self.shrink(at, free.saturating_neg(), shrink_sum, open);
+            shrink_sum > 0.0
         }
     }
 
