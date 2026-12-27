@@ -1,0 +1,174 @@
+//! How many columns text takes on a terminal. Layout, wrapping and the cursor all go by this:
+//! one wrong width shifts everything after it on the row.
+
+use super::marks::MARKS;
+
+/// The columns `c` takes: 0 (a mark, a joiner, a selector), 1 or 2 (East Asian wide, most
+/// emoji).
+pub fn of(c: char) -> i32 {
+    let cp = u32::from(c);
+    // nothing below the first combining diacritic is anything but one column
+    if cp < 0x300 {
+        return 1;
+    }
+    // the fixed ranges miss most marks (Hebrew points, Arabic harakat, Devanagari signs,
+    // kitty's placeholder diacritics…), which then took a column instead of sitting on the
+    // letter before
+    if is_zero_width(cp) || (cp >= 0x483 && is_combining(c)) {
+        return 0;
+    }
+    if cp >= 0x1F000 {
+        let wide = match cp {
+            0x1F300..=0x1F64F | 0x1F680..=0x1F6FF => !is_text_style_symbol(cp),
+            0x1F004 | 0x1F0CF | 0x1F18E | 0x1F191..=0x1F19A => true,
+            // enclosed ideographs
+            0x1F200..=0x1F202 | 0x1F210..=0x1F23B | 0x1F240..=0x1F248 => true,
+            0x1F250..=0x1F251 | 0x1F260..=0x1F265 => true,
+            // coloured circles and squares, supplemental and extended-A symbols
+            0x1F7E0..=0x1F7EB | 0x1F7F0 | 0x1F900..=0x1F9FF | 0x1FA70..=0x1FAFF => true,
+            // CJK extensions B to F
+            0x20000..=0x3FFFD => true,
+            _ => false,
+        };
+        return 1 + i32::from(wide);
+    }
+    let wide = matches!(cp,
+        0x1100..=0x115F     // Hangul jamo
+        | 0x2E80..=0x303E   // CJK radicals, kangxi, symbols
+        | 0x3041..=0x33FF   // kana, hangul compat, CJK compat
+        | 0x3400..=0x4DBF   // CJK extension A
+        | 0x4E00..=0x9FFF   // CJK unified
+        | 0xA000..=0xA4CF   // Yi
+        | 0xAC00..=0xD7A3   // Hangul syllables
+        | 0xF900..=0xFAFF   // CJK compat ideographs
+        | 0xFE30..=0xFE4F   // CJK compat forms
+        | 0xFF00..=0xFF60   // fullwidth forms
+        | 0xFFE0..=0xFFE6   // fullwidth signs
+    ) || is_wide_bmp_emoji(cp);
+    1 + i32::from(wide)
+}
+
+/// Emoji below U+10000 that are drawn as emoji by default: ⭐ ⚡ ✅ ❌ ☕ ⌛ …
+fn is_wide_bmp_emoji(cp: u32) -> bool {
+    matches!(
+        cp,
+        0x231A..=0x231B | 0x2329..=0x232A | 0x23E9..=0x23EC | 0x23F0 | 0x23F3 | 0x25FD..=0x25FE
+        | 0x2614..=0x2615 | 0x2648..=0x2653 | 0x267F | 0x2693 | 0x26A1 | 0x26AA..=0x26AB
+        | 0x26BD..=0x26BE | 0x26C4..=0x26C5 | 0x26CE | 0x26D4 | 0x26EA | 0x26F2..=0x26F3
+        | 0x26F5 | 0x26FA | 0x26FD | 0x2705 | 0x270A..=0x270B | 0x2728 | 0x274C | 0x274E
+        | 0x2753..=0x2755 | 0x2757 | 0x2795..=0x2797 | 0x27B0 | 0x27BF | 0x2B1B..=0x2B1C
+        | 0x2B50 | 0x2B55
+    )
+}
+
+/// Symbols inside the emoji blocks that are text style by default (🖼 🖥 🗑 🌡 🕹 …):
+/// terminals draw them one column wide, and counting two shifts the rest of the line.
+fn is_text_style_symbol(cp: u32) -> bool {
+    matches!(
+        cp,
+        0x1F321..=0x1F32C | 0x1F336 | 0x1F37D | 0x1F394..=0x1F39F | 0x1F3CB..=0x1F3CE
+        | 0x1F3D4..=0x1F3DF | 0x1F3F1..=0x1F3F3 | 0x1F3F5..=0x1F3F7 | 0x1F43F | 0x1F441
+        | 0x1F4FD..=0x1F4FE | 0x1F53E..=0x1F54A | 0x1F54F | 0x1F568..=0x1F579
+        | 0x1F57B..=0x1F594 | 0x1F597..=0x1F5A3 | 0x1F5A5..=0x1F5FA | 0x1F6C6..=0x1F6CB
+        | 0x1F6CD..=0x1F6CF | 0x1F6D3..=0x1F6D4 | 0x1F6D8..=0x1F6DB | 0x1F6E0..=0x1F6EA
+        | 0x1F6ED..=0x1F6F3 | 0x1F6FD..=0x1F6FF
+    )
+}
+
+fn is_zero_width(cp: u32) -> bool {
+    matches!(
+        cp,
+        0x0300..=0x036F         // combining diacriticals
+        | 0x20D0..=0x20FF       // combining marks for symbols
+        | 0x200B..=0x200D       // zero-width space and joiners
+        | 0xFE00..=0xFE0F       // variation selectors (❤️'s FE0F)
+        | 0x1F3FB..=0x1F3FF     // skin tones: they fold into the emoji before
+        | 0xE0100..=0xE01EF     // more variation selectors
+        | 0xFEFF                // zero-width no-break
+    )
+}
+
+/// Whether `c` is a nonspacing or enclosing mark (from U+0483; the ones below are in the
+/// fixed ranges).
+fn is_combining(c: char) -> bool {
+    let cp = u32::from(c);
+    let after = MARKS.partition_point(|&(from, _)| from <= cp);
+    after > 0 && cp <= MARKS[after - 1].1
+}
+
+/// The columns a run of text takes. A ZWJ sequence (👨‍👩‍👧) counts once, as its first emoji;
+/// selectors and marks take none.
+pub fn of_text(text: &str) -> i32 {
+    let mut total = 0;
+    let mut joined = false;
+    for c in text.chars() {
+        let w = of(c);
+        if c == '\u{200D}' {
+            joined = true;
+        } else if w > 0 {
+            if joined {
+                joined = false;
+            } else {
+                total += w;
+            }
+        }
+    }
+    total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combining_marks_outside_the_basic_block_are_zero_width() {
+        for c in ['\u{0592}', '\u{064E}', '\u{0483}', '\u{0951}', '\u{1D185}'] {
+            assert_eq!(of(c), 0, "U+{:04X}", u32::from(c));
+        }
+    }
+
+    #[test]
+    fn of_text_measures_columns() {
+        for (text, columns) in [
+            ("abc", 3),
+            ("你好", 4),
+            ("ｱｲ", 2),
+            ("a\u{301}", 1),
+            ("👍", 2),
+            ("👨\u{200D}👩\u{200D}👧", 2),
+            ("", 0),
+        ] {
+            assert_eq!(of_text(text), columns, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn text_style_symbols_are_narrow_and_emoji_style_wide() {
+        for (text, columns) in [
+            ("🖼", 1),
+            ("🖥", 1),
+            ("🗑", 1),
+            ("🌡", 1),
+            ("🕹", 1),
+            ("🌺", 2),
+            ("📎", 2),
+            ("🚀", 2),
+            ("😀", 2),
+            ("⭐", 2),
+            ("✅", 2),
+            ("☕", 2),
+            ("🟢", 2),
+            ("☀", 1),
+            ("✓", 1),
+            ("🙌🏾", 2),
+            ("❤\u{FE0F}", 1),
+        ] {
+            assert_eq!(of_text(text), columns, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn character_widths() {
+        assert_eq!((of('你'), of('a'), of('\u{301}')), (2, 1, 0));
+    }
+}
