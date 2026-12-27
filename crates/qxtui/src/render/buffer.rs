@@ -256,7 +256,30 @@ impl CellBuffer {
         let mut joined = false;
         // the first cell written, and whether it was a pad before
         let mut first = None;
-        for c in text.chars() {
+        // printable ASCII is one cell each, so the run a text starts with, most often all
+        // of it, needs its ends worked out only once
+        let run = text.bytes().position(|b| !(b' '..0x7F).contains(&b));
+        let (run, mut rest) = text.split_at(run.unwrap_or(text.len()));
+        if !run.is_empty() {
+            let skip = (i64::from(low) - i64::from(cx)).clamp(0, run.len() as i64) as usize;
+            cx = cx.saturating_add(skip as i32);
+            let left = run.len() - skip;
+            let fit = (i64::from(end) - i64::from(cx)).clamp(0, left as i64) as usize;
+            if fit > 0 {
+                let i = at + cx as usize;
+                first = Some((cx as usize, self.cells[i].is_pad()));
+                let cells = &mut self.cells[i..i + fit];
+                for (cell, b) in cells.iter_mut().zip(&run.as_bytes()[skip..]) {
+                    paint(cell, char::from(*b), style);
+                }
+                cx += fit as i32;
+                written += fit as i32;
+            }
+            if fit < left {
+                rest = "";
+            }
+        }
+        for c in rest.chars() {
             if c == '\t' {
                 let stop = cx.div_euclid(8).wrapping_add(1).wrapping_mul(8);
                 if cx < low {
@@ -737,6 +760,41 @@ mod tests {
             }
             assert_eq!(run.cells(), one.cells(), "{clip:?} {y} {from}..{to}");
             assert_eq!(run.row_dirty(), one.row_dirty(), "{clip:?} {y} {from}..{to}");
+        }
+    }
+
+    #[test]
+    fn a_run_of_ascii_is_what_its_letters_one_by_one_are() {
+        let mut rng = 11u64;
+        let mut below = |n: i32| {
+            rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (rng >> 33) as i32 % n
+        };
+        for _ in 0..20_000 {
+            let width = 1 + below(12);
+            let wide = "\u{4F60}\u{4F60}\u{4F60}\u{4F60}";
+            let old = ["", wide, "x\u{4F60}\u{4F60}"][below(3) as usize];
+            let made = || {
+                let mut b = CellBuffer::new(width, 1);
+                b.write_text(0, 0, old, fg(1));
+                b
+            };
+            let text: String = (0..below(14)).map(|i| char::from(b'a' + i as u8)).collect();
+            let clip = Rect::new(below(14) - 3, 0, below(16), 1);
+            let x = match below(5) {
+                0 => i32::MIN,
+                1 => i32::MAX - 2,
+                _ => below(24) - 12,
+            };
+            let (mut run, mut one) = (made(), made());
+            let written = run.write_text_clipped(clip, x, 0, &text, fg(2));
+            let mut wanted = 0;
+            for (i, c) in text.chars().enumerate() {
+                let x = x.saturating_add(i as i32);
+                wanted += one.write_text_clipped(clip, x, 0, c.encode_utf8(&mut [0; 4]), fg(2));
+            }
+            assert_eq!(run.cells(), one.cells(), "{clip:?} {x} {text:?}");
+            assert_eq!(written, wanted, "{clip:?} {x} {text:?}");
         }
     }
 
