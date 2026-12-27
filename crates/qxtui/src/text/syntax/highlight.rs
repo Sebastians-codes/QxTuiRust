@@ -339,6 +339,30 @@ fn diff_line(line: &str, start: usize, tokens: &mut Vec<Token>) {
 
 // ---- code ------------------------------------------------------------
 
+/// The ASCII bytes, as bits, that a comment, a string, a variable or a directive of the language
+/// can begin with.
+fn starts(language: &Language) -> u128 {
+    let markers = language.blocks.iter().map(|b| &b.open).chain(&language.line_comments);
+    let mut bits = 0;
+    for marker in markers {
+        match marker.as_bytes().first() {
+            // an empty marker is found everywhere
+            None => return u128::MAX,
+            Some(&b @ ..0x80) => bits |= 1 << b,
+            Some(_) => {}
+        }
+    }
+    let sets = [
+        &language.string_prefixes,
+        &language.quotes,
+        &language.variable_prefixes,
+        &language.directive_chars,
+    ];
+    let own = [language.lifetimes.then_some(b'\''), language.symbols.then_some(b':')];
+    let set_bytes = sets.iter().flat_map(|set| set.bytes()).filter(u8::is_ascii);
+    set_bytes.chain(own.into_iter().flatten()).fold(bits, |bits, b| bits | 1 << b)
+}
+
 /// Reads `line[start..end]` as code. No token passes `end`: what follows belongs to whoever
 /// asked (the string around a hole, the markup around a script).
 fn code(
@@ -352,10 +376,28 @@ fn code(
 ) {
     let mut i = start;
     let mut naming = false; // the last word was a definer: the next one is a function's name
+    let starts = starts(language);
     while i < end {
         if *block != START {
             i = finish_block(line, i, end, language, block, tokens, 0);
             continue;
+        }
+        // most places are blanks and words that nothing of the language's own begins at
+        if let Some(&b @ ..0x80) = line.as_bytes().get(i)
+            && starts & (1 << b) == 0
+        {
+            if b == b' ' || b == b'\t' {
+                i += 1;
+                continue;
+            }
+            if b.is_ascii_alphabetic() || b == b'_' {
+                let to = word_end(line, i);
+                if let Some(kind) = word_kind(line, i, to, end, language, &mut naming) {
+                    push(tokens, i, to - i, kind);
+                }
+                i = to;
+                continue;
+            }
         }
         let Some(c) = char_at(line, i) else { break };
         let mut opened = block_at(language, line, i, None);
