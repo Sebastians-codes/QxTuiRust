@@ -1,0 +1,192 @@
+//! A widget's own surface, in its own coordinates.
+
+use crate::core::theme::{Theme, ThemeRole};
+use crate::render::frame::{self, BoxStyle};
+use crate::render::{Cell, CellBuffer, Style, TextStyle, text, width, wrap};
+use crate::{Color, Rect, Size};
+
+/// (0, 0) is the widget's top left cell wherever it stands on screen, and nothing drawn here
+/// lands outside the widget. The cell buffer's own clip applies too.
+pub struct Canvas<'a> {
+    buf: &'a mut CellBuffer,
+    rect: Rect,
+    clip: Rect,
+    theme: &'a Theme,
+}
+
+impl<'a> Canvas<'a> {
+    /// `rect` is the widget's place in the buffer and `clip` what of it shows, less when a
+    /// parent cuts it off. Text keeps to `clip`; the rest is held by the buffer's own clip,
+    /// which whoever paints a widget sets to the same.
+    pub fn new(buf: &'a mut CellBuffer, rect: Rect, clip: Rect, theme: &'a Theme) -> Self {
+        Self { buf, rect, clip, theme }
+    }
+
+    pub fn width(&self) -> i32 {
+        self.rect.w
+    }
+
+    pub fn height(&self) -> i32 {
+        self.rect.h
+    }
+
+    /// The whole widget, as this canvas counts: at (0, 0).
+    pub fn bounds(&self) -> Rect {
+        Rect::new(0, 0, self.rect.w, self.rect.h)
+    }
+
+    pub fn size(&self) -> Size {
+        Size::new(self.rect.w, self.rect.h)
+    }
+
+    pub fn theme(&self) -> &'a Theme {
+        self.theme
+    }
+
+    pub fn color(&self, role: ThemeRole) -> Color {
+        self.theme.get(role)
+    }
+
+    /// Blanks the whole widget on `bg`; what most painting starts with.
+    pub fn fill(&mut self, bg: Color) {
+        self.fill_rect(self.bounds(), bg);
+    }
+
+    /// Blanks a part of the widget.
+    pub fn fill_rect(&mut self, area: Rect, bg: Color) {
+        let (x0, y0) = (area.x.max(0), area.y.max(0));
+        let x1 = self.rect.w.min(area.x.saturating_add(area.w));
+        let y1 = self.rect.h.min(area.y.saturating_add(area.h));
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let at = Rect::new(self.screen_x(x0), self.screen_y(y0), x1 - x0, y1 - y0);
+        self.buf.fill_rect(at, Cell::new(' ', Color::DEFAULT, bg));
+    }
+
+    /// Writes one line from (x, y), cut at the widget's edge. Answers the columns it took.
+    pub fn text(&mut self, x: i32, y: i32, line: &str, style: TextStyle) -> i32 {
+        if y < 0 || y >= self.rect.h {
+            return 0;
+        }
+        let (x, y) = (self.screen_x(x), self.screen_y(y));
+        self.buf.write_text_clipped(self.clip, x, y, line, style)
+    }
+
+    /// [`Canvas::text`] in at most `columns`: longer text ends in "…".
+    pub fn text_fit(&mut self, x: i32, y: i32, columns: i32, line: &str, style: TextStyle) -> i32 {
+        let line = text::ellipsize(line, columns.min(self.rect.w.saturating_sub(x)));
+        self.text(x, y, &line, style)
+    }
+
+    /// Writes a line ending `margin` columns before the widget's right edge.
+    pub fn text_right(&mut self, y: i32, line: &str, style: TextStyle, margin: i32) -> i32 {
+        let x = self.rect.w.saturating_sub(margin).saturating_sub(width::of_text(line));
+        self.text(x, y, line, style)
+    }
+
+    /// Writes a line in the middle of its row.
+    pub fn text_centered(&mut self, y: i32, line: &str, style: TextStyle) -> i32 {
+        let x = (self.rect.w.saturating_sub(width::of_text(line)) / 2).max(0);
+        self.text(x, y, line, style)
+    }
+
+    /// Writes `body` wrapped at words into `columns` from (x, y) down, at most `max_lines`
+    /// lines. Answers the lines written.
+    pub fn wrapped(
+        &mut self,
+        x: i32,
+        y: i32,
+        columns: i32,
+        body: &str,
+        style: TextStyle,
+        max_lines: i32,
+    ) -> i32 {
+        let columns = columns.min(self.rect.w.saturating_sub(x));
+        let mut written = 0;
+        for line in wrap::wrap(body, columns) {
+            if written >= max_lines || y.saturating_add(written) >= self.rect.h {
+                break;
+            }
+            self.text(x, y.saturating_add(written), line, style);
+            written += 1;
+        }
+        written
+    }
+
+    /// A box around `area`, which must lie inside the widget, with an optional title in its top
+    /// edge. Colours left out are the theme's border and title.
+    pub fn frame(
+        &mut self,
+        area: Rect,
+        style: &BoxStyle,
+        border: Option<Color>,
+        title: Option<&str>,
+        title_fg: Option<Color>,
+    ) {
+        let Rect { x, y, w, h } = area;
+        let inside = x >= 0
+            && y >= 0
+            && x.saturating_add(w) <= self.rect.w
+            && y.saturating_add(h) <= self.rect.h;
+        if w < 2 || h < 2 || !inside {
+            return;
+        }
+        let look =
+            TextStyle { fg: title_fg.unwrap_or(self.theme.title), bg: Color::DEFAULT, bold: true };
+        let at = Rect::new(self.screen_x(x), self.screen_y(y), w, h);
+        let border = border.unwrap_or(self.theme.border);
+        frame::draw(self.buf, at, style, border, title.map(|t| (t, look)));
+    }
+
+    /// A horizontal rule of `glyph`.
+    pub fn hline(&mut self, x: i32, y: i32, columns: i32, fg: Color, glyph: char) {
+        let mut utf8 = [0; 4];
+        let glyph = glyph.encode_utf8(&mut utf8);
+        let style = TextStyle { fg, ..TextStyle::default() };
+        // past the right edge nothing is written, however long the rule; one write there still
+        // marks the row, as text there does
+        for i in 0..columns.min(self.rect.w.saturating_sub(x).max(1)) {
+            self.text(x.saturating_add(i), y, glyph, style);
+        }
+    }
+
+    /// A vertical rule of `glyph`.
+    pub fn vline(&mut self, x: i32, y: i32, rows: i32, fg: Color, glyph: char) {
+        let mut utf8 = [0; 4];
+        let glyph = glyph.encode_utf8(&mut utf8);
+        let style = TextStyle { fg, ..TextStyle::default() };
+        for i in 0..rows.min(self.rect.h.saturating_sub(y)) {
+            self.text(x, y.saturating_add(i), glyph, style);
+        }
+    }
+
+    /// One cell to read or change; `None` outside the widget or where nothing may be written.
+    pub fn cell(&mut self, x: i32, y: i32) -> Option<&mut Cell> {
+        if x < 0 || y < 0 || x >= self.rect.w || y >= self.rect.h {
+            return None;
+        }
+        let (x, y) = (self.screen_x(x), self.screen_y(y));
+        self.buf.get_mut(x, y)
+    }
+
+    /// Adds `style` to a run of cells already written.
+    pub fn style(&mut self, x: i32, y: i32, columns: i32, style: Style) {
+        for i in x.max(0)..self.rect.w.min(x.saturating_add(columns)) {
+            if let Some(cell) = self.cell(i, y) {
+                cell.set_style(cell.style() | style);
+            }
+        }
+    }
+
+    fn screen_x(&self, x: i32) -> i32 {
+        self.rect.x.saturating_add(x)
+    }
+
+    fn screen_y(&self, y: i32) -> i32 {
+        self.rect.y.saturating_add(y)
+    }
+}
+
+#[cfg(test)]
+mod tests;

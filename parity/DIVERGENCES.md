@@ -265,6 +265,10 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
 
 ## Text and painters
 
+- **A cell of a widget that is off the buffer** (`Core/Canvas.cs`, `Style` and the indexer), with
+  no clip set, throws. The port has no such cell and leaves it. Pinned by
+  `a_widget_half_off_screen_paints_what_shows`; the canvas test styles no such cell.
+
 - **Wrapped text** (`Render/TextWrap.cs`, `WrapParagraph`). It breaks between any two characters
   with a width, so a flag or a joined emoji is split over two lines, and it counts a blank one
   column (U+3000 takes two, a tab up to eight) and each emoji of a joined one. The port moves

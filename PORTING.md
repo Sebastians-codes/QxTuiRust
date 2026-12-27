@@ -22,6 +22,7 @@ C# paths are under `parity/.ref/src/QxTui` after `make oracle`; tests under
 | Render/LineDiff | text/diff | diff | done |
 | Render/Markdown | text/markdown | markdown | done |
 | Core/Theme, ThemeFile | core/theme | theme | done |
+| Core/Canvas | core/canvas | canvas | done |
 | Render/KeyHints, StatusLine, HalfBlockSurface, Sparkline, Bar, RingHistory | render/… | painters | done (the menu test comes with the menus) |
 
 Of Layout/Dsl nothing is carried over: a `Style` literal does what its setters do, and its
