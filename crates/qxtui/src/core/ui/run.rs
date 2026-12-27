@@ -89,6 +89,7 @@ impl<A: App> Ui<A> {
             self.needs_layout = true;
             self.invalidate_all();
         }
+        self.forget_keyboard();
         self.host = Some(Box::new(Host {
             terminal,
             presenter,
@@ -175,9 +176,11 @@ impl<A: App> Ui<A> {
         host.parser.flush(now);
         self.hand_out_pastes(app);
         self.begin_keys(app);
-        while !self.quitting
-            && let Some(key) = self.host.as_mut().and_then(|host| host.parser.read_key())
-        {
+        while !self.quitting {
+            self.hear_focus_loss(app);
+            let Some(key) = self.host.as_mut().and_then(|host| host.parser.read_key()) else {
+                break;
+            };
             // a release of a key not held is heard by nobody
             if self.store.keys.apply(&key) || !key.is_release() {
                 self.dispatch_key(app, &key);
@@ -280,6 +283,7 @@ impl<A: App> Ui<A> {
             host.presenter.drain(DRAIN);
             host.parser.forget_probes();
         }
+        self.forget_keyboard();
         self.enter_again();
     }
 

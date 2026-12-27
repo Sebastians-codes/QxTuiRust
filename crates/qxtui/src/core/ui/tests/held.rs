@@ -235,3 +235,53 @@ fn a_tap_and_a_press_in_one_batch_stay_held() {
     t.frame();
     assert!(t.keys().is_char_down('h'));
 }
+
+#[test]
+fn focus_lost_lets_go_of_the_keys_before_it_and_keeps_those_after() {
+    let mut t = Typed::holding();
+    t.typed("\x1b[119u\x1b[O");
+    assert!(!t.keys().any_down());
+    assert_eq!(t.app.released.len(), 1);
+
+    t.typed("\x1b[119u\x1b[O\x1b[100u");
+    assert!(!t.keys().is_char_down('w') && t.keys().is_char_down('d'));
+    assert_eq!(t.app.released.len(), 2);
+    t.frame();
+    assert!(t.keys().is_char_down('d'));
+
+    // twice in one batch: all before the second loss goes with it
+    t.typed("\x1b[97u\x1b[O\x1b[98u\x1b[O\x1b[99u");
+    assert_eq!(t.keys().count(), 1);
+    assert!(t.keys().is_char_down('c'));
+}
+
+#[test]
+fn another_terminal_has_to_confirm_releases_again() {
+    let silent = |t: &mut Typed| {
+        t.frame();
+        assert!(!t.ui.key_releases_available());
+        t.typed("w");
+        t.frame();
+        assert!(!t.keys().any_down(), "held for one frame only");
+    };
+    let mut t = Typed::holding();
+    t.ui.reattach();
+    silent(&mut t);
+    t.typed("\x1b[?31u");
+    assert!(t.ui.key_releases_available());
+
+    // one that says it reports none
+    let mut t = Typed::holding();
+    t.ui.reattach();
+    t.typed("\x1b[?0u");
+    silent(&mut t);
+
+    let mut t = Typed::holding();
+    t.typed("\x1b[119u");
+    let terminal = HeadlessTerminal::new(Size { w: 20, h: 5 }).unwrap();
+    t.term = terminal.handle();
+    t.ui.connect(terminal).unwrap();
+    assert!(!t.keys().any_down());
+    silent(&mut t);
+    assert_eq!(t.app.released.first().map(|key| key.ch), Some('w'));
+}

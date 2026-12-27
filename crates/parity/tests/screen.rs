@@ -135,8 +135,8 @@ impl App for Texts {
         self.say(format_args!("widget error {at} {what}"));
     }
 
-    fn key_preview(&mut self, _ui: &mut Ui<Self>, key: &KeyEvent) -> bool {
-        let held = held(_ui);
+    fn key_preview(&mut self, ui: &mut Ui<Self>, key: &KeyEvent) -> bool {
+        let held = held(ui);
         self.say(format_args!("preview {} {held}", told_key(key)));
         key.ch == 'q'
     }
@@ -308,7 +308,6 @@ fn add(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
     app.numbers.insert(added, new);
 }
 
-/// One line of a script, from the test or from inside the app.
 /// Tells the app what a call without it owes: the original calls back inside the call, the
 /// port once it has the app and no handler runs.
 fn deliver(app: &mut Texts, ui: &mut Ui<Texts>) {
@@ -316,6 +315,7 @@ fn deliver(app: &mut Texts, ui: &mut Ui<Texts>) {
     ui.with(app, root, |_, _| {});
 }
 
+/// One line of a script, from the test or from inside the app.
 fn run(app: &mut Texts, ui: &mut Ui<Texts>, l: &mut Line) {
     let verb = l.verb().to_owned();
     let widget = |app: &Texts, l: &mut Line| app.ids[id(l)];
@@ -682,7 +682,7 @@ impl Gen {
                     self.rng.pick(&[0, 1, 2, -9])
                 )
             }
-            10 if self.rng.one_in(2) => "reattach".into(),
+            10 if self.rng.one_in(2) => Self::reattach(),
             11 | 12 => {
                 let at = self.pick(|m| m.probe)?;
                 format!("break {at} {}", u8::from(self.rng.one_in(2)))
@@ -904,13 +904,20 @@ impl Gen {
             "97", "97", "98", "233", "49", "113", "32", "13", "9", "57441", "57442", "57443",
             "1089::99", "65",
         ];
+        // the focus leaves only ahead of a batch's keys: the original lets go of those that
+        // came before it in the same batch too late (parity/DIVERGENCES.md)
+        let left = if self.rng.one_in(6) {
+            format!("frame\n{}\n", Self::said("\x1b[O"))
+        } else {
+            String::new()
+        };
         let mut bytes = String::new();
         for _ in 0..self.rng.range(1, 6) {
             let mods = *self.rng.pick(&[1, 1, 1, 2, 3, 5]);
             let kind = *self.rng.pick(&[1, 1, 1, 2, 3, 3, 3]);
             match self.rng.below(16) {
                 0 => _ = write!(bytes, "\x1b[1;{mods}:{kind}A"),
-                1 => bytes.push_str(self.rng.pick(&["a", "\x1b[O", "\x1b[O", "\x1b[I"])),
+                1 => bytes.push_str(self.rng.pick(&["a", "\x1b[I"])),
                 // more than there is room for at first
                 2 => {
                     for code in 100..100 + self.rng.range(8, 30) {
@@ -924,7 +931,13 @@ impl Gen {
             }
         }
         let frame = if self.rng.one_in(4) { "" } else { "\nframe" };
-        format!("{}{frame}\nheld", Self::said(&bytes))
+        format!("{left}{}{frame}\nheld", Self::said(&bytes))
+    }
+
+    /// The terminal behind the app is swapped, and answers as one that reports releases:
+    /// the original goes on trusting the old one until it does (parity/DIVERGENCES.md).
+    fn reattach() -> String {
+        format!("reattach\n{}\nframe", Self::said("\x1b[?31u"))
     }
 
     /// Releases asked for, and most of the time the terminal saying it will.
@@ -942,7 +955,7 @@ impl Gen {
             24..=29 => self.held_keys(),
             30 => self.releases(),
             31 => format!("kitty {}", u8::from(self.rng.one_in(2))),
-            32 if self.rng.one_in(2) => "reattach\nheld".into(),
+            32 if self.rng.one_in(2) => Self::reattach() + "\nheld",
             // each starts a program
             33 if self.rng.one_in(8) => {
                 format!("external {} 0\nheld", u8::from(self.rng.one_in(2)))

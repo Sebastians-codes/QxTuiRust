@@ -87,17 +87,31 @@ impl<A: App> Ui<A> {
         self.store.keys.release_all(|key| tasks.push_back(Task::KeyRelease(key)));
     }
 
-    /// What comes before a frame's keys.
-    pub(super) fn begin_keys(&mut self, app: &mut A) {
-        let Some(host) = &mut self.host else { return };
-        let confirmed = host.parser.keyboard_flags().is_some_and(|flags| flags & 2 != 0);
-        let lost = host.parser.take_focus_lost();
-        self.keyboard.available |= self.keyboard.releases && confirmed;
-        self.store.keys.begin_frame();
+    /// Lets go of the held keys if the focus left before the next key.
+    pub(super) fn hear_focus_loss(&mut self, app: &mut A) {
+        let lost = self.host.as_mut().is_some_and(|host| host.parser.take_focus_lost_here());
         if lost && self.keyboard.available {
             self.release_keys();
             self.settle(app);
         }
+    }
+
+    /// Another terminal has the screen: nothing the last one said or held down stands.
+    pub(super) fn forget_keyboard(&mut self) {
+        self.keyboard.available = false;
+        if let Some(host) = &mut self.host {
+            host.parser.forget_keyboard();
+        }
+        self.release_keys();
+    }
+
+    /// What comes before a frame's keys.
+    pub(super) fn begin_keys(&mut self, app: &mut A) {
+        let Some(host) = &mut self.host else { return };
+        let confirmed = host.parser.keyboard_flags().is_some_and(|flags| flags & 2 != 0);
+        self.keyboard.available |= self.keyboard.releases && confirmed;
+        self.store.keys.begin_frame();
+        self.hear_focus_loss(app);
         // no releases will come: a key is down only for the frame its press arrived in
         if !self.keyboard.available && self.store.keys.any_down() {
             self.store.keys.clear();
