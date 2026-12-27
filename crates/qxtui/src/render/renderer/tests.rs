@@ -985,3 +985,108 @@ fn an_emoji_beside_anothers_right_half_is_drawn_as_itself() {
         assert!(String::from_utf8(lines).expect("UTF-8").starts_with("\u{1F600}\n"), "{other}");
     }
 }
+
+/// A cell's character, whether it is a right half, its background and the ink's look.
+type Look = (char, bool, Color, Option<(Color, bool)>);
+
+/// Every cell of the screen as it looks: a blank's foreground and weight show nothing.
+fn looks(screen: &TerminalScreen) -> Vec<Look> {
+    (0..screen.height())
+        .flat_map(|y| (0..screen.width()).map(move |x| screen.get(x, y)))
+        .map(|c| (c.ch, c.pad, c.bg, (c.ch != ' ').then_some((c.fg, c.bold))))
+        .collect()
+}
+
+#[test]
+fn incremental_frames_leave_the_screen_a_full_redraw_does() {
+    let glyphs = ['a', ' ', '▀', '中', '한', '\u{1100}', '😀', '😁', '𝓣'];
+    let colours = [NONE, TINT, ink(4), ink(1)];
+    let mut rng = Rng(11);
+    for round in 0..600 {
+        // every tenth is big enough for bands, and busy enough to repaint in full
+        let (w, h) = if round % 10 == 0 { (200, 101) } else { (14, 6) };
+        let mut back = CellBuffer::new(w, h);
+        let mut r = renderer(w, h);
+        r.threads = 4;
+        r.use_rep = rng.below(2) == 0;
+        let mut screen = TerminalScreen::new(w, h);
+        for n in 0..8 {
+            for _ in 0..1 + rng.below(if w > 100 { 400 } else { 5 }) {
+                let x = rng.below(w as u32) as i32;
+                let y = rng.below(h as u32) as i32;
+                let (fg, bg) = (rng.pick(&colours), rng.pick(&colours));
+                match rng.below(5) {
+                    0 | 1 => {
+                        let s: String = (0..1 + rng.below(8)).map(|_| rng.pick(&glyphs)).collect();
+                        text(&mut back, x, y, &s, fg, bg);
+                    }
+                    2 => {
+                        // a lone half, of either side
+                        let mut cell = plain_cell(rng.pick(&glyphs), fg, bg);
+                        if rng.below(2) == 0 {
+                            cell.set_pad(rng.pick(&glyphs));
+                        }
+                        put(&mut back, x, y, cell);
+                    }
+                    _ => {
+                        let area =
+                            Rect::new(x, y, 1 + rng.below(9) as i32, 2 + rng.below(4) as i32);
+                        back.move_rows(area, if rng.below(2) == 0 { 1 } else { -1 });
+                    }
+                }
+            }
+            screen.feed(frame(&mut r, &mut back).as_bytes());
+            let mut copy = CellBuffer::new(w, h);
+            copy.cells_mut().copy_from_slice(back.cells());
+            let mut full = TerminalScreen::new(w, h);
+            full.feed(frame(&mut renderer(w, h), &mut copy).as_bytes());
+            let (got, want) = (looks(&screen), looks(&full));
+            if let Some(i) = (0..got.len()).find(|&i| got[i] != want[i]) {
+                let (x, y) = (i as i32 % w, i as i32 / w);
+                panic!(
+                    "round {round} frame {n}: ({x},{y}) shows {:?}, redrawn {:?}",
+                    got[i], want[i]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn half_a_wide_character_takes_its_own_column() {
+    for wide in ['中', '😀'] {
+        let mut back = CellBuffer::new(4, 2);
+        text(&mut back, 0, 0, "abcd", NONE, NONE);
+        text(&mut back, 0, 1, &format!("{wide}{wide}"), NONE, NONE);
+        // column 1 alone moves up: a right half without its left, then a left half without
+        // its right
+        back.move_rows(Rect::new(1, 0, 1, 2), 1);
+        back.move_rows(Rect::new(2, 0, 1, 2), 1);
+        let drawn = frame(&mut renderer(4, 2), &mut back);
+        let mut screen = TerminalScreen::new(4, 2);
+        screen.feed(drawn.as_bytes());
+        let row: String = (0..4).map(|x| screen.get(x, 0).ch).collect();
+        assert_eq!(row, "a ?d", "{wide}: {drawn:?}");
+        // the blank goes out in its place, not jumped over and come back to
+        assert!(drawn.contains("a ?"), "{drawn:?}");
+        let mut lines = Vec::new();
+        write_lines(&back, &mut lines, false);
+        assert!(String::from_utf8(lines).expect("UTF-8").starts_with("a ?d\n"), "{wide}");
+    }
+}
+
+#[test]
+fn an_emoji_changed_beside_anothers_right_half_is_sent_again() {
+    let mut back = CellBuffer::new(4, 1);
+    let mut r = renderer(4, 1);
+    let mut screen = TerminalScreen::new(4, 1);
+    let mut pad = Cell::pad(NONE, NONE);
+    pad.set_pad('中');
+    put(&mut back, 1, 0, pad);
+    // the same upper half in UTF-16, which alone counts as the same cell
+    for emoji in ['😀', '😁'] {
+        put(&mut back, 0, 0, plain_cell(emoji, NONE, NONE));
+        screen.feed(frame(&mut r, &mut back).as_bytes());
+        assert_eq!(screen.get(0, 0).ch, emoji);
+    }
+}

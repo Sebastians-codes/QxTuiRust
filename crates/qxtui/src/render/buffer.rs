@@ -409,7 +409,7 @@ impl CellBuffer {
 }
 
 /// Whether the cell is the left half of a wide character (its pad follows).
-fn is_wide(cell: &Cell) -> bool {
+pub(super) fn is_wide(cell: &Cell) -> bool {
     !cell.is_pad() && width::of(cell.ch()) == 2
 }
 

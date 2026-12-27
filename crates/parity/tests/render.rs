@@ -79,6 +79,25 @@ fn noise(b: &mut CellBuffer, seed: u64, percent: i32) {
     }
 }
 
+/// Writes what the port shows for half a wide character in its place, as `Renders.Halve` in
+/// parity/oracle/Render.cs does: the C# draws such cells otherwise (parity/DIVERGENCES.md).
+fn halve(b: &mut CellBuffer) {
+    let wide = |c: &Cell| !c.is_pad() && width::of(c.ch()) == 2;
+    for y in 0..b.height() {
+        for x in 0..b.width() {
+            let cell = *b.get(x, y).expect("inside");
+            let alone = if cell.is_pad() {
+                (!b.get(x - 1, y).is_some_and(wide)).then_some(' ')
+            } else {
+                (wide(&cell) && !b.get(x + 1, y).is_some_and(Cell::is_pad)).then_some('?')
+            };
+            if let Some(ch) = alone {
+                b.get_mut(x, y).expect("inside").set_ch(ch);
+            }
+        }
+    }
+}
+
 /// An emoji the port draws where the C# draws something else: its left half stands beside the
 /// right half of another wide character, as a move through part of the rows leaves them. The C#
 /// joins another emoji's half into a third character and has a `?` for any other
@@ -194,6 +213,7 @@ fn port(script: &Script, cores: usize) -> Answer {
                 r.resize_to_content(&back);
             }
             "snap" => {
+                halve(&mut back);
                 snap = CellBuffer::new(back.width(), back.height());
                 snap.cells_mut().copy_from_slice(back.cells());
             }
@@ -201,6 +221,7 @@ fn port(script: &Script, cores: usize) -> Answer {
             "resync" => r.resync(),
             "request_clear" => r.request_clear(),
             "render" => {
+                halve(&mut back);
                 let halves = halves(&back);
                 let big =
                     cores > 1 && back.height() >= 16 && back.width() * back.height() >= 20_000;
@@ -223,6 +244,7 @@ fn port(script: &Script, cores: usize) -> Answer {
                 );
             }
             "lines" => {
+                halve(&mut back);
                 parts.push(Part::Lines { halves: halves(&back) });
                 let mut out = Vec::new();
                 write_lines(&back, &mut out, l.bool());

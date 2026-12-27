@@ -3,6 +3,7 @@
 //! merged into rects, and each is written with as few bytes as we can manage, one write per
 //! frame. No terminal is needed for any of it.
 
+use super::buffer::is_wide;
 use super::damage::{DamageRect, coalesce};
 use super::{Caret, Cell, CellBuffer, Style, image, width, writer};
 use crate::{Color, Rect};
@@ -414,16 +415,30 @@ impl Renderer {
                 if x >= width {
                     break;
                 }
-                if same(&new[x], &old[x]) {
+                // two emoji that count as the same are sent from their pads; beside a pad
+                // that stayed, another emoji's, the change is the lead's own
+                if same(&new[x], &old[x])
+                    && (new[x] == old[x]
+                        || new.get(x + 1).is_none_or(|next| !next.is_pad() || *next != old[x + 1]))
+                {
                     x += 1;
                     continue;
                 }
                 let run = x;
+                x += 1;
                 while x < width && !same(&new[x], &old[x]) {
                     x += 1;
                 }
                 dirty += x - run;
-                self.damage.push(DamageRect::new(run as i32, y as i32, (x - run) as i32, 1));
+                // cells beside the run that look different for it: a wide character that
+                // lost its right half, and a right half that lost its character
+                let lost_pad =
+                    run > 0 && old[run].is_pad() && !new[run].is_pad() && is_wide(&new[run - 1]);
+                let from = run - usize::from(lost_pad);
+                if x < width && new[x].is_pad() && is_wide(&old[x - 1]) && !is_wide(&new[x - 1]) {
+                    x += 1;
+                }
+                self.damage.push(DamageRect::new(from as i32, y as i32, (x - from) as i32, 1));
                 if self.damage.len() > MAX_DIRTY_RUNS {
                     self.damage.clear();
                     return (dirty, true);
@@ -624,11 +639,13 @@ impl Frame<'_> {
             let mut place_run_end = -1;
             while x < right {
                 let i = x as usize;
-                let cell = row[i];
+                let mut cell = row[i];
                 if cell.is_pad() {
-                    // the wide character before it moved the cursor past
-                    x += 1;
-                    continue;
+                    if x > 0 && is_wide(&row[i - 1]) {
+                        x += 1;
+                        continue;
+                    }
+                    cell = blanked(cell);
                 }
 
                 // the cursor moves only right before something is written
@@ -714,11 +731,17 @@ impl Frame<'_> {
                 }
 
                 let ch = cell.ch();
-                writer::char(out, shown(row, i));
-
-                // after a character terminals may measure differently from us, the next
-                // position is said outright: a wrong width then spoils that glyph only
-                let next_is_pad = x + 1 < bw && row[i + 1].is_pad();
+                // ASCII apart from the rest: with one call for both, every frame runs more instructions
+                let after_pad = x + 1 < bw && row[i + 1].is_pad();
+                if ch.is_ascii() {
+                    out.push(ch as u8);
+                } else {
+                    writer::char(
+                        out,
+                        if after_pad || !width::may_be_wide(ch) { ch } else { alone(ch) },
+                    );
+                }
+                let next_is_pad = after_pad && is_wide(&cell);
                 let next = x + 1 + i32::from(next_is_pad);
                 if measures_oddly(ch, next_is_pad) {
                     pen.x = None;
@@ -793,14 +816,19 @@ fn is_empty_tail(c: &Cell) -> bool {
     c.is_blank() && c.style().without(BOLD) == Style::NONE && c.bg.is_default()
 }
 
-/// The character to send for the cell at `i`. An emoji with any right half beside it, its own
-/// or what a move left there of another, has its two columns and is drawn as itself; with none
-/// there is no room for it, and it is a `?`.
+/// The character to send for the cell at `i`; a blank for a right half. A wide character
+/// has its two columns only with a right half beside it, its own or what a move left there of
+/// another; with none there is room for one column, and it is a `?`.
 fn shown(row: &[Cell], i: usize) -> char {
     let ch = row[i].ch();
-    let orphaned =
-        ch > '\u{FFFF}' && width::of(ch) == 2 && !row.get(i + 1).is_some_and(Cell::is_pad);
-    if orphaned { '?' } else { ch }
+    if width::may_be_wide(ch) && !row.get(i + 1).is_some_and(Cell::is_pad) { alone(ch) } else { ch }
+}
+
+/// The character to send for one that has no right half beside it. Out of line, as nearly no
+/// cell gets here.
+#[inline(never)]
+fn alone(ch: char) -> char {
+    if width::of(ch) == 2 { '?' } else { ch }
 }
 
 /// An unchanged cell may be skipped, unless it is an image's whose left neighbour changed: a
@@ -961,8 +989,12 @@ pub fn write_lines(back: &CellBuffer, out: &mut Vec<u8>, color: bool) {
         // each line starts on the default pen, so one in default colours has no escape
         let mut ink = Ink::PLAIN;
         for (x, cell) in row[..end].iter().enumerate() {
+            let mut cell = *cell;
             if cell.is_pad() {
-                continue;
+                if x > 0 && is_wide(&row[x - 1]) {
+                    continue;
+                }
+                cell.set_ch(' ');
             }
             if color {
                 let (fg, style) = if cell.is_blank() {
@@ -989,4 +1021,12 @@ pub fn write_lines(back: &CellBuffer, out: &mut Vec<u8>, color: bool) {
         }
         out.push(b'\n');
     }
+}
+
+/// Out of line: changed in place, the copy of every cell costs the writing loop more.
+#[cold]
+#[inline(never)]
+fn blanked(mut cell: Cell) -> Cell {
+    cell.set_ch(' ');
+    cell
 }
