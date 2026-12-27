@@ -599,7 +599,23 @@ languages! {
     };
 }
 
-type Table = HashMap<String, Arc<Language>>;
+/// A language under a name. A built-in one is made when it is first asked for: making all of
+/// them takes far longer than any one.
+enum Entry {
+    BuiltIn(&'static LazyLock<Arc<Language>>),
+    Added(Arc<Language>),
+}
+
+impl Entry {
+    fn language(&self) -> Arc<Language> {
+        match self {
+            Self::BuiltIn(language) => Arc::clone(language),
+            Self::Added(language) => Arc::clone(language),
+        }
+    }
+}
+
+type Table = HashMap<String, Entry>;
 
 struct Registry {
     by_extension: Table,
@@ -619,11 +635,11 @@ fn fold(name: &str) -> String {
 }
 
 static REGISTRY: LazyLock<RwLock<Registry>> = LazyLock::new(|| {
-    fn table(groups: &[(&str, &LazyLock<Arc<Language>>)]) -> Table {
+    fn table(groups: &[(&str, &'static LazyLock<Arc<Language>>)]) -> Table {
         groups
             .iter()
             .flat_map(|&(names, language)| {
-                names.split(' ').map(move |n| (fold(n), Arc::clone(language)))
+                names.split(' ').map(move |n| (fold(n), Entry::BuiltIn(language)))
             })
             .collect()
     }
@@ -700,7 +716,9 @@ fn name_and_extension(path: &str) -> (&str, &str) {
 pub fn for_path(path: &str) -> Option<Arc<Language>> {
     let (name, extension) = name_and_extension(path.trim_end());
     let (name, extension) = (fold(name), fold(extension));
-    lookup(|r| r.by_file_name.get(&name).or_else(|| r.by_extension.get(&extension)).cloned())
+    lookup(|r| {
+        r.by_file_name.get(&name).or_else(|| r.by_extension.get(&extension)).map(Entry::language)
+    })
 }
 
 /// The language of a file path or name (`src/App.cs`, `Dockerfile`) or of a language's name
@@ -722,8 +740,9 @@ pub fn for_name(name: &str) -> Option<Arc<Language>> {
     }
     let folded = fold(name);
     let dotted = if folded.starts_with('.') { folded.clone() } else { format!(".{folded}") };
-    let registered =
-        lookup(|r| r.by_file_name.get(&folded).or_else(|| r.by_extension.get(&dotted)).cloned());
+    let registered = lookup(|r| {
+        r.by_file_name.get(&folded).or_else(|| r.by_extension.get(&dotted)).map(Entry::language)
+    });
     if registered.is_some() {
         return registered;
     }
@@ -766,14 +785,14 @@ pub fn register(extension_or_file_name: &str, language: Arc<Language>) {
     let is_extension =
         key.starts_with('.') && !key[1..].contains('.') && !r.by_file_name.contains_key(&key);
     let table = if is_extension { &mut r.by_extension } else { &mut r.by_file_name };
-    table.insert(key, language);
+    table.insert(key, Entry::Added(language));
 }
 
 /// The language registered for exactly this extension or file name, built in or added: what to
 /// put back when another is taken away.
 pub fn registered(extension_or_file_name: &str) -> Option<Arc<Language>> {
     let key = fold(extension_or_file_name);
-    lookup(|r| r.by_extension.get(&key).or_else(|| r.by_file_name.get(&key)).cloned())
+    lookup(|r| r.by_extension.get(&key).or_else(|| r.by_file_name.get(&key)).map(Entry::language))
 }
 
 /// Takes the language away from an extension or file name. True when there was one.
