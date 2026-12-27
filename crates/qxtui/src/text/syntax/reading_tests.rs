@@ -3,7 +3,7 @@ use std::sync::Arc;
 use super::TokenKind::*;
 use super::highlight::tokenize_any_length;
 use super::{
-    Highlighter, Language, Rule, START, TokenKind, c_like, embedded_in, for_name, for_path,
+    Block, Highlighter, Language, Rule, START, TokenKind, c_like, embedded_in, for_name, for_path,
     for_path_or_name, name_for_path, register, registered, tokenize, unregister,
 };
 
@@ -684,14 +684,25 @@ fn holes_nested_too_deep_stay_string_instead_of_overflowing_the_stack() {
 // plain blanks and words are stepped over, so a marker that begins with one must still be found
 #[test]
 fn a_marker_may_begin_with_a_blank_or_a_letter() {
-    let language =
+    let comments =
         Language { line_comments: vec![" --".into(), "note".into()], ..Language::default() };
-    for (line, at) in [("a -- b", 1), ("a note b", 2)] {
+    // each in a language of its own, or a line comment would answer for the block's first byte
+    let block = |open: &str| Language {
+        blocks: vec![Block::new(open, ";", TokenKind::Comment)],
+        ..Language::default()
+    };
+    for (language, line, at) in [
+        (&comments, "a -- b", 1),
+        (&comments, "a note b", 2),
+        (&block("rem"), "a rem b", 2),
+        (&block(" <"), "a < b", 1),
+    ] {
         let mut tokens = Vec::new();
-        tokenize(line, 0, &language, &mut { START }, &mut tokens);
+        tokenize(line, 0, language, &mut { START }, &mut tokens);
         assert_eq!(
             tokens.iter().map(|t| (t.start, t.kind)).collect::<Vec<_>>(),
-            [(at, TokenKind::Comment)]
+            [(at, TokenKind::Comment)],
+            "{line:?}"
         );
     }
 }

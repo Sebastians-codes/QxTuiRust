@@ -33,6 +33,15 @@ internal static class Syntaxes
                     if (l.Bool()) language = language with { Rules = Rules() };
                     block = Syntax.Start;
                     break;
+                case "made": // a language of the script's own, with only its comments and blocks
+                    var comments = new string[l.Int()];
+                    for (int i = 0; i < comments.Length; i++) comments[i] = l.Text();
+                    var blocks = new SyntaxBlock[l.Int()];
+                    for (int i = 0; i < blocks.Length; i++)
+                        blocks[i] = new(l.Text(), l.Text(), l.Bool() ? TokenKind.String : TokenKind.Comment);
+                    language = new(comments, blocks, "", []);
+                    block = Syntax.Start;
+                    break;
                 case "line":
                     int start = l.Int();
                     string text = l.Text();

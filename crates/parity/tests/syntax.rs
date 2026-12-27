@@ -7,8 +7,8 @@ use std::time::Duration;
 use parity::{Line, Oracle, Reply, Rng, Script};
 use qxtui::text::chars::{Class, class, is_regex_word};
 use qxtui::text::syntax::{
-    Language, Precomputed, Rule, START, SyntaxLines, Token, TokenKind, embedded_in, for_name,
-    for_path, for_path_or_name, name_for_path, tokenize,
+    Block, Language, Precomputed, Rule, START, SyntaxLines, Token, TokenKind, embedded_in,
+    for_name, for_path, for_path_or_name, name_for_path, tokenize,
 };
 
 const NAMES: [&str; 39] = [
@@ -179,6 +179,19 @@ fn port(script: &Script) -> (Reply, Vec<(String, bool)>) {
                 });
                 block = START;
             }
+            "made" => {
+                let line_comments = (0..l.int()).map(|_| l.text().to_owned()).collect();
+                let blocks = (0..l.int())
+                    .map(|_| {
+                        let (open, close) = (l.text().to_owned(), l.text().to_owned());
+                        let kind = if l.bool() { TokenKind::String } else { TokenKind::Comment };
+                        Block { open, close, kind }
+                    })
+                    .collect();
+                language =
+                    Some(Arc::new(Language { line_comments, blocks, ..Language::default() }));
+                block = START;
+            }
             "line" => {
                 let start = l.int();
                 text = l.text().to_owned();
@@ -325,7 +338,7 @@ fn compare(script: &Script) -> usize {
         }
         let from = script.lines()[..=i]
             .iter()
-            .rposition(|l| l.starts_with("lang ") || l.starts_with("new "));
+            .rposition(|l| ["lang ", "made ", "new "].iter().any(|verb| l.starts_with(verb)));
         panic!(
             "part {i} differs\n  C#:   {w}\n  Rust: {g}\nscript:\n{}",
             script.lines()[from.unwrap_or(0)..=i].join("\n")
@@ -680,6 +693,47 @@ fn lines_read_as_in_csharp() {
 
 fn byte_count(line: &str) -> i32 {
     line.len() as i32
+}
+
+// the built-in languages open no block with a blank or a letter
+#[test]
+fn made_languages_read_as_in_csharp() {
+    const OPENS: &[&str] = &["rem", "begin", "é", " <", "\t[", "--", "#"];
+    const CLOSES: &[&str] = &["end", ">", ";", "]", " "];
+    const COMMENTS: &[&str] = &["note", " --", "\t#", "//", "x"];
+    let mut rng = Rng::new(34);
+    let mut script = Script::new("syntax");
+    for _ in 0..2_000 {
+        let mut made = String::from("made");
+        let comments = rng.below(3);
+        _ = write!(made, " {comments}");
+        for _ in 0..comments {
+            _ = write!(made, " {}", Script::quote(rng.pick(COMMENTS)));
+        }
+        let blocks = rng.range(1, 3);
+        _ = write!(made, " {blocks}");
+        let mut markers = Vec::new();
+        for _ in 0..blocks {
+            let (open, close) = (*rng.pick(OPENS), *rng.pick(CLOSES));
+            markers.extend([open, close]);
+            let kind = i32::from(rng.one_in(2));
+            _ = write!(made, " {} {} {kind}", Script::quote(open), Script::quote(close));
+        }
+        script.push(made);
+        for _ in 0..rng.range(1, 7) {
+            let mut line = String::new();
+            for _ in 0..rng.below(12) {
+                let from: &[&str] = match rng.below(4) {
+                    0 => &markers,
+                    1 => COMMENTS,
+                    _ => COMMON,
+                };
+                line.push_str(rng.pick(from));
+            }
+            script.push(format!("line 0 {}", Script::quote(&line)));
+        }
+    }
+    assert_eq!(compare(&script), 0);
 }
 
 #[test]
