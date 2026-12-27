@@ -177,6 +177,22 @@ counts the three bytes a `?` is shorter.
 
 Pinned by `an_emoji_beside_anothers_right_half_is_drawn_as_itself` (render/renderer/tests.rs).
 
+### Half a wide character takes its own column
+
+A partial move can leave a wide character without its right half, or a right half without its
+left. `Render/Renderer.cs:640` skips every right half and `:757` writes a left half with none as
+it is, up to U+FFFF (the plain lines do both too, `:821` and `:850`). A CJK
+character then covers the cell to its right, and a lone right half leaves the old picture on
+screen, so incremental frames drift from a full redraw. The port writes `?` for the lone left
+half, as both do past U+FFFF, and a blank in the pad's colours for the lone right half. The diff
+also sends a neighbour again when a pad appears, goes or changes owner beside it. Parity
+rewrites such halves to `?` and blank in the buffer on both sides before a frame, the plain lines
+and a snapshot (`Halve` in `parity/oracle/Render.cs`, `halve` in `tests/render.rs`).
+
+Pinned by `half_a_wide_character_takes_its_own_column`,
+`incremental_frames_leave_the_screen_a_full_redraw_does` and
+`an_emoji_changed_beside_anothers_right_half_is_sent_again` (render/renderer/tests.rs).
+
 ## Theme files
 
 - **A comment before a colon** (`Core/ThemeFile.cs:64`). The files allow comments, but .NET's

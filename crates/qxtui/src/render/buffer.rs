@@ -222,7 +222,7 @@ impl CellBuffer {
         for row in y0 as usize..y1 as usize {
             let at = row * width;
             let was_pad = self.cells[at + x0].is_pad();
-            self.cells[at + x0..at + x1].fill(cell);
+            fill(&mut self.cells[at + x0..at + x1], cell);
             self.row_dirty[row] = true;
             if !cell.is_pad() {
                 self.heal_span(row, x0, x1, was_pad);
@@ -273,7 +273,32 @@ impl CellBuffer {
         let mut joined = false;
         // the first cell written, and whether it was a pad before
         let mut first = None;
-        for c in text.chars() {
+        let mut chars = text.chars();
+        loop {
+            // printable ASCII, which text mostly is, has a column each and nothing to ask
+            let ascii = chars.as_str().as_bytes().first().is_some_and(u8::is_ascii);
+            if ascii && !joined && cx >= low && cx < end {
+                let rest = chars.as_str();
+                let cells = &mut self.cells[at + cx as usize..at + end as usize];
+                let was_pad = cells[0].is_pad();
+                let mut n = 0;
+                for (cell, &byte) in cells.iter_mut().zip(rest.as_bytes()) {
+                    if !(b' '..0x7F).contains(&byte) {
+                        break;
+                    }
+                    paint(cell, char::from(byte), style);
+                    n += 1;
+                }
+                if n > 0 {
+                    first.get_or_insert((cx as usize, was_pad));
+                    chars = rest[n..].chars();
+                    cx += n as i32;
+                    written += n as i32;
+                }
+            }
+            let Some(c) = chars.next() else {
+                break;
+            };
             if c == '\t' {
                 let stop = cx.div_euclid(8).wrapping_add(1).wrapping_mul(8);
                 if cx < low {
@@ -408,8 +433,18 @@ impl CellBuffer {
     }
 }
 
+/// `slice::fill` four cells a turn: it stores one a turn, and the loop is then what a fill
+/// costs.
+fn fill(cells: &mut [Cell], cell: Cell) {
+    let (blocks, rest) = cells.as_chunks_mut::<4>();
+    for block in blocks {
+        *block = [cell; 4];
+    }
+    rest.fill(cell);
+}
+
 /// Whether the cell is the left half of a wide character (its pad follows).
-fn is_wide(cell: &Cell) -> bool {
+pub(super) fn is_wide(cell: &Cell) -> bool {
     !cell.is_pad() && width::of(cell.ch()) == 2
 }
 

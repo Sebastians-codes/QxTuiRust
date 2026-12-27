@@ -5,6 +5,7 @@ use super::marks::MARKS;
 
 /// The columns `c` takes: 0 (a mark, a joiner, a selector), 1 or 2 (East Asian wide, most
 /// emoji).
+#[inline]
 pub fn of(c: char) -> i32 {
     let cp = u32::from(c);
     // nothing below the first combining diacritic is anything but one column
@@ -15,6 +16,12 @@ pub fn of(c: char) -> i32 {
     if matches!(cp, 0x3041..=0x3096 | 0x30A0..=0x30FF | 0x4E00..=0x9FFF) {
         return 2;
     }
+    of_other(c)
+}
+
+/// The rest of [`of`], out of line: what comes before is answered in the caller's loop.
+fn of_other(c: char) -> i32 {
+    let cp = u32::from(c);
     // the fixed ranges miss most marks (Hebrew points, Arabic harakat, Devanagari signs,
     // kitty's placeholder diacritics…), which then took a column instead of sitting on the
     // letter before
@@ -104,6 +111,14 @@ fn is_combining(c: char) -> bool {
     after > 0 && cp <= MARKS[after - 1].1
 }
 
+/// `false` only for characters that are never two columns wide, told without the tables: all
+/// below the Hangul jamo, the punctuation and symbols up to the first emoji (the particles of
+/// a moving picture are `•`), and the lines, blocks and braille frames are made of.
+pub(super) const fn may_be_wide(c: char) -> bool {
+    matches!(c, '\u{1100}'..='\u{115F}' | '\u{231A}'..)
+        && !matches!(c, '\u{2500}'..='\u{259F}' | '\u{2800}'..='\u{28FF}')
+}
+
 /// The columns a run of text takes. A ZWJ sequence (👨‍👩‍👧) counts once, as its first emoji;
 /// selectors and marks take none.
 pub fn of_text(text: &str) -> i32 {
@@ -132,6 +147,13 @@ mod tests {
     fn combining_marks_outside_the_basic_block_are_zero_width() {
         for c in ['\u{0592}', '\u{064E}', '\u{0483}', '\u{0951}', '\u{1D185}'] {
             assert_eq!(of(c), 0, "U+{:04X}", u32::from(c));
+        }
+    }
+
+    #[test]
+    fn every_wide_character_may_be_wide() {
+        for c in ('\0'..=char::MAX).filter(|&c| of(c) == 2) {
+            assert!(may_be_wide(c), "U+{:04X}", u32::from(c));
         }
     }
 

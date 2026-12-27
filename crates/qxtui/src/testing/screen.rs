@@ -103,6 +103,8 @@ impl TerminalScreen {
         assert!(self.x + w <= self.width, "glyph past the right edge at ({},{})", self.x, self.y);
         self.last_glyph = Some(c);
         let at = (self.y * self.width + self.x) as usize;
+        self.cut(at);
+        self.cut(at + w as usize);
         self.cells[at] = ScreenCell { ch: c, pad: false, ..self.pen };
         if w == 2 {
             self.cells[at + 1] = ScreenCell { ch: ' ', pad: true, ..self.pen };
@@ -111,6 +113,16 @@ impl TerminalScreen {
         if self.x >= self.width {
             self.x = self.width - 1;
             self.pending_wrap = true;
+        }
+    }
+
+    /// Writing or erasing from `at` on: a wide character that reaches across it is lost
+    /// whole, as terminals do it.
+    fn cut(&mut self, at: usize) {
+        if self.cells.get(at).is_some_and(|c| c.pad) {
+            for half in &mut self.cells[at - 1..=at] {
+                (half.ch, half.pad) = (' ', false);
+            }
         }
     }
 
@@ -195,6 +207,7 @@ impl TerminalScreen {
                 assert!(arg(0, 0) == 0, "only EL 0 expected");
                 let from = (self.y * self.width + self.x) as usize;
                 let to = ((self.y + 1) * self.width) as usize;
+                self.cut(from);
                 self.cells[from..to].fill(ScreenCell { bg: self.pen.bg, ..BLANK });
             }
             // window and cell size queries

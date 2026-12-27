@@ -16,6 +16,7 @@ pub mod key_hints;
 mod marks;
 pub mod renderer;
 pub mod ring_history;
+mod scan;
 pub mod sparkline;
 pub mod status_line;
 pub mod text;
