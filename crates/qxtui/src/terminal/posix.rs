@@ -104,6 +104,10 @@ impl Terminal for PosixTerminal {
         self.size
     }
 
+    fn is_local(&self) -> bool {
+        true
+    }
+
     fn enter(&mut self) -> io::Result<()> {
         self.forget();
         self.gate.open();

@@ -1,6 +1,7 @@
 //! The app, its widgets and their looks.
 
 pub mod canvas;
+pub mod clipboard;
 pub mod jobs;
 pub mod keyboard;
 pub mod markdown;

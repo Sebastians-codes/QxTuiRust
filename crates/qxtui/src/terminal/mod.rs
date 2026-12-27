@@ -69,6 +69,12 @@ pub trait Terminal {
 
     fn waker(&self) -> Waker;
 
+    /// Whether it is the screen of this computer's own session, whose clipboard is then this
+    /// computer's.
+    fn is_local(&self) -> bool {
+        false
+    }
+
     /// Whether the size changed since the last call.
     fn take_resize(&mut self) -> bool;
 

@@ -18,6 +18,7 @@ use crate::render::{Cell, CellBuffer, RenderResult, Renderer, Style as CellStyle
 use crate::terminal::{KeyEvent, MouseEvent, restore};
 use crate::{Rect, Size};
 
+mod clipboard;
 mod drag;
 mod held;
 mod input;
@@ -291,6 +292,7 @@ pub struct Ui<A: App> {
     mouse: mouse::Mouse,
     /// From a drag's start to its end, whether it is at home or handed to a handler.
     dragging: bool,
+    clipboard: clipboard::Clipboard,
 
     /// A resize the next frame has to take on.
     resized: bool,
@@ -420,6 +422,7 @@ impl<A: App> Ui<A> {
             keyboard: held::Protocol::default(),
             mouse: mouse::Mouse::default(),
             dragging: false,
+            clipboard: clipboard::Clipboard::default(),
             resized: false,
             base: CellBuffer::new(width, height),
             renderer: Renderer::new(width, height),
@@ -1044,6 +1047,8 @@ impl<A: App> Ui<A> {
     pub fn frame(&mut self, app: &mut A, out: &mut Vec<u8>) -> RenderResult {
         self.settle(app);
         self.deliver_posted(app);
+        // what a handler asked of the terminal goes between two frames, never inside one
+        out.append(&mut self.clipboard.control);
         self.compose(app, out)
     }
 

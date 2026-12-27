@@ -74,6 +74,7 @@ impl<A: App> Ui<A> {
     pub fn connect(&mut self, terminal: impl Terminal + 'static) -> io::Result<()> {
         let mut terminal: Box<dyn Terminal> = Box::new(terminal);
         terminal.enter()?;
+        let local = terminal.is_local();
         let waker = terminal.waker();
         self.work.set_waker(waker.clone());
         let presenter =
@@ -101,6 +102,7 @@ impl<A: App> Ui<A> {
             flags: 0,
             framed: false,
         }));
+        self.find_clipboard(local);
         Ok(())
     }
 
@@ -164,6 +166,11 @@ impl<A: App> Ui<A> {
         let mut out = std::mem::take(&mut host.out);
         self.compose(app, &mut out);
         let Some(host) = &mut self.host else { return };
+        // ahead of the frame, as the clipboard's sequence is what a handler asked for
+        if !self.clipboard.control.is_empty() {
+            host.presenter.submit_control(&self.clipboard.control);
+            self.clipboard.control.clear();
+        }
         if !out.is_empty() {
             host.frames += 1;
             host.presenter.submit(&mut out, host.frames);

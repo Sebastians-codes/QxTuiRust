@@ -36,6 +36,7 @@ var modules = new Dictionary<string, Action<Script, Reply>>
     ["screen"] = Screens.Run,
     ["canvas"] = Canvases.Run,
     ["ui"] = Uis.Run,
+    ["clipboard"] = Clipboards.Run,
 };
 
 if (args.Length > 0 && args[0] == "bench") return Bench.Run(args[1..]);

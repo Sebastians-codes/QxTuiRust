@@ -129,6 +129,21 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   releases are turned off or a reattach. The screen parity delivers them around those calls.
 
 
+## Clipboard
+
+- **Copies go to the tool one after the other** (`Core/Clipboard.cs:23`, a C# bug). Each copy
+  runs its tool on a task of its own, so of two copies in a row the older text may end up on the
+  clipboard. The port hands them to one thread, which keeps the newest.
+  Test: `text_goes_to_the_tool_and_comes_back_from_it`
+  (`crates/qxtui/tests/clipboard_tools.rs`).
+- **A text copied just before the app ends still arrives** (same line, a C# bug). The task dies
+  with the process. The port's `Ui` waits for the tool as it is dropped, at most three seconds.
+  Test: `text_goes_to_the_tool_and_comes_back_from_it`
+  (`crates/qxtui/tests/clipboard_tools.rs`).
+- **Only a terminal on this computer reaches the system's tools.** C# runs them whatever terminal
+  the app is on; the port's `Ui` finds them as it connects to a local terminal, so a headless one
+  touches no real clipboard. OSC 52 goes to both alike.
+
 ## Cells and painting
 
 ### A tab or control character left of column 0 is not painted
