@@ -183,6 +183,15 @@ fn an_external_program_has_the_terminal_and_everything_is_repainted_after_it() {
 }
 
 #[test]
+fn a_program_ended_by_a_signal_is_told_from_one_that_did_not_start() {
+    let (mut b, _seen) = connected();
+    let mut killed = Command::new("/bin/sh");
+    killed.args(["-c", "kill -TERM $$"]);
+    assert_eq!(b.ui.run_external(&mut killed, false), Some(143));
+    assert_eq!(b.ui.run_external(&mut Command::new("/no/such/program"), false), None);
+}
+
+#[test]
 fn a_host_that_runs_programs_itself_keeps_the_terminal() {
     let (mut b, seen) = connected();
     b.ui.drain();

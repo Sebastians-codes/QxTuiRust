@@ -2,6 +2,7 @@
 
 pub mod canvas;
 pub mod jobs;
+pub mod keyboard;
 pub mod markdown;
 pub mod post;
 pub mod theme;

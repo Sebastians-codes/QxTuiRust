@@ -22,7 +22,9 @@ use qxtui::core::{
 };
 use qxtui::geom::Size;
 use qxtui::layout::{Direction, Style};
-use qxtui::terminal::{HeadlessHandle, HeadlessTerminal, KeyEvent, MouseEvent, Terminal, Waker};
+use qxtui::terminal::{
+    HeadlessHandle, HeadlessTerminal, Key, KeyEvent, MouseEvent, Terminal, Waker,
+};
 use qxtui::widgets::{Backdrop, Container, LiveLabel, Modal, ModalEvent};
 
 use controls::{Control, told_key, told_mouse};
@@ -164,8 +166,9 @@ impl App for Texts {
         self.say(format_args!("widget error {at} {what}"));
     }
 
-    fn key_preview(&mut self, _ui: &mut Ui<Self>, key: &KeyEvent) -> bool {
-        self.say(format_args!("preview {}", told_key(key)));
+    fn key_preview(&mut self, ui: &mut Ui<Self>, key: &KeyEvent) -> bool {
+        let held = held(ui);
+        self.say(format_args!("preview {} {held}", told_key(key)));
         key.ch == 'q'
     }
 
@@ -173,8 +176,9 @@ impl App for Texts {
         self.say(format_args!("app key {}", told_key(key)));
     }
 
-    fn on_key_release(&mut self, _ui: &mut Ui<Self>, key: &KeyEvent) {
-        self.say(format_args!("app release {}", told_key(key)));
+    fn on_key_release(&mut self, ui: &mut Ui<Self>, key: &KeyEvent) {
+        let held = held(ui);
+        self.say(format_args!("app release {} {held}", told_key(key)));
     }
 
     fn on_paste(&mut self, _ui: &mut Ui<Self>, text: &str) -> bool {
@@ -253,6 +257,35 @@ impl Terminal for Scripted {
     fn resume(&mut self) {
         self.1.say("resume");
     }
+}
+
+fn held(ui: &Ui<Texts>) -> String {
+    let k = ui.keys();
+    let down = |key| k.is_down(key);
+    let char_down = |c| k.is_char_down(c);
+    let bits = [
+        k.shift(),
+        k.ctrl(),
+        k.alt(),
+        k.any_down(),
+        down(Key::Enter),
+        down(Key::Tab),
+        down(Key::BackTab),
+        down(Key::Space),
+        down(Key::Up),
+        down(Key::Shift),
+        down(Key::Char),
+        char_down(' '),
+        char_down('a'),
+        char_down('A'),
+        char_down('b'),
+        char_down('é'),
+        char_down('É'),
+        char_down('1'),
+        char_down('q'),
+    ];
+    let bits: String = bits.iter().map(|&b| if b { '1' } else { '0' }).collect();
+    format!("held {} {bits}", k.count())
 }
 
 fn id(l: &mut Line) -> usize {
@@ -378,6 +411,13 @@ fn modal(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
     app.numbers.insert(open.raw(), number);
 }
 
+/// Tells the app what a call without it owes: the original calls back inside the call, the
+/// port once it has the app and no handler runs.
+fn deliver(app: &mut Texts, ui: &mut Ui<Texts>) {
+    let root = app.ids[0].cast::<Container>();
+    ui.with(app, root, |_, _| {});
+}
+
 /// One line of a script, from the test or from inside the app.
 fn run(app: &mut Texts, ui: &mut Ui<Texts>, l: &mut Line) {
     let verb = l.verb().to_owned();
@@ -482,11 +522,30 @@ fn run(app: &mut Texts, ui: &mut Ui<Texts>, l: &mut Line) {
         "external" => {
             let (keep, code) = (l.bool(), l.int());
             let mut program = Command::new("/bin/sh");
-            program.args(["-c", &format!("exit {code}")]);
+            // below zero: the signal that ends it
+            let end = if code < 0 { format!("kill {code} $$") } else { format!("exit {code}") };
+            program.args(["-c", &end]);
+            deliver(app, ui);
             let code = ui.run_external(&mut program, keep).expect("it ran");
+            deliver(app, ui);
             app.log.say(format!("external {code}"));
         }
-        "reattach" => ui.reattach(),
+        "reattach" => {
+            deliver(app, ui);
+            ui.reattach();
+            deliver(app, ui);
+        }
+        "releases" => {
+            deliver(app, ui);
+            ui.key_releases(l.bool());
+            deliver(app, ui);
+        }
+        "kitty" => ui.kitty_keyboard(l.bool()),
+        "held" => {
+            deliver(app, ui);
+            let available = u8::from(ui.key_releases_available());
+            app.log.say(format!("{} available {available}", held(ui)));
+        }
         "break" => {
             let at = widget(app, l).cast::<Probe>();
             let broken = l.bool();
@@ -768,9 +827,13 @@ impl Gen {
             }
             // each starts a program, so they are few
             9 if self.rng.one_in(8) => {
-                format!("external {} {}", u8::from(self.rng.one_in(2)), self.rng.below(3))
+                format!(
+                    "external {} {}",
+                    u8::from(self.rng.one_in(2)),
+                    self.rng.pick(&[0, 1, 2, -9])
+                )
             }
-            10 if self.rng.one_in(2) => "reattach".into(),
+            10 if self.rng.one_in(2) => Self::reattach(),
             11 | 12 => {
                 let at = self.pick(|m| m.probe)?;
                 format!("break {at} {}", u8::from(self.rng.one_in(2)))
@@ -994,14 +1057,78 @@ impl Gen {
             "\x1b[200~no\ta\x1b[201~",
         ];
         let mut bytes = String::new();
-        for _ in 0..self.rng.range(1, 4) {
+        // one that opens or closes an overlay is drawn before the next (see `overlay_keys`)
+        let most = if self.animate { 1 } else { 3 };
+        for _ in 0..self.rng.range(1, most + 1) {
             bytes.push_str(self.rng.pick(KEYS));
         }
         Self::said(&bytes)
     }
 
+    /// Keys as a terminal that reports releases sends them: going down, repeating, coming
+    /// up, many at once, and now and then the focus leaving with them held.
+    fn held_keys(&mut self) -> String {
+        const CODES: &[&str] = &[
+            "97", "97", "98", "233", "49", "113", "32", "13", "9", "57441", "57442", "57443",
+            "1089::99", "65",
+        ];
+        // the focus leaves only ahead of a batch's keys: the original lets go of those that
+        // came before it in the same batch too late (parity/DIVERGENCES.md)
+        let left = if self.rng.one_in(6) {
+            format!("frame\n{}\n", Self::said("\x1b[O"))
+        } else {
+            String::new()
+        };
+        let mut bytes = String::new();
+        let most = if self.animate { 1 } else { 5 };
+        for _ in 0..self.rng.range(1, most + 1) {
+            let mods = *self.rng.pick(&[1, 1, 1, 2, 3, 5]);
+            let kind = *self.rng.pick(&[1, 1, 1, 2, 3, 3, 3]);
+            match self.rng.below(16) {
+                0 => _ = write!(bytes, "\x1b[1;{mods}:{kind}A"),
+                1 => bytes.push_str(self.rng.pick(&["a", "\x1b[I"])),
+                // more than there is room for at first
+                2 => {
+                    for code in 100..100 + self.rng.range(8, 30) {
+                        _ = write!(bytes, "\x1b[{code};1:{kind}u");
+                    }
+                }
+                _ => {
+                    let code = self.rng.pick(CODES);
+                    _ = write!(bytes, "\x1b[{code};{mods}:{kind}u");
+                }
+            }
+        }
+        let frame = if self.rng.one_in(4) { "" } else { "\nframe" };
+        format!("{left}{}{frame}\nheld", Self::said(&bytes))
+    }
+
+    /// The terminal behind the app is swapped, and answers as one that reports releases:
+    /// the original goes on trusting the old one until it does (parity/DIVERGENCES.md).
+    fn reattach() -> String {
+        format!("reattach\n{}\nframe", Self::said("\x1b[?31u"))
+    }
+
+    /// Releases asked for, and most of the time the terminal saying it will.
+    fn releases(&mut self) -> String {
+        if self.rng.one_in(6) {
+            return format!("releases 0\nkitty {}", u8::from(self.rng.one_in(2)));
+        }
+        let flags = *self.rng.pick(&[31, 31, 31, 31, 1]);
+        let reply = if self.rng.one_in(8) { "a".into() } else { format!("\x1b[?{flags}u") };
+        format!("releases 1\n{}\nframe", Self::said(&reply))
+    }
+
     fn input_step(&mut self) -> Option<String> {
-        Some(match self.rng.below(24) {
+        Some(match self.rng.below(34) {
+            24..=29 => self.held_keys(),
+            30 => self.releases(),
+            31 => format!("kitty {}", u8::from(self.rng.one_in(2))),
+            32 if self.rng.one_in(2) => Self::reattach() + "\nheld",
+            // each starts a program
+            33 if self.rng.one_in(8) => {
+                format!("external {} 0\nheld", u8::from(self.rng.one_in(2)))
+            }
             0..=6 => self.gesture(),
             7..=10 => self.typed() + "\nframe",
             11 => {
@@ -1026,8 +1153,7 @@ impl Gen {
                 format!("resizable {at} {}", self.rng.below(4))
             }
             // without the timers: the original has its own for dragging and tooltips among
-            // them, and releases held keys as the terminal is handed on, neither of which the
-            // port does yet
+            // them, which the port does not yet
             _ => self.untimed_step()?,
         })
     }
@@ -1094,7 +1220,11 @@ fn keys_mouse_and_paste_reach_the_widgets_the_csharp_one_gives_them_to() {
             push(&mut script, lines);
         }
         script.push("frame");
-        for _ in 0..24 {
+        if g.rng.one_in(2) {
+            let lines = g.releases();
+            push(&mut script, lines);
+        }
+        for _ in 0..30 {
             if let Some(lines) = g.input_step() {
                 push(&mut script, lines);
             }

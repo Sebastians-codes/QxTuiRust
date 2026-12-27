@@ -6,6 +6,7 @@ use std::ops::{Deref, DerefMut};
 use std::time::Duration;
 
 use crate::core::canvas::Canvas;
+use crate::core::keyboard::KeyboardState;
 use crate::core::theme::Theme;
 use crate::core::ui::{App, Id, MenuItem, Overlay, Store, Ui, WidgetId};
 use crate::core::{Drag, DropEffect};
@@ -553,6 +554,11 @@ impl<'a, A: App> View<'a, A> {
     /// changed.
     pub fn intact(&self) -> bool {
         self.intact
+    }
+
+    /// The keys held now.
+    pub fn keys(&self) -> &'a KeyboardState {
+        &self.store.keys
     }
 
     /// Whether the pointer is over the widget.

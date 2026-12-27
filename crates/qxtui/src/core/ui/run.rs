@@ -1,7 +1,8 @@
 //! The frame loop over a terminal, and handing the terminal to another program and back.
 
 use std::io;
-use std::process::Command;
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
 use super::{App, Ui};
@@ -21,13 +22,18 @@ pub(super) type Runner = Box<dyn FnMut(&mut Command) -> Option<i32>>;
 
 pub(super) struct Host {
     terminal: Box<dyn Terminal>,
-    presenter: Presenter,
-    parser: KeyParser,
+    pub(super) presenter: Presenter,
+    pub(super) parser: KeyParser,
     pacer: Option<FramePacer>,
     out: Vec<u8>,
     frames: u64,
     /// The modes asked for beyond what entering turns on, to ask for again.
     modes: Vec<&'static [u8]>,
+    /// The keyboard protocol flags pushed on the terminal; 0 for none.
+    pub(super) flags: u8,
+    /// Set by the first frame: the protocol keeps its flags per screen, so none are pushed
+    /// before the app is on the one it runs on.
+    pub(super) framed: bool,
 }
 
 impl Host {
@@ -83,6 +89,7 @@ impl<A: App> Ui<A> {
             self.needs_layout = true;
             self.invalidate_all();
         }
+        self.forget_keyboard();
         self.host = Some(Box::new(Host {
             terminal,
             presenter,
@@ -91,6 +98,8 @@ impl<A: App> Ui<A> {
             out: Vec::new(),
             frames: 0,
             modes: Vec::new(),
+            flags: 0,
+            framed: false,
         }));
         Ok(())
     }
@@ -127,6 +136,12 @@ impl<A: App> Ui<A> {
     /// waits.
     pub fn turn(&mut self, app: &mut A) {
         let now = self.timers.clock.now().as_millis() as u64;
+        if let Some(host) = &mut self.host
+            && !host.framed
+        {
+            host.framed = true;
+            self.ask_keyboard(false);
+        }
         let Some(host) = &mut self.host else { return };
         let mut read = [0; 4096];
         loop {
@@ -160,10 +175,16 @@ impl<A: App> Ui<A> {
         let Some(host) = &mut self.host else { return };
         host.parser.flush(now);
         self.hand_out_pastes(app);
-        while !self.quitting
-            && let Some(key) = self.host.as_mut().and_then(|host| host.parser.read_key())
-        {
-            self.dispatch_key(app, &key);
+        self.begin_keys(app);
+        while !self.quitting {
+            self.hear_focus_loss(app);
+            let Some(key) = self.host.as_mut().and_then(|host| host.parser.read_key()) else {
+                break;
+            };
+            // a release of a key not held is heard by nobody
+            if self.store.keys.apply(&key) || !key.is_release() {
+                self.dispatch_key(app, &key);
+            }
         }
         while !self.quitting {
             self.hand_out_pastes(app);
@@ -234,8 +255,8 @@ impl<A: App> Ui<A> {
     }
 
     /// Hands the terminal to `command`, waits for it and takes the terminal back. Answers
-    /// its exit code, `None` when it did not run or was ended by a signal. With
-    /// `keep_screen` the last frame stays up while it starts.
+    /// its exit code, 128 and the signal's number for one a signal ended, `None` when it did
+    /// not start. With `keep_screen` the last frame stays up while it starts.
     pub fn run_external(&mut self, command: &mut Command, keep_screen: bool) -> Option<i32> {
         if let Some(run) = &mut self.runner {
             return run(command);
@@ -251,7 +272,8 @@ impl<A: App> Ui<A> {
             host.terminal.resume();
         }
         self.enter_again();
-        status.ok().and_then(|status| status.code())
+        let code = |status: ExitStatus| status.code().or(status.signal().map(|n| 128 + n));
+        status.ok().and_then(code)
     }
 
     /// The terminal was swapped or came back, as a detached session's does: every mode is
@@ -262,6 +284,7 @@ impl<A: App> Ui<A> {
             host.presenter.drain(DRAIN);
             host.parser.forget_probes();
         }
+        self.forget_keyboard();
         self.enter_again();
     }
 
@@ -273,6 +296,9 @@ impl<A: App> Ui<A> {
                 host.presenter.submit_control(on);
             }
         }
+        self.ask_keyboard(true);
+        // keys went up while the terminal was away
+        self.release_keys();
         self.renderer.resync();
         self.needs_layout = true;
         self.invalidate_all();

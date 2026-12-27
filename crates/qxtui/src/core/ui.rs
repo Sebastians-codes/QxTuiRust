@@ -10,6 +10,7 @@ use std::time::Duration;
 use crate::anim::{Clock, Scheduler};
 use crate::core::canvas::Canvas;
 use crate::core::jobs::message;
+use crate::core::keyboard::KeyboardState;
 use crate::core::theme::{Theme, ThemeRole};
 use crate::core::widget::{Cx, Erased, Flags, Node, Place, View, Widget};
 use crate::layout::{Content, Layout, NodeId, Style, take_out};
@@ -18,6 +19,7 @@ use crate::terminal::{KeyEvent, MouseEvent, restore};
 use crate::{Rect, Size};
 
 mod drag;
+mod held;
 mod input;
 mod menu;
 mod mouse;
@@ -202,6 +204,7 @@ pub(crate) struct Store<A: App> {
     /// Under the pointer, and held down by a button. May be stale.
     pub(crate) hovered: Option<WidgetId>,
     pub(crate) pressed: Option<WidgetId>,
+    pub(crate) keys: KeyboardState,
     /// Out while a handler is handed it.
     pub(crate) drag: Option<Drag>,
     /// [`OverlaySettings::at_top`], for the widgets that place a box.
@@ -260,6 +263,8 @@ enum Task<M> {
     DragCancel(Box<Drag>),
     /// A message for the app, from a widget that has to say it behind what is already waiting.
     Update(M),
+    /// A held key let go of by the `Ui` itself.
+    KeyRelease(KeyEvent),
 }
 
 pub struct Ui<A: App> {
@@ -284,6 +289,7 @@ pub struct Ui<A: App> {
     /// The widgets whose `watch` is to be asked.
     watchers: Vec<u32>,
     tree_changed: bool,
+    keyboard: held::Protocol,
     /// How many updates have run.
     updates: u32,
     /// An update ran after the watches were asked: they are asked again at once.
@@ -403,6 +409,7 @@ impl<A: App> Ui<A> {
                 focus: None,
                 hovered: None,
                 pressed: None,
+                keys: KeyboardState::new(),
                 drag: None,
                 overlays_at_top: false,
             },
@@ -424,6 +431,7 @@ impl<A: App> Ui<A> {
             needs_layout: false,
             size: Size::new(width, height),
             tab_cycles: true,
+            keyboard: held::Protocol::default(),
             mouse: mouse::Mouse::default(),
             overlays: overlay::Overlays::default(),
             rest: rest::Rest::default(),
@@ -1036,6 +1044,7 @@ impl<A: App> Ui<A> {
                 app.update(self, message);
                 self.running -= 1;
             }
+            Task::KeyRelease(key) => self.hand_out_release(app, &key),
         }
     }
 
