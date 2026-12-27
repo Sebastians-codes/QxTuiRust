@@ -131,7 +131,7 @@ impl Renderer {
     pub fn resize(&mut self, width: i32, height: i32) {
         assert!(width > 0 && height > 0, "a renderer of {width}x{height}");
         (self.width, self.height) = (width, height);
-        self.prev.clear();
+        // what it holds is not looked at before the next frame has replaced it
         self.prev.resize(width as usize * height as usize, Cell::EMPTY);
         self.request_clear();
     }
@@ -279,12 +279,13 @@ impl Renderer {
         }
         let draw_start = out.len();
 
+        let mut erased = false;
         if unknown && self.clear_pending {
             if self.clear_screen {
                 // default colours first: terminals erase in the current background. The
                 // screen is then known to be blank, so only what isn't needs sending
                 out.extend_from_slice(b"\x1b[0m\x1b[2J");
-                self.prev.fill(Cell::EMPTY);
+                erased = true;
                 skip_unchanged = true;
             }
             self.clear_pending = false;
@@ -316,6 +317,7 @@ impl Renderer {
             use_rep: self.use_rep,
             erase_with_background: self.erase_with_background,
             skip_unchanged,
+            erased,
             rows: only_written.then(|| back.row_dirty()),
         };
         let split = if self.relative_rows { 1 } else { self.threads };
@@ -564,6 +566,8 @@ struct Frame<'a> {
     erase_with_background: bool,
     /// Cells that are as in the last frame are jumped over.
     skip_unchanged: bool,
+    /// The terminal was just erased: it shows blanks, whatever the last frame was.
+    erased: bool,
     /// The rows to look at; all of them when `None`.
     rows: Option<&'a [bool]>,
 }
@@ -642,13 +646,7 @@ impl Frame<'_> {
 
     /// Writes a rect, and copies it to `prev`, its rows of the last frame: a second pass over a
     /// big frame would fetch both from memory again, on one core.
-    fn serialize_rect(
-        self,
-        out: &mut Vec<u8>,
-        pen: &mut Pen,
-        rect: DamageRect,
-        prev: &mut [Cell],
-    ) {
+    fn serialize_rect(self, out: &mut Vec<u8>, pen: &mut Pen, rect: DamageRect, prev: &mut [Cell]) {
         let bw = self.width;
         let w = bw as usize;
         let skip_unchanged = self.skip_unchanged;
@@ -659,6 +657,9 @@ impl Frame<'_> {
             let row_start = out.len();
             let at = y as usize * w;
             let row = &self.cells[at..at + w];
+            if self.erased {
+                prev.fill(Cell::EMPTY);
+            }
             // an image cell just past the damage takes its place from the last cell inside
             // it (see `settled`): it is part of this row's work
             let mut right = rect.right();
