@@ -217,6 +217,8 @@ impl KeyParser {
         while let Some((&b, tail)) = rest.split_first() {
             if self.state == State::Paste {
                 self.pasted(&mut rest);
+            } else if self.state == State::Csi && matches!(b, b'0'..=b';') {
+                self.parameters(&mut rest);
             } else {
                 rest = tail;
                 self.byte(b, now);
@@ -486,6 +488,25 @@ impl KeyParser {
         }
     }
 
+    /// Takes the digits and separators at the front of `rest` in one go: most of a mouse or
+    /// kitty report.
+    fn parameters(&mut self, rest: &mut &[u8]) {
+        while let Some((&b @ b'0'..=b';', tail)) = rest.split_first() {
+            self.parameter(b);
+            *rest = tail;
+        }
+    }
+
+    fn parameter(&mut self, b: u8) {
+        self.params.push(b);
+        // the first parameter only: stop at the first ';'
+        if b.is_ascii_digit() && !self.param_done {
+            self.param0 = push_digit(self.param0, b);
+        } else if b == b';' {
+            self.param_done = true;
+        }
+    }
+
     fn csi(&mut self, b: u8) {
         if b == b'<' && self.params.len == 0 {
             self.is_mouse = true;
@@ -493,13 +514,7 @@ impl KeyParser {
         }
         match b {
             0x30..=0x3f => {
-                self.params.push(b);
-                // the first parameter only: stop at the first ';'
-                if b.is_ascii_digit() && !self.param_done {
-                    self.param0 = push_digit(self.param0, b);
-                } else if b == b';' {
-                    self.param_done = true;
-                }
+                self.parameter(b);
                 return;
             }
             // an intermediate byte (the '$' of a mode report): read on to the final byte, or
