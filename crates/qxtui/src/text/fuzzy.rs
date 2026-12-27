@@ -52,6 +52,7 @@ impl Unit for u8 {
 }
 
 impl Unit for u16 {
+    #[inline]
     fn lower(self) -> Self {
         chars::to_lower(self)
     }
@@ -100,6 +101,17 @@ pub fn score_into(text: &str, query: &str, positions: &mut [usize]) -> Option<(i
         if !ascii {
             s.wide.clear();
             s.starts.clear();
+        }
+        if !ascii && positions.is_empty() {
+            // nobody asks where: no places to keep
+            s.wide.reserve(text.len());
+            for c in text.chars() {
+                match u16::try_from(u32::from(c)) {
+                    Ok(unit) => s.wide.push(unit),
+                    Err(_) => s.wide.extend_from_slice(c.encode_utf16(&mut [0; 2])),
+                }
+            }
+        } else if !ascii {
             for (at, c) in text.char_indices() {
                 for &unit in c.encode_utf16(&mut [0; 2]).iter() {
                     s.wide.push(unit);
@@ -154,7 +166,7 @@ pub fn score_into(text: &str, query: &str, positions: &mut [usize]) -> Option<(i
 
 /// Whether the text's unit at `i` is the term's at `j`. Half an emoji only counts beside its
 /// other half, or a query's emoji would be found in two others that share its halves.
-#[inline]
+#[inline(always)]
 fn eq<U: Unit>(text: &[U], i: usize, term: &[U], j: usize, case_sensitive: bool) -> bool {
     let (t, q) = (text[i], term[j]);
     if !(t == q || (!case_sensitive && t.lower() == q)) {
@@ -167,6 +179,7 @@ fn eq<U: Unit>(text: &[U], i: usize, term: &[U], j: usize, case_sensitive: bool)
     }
 }
 
+#[inline]
 fn class_of<U: Unit>(unit: U) -> CharClass {
     let unit = unit.into();
     match u8::try_from(unit) {

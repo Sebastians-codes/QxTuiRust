@@ -19,6 +19,7 @@ pub enum Class {
     Other,
 }
 
+#[inline]
 pub fn class(unit: u16) -> Class {
     // Han is most of Chinese and Japanese text: not worth a search each time
     if IDEOGRAPHS.contains(&unit) {
@@ -32,6 +33,9 @@ pub fn class(unit: u16) -> Class {
             b'\t'..=b'\r' | b' ' => Class::Space,
             _ => Class::Other,
         },
+        // the accented letters of Latin-1, without the two signs among them
+        Ok(0xc0..=0xde) if unit != 0xd7 => Class::Upper,
+        Ok(0xdf..) if unit != 0xf7 => Class::Lower,
         // the runs start at U+0080, so every unit from there falls in one
         _ => table::RUNS[table::RUNS.partition_point(|&(start, _)| start <= unit) - 1].1,
     }
@@ -53,6 +57,7 @@ const IDEOGRAPHS: std::ops::Range<u16> = 0x4e00..0xa000;
 const UNCASED: std::ops::Range<u16> = 0x2e80..0xa640;
 
 /// The unit in lower case, itself where it has none.
+#[inline]
 pub fn to_lower(unit: u16) -> u16 {
     if unit < 0x80 {
         return u16::from((unit as u8).to_ascii_lowercase());
