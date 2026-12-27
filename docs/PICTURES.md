@@ -1,21 +1,24 @@
 # Pictures and frames
 
-How an app built on QxTui shows a picture, a video or a game, and how hyq gets a way of its own for
-it. Nothing here is built yet. Each claim says where it comes from: **measured** (§1), **tried**
-(the trial of §1.3), **read** in code or a specification, or **guess**.
+How an app built on QxTui shows a picture, a video or a game in any terminal, and the reasons behind
+a faster way that hyq gets first and any other terminal can have too. Its messages are in a document
+of their own, [PICTURE-PROTOCOL.md](PICTURE-PROTOCOL.md); T and P numbers here are rules there.
+
+Nothing here is built yet. Each claim says where it comes from: **measured** (§1), **tried** (the
+trial of §1.3), **read** in code or a specification, or **guess**.
 
 In short:
 
 - An app hands over a picture or a frame and never sees how it travels (§2). Placement stays the
   placeholder cells of `render/image.rs`, so scrolling, clipping and overlays keep working.
-- **hyq's window makes every buffer and hands it out; it never takes one from a program.** The
-  program draws into it, says "frame n is ready", and gets it back when the window is done (§3). A
-  bad buffer can't take the window down because no program can give it one.
-- The same few messages serve both stages: first memory a program writes with the CPU (§4), then
-  memory its graphics card draws into (§5). Neither the session's server nor its loop touches a
-  pixel, or even sees a frame go by.
-- kitty through shared memory, kitty as compressed text and, last, sixel stay behind the same
-  interface for other terminals and for SSH (§6, §7).
+- **An app works the same in every terminal.** A fast way is used only after the terminal has said
+  it has it, and is left again without the app noticing (§3).
+- **The terminal makes every buffer and hands it out; it never takes one from a program** (§4). The
+  program draws into it, says "frame n is ready", and gets it back when the terminal is done. A bad
+  buffer can't take the terminal down because no program can give it one.
+- The same few messages serve every stage: memory a program writes with the CPU (§5), memory its
+  graphics card draws into (§6), and perhaps changed cells of text (§7). hyq's loop never touches a
+  pixel, or even sees a frame of pixels go by.
 
 ## 1. Today
 
@@ -88,14 +91,15 @@ every pixel compared.
 | AMD → NVIDIA | main memory, plain rows | 1.10 / 4.38 |
 | NVIDIA → AMD | main memory, plain rows | 0.45 / 1.15 |
 
-- The times were taken with buffers of the same kinds made by the program; with the window's own the
-  few frames of the pixel check were in the same range.
-- 3400 frames at 120 a second, NVIDIA to NVIDIA: 2.6 ms from the program's submit to drawn by the
-  window. Both sides' work on the card is in that, at the low clock a light load gives.
-- A ring of three takes 0.1 to 7 ms to make and 0.1 to 3 ms to take, at 1080p.
+- These times are with buffers the program made. With the window's own they are the same: 0.32 ms
+  against 0.33 over 600 frames at 1080p, NVIDIA to NVIDIA (a second person's run).
+- 120 frames a second, NVIDIA to NVIDIA: 1.1 to 1.3 ms from the program's submit to drawn by the
+  window over 600 frames, 2.9 to 3.2 over 3400 while other programs were busy. Both sides' work on
+  the card is in that.
+- A ring of three takes 0.1 to 7.5 ms to make and 0.1 to 7.3 ms to take, at 1080p.
 - The program can also map the window's buffer and write it with the CPU: a 1080p frame in 1.0 to
   1.8 ms on AMD, 2.3 on NVIDIA in cached memory (22 in uncached). The card reads it where it lies.
-- Against the rule of §3.4, with the window handing out the NVIDIA card's own memory to an AMD
+- Against the rule of §4.3, with the window handing out the NVIDIA card's own memory to an AMD
   program: the *program* lost its device; the window went on.
 
 ## 2. What an app sees
@@ -103,13 +107,14 @@ every pixel compared.
 ```rust
 let cover = cx.ui.picture(Still::png(bytes));            // or Still::pixels(size, format, bytes)
 let (screen, mut frames) = cx.ui.video(size, Format::Bgrx);
-canvas.picture(rect, cover.id(), clip, bg);              // in paint: the placeholder cells
+canvas.picture(rect, cover.id(), clip, bg);              // in paint: the picture's cells
+let can = cx.ui.pictures_can();          // colours (Full | Few | Blocks), a video's size and rate
 ```
 
 `Picture` is a handle: dropping it takes the picture off the terminal. The library keeps a still's
 bytes and sends them again when the terminal has forgotten them, so `GraphicsReset` is no app's
-business any more. A widget still returns `graphics()` from `watch` (docs/APP.md), for whether there
-are pictures at all and for the size of a cell.
+business any more. A widget still returns `graphics()` from `watch` (docs/APP.md), for the size of a
+cell and for drawing something else where pictures would only be blocks of colour.
 
 `Frames` is `Send`: the decoder's or renderer's thread owns it, and the loop has no part in a frame.
 
@@ -118,170 +123,219 @@ impl Frames {
     fn size(&self) -> Size;               // draw at this size: smaller than asked over a slow way
     fn begin(&mut self) -> Option<Frame>; // None: every buffer is in use; draw later, never block
     fn put(&mut self, pixels: &[u8], stride: usize);           // pixels that already lie somewhere
-    fn wait(&mut self, limit: Duration) -> Wait;               // Draw | Ring | Hidden | Late | Gone
+    fn wait(&mut self, limit: Duration) -> Wait;               // Draw | Hidden | Late | Over
     fn shown(&self) -> Option<Shown>;     // which frame was last on screen, when, and the refresh
     fn resize(&mut self, size: Size);     // same picture, same cells; the old frame stays meanwhile
-    fn on_card(&mut self, card: &Card) -> Option<CardRing>;    // stage two; None: write by the CPU
+    fn with_card(self, card: Card) -> CardFrames;              // for a program that draws with one
 }
 impl Frame<'_> {
     fn rows(&mut self) -> Rows<'_>;       // the shared buffer itself, with its stride
     fn age(&self) -> u32;                 // frames since this buffer was drawn; 0: draw all of it
     fn show(self, changed: &[Rect]);      // empty: all of it
-    fn show_when(self, done: OwnedFd);    // a sync file: the card is still drawing
 }
 ```
 
-**The latest frame wins.** `show` replaces a frame that was not taken yet; nothing queues.
+**The latest frame wins.** `show` replaces a frame that was not taken yet; nothing queues. `put`
+turns other pixel orders into the one the terminal takes. `Over` means the app dropped the picture
+itself; a terminal that goes away is not the app's concern.
 
-`put` turns other pixel orders into the one the terminal takes. `on_card` is told the program's card
-and what it can write, and gives the ring's descriptors, format, stride and modifier; `Wait::Ring`
-says there is a new ring (another size, another window) and to ask again.
+**With a card** a frame lies in one of two places, and the program is told which each time:
+
+```rust
+struct Card { device: u64, modifiers: Vec<u64> }           // which card draws, and what it can write
+impl CardFrames {                         // size, wait, shown and resize as above
+    fn begin(&mut self) -> Option<Target<'_>>;
+}
+enum Target<'a> {
+    Memory(Frame<'a>),                    // read back and write the rows, as without a card
+    Card(CardFrame<'a>),
+}
+impl CardFrame<'_> {
+    fn ring(&self) -> &CardRing;          // another `id` than last time: take its buffers in anew
+    fn buffer(&self) -> usize;            // draw into ring().buffers[this]
+    fn show(self);                        // the card is done
+    fn show_when(self, done: OwnedFd);    // or it is still drawing, and this sync file says when
+}
+struct CardRing {
+    id: u64, buffers: Vec<OwnedFd>,
+    size: Size, format: Format, stride: u32, offset: u64, modifier: u64,
+}
+```
+
+There is no way to have only `Card`: the compiler asks for the other arm, which is the one every
+other terminal needs. Pixels can't be written to a `CardFrame`, for it may be memory the CPU can't
+reach.
 
 | App | Today | With this |
 |---|---|---|
 | Xidian, QxSpot, QxFiles (previews, thumbnails, PDF) | `Kitty.cs`: PNG once, place, place again on a new size, send again after a reset | `picture` + `canvas.picture`; fitting to cells is one function here |
 | QxCord, QxFiles video | decode off thread, compress, base64, a new id on each resize | `video`, `begin`/`show` on the decoder's thread, `resize` |
 | QxCord animated pictures | one kitty image per GIF frame | one `video` that only runs while `wait` says `Draw` |
-| QxEngine | own ring of files, tiles, no word back from the terminal | `video`; `on_card` in stage two; `wait` paces the game |
-
-Which way is used: `App::pictures(Ways)` can switch one off, as `KittyGraphics` does now. Text half
-blocks stay what they are in QxCord: a widget's own answer to `graphics()` being `None`.
+| QxEngine | own ring of files, tiles, no word back from the terminal | `video`; `with_card` in stage two; `wait` paces the game |
 
 Where it lives: the ways are in `terminal` (bytes, sockets, descriptors), the handles and their
 keeping in `core`. No new dependency: `rustix` has the calls (features `net` and `mm`), and only the
 mapping is `unsafe`.
 
-## 3. hyq's own way
+## 3. The same in every terminal
 
-### 3.1 Asking
+The rule before all others here: an app works the same in every terminal and only goes without the
+faster way.
 
-A descriptor can't travel through a terminal, so the program asks through the terminal and then
-connects beside it:
+- **Only after a yes.** The app starts in the ordinary way and changes over when the terminal has
+  answered. No answer, SSH, tmux, a refusal: it stays where it is. The terminal's name is never
+  looked at for this.
+- **Back at any moment.** The connection ends, a ring is refused or withdrawn, a message can't be
+  sent: the library takes the next way down for that picture. It still has a still's bytes and,
+  mapped, a video's last frame, and sends them again; only a frame that lies on a card must be drawn
+  anew, and `wait` says `Draw`. The picture's cells don't change, so nothing moves.
+- **Nothing only in hyq.** Every call of §2 works over every way. What a way can't do well it does
+  smaller or slower, and `pictures_can` and `Frames::size` say so beforehand. An app may use that to
+  show a still instead of a video; it is never told why.
 
-1. The program sends XTGETTCAP for `hyq-pictures`, with its other questions at the start. hyq
-   already answers XTGETTCAP (**read**); other terminals answer "unknown" or nothing. An environment
-   variable would save the question, but it is wrong inside tmux.
-2. hyq answers with a version, the path of a socket in its runtime folder and a random token that
-   stands for this pane.
-3. The program connects and says the token. The socket's folder is the user's alone, and the other
-   side's user id is checked (`SO_PEERCRED`).
-4. No answer, no such path, a refused token: the next way. **This is all SSH needs**: the path is
-   not there on the other machine, and if another hyq runs there the token is not its own.
+### 3.1 The ways, and how one is chosen
 
-### 3.2 Who talks to whom
+The first that works:
+
+1. **shared buffers on the card**, if the program draws with one;
+2. **shared buffers in memory**;
+3. **kitty, shared memory**, if the terminal is on this machine: it is asked once to read a small
+   file and says whether it could (`a=q`), which also settles SSH;
+4. **kitty, compressed text**;
+5. **sixel** (§8);
+6. **blocks**: two colours a cell with `▀`. The library makes them when a frame is shown, on the
+   app's thread. This works wherever text does, so no app needs an answer of its own for terminals
+   without pictures, as QxCord has today.
+
+`App::pictures(Ways)` can switch one off, as `KittyGraphics` does now.
+
+For kitty through memory the library asks for an answer to each frame, which QxEngine doesn't, so
+that it needn't trust eight files to be enough. (That kitty and Ghostty answer `a=f` like other
+commands is **read** in the protocol, not tried.) An RGBA frame costs hyq about 15 % less CPU than an
+RGB one: 14.5 ms against 17.0. (The totals in §1.2 say a quarter, but fewer RGBA frames were shown.)
+What suits kitty and Ghostty is to be measured there.
+
+Over compressed text `Frames::size` is at most 960x540: §1 shows what a 1080p frame costs there. The
+terminal scales it up to the same cells, so nothing moves.
+
+### 3.2 The test that proves it
+
+`every_way_shows_the_same`, in `crates/qxtui/tests/ways.rs`. One seeded script of an app: text, wide
+characters, pictures that are moved, clipped, covered and resized, video frames, scrolling, another
+program printing in between. It runs once over each way against the emulator the tests already have
+(`testing::TerminalScreen`), which learns the terminal's side of each way; the shared buffers go
+over a real socket. At a random step the way breaks: no answer, `Refused`, `Gone`, `Move`, a
+hang-up, a terminal that stops reading.
+
+After every step all screens must be equal to the one of plain kitty text: each cell's character,
+colours and style, the cursor, and in each picture cell the same part of the same frame. Pixels must
+be equal where a way carries them all, and close, by a limit written in the test, where it has fewer
+colours or a smaller picture. As with the parity tests, it counts only once three deliberate breaks
+were caught.
+
+Two more stand beside it: in hyq the same script against its real emulator, window detached and
+attached again on the way, and the test client of §10, for terminals that aren't ours.
+
+## 4. Shared buffers: why they are as they are
+
+### 4.1 A protocol for any terminal
+
+hyq gets it first, but nothing in it is hyq's: no name, no wgpu, no split into server and window. A
+terminal in one process never uses `Move`; one with OpenGL makes its buffers with GBM instead of
+Vulkan (**guess**: EGL can take them in, NVIDIA's included); one that only wants stage one leaves
+out `CARD` and never deals with a graphics card's memory. macOS and Windows would swap what is
+attached to a message, not the messages (annex B there; from knowledge, not tried).
+
+**The question** is XTGETTCAP, because a descriptor can't travel through a terminal, an environment
+variable is wrong inside tmux, and hyq and several other terminals answer it already (**read** for
+hyq). It is a new question for QxTui, asked with the others at the start.
+
+**The name** is the user's to pick. `framelink` stands in both documents until then.
+
+| | For | Against |
+|---|---|---|
+| `framelink` | one short word, can be searched for, fits pictures and cells | says little by itself |
+| `shared-frames` | says what it is | two common words, hard to search for |
+| `term-buffers` | says whose buffers they are | sounds like the text buffer |
+
+Whether one of them is taken by something else has not been looked up.
+
+### 4.2 hyq's parts
 
 ```
 program ──(pty: cells and placement)──▶ hyq's server ──▶ hyq's window
-   ▲                                                        │
-   └──────── one SOCK_SEQPACKET connection: frames ─────────┘
+   ▲                                      │    ▲              ▲
+   │                                      │    │              │
+   ├──── first connection: Move, Hidden ──┘    └─ hands out ──┤
+   └──── one connection for each window: frames ──────────────┘
 ```
 
-The server accepts the connection, checks the token, and passes **the connection itself** on to the
-window, keeping a copy, all on a thread of its own. From then on program and window talk directly.
-So:
+The server takes the first connection, checks the token, and keeps it, on a thread of its own. For
+each window that attaches it makes a **fresh pair of sockets**, gives one end to the window and
+sends the other to the program with `Move`. (Were the program's own connection handed on, an old
+window and a new one would read from the same queue and take each other's messages.) The window gets
+its end over a connection it opens to the same socket, since the stream it attaches with carries
+bytes only. So:
 
 - the session's loop does nothing per frame: a video can't make another pane wait (§1.2);
-- a window that closes doesn't hang the program up: the server's copy keeps the connection, and
-  while there is no window the server answers `Hidden`;
-- a pane that ends has its connection shut down by the server.
+- a window that closes or hangs doesn't hang the program up: the first connection stays, and the
+  server says `Hidden` there while nobody is attached;
+- a new window is a new start, on whatever card it is;
+- a pane that ends has its connections shut down by the server.
 
 The window reads on **a thread of its own for pictures**. Its UI thread learns only "picture 7 has a
-new frame, repaint", and never copies or converts pixels.
+new frame, repaint", and never copies or converts pixels. That one thread serves all panes, so it
+never blocks: not on sending (T8), not on a fence (T22), not on decoding a still (T25).
 
-### 3.3 The messages
+hyq's server must also learn to keep the placement of a picture whose pixels it never sees (T26).
 
-Fixed little-endian words, one message a packet, 4 KiB at most, descriptors attached to the message
-they belong to. A picture's id is the one its placeholder cells carry. Seqpacket keeps messages
-whole, so either end can be handed over between two of them.
+### 4.3 No program's buffer ever gets into the window
 
-| From | Message | Says |
-|---|---|---|
-| window | `Hello` | version, features; the window's card (its device number); limits; also sent by each new window: "tell me again what you show" |
-| program | `Hello` | version, features |
-| program | `Picture` | id, size, pixel format, colour, alpha (none, straight, premultiplied), buffers wanted; written by the CPU, or by *this* card with *these* modifiers; or a still of so many encoded bytes |
-| window | `Buffers` | id, generation, stride, offset, modifier, the descriptors |
-| window | `Refused` | id, why: the library takes the next lower way for this picture |
-| program | `Ready` | id, generation, buffer, frame number, when it was begun, up to 16 changed rectangles, maybe a sync file |
-| window | `Free` | id, generation, buffer |
-| window | `Next` | id, the frame last shown, when (`CLOCK_MONOTONIC`), the refresh time: draw the next one |
-| window | `Hidden` | id: nobody sees it, draw nothing until `Next` |
-| program | `Drop` | id |
-
-**Growing without breaking.** A side sends only what the other's `Hello` lists. An unknown message
-is skipped, and words after the known ones are ignored, so a message can gain fields. Formats are
-DRM's four-letter codes and colour is a number (0: sRGB). 10-bit and floating point pictures have
-codes there already, so HDR needs a feature bit and no new message. Until hyq's own window can be
-more than 8 bit it refuses them.
-
-**Placement stays in the terminal**: kitty's own virtual placement (`a=p,U=1,c=,r=`) and placeholder
-cells, whichever way the pixels go. They are in the same output as the text around them, so a
-picture never moves before or after its text. (hyq's server must learn to accept the placement of a
-picture whose pixels it never sees.) The window draws the newest ready frame over the cells it sees,
-scaled on the card.
-
-**Several pictures** share the connection; each has its own ring and its own pace.
-
-### 3.4 Rules that can't be broken from outside
-
-**No program's buffer ever gets into the window.** The trial showed why: an NVIDIA buffer in the
-card's own memory is accepted by AMD's driver without an error, and the first use loses the whole
-device, the window with it (**tried**). Checking what comes in would never be complete, so nothing
-comes in:
-
-1. The window tells its card in `Hello`, before anything is shared.
-2. The program says which card would draw, and what that card can write.
-3. The window picks and *makes* the buffers. Same card: the best modifier both know, in the card's
-   memory. Any other card, or the CPU: plain rows (`LINEAR`) in main memory. The program has no say
-   in the memory. Only modifiers with one plane and without compression, whose extra data a program
-   could garble (both cards' best ones in the trial are of that kind).
-4. The only descriptor the window takes is a sync file, which it waits for with `poll` and never
-   gives to the driver. A wrong one only means this picture shows no new frame.
+The trial showed why: an NVIDIA buffer in the card's own memory is accepted by AMD's driver without
+an error, and the first use loses the whole device, the window with it (**tried**). Checking what
+comes in would never be complete, so nothing comes in (T18). The window picks memory, layout and
+modifier, and counts what it gives out: 256 MiB a pane (a 4K ring of three is 95 MiB).
 
 The danger moves to the program, which takes the window's buffer into *its* driver. There the
-library **tries a new kind of buffer on a throwaway device first**: the trial lost that device and
-the real one went on working. If it fails, the program asks again for memory written by the CPU.
-Should hyq ever have to take a buffer it didn't make, the same goes for the window. **Tried** too:
-the throwaway device was lost after a second, the window's own lived; a good buffer passes in 1 to
-2.5 ms.
+library **tries a new kind of buffer on a throwaway device first** (P13): the trial lost that device
+and the real one went on working. That took a second; a good buffer passes in 1 to 2 ms.
 
-What no protocol can prevent: a program that hangs the whole card. That is so today with any game on
-the same card, and hyq's gpui already makes itself a new device after a loss (**read**).
+What else could come in from outside, and what stops it:
 
-Also:
+| | |
+|---|---|
+| A buffer number, generation or rectangle that isn't true | checked before use: ignored, or the connection ends (T10, T13, T14) |
+| Memory made shorter under the window's hands | sealed before it is handed out (T17) |
+| A PNG changed while it is decoded | copied first (T25) |
+| A sync file that never ends, or isn't one | `poll` on it, never the driver; costs the program its frame (T22) |
+| A program that is stopped, or never reads | the window never waits to send, and keeps only the latest (T8) |
+| `Ready` before the card is done, or drawing after `Ready` | tears this one picture (§6.3) |
+| Another program of the user | nothing has a name in the file system, unlike today's files in `/dev/shm`, and it doesn't know the token |
+| A program that keeps the whole card busy | **nothing.** That is so today with any game on the same card (§6.3), and hyq's gpui makes itself a new device after a loss (**read**) |
 
-- **Memory.** The window makes the buffers, so it counts them: 256 MiB a pane (a 4K ring of three is
-  95 MiB), and no picture larger than the card's largest texture. Past that, `Refused`.
-- **Shrinking.** Memory for the CPU is sealed against shrinking and growing before it is handed out,
-  so a program can't make the window's read fault.
-- **Who may open whose buffers.** Nobody: nothing has a name in the file system. A descriptor goes
-  to the program that knows the pane's token and to no other. (Today's `/dev/shm` files can be
-  opened by every program of the user.)
-- **Tearing.** A buffer belongs to one side at a time, from `Ready` to `Free`. A program that breaks
-  this tears its own picture and nothing else.
-
-### 3.5 Life and death
+### 4.4 Life and death
 
 | What happens | Then |
 |---|---|
-| The program dies | The connection hangs up. The window keeps the last shown frame while its cells are there (**tried**: it can still be drawn) and lets go of the rest. |
-| The window closes, or another takes the session over | No `Next` comes, so nothing is drawn. The new window says `Hello`; the library asks for new buffers, copies the last frame over from the old ones (still mapped) and sends stills again. A program that draws with its card is told `Ring` and draws once more. New buffers, because the new window may be on another card. |
+| The program dies | The connections hang up. The window keeps the last shown frame while its cells are there (**tried**: it can still be drawn) and lets go of the rest. |
+| The window closes, or another takes the session over | `Hidden`, or `Move` to the new one. The library asks for new buffers there, copies the last frame over from the old ones (still mapped) and sends stills again; a program that draws with its card draws once more. |
 | hyq's server ends | The pane ends with it, as now. |
-| Several windows on one session | hyq attaches one at a time today, and so does this. More would need buffers per window. |
-| tmux inside hyq | tmux should not pass the question on (**guess**), so one of the other ways is used. |
-| The size changes | The old ring stays and the terminal scales its last frame until the first frame of the new one, so nothing flickers. A new ring is made once the size has rested for 100 ms, on the picture thread: on NVIDIA, making and freeing buffers holds up other threads' submits for some milliseconds (known from an earlier project). |
+| Several windows on one session | hyq attaches one at a time today. With more, the server would send the program to one of them, which shares with the others: the protocol sees one terminal. |
+| tmux inside hyq | tmux doesn't pass the question on (**guess**; the library never wraps it, P2), so another way is used. |
+| The size changes | The old ring stays and the terminal scales its last frame until the first frame of the new one (T15), so nothing flickers. The library asks for a new ring once the size has rested for 100 ms; the window makes it on the picture thread: on NVIDIA, making and freeing buffers holds up other threads' submits for some milliseconds (known from an earlier project). |
 
-### 3.6 What is taken from Wayland and PipeWire
+### 4.5 What is taken from Wayland and PipeWire
 
 From knowing these protocols, not from reading them again for this.
 
 | Idea | From | Brings | Costs |
 |---|---|---|---|
-| The viewer names its card and what it can take first | linux-dmabuf feedback | the right buffer at once, the rule of §3.4 | one message |
-| The viewer makes the buffers | PipeWire lets either side allocate | no foreign buffer in the window; it counts the memory | a little Vulkan in hyq's gpui (§5.2) |
+| The viewer names its card and what it can take first | linux-dmabuf feedback | the right buffer at once, the rule of §4.3 | one message |
+| The viewer makes the buffers | PipeWire lets either side allocate | no foreign buffer in the window; it counts the memory | a little Vulkan in hyq's gpui (§6.2) |
 | Draw when told, nothing when hidden | frame callbacks | no frame drawn for nothing (at 240 a second hyq now throws three of four away, for 2.5 cores); a hidden game costs nothing; a frame begun on time doesn't wait for a repaint, up to 16 ms at 60 Hz | `Next`, `Hidden` |
 | Say when it was shown | presentation-time | a video keeps to its sound, a game to its step | a time in `Next`; the exact one needs that protocol in gpui, until then it's the time of the frame callback |
-| An explicit "done drawing" | drm-syncobj, sync files | the window never waits for a slow game and never shows half a frame | one descriptor a frame |
-| Changed rectangles with the age of a buffer | damage, buffer age | §4: a small change to a big picture uploads only that | bookkeeping in the library |
+| An explicit "done drawing" | drm-syncobj, sync files | the window never shows half a frame | one descriptor a frame |
+| Changed rectangles with the age of a buffer | damage, buffer age | §5: a small change to a big picture uploads only that | bookkeeping in the library |
 
 Left out, because they bring nothing here:
 
@@ -294,7 +348,7 @@ Left out, because they bring nothing here:
   ms at 1080p), but text over a picture and clipped or scrolled pictures would each need special
   care.
 
-## 4. Stage one: memory the CPU writes
+## 5. Stage one: memory the CPU writes
 
 A ring of three buffers, made by the window: sealed `memfd`s in the pixel order the window uploads
 (B, G, R, A), rows padded as the card wants them. `begin` gives a free one, already mapped.
@@ -324,11 +378,11 @@ cached memory on NVIDIA. Taken when stage two is in, since it needs the same cod
 stays for cards without it. Handing a `memfd` itself to the card works on NVIDIA and is refused by
 AMD (**tried**), so it is no way for both.
 
-## 5. Stage two: memory the program's card draws into
+## 6. Stage two: memory the program's card draws into
 
-### 5.1 The path of a frame
+### 6.1 The path of a frame
 
-The program's renderer draws into, or copies into, buffer *i* of the ring and calls `show` once its
+The program's renderer draws into, or copies into, the buffer it was given and calls `show` once its
 card is done (or `show_when` with a sync file before that). The frame is then the newest, and the
 next repaint samples it. When that repaint's work on the card is finished, the buffer before it is
 `Free`.
@@ -347,7 +401,7 @@ of the window.
 and gives the buffer back at once. An integrated card draws from where it lies (0.45 against 0.69
 ms): its memory is the same.
 
-### 5.2 What each side needs
+### 6.2 What each side needs
 
 - **hyq's gpui** (wgpu 31): wgpu turns on the needed extensions by itself (**tried**: hyq's way of
   making its device is enough). It has no call to make a buffer for others, so `gpui_wgpu` makes the
@@ -356,50 +410,80 @@ ms): its memory is the same.
   stays in the vendored gpui. wgpu doesn't record the change of owner that Vulkan asks for around
   foreign use; it is recorded by hand, as the trial does. (Leaving it out gave right pixels too on
   all three pairs; the specification still asks for it.)
-- **QxTui**: nothing beyond the messages; it has no graphics code. `on_card` only passes descriptors
-  and numbers on.
+- **QxTui**: nothing beyond the messages; it has no graphics code. `CardRing` only passes
+  descriptors and numbers on.
 - **A program with wgpu 31 or Vulkan** can take those as they are. **QxEngine can't yet**: the wgpu
   library it uses (Silk.NET 2.23) has no way to a texture's Vulkan side (**read**). It needs a newer
   one or a small Rust helper; until then it uses stage one, where only the read-back stays.
 - **A video decoder on the card** (VA-API, NVDEC) makes its own surfaces: it copies them into the
   ring on the card.
 
-### 5.3 Synchronisation
+### 6.3 Synchronisation
 
-The window is told of a frame when the card is done, or with a sync file that says when. **Tried**
-with a frame that is wrong until its last command: announced too early, the window showed frames
-with up to all pixels wrong on every pair but AMD to AMD; done either right way, none.
-
-The usual way is the plain one: the program waits for its own fence on a thread and then says
-`Ready`. It is no slower (2.6 ms from submit to drawn, 2.8 with the sync file) and avoids a trap: on
+The window is told of a frame when the card is done, or with a sync file that says when. The usual
+way is the plain one: the program waits for its own fence on a thread and then says `Ready`. It is
+not slower to speak of (1.3 ms from submit to drawn, 1.1 with the sync file) and avoids a trap: on
 an older driver, NVIDIA's submit call stalled for 10 to 120 ms now and then when it had to make a
-sync file (an earlier project's measurement; 3400 frames here showed none). The sync file is for
-programs that have one already, such as decoders.
+sync file (an earlier project's measurement; in 3400 frames here the longest was 3.2 ms). The sync
+file is for programs that have one already, such as decoders.
 
-On AMD the kernel also makes the window's work wait for a program's unfinished work on the same
-buffer (seen in the trial as longer waits and no wrong pixel). The window only uses finished frames,
-so it meets this only with a program that writes to a buffer it has given away.
+**A `Ready` that comes too early** tears the program's own picture. **Tried** with frames that are
+wrong until their last command, 1080p, six frames each ("wrong": five or six of them):
 
-## 6. The ways, and how one is chosen
+| Program → window | Used at once | After `poll` on the buffer's descriptor (T21) |
+|---|---|---|
+| AMD → AMD, compute queue | wrong | all right |
+| AMD → AMD, graphics queue | all right: the card works through one queue in order | all right |
+| AMD → NVIDIA | wrong | all right |
+| NVIDIA → NVIDIA | wrong | wrong: the driver always says "done" |
+| NVIDIA → AMD | not run | wrong, for the same reason |
 
-The first that works:
+So the window polls each buffer before it uses it. That costs 2 to 7 µs when it is done and catches
+the mistake of an AMD program. A program that draws *after* `Ready` does the same to itself, and
+`poll` catches it only if the drawing had begun.
 
-1. **hyq, card**, if the program draws with a card;
-2. **hyq, memory**;
-3. **kitty, shared memory**, if the terminal is on this machine: it is asked once to read a small
-   file and says whether it could (`a=q`), which also settles SSH;
-4. **kitty, compressed text**;
-5. **sixel**.
+**A busy card is another matter, and no protocol helps.** While an AMD program kept the card's one
+graphics queue busy for 400 ms, the window waited as long to draw its shared buffer (422 ms) as to
+draw only a texture of its own that nobody shares (401 ms); `poll` changed nothing about that. With
+the same work in the card's compute queue the window drew in about 1 ms all the while. So it isn't
+the buffer that holds the window up, and any program with such frames freezes hyq today. On NVIDIA
+it doesn't happen (1.2 ms). Whether a queue of higher priority would help the window on AMD is in
+§11.
 
-For kitty through memory the library asks for an answer to each frame, which QxEngine doesn't, so
-that it needn't trust eight files to be enough. RGBA costs hyq a quarter less than RGB (§1.2); what
-suits kitty and Ghostty is to be measured there. (That they answer `a=f` like other commands is
-**read** in the protocol, not tried.)
+## 7. Stage three, perhaps: changed cells
 
-Over compressed text `Frames::size` is at most 960x540: §1 shows what a 1080p frame costs there. The
-terminal scales it up to the same cells, so nothing moves.
+The same connection, ring and words can carry text: a QxTui frame as the cells that changed, instead
+of escape codes that hyq parses again. The layout is annex A of the protocol, a sketch until numbers
+say it is worth building: how much of a frame is writing the codes, moving them through the pty and
+parsing them is being measured for each scene and size. **Nothing of it is built before that.** What
+it could save at most is exactly those three parts, less one copy and check of the cells.
 
-## 7. Sixel, built last
+The hand-over is made to fit now, and two things follow from what must be kept:
+
+- **Cells go to hyq's server, pictures to its window.** The server owns the screen, and everything
+  that reads it. So cells use the first connection, which stays the server's, and never a moved one.
+- **The mark in the output is the "ready".** Pixels may overtake text; cells may not. A mark of some
+  forty bytes stands in the pty where the escape codes would have stood, and hyq's loop applies the
+  frame when it gets there, as it already stops parsing at each picture command (**read**).
+
+| To keep | How |
+|---|---|
+| scrollback, selection, search, copy mode, reflow, agents reading panes | the cells are written into the emulator's own grid, so all of it reads what it reads today |
+| detach and attach, several windows | windows get their rows from the server as now; the program doesn't notice |
+| order against other output on the pane | the mark, also between lines another program prints |
+| lines for the history | are printed; a frame of cells never reaches the history |
+| a program that dies in the middle of a frame | no mark, nothing shown; behind the mark, a whole frame |
+| a size that changes meanwhile | what lies outside is cut, as with text; the app paints the new size anyway |
+| a bad or missing frame | the server says `Gone`, the library sends the whole screen as escape codes |
+| recorders, `script`, tmux in between | the server gives cells only to a program whose terminal is the pane's own pty; otherwise the text must pass through |
+
+A frame that wasn't taken is no base for the next one, and none may be left out. The presenter
+already works by that rule when its writer is busy.
+
+The server's loop does touch these cells, unlike pixels: it copies and checks them in place of
+parsing the same cells from text. If that isn't clearly less, the stage isn't built.
+
+## 8. Sixel, built last
 
 For foot, Windows Terminal, xterm, Konsole and others with sixel and without kitty pictures.
 
@@ -417,10 +501,10 @@ from the first byte written until it answers the question sent after it):
 | Size | Reduce colours | Encode | Text | foot takes it in |
 |---|---|---|---|---|
 | 480x270 | 0.4 ms | 0.5 ms | 129 KiB | 1.4 ms |
-| 960x540 | 1.6 ms | 2.0 ms | 466 KiB | 10.7 ms |
-| 1920x1080 | 6.7 ms | 9 to 10 ms | 1.8 MiB | 31 ms |
+| 960x540 | 1.6 ms | 1.9 ms | 466 KiB | 10.7 ms |
+| 1920x1080 | 6.4 ms | 8.9 ms | 1.8 MiB | 31 ms |
 
-Pure noise, the worst case, is five times that: 632 KiB and 3.1 ms to encode at 480x270. Over a
+Pure noise, the worst case, is five times that: 632 KiB and 2.7 ms to encode at 480x270. Over a
 network the text decides: 480x270 at 15 a second is 2 MB/s.
 
 **Without placeholder cells.** Sixel paints pixels at the cursor, and the terminal ties them to the
@@ -445,7 +529,7 @@ at 480x270 and grows to 960x540 at most, where the answers come fast enough. Als
 several moving pictures at once; a picture shown again after a detach without sending it anew; text
 over a picture that still shows between the letters.
 
-## 8. Targets
+## 9. Targets
 
 The bar is kitty through shared memory as measured in §1 on an NVIDIA window; the other columns are
 targets, not results.
@@ -470,24 +554,31 @@ upload that took 0.9 (AMD) to 3.3 ms (NVIDIA) with a texture made anew for each 
 the texture makes up the difference on NVIDIA is the one **guess** in it. Stage two's come from
 §1.3.
 
-## 9. Building it
+## 10. Building it
 
 Each step stands on its own and ends in a number.
 
-1. **The interface** with kitty through memory and compressed text (§2, §6). Done when the screens
-   of all five apps can be written with it, and a frame costs no more than QxEngine's.
-2. **hyq, memory** (§3, §4): in hyq the question, the hand-over of the connection, the picture
-   thread, the surface primitive; here the messages. Done at the targets of §8, and when another
-   pane's wait is the same with and without a video.
-3. **Pacing**: `Next`, `Hidden`, times. Done when a hidden game draws nothing.
-4. **hyq, card** (§5): the ring in `gpui_wgpu`, the try on a throwaway device, a QxEngine that can
-   draw into it. Done at the targets on both cards and across.
-5. **Sixel** (§7).
+1. **The interface** with kitty through memory, compressed text and blocks (§2, §3). Done when the
+   screens of all five apps can be written with it, `every_way_shows_the_same` passes, and a frame
+   costs no more than QxEngine's.
+2. **Shared buffers in memory** (§4, §5): in hyq the question, the first connection and `Move`, the
+   picture thread, the surface primitive; here the messages. Done at the targets of §9, and when
+   another pane's wait is the same with and without a video.
+3. **A test client** for the protocol, a small program that runs in any terminal: it goes through
+   the T rules one by one, plays the broken program of §4.3 as well, and says which rule failed.
+   With it the document stops being a draft.
+4. **Pacing**: `Next`, `Hidden`, times. Done when a hidden game draws nothing.
+5. **Shared buffers on the card** (§6): the ring in `gpui_wgpu`, the try on a throwaway device, a
+   QxEngine that can draw into it. Done at the targets on both cards and across.
+6. **Sixel** (§8).
+7. **Changed cells** (§7), if the numbers are for it.
 
-Apart from this, hyq should stop decoding kitty frames on the session's loop: every program that
-uses kitty pictures holds up its session's other panes today, and will until it changes.
+Apart from this, hyq should stop reading and converting the frames of a kitty *animation* (`a=f`) on
+the session's loop: that is what QxEngine and QxCord's video send, and it holds up the session's
+other panes today. Pictures sent whole (`a=t`, `a=T`) already go to a worker of their own
+(**read**).
 
-## 10. Not known yet
+## 11. Not known yet
 
 - Whether `write_texture` on the picture thread makes the UI thread's submit wait (wgpu takes a
   lock; how long is to be measured in step 2).
@@ -496,4 +587,9 @@ uses kitty pictures holds up its session's other panes today, and will until it 
 - Cards other than these two, and Intel's: **guess** that they behave like AMD's, same driver
   family.
 - How the shared buffers behave when the window's card is short of memory.
+- Whether a queue of higher priority (`VK_EXT_global_priority`) keeps the window drawing on AMD
+  while a game fills the card's graphics queue. wgpu doesn't ask for one.
+- Whether a terminal other than hyq prints something when it is asked XTGETTCAP for a name it
+  doesn't know.
+- How much stage three would save (§7).
 - How terminals other than foot treat a sixel that is partly overwritten or scrolled.
