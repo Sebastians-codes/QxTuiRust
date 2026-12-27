@@ -78,7 +78,10 @@ impl<A: App> Ui<A> {
             self.size = size;
             self.take_size();
         } else if !self.order.is_empty() {
+            // a frame made before there was a terminal is on no screen
             self.renderer.resync();
+            self.needs_layout = true;
+            self.invalidate_all();
         }
         self.host = Some(Box::new(Host {
             terminal,
@@ -100,12 +103,13 @@ impl<A: App> Ui<A> {
             let started = self.timers.clock.now();
             self.turn(app);
             let work = self.timers.clock.now().saturating_sub(started);
-            let limit = self.sleep_limit();
+            let (busy, limit) = (self.frames_follow(), self.sleep_limit());
             let Some(host) = &mut self.host else { return };
             if self.quitting || host.terminal.closed() || host.presenter.ended() {
                 return;
             }
-            if let Some(pacer) = &mut host.pacer {
+            // only frames that follow one another are paced: input ends a sleep at once
+            if busy && let Some(pacer) = &mut host.pacer {
                 pacer.pace(work.as_secs_f64() * 1000.0, || host.terminal.resize_pending());
             }
             if limit != Some(Duration::ZERO) {
@@ -156,10 +160,12 @@ impl<A: App> Ui<A> {
         let Some(host) = &mut self.host else { return };
         host.parser.flush(now);
         self.hand_out_pastes(app);
-        while let Some(key) = self.host.as_mut().and_then(|host| host.parser.read_key()) {
+        while !self.quitting
+            && let Some(key) = self.host.as_mut().and_then(|host| host.parser.read_key())
+        {
             self.dispatch_key(app, &key);
         }
-        loop {
+        while !self.quitting {
             self.hand_out_pastes(app);
             let Some(event) = self.host.as_mut().and_then(|host| host.parser.read_mouse()) else {
                 break;
@@ -181,11 +187,9 @@ impl<A: App> Ui<A> {
 
     /// How long the loop may sleep; `None` until something wakes it.
     pub(super) fn sleep_limit(&self) -> Option<Duration> {
-        let marked = self.dirty.iter().any(|&w| w != 0);
-        if marked || self.needs_layout || self.tree_changed || self.resized || self.unsent {
-            return Some(Duration::ZERO);
-        }
-        if self.animating() {
+        // keys can be left over: a paste nobody took behind the last mouse event
+        let keys = self.host.as_ref().is_some_and(|host| host.parser.has_keys());
+        if self.frames_follow() || self.ask_again || keys {
             return Some(Duration::ZERO);
         }
         let due = [self.next_deadline(), self.settle_at].into_iter().flatten().min();
@@ -198,6 +202,13 @@ impl<A: App> Ui<A> {
             return Some(due.map_or(ESC_WAIT, |due| due.min(ESC_WAIT)));
         }
         due
+    }
+
+    /// Whether the next frame has something to do without anything coming in.
+    fn frames_follow(&self) -> bool {
+        let marked = self.dirty.iter().any(|&w| w != 0);
+        let changed = self.needs_layout || self.tree_changed || self.resized;
+        marked || changed || self.unsent || self.animating()
     }
 
     /// Waits until all that was sent is on the terminal, at most a second.
@@ -264,5 +275,10 @@ impl<A: App> Ui<A> {
         self.renderer.resync();
         self.needs_layout = true;
         self.invalidate_all();
+        // a release may have gone to whoever had the terminal
+        self.release_pressed();
+        if let Some(left) = self.store.hovered.take() {
+            self.invalidate(left);
+        }
     }
 }

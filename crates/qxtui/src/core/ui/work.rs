@@ -108,6 +108,7 @@ impl<A: App> Ui<A> {
         self.running += 1;
         app.update(self, message);
         self.running -= 1;
+        self.updates = self.updates.wrapping_add(1);
     }
 
     /// Hands out what has arrived, and what arrives while it does.

@@ -274,6 +274,10 @@ pub struct Ui<A: App> {
     /// The widgets whose `watch` is to be asked.
     watchers: Vec<u32>,
     tree_changed: bool,
+    /// How many updates have run.
+    updates: u32,
+    /// An update ran after the watches were asked: they are asked again at once.
+    ask_again: bool,
     needs_layout: bool,
 
     size: Size,
@@ -401,6 +405,8 @@ impl<A: App> Ui<A> {
             dirty: Vec::new(),
             watchers: Vec::new(),
             tree_changed: false,
+            updates: 0,
+            ask_again: false,
             needs_layout: false,
             size: Size::new(width, height),
             tab_cycles: true,
@@ -1048,6 +1054,7 @@ impl<A: App> Ui<A> {
         if self.tree_changed {
             self.rebuild_order();
         }
+        self.ask_again = false;
         // after the order, so that a widget new in this frame is asked in it
         self.check_watches(app);
         let laid_out = self.needs_layout;
@@ -1065,7 +1072,9 @@ impl<A: App> Ui<A> {
                 result = self.renderer.render(&mut self.base, out, false);
             }
         }
+        let updates = self.updates;
         self.settle(app);
+        self.ask_again = self.updates != updates && !self.watchers.is_empty();
         result
     }
 
