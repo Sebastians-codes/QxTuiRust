@@ -260,6 +260,17 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   2000. The parity test passes over only such lines the C# left plain, and gives them nothing
   that opens a block. Pinned by `a_line_is_coloured_up_to_the_cut_however_long` and
   `a_comment_opened_in_a_long_line_carries_to_the_next`.
+- **A hole ends only at its whole closer (a C# bug).** `Render/Syntax.cs` (`HoleEnd`,
+  `ScanString`): the hole ends at the first `}` or `)` whatever the closer is, and as many units
+  as the closer has are marked there unread, so an app's `}}` takes the closing quote, or in
+  the port's bytes ends inside a character. The port looks for the whole closer, and counts
+  nested `[]` for a closer that starts with `]`. No language it brings has such a closer.
+  Pinned by `a_hole_ends_only_at_its_whole_closer`.
+- **A fence after two others keeps its language (a C# bug).** `Render/Syntax.cs` (`Embed`,
+  `Unembed`) keeps the number of the host's block in one bit, so in an app's Markdown the third
+  block or a later one that embeds a language is read back as another. The port keeps the
+  whole number; the states of the first two are the C#'s. Pinned by
+  `a_fence_after_two_others_reads_the_language_it_names`.
 - **An empty text of a language matches nowhere (a C# bug).** `Render/Syntax.cs`: `Matches`
   finds an empty block opener everywhere and `FinishBlock` an empty closer at once, so a
   block with both never gets past its place, and the highlighter loops for ever. Here an empty

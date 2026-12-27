@@ -760,3 +760,46 @@ fn a_block_with_an_empty_closer_stays_open() {
     let tokens = lex_with(&language, &["x /* y", "a */ z"]);
     assert_eq!(tokens, [("/* y", Comment), ("a */ z", Comment)]);
 }
+
+#[test]
+fn a_hole_ends_only_at_its_whole_closer() {
+    let holes = |close: &str| Language {
+        interpolations: vec![Interpolation::new('"', "", "${", close)],
+        ..c_like("a")
+    };
+    let double = holes("}}");
+    // a lone brace is not the closer: the hole runs on, and no token ends inside a character
+    for line in ["\"${a}é\"", "\"${a}\"", "\"${a}", "\"${é}中}\""] {
+        let mut tokens = Vec::new();
+        tokenize(line, 0, &double, &mut { START }, &mut tokens);
+        for t in &tokens {
+            assert!(line.get(t.start..t.start + t.len).is_some(), "{line:?} {tokens:?}");
+        }
+        assert!(tokens.iter().all(|t| &line[t.start..t.start + t.len] != "}}"), "{line:?}");
+    }
+    let tokens = lex_with(&double, &["\"${ {1} }}é\""]);
+    has(&tokens, "}}", TokenKind::Escape);
+    has(&tokens, "1", TokenKind::Number);
+    has(&tokens, "é\"", TokenKind::String);
+    let tokens = lex_with(&holes("]"), &["\"${ a[1] ] 2\""]);
+    has(&tokens, "]", TokenKind::Escape);
+    has(&tokens, " 2\"", TokenKind::String);
+}
+
+#[test]
+fn a_fence_after_two_others_reads_the_language_it_names() {
+    let built_in = language("a.md");
+    let mut own = (*built_in).clone();
+    own.blocks.insert(0, Block::new("%%%", "%%%", TokenKind::Comment));
+    let lines = ["~~~rs", "let a", "~~~", "a *b*"];
+    assert_eq!(lex_with(&own, &lines), lex_with(&built_in, &lines));
+}
+
+#[test]
+fn a_fence_with_an_empty_closer_stays_open() {
+    let mut own = (*language("a.md")).clone();
+    own.blocks = vec![Block::new("~~~", "", TokenKind::String)];
+    let tokens = lex_with(&own, &["~~~", "x", "*b*"]);
+    assert_eq!(tokens.iter().map(|(text, _)| *text).collect::<Vec<_>>(), ["~~~", "x", "*b*"]);
+    assert!(tokens.iter().all(|&(_, kind)| kind == TokenKind::String), "{tokens:?}");
+}
