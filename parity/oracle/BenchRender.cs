@@ -20,6 +20,7 @@ internal static class BenchRender
             scenes[$"code-{w}x{h}"] = () => Code(w, h);
             scenes[$"plasma-{w}x{h}"] = () => Plasma(w, h);
             scenes[$"resize-{w}x{h}"] = () => Resize(w, h);
+            scenes[$"chinese-{w}x{h}"] = () => Chinese(w, h);
         }
         return scenes;
     }
@@ -175,6 +176,20 @@ internal static class BenchRender
             s.Back.Resize(nw, nh);
             s.Renderer.Resize(nw, nh);
             Page(s.Back, lines, 0);
+            return s.Render();
+        };
+    }
+
+    /// <summary>Wide characters only, every one changed each frame.</summary>
+    private static Step Chinese(int w, int h)
+    {
+        var s = new Screen(w, h);
+        var lines = new[] { "中文字符测试终端", "文中符字试测端终" }
+            .Select(part => string.Concat(Enumerable.Repeat(part, w / 8))).ToArray();
+        return frame =>
+        {
+            for (int y = 0; y < h; y++)
+                s.Back.WriteText(0, y, lines[(frame + y) % 2]);
             return s.Render();
         };
     }

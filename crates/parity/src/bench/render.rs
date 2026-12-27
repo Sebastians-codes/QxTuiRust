@@ -36,7 +36,7 @@ fn screen(w: i32, h: i32, paint: Paint) -> Box<dyn Scene> {
 type Make = fn(i32, i32) -> Box<dyn Scene>;
 
 pub(super) fn scenes() -> Vec<(String, Build)> {
-    let kinds: [(&str, Make); 7] = [
+    let kinds: [(&str, Make); 8] = [
         ("idle", idle),
         ("one-cell", one_cell),
         ("particles", particles),
@@ -44,6 +44,7 @@ pub(super) fn scenes() -> Vec<(String, Build)> {
         ("code", code),
         ("plasma", plasma),
         ("resize", resize),
+        ("chinese", chinese),
     ];
     let mut scenes = Vec::new();
     for (w, h) in [(200, 60), (600, 180)] {
@@ -228,6 +229,20 @@ fn resize(w: i32, h: i32) -> Box<dyn Scene> {
             b.resize(nw, nh, false);
             renderer.resize(nw, nh);
             page(b, &text, 0);
+        }),
+    )
+}
+
+/// Wide characters only, every one changed each frame.
+fn chinese(w: i32, h: i32) -> Box<dyn Scene> {
+    let lines = ["中文字符测试终端", "文中符字试测端终"].map(|part| part.repeat(w as usize / 8));
+    screen(
+        w,
+        h,
+        Box::new(move |b, _, frame| {
+            for y in 0..h {
+                b.write_text(0, y, &lines[(frame + y) as usize % 2], PLAIN);
+            }
         }),
     )
 }
