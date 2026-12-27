@@ -174,6 +174,17 @@ impl Presenter {
         true
     }
 
+    /// Whether a frame waits for the writer to take it.
+    pub fn waiting(&self) -> bool {
+        self.shared.state().waiting
+    }
+
+    /// Whether what is submitted now would have to wait.
+    pub fn busy(&self) -> bool {
+        let state = self.shared.state();
+        state.writing || state.has_work()
+    }
+
     /// Withdraws the frame the writer has not taken yet. Called before making a delta, it
     /// ensures that the delta replaces none.
     pub fn cancel_pending(&self) -> bool {

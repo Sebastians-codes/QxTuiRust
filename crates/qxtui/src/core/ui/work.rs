@@ -6,6 +6,7 @@ use super::{App, Store, Ui, WidgetId};
 use crate::core::jobs::{Cancel, Jobs};
 use crate::core::post::{Inbox, Post};
 use crate::core::widget::Tree;
+use crate::terminal::Waker;
 
 type Call<A> = Box<dyn FnOnce(&mut Ui<A>, &mut A) + Send>;
 
@@ -40,6 +41,10 @@ impl<A: App> Default for Work<A> {
 }
 
 impl<A: App> Work<A> {
+    pub(super) fn set_waker(&self, waker: Waker) {
+        self.inbox.set_waker(waker);
+    }
+
     pub(super) fn forget(&mut self, store: &Store<A>) {
         self.owned.retain(|(id, cancel)| {
             let stays = store.find(*id).is_some();

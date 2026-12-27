@@ -14,6 +14,7 @@ use crate::layout::{Content, Layout, NodeId, Style};
 use crate::render::{Cell, CellBuffer, RenderResult, Renderer, Style as CellStyle};
 use crate::{Rect, Size};
 
+mod run;
 mod time;
 mod work;
 
@@ -219,6 +220,13 @@ pub struct Ui<A: App> {
     /// The app's timers and everything that fires once; [`Due::Listed`] names a place here.
     listed: Vec<Option<Timer<A>>>,
     work: work::Work<A>,
+    /// The terminal, once one is connected.
+    host: Option<Box<run::Host>>,
+    /// Runs external programs in place of the `Ui`.
+    runner: Option<run::Runner>,
+    quitting: bool,
+    /// A change the writer had no room for yet: it goes with a later frame.
+    unsent: bool,
     settle_at: Option<Duration>,
 
     // kept for their capacity
@@ -319,6 +327,10 @@ impl<A: App> Ui<A> {
             spare: Some(Scheduler::new(Clock::default())),
             listed: Vec::new(),
             work: work::Work::default(),
+            host: None,
+            runner: None,
+            quitting: false,
+            unsent: false,
             settle_at: None,
             stack: Vec::new(),
             moved: Vec::new(),
@@ -901,14 +913,16 @@ impl<A: App> Ui<A> {
     pub fn frame(&mut self, app: &mut A, out: &mut Vec<u8>) -> RenderResult {
         self.settle(app);
         self.deliver_posted(app);
+        self.compose(app, out)
+    }
+
+    /// The rest of a frame, after what came from outside has been handled.
+    fn compose(&mut self, app: &mut A, out: &mut Vec<u8>) -> RenderResult {
         if std::mem::take(&mut self.resized) {
             // every cell starts over: keeping what overlaps would keep what widgets on their
             // way had painted over each other
-            self.base.resize(self.size.w, self.size.h, false);
-            self.renderer.resize(self.size.w, self.size.h);
+            self.take_size();
             self.settle_at = Some(self.timers.clock.now() + RESIZE_SETTLE);
-            self.invalidate_all();
-            self.needs_layout = true;
         }
         let settled = self.settle_at.is_some_and(|at| self.timers.clock.now() >= at);
         if settled {
@@ -926,14 +940,26 @@ impl<A: App> Ui<A> {
         }
         let painted = self.paint(app);
         let mut result = RenderResult::default();
-        if painted || laid_out || settled {
-            if settled {
-                self.renderer.request_clear();
+        if settled {
+            self.renderer.request_clear();
+        }
+        if painted || laid_out || settled || self.unsent {
+            self.unsent = !self.host.as_ref().is_none_or(|host| host.make_way(&mut self.renderer));
+            if !self.unsent {
+                result = self.renderer.render(&mut self.base, out, false);
             }
-            result = self.renderer.render(&mut self.base, out, false);
         }
         self.settle(app);
         result
+    }
+
+    /// Screen and renderer at the size there now is, with everything to be laid out and
+    /// painted again.
+    fn take_size(&mut self) {
+        self.base.resize(self.size.w, self.size.h, false);
+        self.renderer.resize(self.size.w, self.size.h);
+        self.invalidate_all();
+        self.needs_layout = true;
     }
 
     fn check_watches(&mut self, app: &A) {

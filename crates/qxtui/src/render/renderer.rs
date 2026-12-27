@@ -43,6 +43,18 @@ pub struct RenderResult {
     pub full_repaint: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Nothing,
+    /// `held` is `prev`.
+    Now,
+    /// One frame has been rendered since; the flags are what it was owed.
+    Before {
+        resync: bool,
+        clear: bool,
+    },
+}
+
 /// Turns frames into bytes, remembering what the terminal shows.
 ///
 /// The bytes of a frame are appended to the caller's buffer; a frame that changes nothing
@@ -65,6 +77,9 @@ pub struct Renderer {
     sent_caret: Option<Caret>,
     caret_shown: bool,
     bands: Bands,
+    /// What [`Renderer::hold`] kept.
+    held: Vec<Cell>,
+    holds: Held,
 
     /// The terminal's cursor for the next frame, in screen cells; `None` hides it.
     pub caret: Option<Caret>,
@@ -107,6 +122,8 @@ impl Renderer {
             sent_caret: None,
             caret_shown: false,
             bands: Bands::default(),
+            held: Vec::new(),
+            holds: Held::Nothing,
             caret: None,
             synchronized_output: true,
             use_rep: false,
@@ -135,6 +152,7 @@ impl Renderer {
         (self.width, self.height) = (width, height);
         self.prev.clear();
         self.prev.resize(width as usize * height as usize, Cell::EMPTY);
+        self.holds = Held::Nothing;
         self.request_clear();
     }
 
@@ -159,6 +177,30 @@ impl Renderer {
     /// The next frame erases the screen first.
     pub fn clear_pending(&self) -> bool {
         self.resync && self.clear_pending
+    }
+
+    /// Keeps what the terminal shows now, so that the next frame can be taken back with
+    /// [`Renderer::undo`]. It copies the screen: for when that frame may have to wait.
+    pub fn hold(&mut self) {
+        self.held.clone_from(&self.prev);
+        self.holds = Held::Now;
+    }
+
+    /// Whether the last frame can be taken back.
+    pub fn can_undo(&self) -> bool {
+        matches!(self.holds, Held::Before { .. })
+    }
+
+    /// The frame rendered since [`Renderer::hold`] never reached the terminal: the next one
+    /// is compared with what was there before it, and repaints all if that one was to.
+    pub fn undo(&mut self) {
+        let Held::Before { resync, clear } = self.holds else { return };
+        self.holds = Held::Nothing;
+        self.prev.clone_from(&self.held);
+        self.forget_caret();
+        self.scan_all = true;
+        self.resync |= resync;
+        self.clear_pending |= clear;
     }
 
     /// Takes `content` as what the terminal shows. After frames were dropped, the terminal
@@ -230,6 +272,10 @@ impl Renderer {
             self.width,
             self.height
         );
+        self.holds = match self.holds {
+            Held::Now => Held::Before { resync: self.resync, clear: self.clear_pending() },
+            _ => Held::Nothing,
+        };
 
         // the scroll comes before the diff: with prev shifted, only new rows differ
         let mut scrolled = None;
