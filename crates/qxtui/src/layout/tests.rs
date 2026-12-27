@@ -352,6 +352,30 @@ fn growers_that_all_reach_their_maximum_leave_the_rest() {
 }
 
 #[test]
+fn a_huge_leftover_costs_no_time_and_is_shared_evenly() {
+    let start = std::time::Instant::now();
+    // neither grower's share of the weight is a number: all of it is leftover
+    let kids = [wide(i32::MIN), grow(f32::INFINITY), grow(1.0)];
+    let (tree, _, [_, a, b]) = laid_out(row(), kids, 20, 1);
+    assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    assert_eq!((tree.rect(a).w, tree.rect(b).w), (1_073_741_835, 1_073_741_833));
+    assert!(!tree.stalled());
+}
+
+#[test]
+fn whole_rounds_of_leftover_stop_at_each_maximum() {
+    let capped = |max| Style { max_width: Some(max), ..grow(f32::INFINITY) };
+    let kids = [capped(3), grow(f32::INFINITY), capped(10), grow(f32::INFINITY)];
+    let (tree, _, ids) = laid_out(row(), kids, 100, 1);
+    assert_eq!(ids.map(|id| tree.rect(id).w), [3, 44, 10, 43]);
+    assert!(!tree.stalled());
+    // all at their maximum with cells over
+    let (tree, _, ids) = laid_out(row(), [capped(14), capped(14), capped(4)], 33, 1);
+    assert_eq!(ids.map(|id| tree.rect(id).w), [14, 14, 4]);
+    assert!(tree.stalled());
+}
+
+#[test]
 fn a_removed_node_leaves_its_parent_and_its_name_is_dead() {
     let (mut tree, root, [a, b]) = laid_out(column(), [tall(1), tall(1)], 10, 10);
     tree.remove(a);
