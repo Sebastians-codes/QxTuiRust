@@ -5,15 +5,20 @@
 
 use super::buffer::is_wide;
 use super::damage::{DamageRect, coalesce};
+use super::pool::Pool;
 use super::scan;
 use super::{Caret, Cell, CellBuffer, Style, image, width, writer};
 use crate::{Color, Rect};
+use std::sync::{Mutex, PoisonError};
 
 #[cfg(test)]
 mod tests;
 
 /// More changed runs than this: the whole screen is one rect (merging is quadratic).
 const MAX_DIRTY_RUNS: usize = 256;
+/// From this many cells a frame that changed little is copied back cell by cell: it no
+/// longer fits the caches.
+const SPARSE_CELLS: usize = 1 << 15;
 /// The fewest trailing blanks worth an erase (`ESC[K`) instead of writing them.
 const MIN_ERASE: i32 = 4;
 /// Moving the cursor forward costs about 5 bytes: only runs of unchanged palette cells this
@@ -59,7 +64,7 @@ pub struct Renderer {
     scroll: Option<(Rect, i32)>,
     sent_caret: Option<Caret>,
     caret_shown: bool,
-    band_out: Vec<Vec<u8>>,
+    bands: Bands,
 
     /// The terminal's cursor for the next frame, in screen cells; `None` hides it.
     pub caret: Option<Caret>,
@@ -101,7 +106,7 @@ impl Renderer {
             scroll: None,
             sent_caret: None,
             caret_shown: false,
-            band_out: Vec::new(),
+            bands: Bands::default(),
             caret: None,
             synchronized_output: true,
             use_rep: false,
@@ -322,10 +327,10 @@ impl Renderer {
             // them is pure cost, as long as prev is trusted
             let rows = (skip_unchanged && !scanned_all).then(|| back.row_dirty());
             let all = DamageRect::new(0, 0, width, height);
-            frame.serialize(out, &mut pen, all, skip_unchanged, rows, split, &mut self.band_out);
+            frame.serialize(out, &mut pen, all, skip_unchanged, rows, split, &mut self.bands);
         } else {
             for &rect in &self.damage {
-                frame.serialize(out, &mut pen, rect, false, None, split, &mut self.band_out);
+                frame.serialize(out, &mut pen, rect, false, None, split, &mut self.bands);
             }
         }
 
@@ -383,15 +388,20 @@ impl Renderer {
         }
 
         let damage_rects = if full_repaint { 1 } else { self.damage.len() };
-        if scanned_all {
-            self.prev.copy_from_slice(back.cells());
-        } else {
-            let w = width as usize;
-            let rows = back.cells().chunks_exact(w).zip(self.prev.chunks_exact_mut(w));
-            for ((new, old), &dirty) in rows.zip(back.row_dirty()) {
-                if dirty {
-                    old.copy_from_slice(new);
-                }
+        let w = width as usize;
+        // a big frame that came out as few bytes changed little, and writing over all of
+        // `prev` would send megabytes back to memory
+        let cells = back.cells().len();
+        let sparse = cells >= SPARSE_CELLS && out.len() - start < cells / 4;
+        let rows = back.cells().chunks_exact(w).zip(self.prev.chunks_exact_mut(w));
+        for ((new, old), &dirty) in rows.zip(back.row_dirty()) {
+            if !dirty && !scanned_all {
+                continue;
+            }
+            if sparse {
+                copy_changed(new, old);
+            } else {
+                old.copy_from_slice(new);
             }
         }
         back.clear_dirty();
@@ -469,6 +479,17 @@ impl Renderer {
     }
 }
 
+/// Makes `old` equal to `new`, writing only near the cells that differ.
+fn copy_changed(new: &[Cell], old: &mut [Cell]) {
+    let mut x = 0;
+    while x < new.len() {
+        x += scan::equal_run(&new[x..], &old[x..]);
+        let end = new.len().min(x + 4);
+        old[x..end].copy_from_slice(&new[x..end]);
+        x = end;
+    }
+}
+
 /// Whether the terminal already shows `new` where it has `old`.
 ///
 /// Two wide characters from the same block of 1024 past U+FFFF count as the same cell: their
@@ -492,6 +513,13 @@ fn move_rows(out: &mut Vec<u8>, dy: i32) {
     if dy != 0 {
         writer::csi_count(out, dy.abs(), if dy > 0 { b'B' } else { b'A' });
     }
+}
+
+/// What writing a big frame on several threads keeps from one to the next.
+#[derive(Default)]
+struct Bands {
+    pool: Pool,
+    out: Vec<Mutex<Vec<u8>>>,
 }
 
 /// What the terminal's pen holds while a frame is written; `None` until said outright.
@@ -544,37 +572,33 @@ impl Frame<'_> {
         skip_unchanged: bool,
         rows: Option<&[bool]>,
         threads: usize,
-        band_out: &mut Vec<Vec<u8>>,
+        kept: &mut Bands,
     ) {
         let cells = i64::from(rect.w) * i64::from(rect.h);
         if cells < PARALLEL_CELLS || rect.h < 16 || threads < 2 {
             return self.serialize_rect(out, pen, rect, skip_unchanged, rows);
         }
         let bands = threads.min(rect.h as usize / 8).clamp(1, 64);
-        if band_out.len() < bands {
-            band_out.resize_with(bands, || Vec::with_capacity(64 * 1024));
+        if kept.out.len() < bands {
+            kept.out.resize_with(bands, || Mutex::new(Vec::with_capacity(64 * 1024)));
         }
-        let band = |b: usize, slot: &mut Vec<u8>| {
+        let slots = &kept.out[..bands];
+        kept.pool.run(bands, &|b| {
+            // nothing else locks a band's slot while it is written
+            let mut slot = slots[b].lock().unwrap_or_else(PoisonError::into_inner);
             // written from a local: the slots' lengths share cache lines, and every push
             // on one core would take the line from the others
-            let mut out = std::mem::take(slot);
+            let mut out = std::mem::take(&mut *slot);
             out.clear();
             let y0 = rect.y + rect.h * b as i32 / bands as i32;
             let y1 = rect.y + rect.h * (b as i32 + 1) / bands as i32;
             let part = DamageRect::new(rect.x, y0, rect.w, y1 - y0);
             self.serialize_rect(&mut out, &mut Pen::default(), part, skip_unchanged, rows);
             *slot = out;
-        };
-        std::thread::scope(|scope| {
-            let (first, rest) = band_out[..bands].split_at_mut(1);
-            for (b, out) in rest.iter_mut().enumerate() {
-                scope.spawn(move || band(b + 1, out));
-            }
-            band(0, &mut first[0]);
         });
         let before = out.len();
-        for part in &band_out[..bands] {
-            out.extend_from_slice(part);
+        for part in &mut kept.out[..bands] {
+            out.extend_from_slice(part.get_mut().unwrap_or_else(PoisonError::into_inner));
         }
         // The terminal's pen is whatever the last band left. Its cursor is low if any band
         // wrote, which the frame must still know to park it.
@@ -594,13 +618,7 @@ impl Frame<'_> {
         } else {
             match pen.x {
                 Some(at) if pen.y == Some(y) && x > at => writer::csi_count(out, x - at, b'C'),
-                _ => {
-                    out.extend_from_slice(b"\x1b[");
-                    writer::int(out, y + 1);
-                    out.push(b';');
-                    writer::int(out, x + 1);
-                    out.push(b'H');
-                }
+                _ => writer::cup(out, y + 1, x + 1),
             }
         }
         (pen.x, pen.y) = (Some(x), Some(y));
