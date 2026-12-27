@@ -1,7 +1,9 @@
 //! A text input, one line or several.
 
 use std::ops::Range;
+use std::time::Duration;
 
+use crate::anim::AnimId;
 use crate::core::canvas::Canvas;
 use crate::core::theme::ThemeRole;
 use crate::core::{App, Cx, Flags, Styled, View, Widget};
@@ -35,6 +37,8 @@ pub struct TextField {
     shown_rows: Vec<Range<usize>>,
     /// The half of the blink the caret is in.
     blink_on: bool,
+    /// Runs only while the field is focused, so that the others never wake the app.
+    blink: Option<AnimId>,
     /// The button went down in the field and is not up again.
     dragging: bool,
     /// Enter leaves the field focused.
@@ -55,6 +59,7 @@ impl TextField {
             masked: String::new(),
             shown_rows: Vec::new(),
             blink_on: true,
+            blink: None,
             dragging: false,
             keep_focus_on_submit: false,
         }
@@ -109,6 +114,7 @@ impl TextField {
 
     pub fn select(&mut self, start: usize, length: usize) {
         self.edit.select(start, length);
+        self.blink_on = true;
     }
 
     pub fn clear_selection(&mut self) {
@@ -116,7 +122,9 @@ impl TextField {
     }
 
     pub fn select_all(&mut self) -> bool {
-        self.edit.select_all()
+        let all = self.edit.select_all();
+        self.blink_on |= all;
+        all
     }
 
     /// Puts `text` in at the cursor as a paste does, in place of the selection.
@@ -166,7 +174,8 @@ impl TextField {
         if *edit == Edit::Ignored {
             return;
         }
-        self.blink_on = true;
+        // a key that changed nothing leaves the caret in the half it is in
+        self.blink_on |= *edit != Edit::Used;
         cx.ui.repaint();
         if matches!(edit, Edit::Changed | Edit::Cut(_)) {
             cx.ui.emit(TextEvent::Changed(self.edit.text().to_owned()));
@@ -243,6 +252,9 @@ impl TextField {
     }
 }
 
+/// How long the caret stays in each half of its blink.
+const BLINK: Duration = Duration::from_millis(500);
+
 /// The columns the text has in a field `width` wide.
 fn inner(width: i32) -> i32 {
     width.saturating_sub(2).max(1)
@@ -268,6 +280,22 @@ impl Styled for TextField {}
 impl<A: App> Widget<A> for TextField {
     type Event = TextEvent;
 
+    fn prepare(&mut self, cx: &mut Cx<'_, A, TextEvent>) {
+        if self.blink.is_none() && cx.ui.focused() == Some(cx.ui.me()) {
+            self.blink = Some(cx.ui.every(0, BLINK));
+        }
+    }
+
+    // the field is painted after every tick
+    fn tick(&mut self, cx: &mut Cx<'_, A, TextEvent>, _key: u32, _cycle: i64) {
+        if cx.ui.focused() == Some(cx.ui.me()) {
+            self.blink_on = !self.blink_on;
+        } else if let Some(blink) = self.blink.take() {
+            cx.ui.cancel(blink);
+            self.blink_on = true;
+        }
+    }
+
     fn measure(&mut self, _cx: &View<'_, A>, room: Size) -> Size {
         let rows = if self.edit.multiline { self.rows_for(room.w).max(1) } else { 1 };
         Size::new(room.w, rows)
@@ -288,8 +316,7 @@ impl<A: App> Widget<A> for TextField {
     }
 
     fn select_all(&mut self, _cx: &mut Cx<'_, A, TextEvent>) -> bool {
-        self.blink_on = true;
-        self.edit.select_all()
+        self.select_all()
     }
 
     fn selected_text(&self) -> Option<&str> {

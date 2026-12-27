@@ -57,9 +57,6 @@ internal static class Screens
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_Pointer")]
     private static extern void SetPointer(App app, Point at);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_blink")]
-    private static extern ref IDisposable? Blink(TextField field);
-
     /// <summary>Drops the repaints a click's flash keeps asking of fields and trees: the port
     /// does not flash yet, and a tree repainted by it would show the pointer where it has
     /// since gone.</summary>
@@ -76,13 +73,6 @@ internal static class Screens
             var write = (Delegate)running[i]!.GetType().GetProperty("Write")!.GetValue(running[i])!;
             if (write.Target is TreeView or TextField) running.RemoveAt(i);
         }
-    }
-
-    /// <summary>Stands where a field keeps its blink timer, so that it arms none: the port's
-    /// cursor does not blink yet.</summary>
-    private sealed class Steady : IDisposable
-    {
-        public void Dispose() { }
     }
 
     private sealed record Do(string Line);
@@ -174,7 +164,6 @@ internal static class Screens
 
         public void Run(Line l)
         {
-            foreach (var field in _widgets.Values.OfType<TextField>()) Blink(field) ??= new Steady();
             EndFlashes(App.Scheduler);
             switch (l.Verb)
             {

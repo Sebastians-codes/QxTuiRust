@@ -1,8 +1,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use super::{TextEvent, TextField};
 use crate::Color;
+use crate::anim::Clock;
 use crate::core::theme::ThemeRole;
 use crate::core::{App, Id, Ui};
 use crate::terminal::keys::{Key, KeyEvent};
@@ -30,6 +32,7 @@ struct Desk {
 impl Desk {
     fn new(field: TextField, width: i32, height: i32) -> Self {
         let mut ui = Ui::new(width, height);
+        ui.set_clock(Clock::Virtual(Duration::ZERO));
         let field = ui.root(field);
         ui.on(field, Some);
         ui.focus(field);
@@ -310,4 +313,56 @@ fn ctrl_v_puts_in_what_the_clipboard_holds() {
         desk.key(KeyEvent { ctrl: key == 'v', ..KeyEvent::of_char(key) });
         assert_eq!(desk.view().text(), "apasted");
     }
+}
+
+#[test]
+fn the_caret_of_a_focused_field_blinks_every_half_second_and_a_typed_key_shows_it() {
+    let mut desk = Desk::new(TextField::new(), 10, 1);
+    let lit = |desk: &Desk| desk.ui.screen().get(1, 0).unwrap().bg;
+    let on = lit(&desk);
+    let after = |desk: &mut Desk, ms| {
+        desk.ui.clock_mut().advance(Duration::from_millis(ms));
+        desk.frame();
+        lit(desk)
+    };
+    assert_eq!(after(&mut desk, 499), on);
+    let off = after(&mut desk, 1);
+    assert_ne!(off, on);
+    assert_eq!(after(&mut desk, 500), on);
+    assert_eq!(after(&mut desk, 500), off);
+    // typed in the dark half: the caret, a cell further on, is lit
+    assert_eq!(after(&mut desk, 500), on);
+    assert_eq!(after(&mut desk, 500), off);
+    desk.press(&typed("x"));
+    desk.frame();
+    assert_eq!(desk.ui.screen().get(2, 0).unwrap().bg, on);
+}
+
+#[test]
+fn a_field_that_lost_the_keyboard_ends_its_timer() {
+    let mut desk = Desk::new(TextField::new(), 10, 1);
+    assert!(desk.ui.next_deadline().is_some());
+    desk.ui.blur();
+    desk.frame();
+    desk.ui.clock_mut().advance(Duration::from_millis(500));
+    desk.frame();
+    assert!(desk.ui.next_deadline().is_none());
+}
+
+#[test]
+fn a_selection_made_in_code_shows_the_caret_and_an_edit_of_nothing_does_not() {
+    let mut desk = Desk::new(TextField::new(), 10, 1);
+    let lit = |desk: &Desk| desk.ui.screen().get(1, 0).unwrap().bg;
+    let on = lit(&desk);
+    desk.ui.clock_mut().advance(Duration::from_millis(500));
+    desk.frame();
+    let off = lit(&desk);
+    assert_ne!(off, on);
+    desk.press(&[KeyEvent::of(Key::Backspace)]);
+    assert!(!desk.view().select_all());
+    desk.frame();
+    assert_eq!(lit(&desk), off);
+    desk.view().select(0, 0);
+    desk.frame();
+    assert_eq!(lit(&desk), on);
 }
