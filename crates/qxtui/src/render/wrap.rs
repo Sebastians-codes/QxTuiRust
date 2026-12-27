@@ -117,6 +117,13 @@ fn wrap_clusters<'a>(line: &'a str, max_width: i32, lines: &mut Vec<&'a str>) {
                 painted.push(char::from(byte));
                 (at + 1, Step { painted, blank: byte == b' ', wide: false })
             }
+            // the lead bytes of U+5000 to U+9FFF: an ideograph before another is a cluster
+            // of its own too, two columns wide whichever it is
+            [0xE5..=0xE9, _, _, 0xE5..=0xE9, ..] => {
+                let mut painted = used;
+                painted.push('\u{5000}');
+                (at + 3, Step { painted, blank: false, wide: true })
+            }
             _ => {
                 let next = at + grapheme::first(&line[at..]);
                 (next, Step::of(&line[at..next], used))
@@ -172,6 +179,17 @@ mod tests {
     #[test]
     fn a_word_too_long_is_split() {
         assert_eq!(wrap("abcdefgh", 3), ["abc", "def", "gh"]);
+    }
+
+    #[test]
+    fn what_is_taken_for_an_ideograph_without_decoding_is_one() {
+        for c in (0..=0x10FFFF).filter_map(char::from_u32) {
+            let text = format!("{c}{c}");
+            if matches!(text.as_bytes()[0], 0xE5..=0xE9) {
+                assert_eq!(grapheme::first(&text), 3, "{c:?}");
+                assert_eq!((width::of(c), c.is_whitespace()), (2, false), "{c:?}");
+            }
+        }
     }
 
     #[test]
