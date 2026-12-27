@@ -45,8 +45,11 @@ impl RingHistory {
 
     /// The `i`th oldest sample, 0 the oldest.
     pub fn get(&self, i: usize) -> Option<f32> {
-        let capacity = self.data.len();
-        (i < self.len).then(|| self.data[(self.head + capacity - self.len + i) % capacity])
+        (i < self.len).then(|| {
+            // one turn around at most, so no division
+            let at = self.oldest() + i;
+            self.data[if at < self.data.len() { at } else { at - self.data.len() }]
+        })
     }
 
     /// The value at a fractional index, on the line between its neighbours and held at the
@@ -67,10 +70,20 @@ impl RingHistory {
 
     /// The largest sample, at least `floor`. A sample that is no number makes it none.
     pub fn max(&self, floor: f32) -> f32 {
-        (0..self.len).filter_map(|i| self.get(i)).fold(floor, |max, v| {
+        // the samples lie in two runs at most
+        let from = self.data.len().min(self.oldest() + self.len);
+        let older = &self.data[self.oldest()..from];
+        let newer = &self.data[..self.len - older.len()];
+        older.iter().chain(newer).fold(floor, |max, &v| {
             let above = v.is_nan() || v > max || (v == max && max.is_sign_negative());
             if above { v } else { max }
         })
+    }
+
+    /// Where the oldest sample is.
+    fn oldest(&self) -> usize {
+        let at = self.head + self.data.len() - self.len;
+        if at < self.data.len() { at } else { at - self.data.len() }
     }
 
     pub fn clear(&mut self) {
@@ -93,6 +106,21 @@ mod tests {
         let h = of(3, &[1.0, 2.0, 3.0, 4.0]);
         assert_eq!(h.len(), 3);
         assert_eq!([0, 1, 2, 3].map(|i| h.get(i)), [Some(2.0), Some(3.0), Some(4.0), None]);
+    }
+
+    #[test]
+    fn the_largest_is_found_however_the_ring_has_turned() {
+        for pushed in 1..12 {
+            for capacity in 1..5 {
+                for tallest in 0..pushed {
+                    let values: Vec<f32> =
+                        (0..pushed).map(|i| if i == tallest { 9.0 } else { 1.0 }).collect();
+                    let held = tallest + capacity >= pushed;
+                    let max = of(capacity, &values).max(0.0);
+                    assert_eq!(max, if held { 9.0 } else { 1.0 }, "{capacity} {pushed} {tallest}");
+                }
+            }
+        }
     }
 
     #[test]
