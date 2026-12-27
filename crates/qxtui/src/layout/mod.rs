@@ -419,6 +419,15 @@ impl Layout {
         &self.nodes[self.child(at, i)].style
     }
 
+    /// Each child's style beside its size.
+    fn sized<'a>(
+        nodes: &'a [Node],
+        kids: &'a [NodeId],
+        sizes: &'a mut [i32],
+    ) -> impl Iterator<Item = (&'a Style, &'a mut i32)> {
+        kids.iter().map(|id| &nodes[id.index as usize].style).zip(sizes)
+    }
+
     fn layout_children(&mut self, at: usize, content: &mut impl Content) {
         let n = self.nodes[at].children.len();
         if n == 0 {
@@ -606,8 +615,10 @@ impl Layout {
             self.grow(at, free, grow_sum, |s, _| s.grows());
         } else if free < 0 {
             let mut shrink_sum = 0.0;
-            for i in 0..n {
-                shrink_sum += self.child_style(at, i).shrink * self.sizes[base + i] as f32;
+            for (s, &mut size) in
+                Self::sized(&self.nodes, &self.nodes[at].children, &mut self.sizes[base..])
+            {
+                shrink_sum += s.shrink * size as f32;
             }
             self.shrink(at, free.saturating_neg(), shrink_sum, |_, _| true);
         }
@@ -626,13 +637,13 @@ impl Layout {
 
     /// Shares out what the limits left `free`; false when no size can have moved.
     fn redistribute(&mut self, at: usize, base: usize, row: bool, free: i32) -> bool {
-        let n = self.nodes[at].children.len();
         if free > 0 {
             let open = |s: &Style, size: i32| s.grows() && !s.at_max(size, row);
             let mut grow_sum = 0.0;
-            for i in 0..n {
-                let s = self.child_style(at, i);
-                if open(s, self.sizes[base + i]) {
+            for (s, &mut size) in
+                Self::sized(&self.nodes, &self.nodes[at].children, &mut self.sizes[base..])
+            {
+                if open(s, size) {
                     grow_sum += s.grow;
                 }
             }
@@ -644,10 +655,11 @@ impl Layout {
         } else {
             let open = |s: &Style, size: i32| !s.collapsed && !s.at_min(size, row);
             let mut shrink_sum = 0.0;
-            for i in 0..n {
-                let s = self.child_style(at, i);
-                if open(s, self.sizes[base + i]) {
-                    shrink_sum += s.shrink * self.sizes[base + i] as f32;
+            for (s, &mut size) in
+                Self::sized(&self.nodes, &self.nodes[at].children, &mut self.sizes[base..])
+            {
+                if open(s, size) {
+                    shrink_sum += s.shrink * size as f32;
                 }
             }
             self.shrink(at, free.saturating_neg(), shrink_sum, open);
@@ -661,11 +673,11 @@ impl Layout {
         let n = self.nodes[at].children.len();
         let base = self.sizes.len() - n;
         let mut rest = free;
-        for i in 0..n {
-            let s = self.child_style(at, i);
-            if open(s, self.sizes[base + i]) {
+        for (s, size) in Self::sized(&self.nodes, &self.nodes[at].children, &mut self.sizes[base..])
+        {
+            if open(s, *size) {
                 let share = (free as f32 * (s.grow / grow_sum)) as i32;
-                self.sizes[base + i] = self.sizes[base + i].saturating_add(share);
+                *size = size.saturating_add(share);
                 rest = rest.saturating_sub(share);
             }
         }
@@ -698,14 +710,12 @@ impl Layout {
         if shrink_sum.is_nan() || shrink_sum <= 0.0 {
             return;
         }
-        let n = self.nodes[at].children.len();
-        let base = self.sizes.len() - n;
-        for i in 0..n {
-            let s = self.child_style(at, i);
-            let size = self.sizes[base + i];
-            if open(s, size) {
-                let cut = (deficit as f32 * (s.shrink * size as f32 / shrink_sum)) as i32;
-                self.sizes[base + i] = size.saturating_sub(cut).max(0);
+        let kids = &self.nodes[at].children;
+        let base = self.sizes.len() - kids.len();
+        for (s, size) in Self::sized(&self.nodes, kids, &mut self.sizes[base..]) {
+            if open(s, *size) {
+                let cut = (deficit as f32 * (s.shrink * *size as f32 / shrink_sum)) as i32;
+                *size = size.saturating_sub(cut).max(0);
             }
         }
     }
