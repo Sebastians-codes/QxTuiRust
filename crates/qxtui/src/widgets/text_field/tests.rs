@@ -134,3 +134,76 @@ fn typing_says_each_change_and_enter_submits() {
         [changed("h"), changed(""), changed("i"), TextEvent::Submitted("i".to_owned())]
     );
 }
+
+impl Desk {
+    fn press(&mut self, keys: &[KeyEvent]) {
+        for key in keys {
+            self.ui.with(&mut self.app, self.field, |view, cx| view.handle_key(cx, key)).unwrap();
+        }
+    }
+}
+
+fn typed(text: &str) -> Vec<KeyEvent> {
+    text.chars().map(KeyEvent::of_char).collect()
+}
+
+#[test]
+fn a_letter_typed_after_an_arrow_goes_into_the_middle() {
+    let mut desk = Desk::new(TextField::new(), 20, 1);
+    desk.view().set_text("ac");
+    desk.press(&[KeyEvent::of(Key::Left)]);
+    desk.press(&typed("b"));
+    let view = desk.view();
+    assert_eq!((view.text(), view.cursor()), ("abc", 2));
+}
+
+#[test]
+fn shift_enter_breaks_the_line_and_enter_still_submits() {
+    let mut desk = Desk::new(TextField::new().newline_on_shift_enter(), 20, 2);
+    let enter = KeyEvent::of(Key::Enter);
+    desk.press(&typed("a"));
+    desk.press(&[KeyEvent { shift: true, ..enter }]);
+    desk.press(&typed("b"));
+    desk.press(&[enter]);
+    desk.frame();
+    assert_eq!(desk.app.told.last(), Some(&TextEvent::Submitted("a\nb".to_owned())));
+}
+
+#[test]
+fn a_multiline_field_shows_every_row_and_up_walks_them() {
+    let field = TextField::new().multiline().newline_on_shift_enter();
+    let mut desk = Desk::new(field, 12, 3);
+    desk.view().set_text("one\ntwo\nlong line wraps");
+    desk.frame();
+    assert_eq!(desk.view().rows_for(12), 4);
+    assert_eq!(desk.row(0).trim(), "two");
+    assert_eq!(desk.row(2).trim(), "wraps");
+    desk.press(&[KeyEvent::of(Key::Up)]);
+    desk.press(&typed("X"));
+    assert_eq!(desk.view().text(), "one\ntwo\nlong Xline wraps");
+}
+
+#[test]
+fn a_masked_field_of_many_lines_hides_every_one() {
+    let mut desk = Desk::new(TextField::new().multiline().mask('•'), 30, 6);
+    let field = desk.field;
+    desk.ui.with(&mut desk.app, field, |view, cx| view.insert_text(cx, "hunter2\nsecret"));
+    desk.frame();
+    let screen: String = (0..6).map(|y| desk.row(y)).collect();
+    assert!(!screen.contains("hunter") && !screen.contains("secret"), "{screen:?}");
+    assert!(screen.contains("•••••••"), "{screen:?}");
+    assert_eq!(desk.view().text(), "hunter2\nsecret");
+}
+
+#[test]
+fn one_line_turns_newlines_into_spaces_and_many_keep_them() {
+    for (field, put, kept) in [
+        (TextField::new(), "one\r\ntwo\tthree\n", "one two three"),
+        (TextField::new().multiline(), "one\r\ntwo", "one\ntwo"),
+    ] {
+        let mut desk = Desk::new(field, 20, 4);
+        let field = desk.field;
+        desk.ui.with(&mut desk.app, field, |view, cx| view.insert_text(cx, put));
+        assert_eq!(desk.view().text(), kept);
+    }
+}

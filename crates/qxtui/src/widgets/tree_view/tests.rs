@@ -246,3 +246,77 @@ fn keys_move_open_close_and_activate() {
         ]
     );
 }
+
+/// a b c d, the cursor and the selection on a.
+fn picked(sticky: bool) -> Desk {
+    let root = folder("r", [leaf("a"), leaf("b"), leaf("c"), leaf("d")]);
+    let mut tree = TreeView::new(root).without_root();
+    tree.sticky_selection = sticky;
+    let mut desk = Desk::new(tree, 20, 8);
+    desk.view().select_nodes([&"a"]);
+    desk
+}
+
+impl Desk {
+    fn press(&mut self, key: Key) {
+        let key = KeyEvent::of(key);
+        self.ui.with(&mut self.app, self.tree, |view, cx| view.handle_key(cx, &key)).unwrap();
+    }
+
+    fn step(&mut self) {
+        self.ui.with(&mut self.app, self.tree, |view, cx| view.move_cursor_by(cx, 1)).unwrap();
+    }
+}
+
+#[test]
+fn a_sticky_selection_stands_while_keys_move_the_cursor() {
+    let mut desk = picked(true);
+    desk.step();
+    desk.view().set_marked(&"b", true);
+    desk.press(Key::Down);
+    desk.press(Key::Down);
+    assert_eq!(desk.view().selected(), Some(&"d"));
+    assert_eq!(desk.view().selected_roots(), ["a", "b"]);
+}
+
+#[test]
+fn a_plain_selection_follows_the_cursor_even_when_sticky() {
+    let mut desk = picked(true);
+    desk.press(Key::Down);
+    desk.press(Key::Down);
+    assert_eq!(desk.view().selected_roots(), ["c"]);
+}
+
+#[test]
+fn keys_replace_a_selection_that_is_not_sticky() {
+    let mut desk = picked(false);
+    desk.view().select_nodes([&"a", &"b"]);
+    desk.press(Key::Down);
+    assert_eq!(desk.view().selected_roots(), ["c"]);
+}
+
+#[test]
+fn a_reload_with_nothing_shows_the_empty_text() {
+    let mut tree = TreeView::new(folder("r", [leaf("a"), leaf("b")])).without_root();
+    tree.empty_text = Some("empty".to_owned());
+    let mut desk = Desk::new(tree, 20, 5);
+    assert_eq!(desk.view().node_at(0), Some(&"a"));
+    assert_eq!(desk.view().node_at(1), Some(&"b"));
+    desk.view().set_root(leaf("nothing here"));
+    desk.frame();
+    assert_eq!(desk.view().node_at(0), None);
+    assert!(desk.row(0).contains("empty"), "{:?}", desk.row(0));
+}
+
+#[test]
+fn the_content_size_counts_what_is_open_and_its_detail() {
+    let root = folder("r", [folder("d", [leaf("file")])]);
+    let mut tree =
+        TreeView::new(root).without_root().detail(|(): &(), key: &Name, out: &mut String| {
+            if *key == "file" {
+                out.push_str("12 K");
+            }
+        });
+    // "file" at depth 1: 2 indent + 2 glyph + 4 name + 2 gap + 4 detail, + 1 scrollbar
+    assert_eq!(tree.content_size(&(), 100), (15, 2));
+}
