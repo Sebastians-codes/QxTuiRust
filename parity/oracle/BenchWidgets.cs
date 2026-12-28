@@ -39,7 +39,42 @@ internal static class BenchWidgets
                 scenes[$"app-{name}-churn{suffix}"] = () => Run(Churn);
             }
         }
+        foreach (var (width, height, suffix) in new[] { (200, 60, ""), (600, 180, "-600x180") })
+        {
+            scenes[$"app-split-steady{suffix}"] = () => OfSplit(width, height, drag: false);
+            scenes[$"app-split-drag{suffix}"] = () => OfSplit(width, height, drag: true);
+        }
         return scenes;
+    }
+
+    /// <summary>Two panes of labels in rows, the line between them still or moving every
+    /// frame.</summary>
+    private static Step OfSplit(int width, int height, bool drag)
+    {
+        var s = new State { Root = Column(), Texts = new string[60] };
+        for (int i = 0; i < s.Texts.Length; i++) s.Texts[i] = Words[i % Words.Length];
+        var panes = new[] { Column(), Column() };
+        for (int p = 0; p < 2; p++)
+            for (int i = 0; i < 30; i++)
+            {
+                var label = Reads(s, p * 30 + i);
+                label.Node.Height = 1;
+                panes[p].AddChild(label);
+            }
+        var split = new Split(panes[0], panes[1]);
+        split.Node.Grow = 1;
+        s.Root.AddChild(split);
+        s.Term.Resize(width, height);
+        s.Term.ConsumeResize();
+        s.App = new App(s.Term, s.Root.Node, targetFps: 60, time: s.Clock, asyncPresenting: false);
+        Settle(s.App, s.Clock);
+        return frame =>
+        {
+            s.Term.Written.ResetWrittenCount();
+            if (drag) split.Ratio.Value = (20 + frame % 60) / 100f;
+            s.App.RunFrame();
+            return s.Term.Written.WrittenSpan;
+        };
     }
 
     private static readonly string[] Words = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta"];

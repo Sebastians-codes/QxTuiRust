@@ -392,14 +392,22 @@ fn around(a: Rect, b: Rect) -> Rect {
     Rect::new(x, y, w, h)
 }
 
+/// Whether the two overlap. One with no cells still does what it lies strictly inside: what
+/// surrounds a widget that had none is painted again as it grows or goes.
+fn overlaps(a: Rect, b: Rect) -> bool {
+    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+}
+
 /// Adds what of `rect` is on a screen of `size` to the rects to blank, growing the last one
 /// where the two make one rect.
 fn vacate(vacated: &mut Vec<Rect>, rect: Rect, size: Size) {
     // there is nothing to blank off the screen, and a long list is mostly off it
-    let rect = rect.intersect(Rect::new(0, 0, size.w, size.h));
-    if rect.is_empty() {
+    let screen = Rect::new(0, 0, size.w, size.h);
+    // the default is a widget that was nowhere yet
+    if rect == Rect::default() || !overlaps(screen, rect) {
         return;
     }
+    let rect = if rect.is_empty() { rect } else { rect.intersect(screen) };
     if let Some(last) = vacated.last_mut() {
         let both = around(*last, rect);
         let column = last.x == rect.x && last.w == rect.w;
@@ -655,8 +663,7 @@ impl<A: App> Ui<A> {
             if slot.flags & (MOUNTED | DIRTY) != MOUNTED {
                 continue;
             }
-            let near = !slot.rect.intersect(bounds).is_empty();
-            if near && self.vacated.iter().any(|&r| !slot.rect.intersect(r).is_empty()) {
+            if overlaps(slot.rect, bounds) && self.vacated.iter().any(|&r| overlaps(slot.rect, r)) {
                 self.mark(index);
             }
         }
