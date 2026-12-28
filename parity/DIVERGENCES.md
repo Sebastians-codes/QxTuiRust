@@ -506,3 +506,10 @@ selected throughout, wider than the fault needs; flat trees cover several.
   in the top left corner lights its first row before any mouse is there. In the port the pointer
   is nowhere until it moves; the scripts put the C# one off screen. Test:
   `a_tree_shows_its_hierarchy_with_glyphs`. Agreed by the overseer.
+- **A double click resets a split** (`Widgets/Split.cs`, a C# bug, asked for by the user). The
+  C#'s drag uses the release on the line, so no click is ever made of it, and its double click
+  resets only when called by hand. The port pairs two clicks on the line that did not move; a
+  drag between them, or one of them ending a drag, parts them. The scripts press the line no
+  faster than a double click. Tests: `keeps_both_panes_their_minimum_and_a_double_click_resets`,
+  `only_two_clicks_close_together_reset`, `a_drag_and_a_click_after_it_do_not_reset`,
+  `a_drag_that_comes_back_is_not_a_click`, `a_release_off_the_cell_taken_is_not_a_click`.
