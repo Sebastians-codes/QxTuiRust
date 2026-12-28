@@ -257,12 +257,7 @@ internal static class Screens
             return $"held {k.Count} {string.Concat(bits.Select(b => b ? '1' : '0'))}";
         }
 
-        private void Say(string what)
-        {
-            // what the motion after a lost release would tell a widget beside a modal
-            if (_behind && what.StartsWith("mouse ") && !what.StartsWith("mouse preview")) return;
-            _log.Append(what).Append('\n');
-        }
+        private void Say(string what) => _log.Append(what).Append('\n');
 
         private static string Hex(string text) =>
             Convert.ToHexStringLower(Encoding.UTF8.GetBytes(text));
@@ -801,25 +796,25 @@ internal static class Screens
         }
 
         /// <summary>Whether the button held was pressed beside a modal.</summary>
-        private bool _held, _behind;
+        private bool _held;
 
         // a drag and its release belong to a widget that captured the press, else they go by
         // where they are
         private bool Swallowed(MouseEvent m)
         {
-            _behind = false;
             if (m.Kind == MouseKind.Press) return _held = Shielded(m);
             if (m.Kind is MouseKind.Release or MouseKind.Motion)
             {
                 bool held = _held;
                 if (m.Kind == MouseKind.Release) _held = false;
                 if (held) return true;
+                // a release lost ends the drag in both, and the motion that told of it is heard
+                // by nothing beside a modal
                 if (App.Drag is not null)
                 {
-                    // a release lost ends the drag in both, and the motion that told of it is
-                    // heard by nothing
-                    _behind = Shielded(m);
-                    return false;
+                    if (m.Kind != MouseKind.Motion || m.Button != 3 || !Shielded(m)) return false;
+                    App.CancelDrag();
+                    return true;
                 }
                 if (Pressed(App) is { CapturesMouse: true }) return false;
             }
