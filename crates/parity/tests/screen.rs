@@ -1810,8 +1810,9 @@ impl Gen {
                 let mut new = Vec::new();
                 // their depths are counted from the node
                 let mut line = self.nodes(1, count, &mut new).to_string();
-                // nor do they make a folder of a flat tree's node, to close over a selection
-                if self.flat {
+                // nor do they make a folder of a flat tree's node, to close over a selection;
+                // its hidden root may be given rows
+                if self.flat && depth > 0 {
                     new.clear();
                     line.clear();
                 }
