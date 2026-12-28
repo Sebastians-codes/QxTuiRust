@@ -432,6 +432,41 @@ internal static class Screens
                 case "field": Field(l); break;
                 case "split": Split(l); break;
                 case "strip": Strip(l); break;
+                case "mbar": Bar(l); break;
+                case "mopen":
+                {
+                    int id = l.Int();
+                    ((MenuBar)_widgets[id]).Open(l.Int());
+                    break;
+                }
+                case "mmenus":
+                {
+                    int id = l.Int();
+                    ((MenuBar)_widgets[id]).SetMenus(Menus(l, _bars[id]));
+                    break;
+                }
+                case "mtitle":
+                {
+                    int id = l.Int(), menu = l.Int();
+                    _bars[id].Titles[menu] = l.Text();
+                    _widgets[id].Invalidate();
+                    break;
+                }
+                case "mbutton":
+                {
+                    int id = l.Int(), side = l.Int(), at = l.Int();
+                    var states = side == 0 ? _bars[id].Leading : _bars[id].Trailing;
+                    states[at][0] = (l.Int(), l.Bool());
+                    _widgets[id].Invalidate();
+                    break;
+                }
+                case "mstate":
+                {
+                    int id = l.Int();
+                    var bar = (MenuBar)_widgets[id];
+                    Say($"bar {id} open {bar.OpenIndex} tip {bar.HoveredTooltip}");
+                    break;
+                }
                 case "tabsel":
                 {
                     int id = l.Int();
@@ -722,6 +757,7 @@ internal static class Screens
         }
 
         private readonly Dictionary<int, List<string>> _titles = [];
+        private readonly Dictionary<int, BarState> _bars = [];
         private readonly Dictionary<int, Signal<int>> _selected = [];
         // the script's own selecting is no news
         private bool _setting;
@@ -778,6 +814,82 @@ internal static class Screens
             _selected[id] = selected;
             _widgets[id] = strip;
             _widgets[parent].AddChild(strip);
+        }
+
+        private void Bar(Line l)
+        {
+            int id = l.Int(), parent = l.Int();
+            int width = l.Int(), height = l.Int(), grow = l.Int();
+            bool hover = l.Bool(), shortcuts = l.Bool(), search = l.Bool();
+            string text = l.Text();
+            var state = new BarState();
+            var leading = Buttons(l, id, "lead", state.Leading);
+            var trailing = Buttons(l, id, "trail", state.Trailing);
+            var bar = new MenuBar(Menus(l, state))
+            {
+                OpenOnHover = hover,
+                Shortcuts = shortcuts,
+                Leading = leading,
+                Trailing = trailing,
+            };
+            if (search)
+            {
+                bar.Search = () => text;
+                bar.SearchClicked = () => _events.Add($"bar search {id}");
+            }
+            Size(bar, width, height, grow, 0);
+            _texts[id] = "";
+            _bars[id] = state;
+            _widgets[id] = bar;
+            _widgets[parent].AddChild(bar);
+        }
+
+        private sealed class BarState
+        {
+            public readonly List<string> Titles = [];
+            public readonly List<(int On, bool Enabled)[]> Leading = [], Trailing = [];
+        }
+
+        private BarButton[] Buttons(Line l, int id, string side, List<(int On, bool Enabled)[]> states)
+        {
+            var buttons = new BarButton[l.Int()];
+            for (int i = 0; i < buttons.Length; i++)
+            {
+                string icon = l.Text(), off = l.Text(), tip = l.Text();
+                int at = i;
+                (int On, bool Enabled)[] state = [(l.Int(), l.Bool())];
+                states.Add(state);
+                buttons[i] = new BarButton(icon, () => _events.Add($"bar {side} {id} {at}"), tip.Length > 0 ? tip : null)
+                {
+                    IconOff = off.Length > 0 ? off : null,
+                    IsOn = state[0].On < 0 ? null : () => state[0].On > 0,
+                    IsEnabled = () => state[0].Enabled,
+                };
+            }
+            return buttons;
+        }
+
+        /// <summary>A menu whose title changes is the one Alt and a letter do not open: it has
+        /// its title from a function.</summary>
+        private Menu[] Menus(Line l, BarState state)
+        {
+            var menus = new Menu[l.Int()];
+            state.Titles.Clear();
+            for (int i = 0; i < menus.Length; i++)
+            {
+                string title = l.Text();
+                bool tag = l.Bool(), letter = l.Bool();
+                string items = l.Text();
+                int at = i;
+                state.Titles.Add(title);
+                menus[i] = new Menu(title)
+                {
+                    Tag = tag,
+                    TitleSource = letter ? null : () => state.Titles[at],
+                    ItemsSource = () => Items(items),
+                };
+            }
+            return menus;
         }
 
         private void Split(Line l)

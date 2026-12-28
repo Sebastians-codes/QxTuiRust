@@ -70,6 +70,8 @@ struct SubmenuShown<M> {
 
 /// What a menu a menu bar dropped asks of the bar.
 pub(crate) enum BarAsk {
+    /// The app opens a menu of the bar, or closes the open one.
+    Open(Option<usize>),
     /// Left (-1) or Right (1): the menu beside this one.
     Sideways(i32),
     /// The pointer moved outside the menu; `close` comes back.

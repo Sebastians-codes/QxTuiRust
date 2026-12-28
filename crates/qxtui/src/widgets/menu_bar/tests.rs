@@ -71,6 +71,10 @@ impl Desk {
         self.ui.get_mut(self.bar).unwrap()
     }
 
+    fn set_menus(&mut self, menus: impl IntoIterator<Item = Menu<Mine>>) {
+        MenuBar::set_menus(&mut self.ui, self.bar, menus);
+    }
+
     fn open(&self) -> Option<usize> {
         self.ui.get(self.bar).unwrap().open_index()
     }
@@ -334,7 +338,7 @@ fn replacing_the_menus_keeps_an_open_one_and_left_and_right_walk_the_new() {
     let tools = || menu("Tools", &["Ping", "Pong"]);
     let mut desk = Desk::new(two(), 40, 10);
     desk.click(3, 0);
-    desk.bar().set_menus([menu("File", &["New"]), tools(), menu("Edit", &["Copy"])]);
+    desk.set_menus([menu("File", &["New"]), tools(), menu("Edit", &["Copy"])]);
     desk.frames();
     assert_eq!((desk.open(), desk.ui.overlay_count()), (Some(0), 1));
     assert!(desk.row(2).contains("New"));
@@ -350,10 +354,10 @@ fn replacing_the_menus_keeps_an_open_one_and_left_and_right_walk_the_new() {
 
     // an open menu follows its title when menus are put before it
     desk.key(Key::Escape);
-    desk.bar().open(Some(2));
+    MenuBar::open(&mut desk.ui, &mut desk.app, desk.bar, Some(2));
     desk.frames();
     assert_eq!(desk.open(), Some(2));
-    desk.bar().set_menus([
+    desk.set_menus([
         menu("Run", &["Start"]),
         menu("File", &["New"]),
         tools(),
@@ -363,7 +367,7 @@ fn replacing_the_menus_keeps_an_open_one_and_left_and_right_walk_the_new() {
     assert_eq!((desk.open(), desk.ui.overlay_count()), (Some(3), 1));
     assert!(desk.row(2).contains("Copy"));
 
-    desk.bar().set_menus([menu("Run", &["Start"])]);
+    desk.set_menus([menu("Run", &["Start"])]);
     desk.frames();
     assert_eq!((desk.open(), desk.ui.overlay_count()), (None, 0));
 }
@@ -381,4 +385,13 @@ fn buttons_show_their_tooltips_and_menus_have_none() {
     desk.ui.clock_mut().advance(Duration::from_secs(2));
     desk.frames();
     assert_eq!(desk.ui.overlay_count(), 0);
+}
+
+#[test]
+fn a_key_before_the_menu_is_drawn_does_not_scroll_it() {
+    let mut desk = Desk::new(two(), 40, 10);
+    desk.ui.dispatch_key(&mut desk.app, &KeyEvent::of(Key::F10));
+    desk.ui.dispatch_key(&mut desk.app, &KeyEvent::of(Key::Down));
+    desk.frames();
+    assert!(desk.row(2).contains("New"), "{}", desk.row(2));
 }

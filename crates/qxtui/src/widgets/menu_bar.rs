@@ -4,7 +4,9 @@ use std::any::Any;
 
 use crate::core::canvas::Canvas;
 use crate::core::theme::ThemeRole;
-use crate::core::{App, BarAsk, ContextMenu, Cx, Flags, MenuItem, Styled, View, Widget, WidgetId};
+use crate::core::{
+    App, BarAsk, ContextMenu, Cx, Flags, Id, MenuItem, Styled, Ui, View, Widget, WidgetId,
+};
 use crate::render::text::ellipsize;
 use crate::render::{TextStyle, width};
 use crate::terminal::{Key, KeyEvent, KeyKind, MouseEvent, MouseKind};
@@ -95,8 +97,6 @@ pub struct MenuBar<A: App> {
     /// The open menu's title, by which it is followed when the menus are replaced.
     open_title: String,
     popup: Option<WidgetId>,
-    /// What [`MenuBar::open`] asked for, done before the next paint.
-    wanted: Option<Option<usize>>,
     by_hover: bool,
     hover: Option<usize>,
     hover_button: Option<ButtonAt>,
@@ -122,7 +122,6 @@ impl<A: App> MenuBar<A> {
             open: None,
             open_title: String::new(),
             popup: None,
-            wanted: None,
             by_hover: false,
             hover: None,
             hover_button: None,
@@ -141,12 +140,19 @@ impl<A: App> MenuBar<A> {
 
     /// Replaces the menus: an open one stays open, following its title if its place moved,
     /// and one whose title is gone closes.
-    pub fn set_menus(&mut self, menus: impl IntoIterator<Item = Menu<A>>) {
-        self.menus = menus.into_iter().collect();
-        if self.open.is_some() {
-            match self.menus.iter().position(|m| m.title == self.open_title) {
-                Some(found) => self.open = Some(found),
-                None => self.wanted = Some(None),
+    pub fn set_menus(ui: &mut Ui<A>, bar: Id<Self>, menus: impl IntoIterator<Item = Menu<A>>) {
+        let Some(widget) = ui.get_mut(bar) else { return };
+        widget.menus = menus.into_iter().collect();
+        if widget.open.is_none() {
+            return;
+        }
+        match widget.menus.iter().position(|m| m.title == widget.open_title) {
+            Some(found) => widget.open = Some(found),
+            None => {
+                widget.open = None;
+                if let Some(popup) = widget.popup.take() {
+                    ui.close(popup);
+                }
             }
         }
     }
@@ -166,8 +172,8 @@ impl<A: App> MenuBar<A> {
     }
 
     /// Opens a menu, closing the one that was open; `None` closes.
-    pub fn open(&mut self, menu: Option<usize>) {
-        self.wanted = Some(menu);
+    pub fn open(ui: &mut Ui<A>, app: &mut A, bar: Id<Self>, menu: Option<usize>) {
+        ui.ask(app, bar, &mut BarAsk::Open(menu));
     }
 
     /// The tooltip of the button under the pointer, for an app that shows it elsewhere.
@@ -380,21 +386,19 @@ impl<A: App> Widget<A> for MenuBar<A> {
         self.open = None;
     }
 
-    fn prepare(&mut self, cx: &mut Cx<'_, A, BarEvent>) {
-        if let Some(wanted) = self.wanted.take() {
-            self.show(cx, wanted);
-        }
-    }
-
     fn paint(&mut self, cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
         let (faint, accent, title_fg, text, dim) = {
             let theme = canvas.theme();
             (theme.faint, theme.accent, theme.title, theme.text, theme.dim)
         };
+        // an overlay that comes or goes takes the hover without a word
+        if !cx.hovered() {
+            (self.hover, self.hover_button, self.hover_search) = (None, None, false);
+        }
         let width = cx.rect().w;
         let bar = faint;
         let hover = Self::shade(canvas, bar, 0.12, ThemeRole::PanelBg);
-        canvas.fill_rect(Rect::new(0, 0, width, 1), bar);
+        canvas.fill_rect(Rect::new(0, 0, width, cx.rect().h), bar);
         for (i, menu) in self.menus.iter().enumerate() {
             let (open, hot) = (self.open == Some(i), self.hover == Some(i));
             let ink = Color::palette(232);
@@ -537,6 +541,10 @@ impl<A: App> Widget<A> for MenuBar<A> {
     fn asked(&mut self, cx: &mut Cx<'_, A, BarEvent>, question: &mut dyn Any) -> bool {
         let Some(ask) = question.downcast_mut::<BarAsk>() else { return false };
         match ask {
+            BarAsk::Open(menu) => {
+                self.show(cx, *menu);
+                true
+            }
             BarAsk::Sideways(step) => {
                 let (Some(open), len @ 1..) = (self.open, self.menus.len()) else { return false };
                 let next = (open as i64 + i64::from(*step)).rem_euclid(len as i64);

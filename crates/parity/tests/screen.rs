@@ -28,8 +28,8 @@ use qxtui::terminal::{
     HeadlessHandle, HeadlessTerminal, Key, KeyEvent, MouseEvent, Terminal, Waker,
 };
 use qxtui::widgets::{
-    Backdrop, Container, LiveLabel, Modal, ModalEvent, Split, TabDrag, TabStrip, TabsEvent,
-    TextEvent, TextField, TreeEvent, TreeItem, TreeView,
+    Backdrop, BarButton, BarEvent, Container, LiveLabel, Menu, MenuBar, Modal, ModalEvent, Split,
+    TabDrag, TabStrip, TabsEvent, TextEvent, TextField, TreeEvent, TreeItem, TreeView,
 };
 
 use controls::{Control, told_key, told_mouse};
@@ -77,6 +77,7 @@ struct Texts {
     controls: HashMap<usize, Id<Control>>,
     splits: HashMap<usize, Id<Split>>,
     strips: HashMap<usize, Id<TabStrip>>,
+    bars: HashMap<usize, Id<MenuBar<Texts>>>,
     /// The strips whose tabs have hints, kept up with their titles.
     tipped: HashSet<usize>,
     timers: HashMap<i32, AnimId>,
@@ -90,6 +91,7 @@ enum Msg {
     After(i32, String),
     Value(i32, usize, f32),
     Tabs(usize, TabsEvent),
+    Bar(usize, BarEvent),
 }
 
 impl Texts {
@@ -170,6 +172,14 @@ impl App for Texts {
         let line = match msg {
             Msg::Tabs(number, event) => {
                 answer_tabs(self, ui, number, event);
+                return;
+            }
+            Msg::Bar(number, event) => {
+                match event {
+                    BarEvent::Search => self.event(format_args!("bar search {number}")),
+                    BarEvent::Leading(at) => self.event(format_args!("bar lead {number} {at}")),
+                    BarEvent::Trailing(at) => self.event(format_args!("bar trail {number} {at}")),
+                }
                 return;
             }
             Msg::Say(what) => {
@@ -586,6 +596,56 @@ fn add_strip(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
     app.numbers.insert(added.raw(), new);
 }
 
+fn add_bar(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
+    let (new, parent) = (id(l), id(l));
+    let given = |v: i32| (v >= 0).then_some(v);
+    let (width, height) = (given(l.int()), given(l.int()));
+    let grow = l.int() as f32;
+    let (hover, shortcuts, search) = (l.bool(), l.bool(), l.bool());
+    let text = l.text().to_owned();
+    let (leading, trailing) = (bar_buttons(l), bar_buttons(l));
+    let mut bar = MenuBar::new(bar_menus(l));
+    (bar.open_on_hover, bar.shortcuts) = (hover, shortcuts);
+    (bar.leading, bar.trailing) = (leading, trailing);
+    bar.search = search.then_some(text);
+    assert_eq!(new, app.texts.len());
+    app.texts.push(String::new());
+    let parent = app.ids[parent];
+    let added = ui.add(parent, bar.styled(|s| (s.width, s.height, s.grow) = (width, height, grow)));
+    ui.on(added, move |event| Some(Msg::Bar(new, event)));
+    app.bars.insert(new, added);
+    app.ids.push(added.raw());
+    app.numbers.insert(added.raw(), new);
+}
+
+fn bar_buttons(l: &mut Line) -> Vec<BarButton> {
+    (0..l.int())
+        .map(|_| {
+            let mut button = BarButton::new(l.text());
+            let (off, tip) = (l.text().to_owned(), l.text().to_owned());
+            button.icon_off = (!off.is_empty()).then_some(off);
+            button.tooltip = (!tip.is_empty()).then_some(tip);
+            let on = l.int();
+            button.on = (on >= 0).then_some(on > 0);
+            button.enabled = l.bool();
+            button
+        })
+        .collect()
+}
+
+fn bar_menus(l: &mut Line) -> Vec<Menu<Texts>> {
+    (0..l.int())
+        .map(|_| {
+            let title = l.text().to_owned();
+            let (tag, letter) = (l.bool(), l.bool());
+            let items = l.text().to_owned();
+            let mut menu = Menu::new(title, move |_| menu_items(&items));
+            (menu.tag, menu.letter) = (tag, letter);
+            menu
+        })
+        .collect()
+}
+
 fn tips_of(titles: &[String]) -> Vec<String> {
     titles.iter().map(|title| format!("tip {title}")).collect()
 }
@@ -958,6 +1018,37 @@ fn run(app: &mut Texts, ui: &mut Ui<Texts>, l: &mut Line) {
         "field" | "tree" => add_typed(ui, app, &verb, l),
         "split" => add_split(ui, app, l),
         "strip" => add_strip(ui, app, l),
+        "mbar" => add_bar(ui, app, l),
+        "mopen" => {
+            let at = app.bars[&id(l)];
+            let menu = usize::try_from(l.int()).ok();
+            MenuBar::open(ui, app, at, menu);
+        }
+        "mmenus" => {
+            let at = app.bars[&id(l)];
+            let menus = bar_menus(l);
+            MenuBar::set_menus(ui, at, menus);
+        }
+        "mtitle" => {
+            let at = app.bars[&id(l)];
+            let menu = id(l);
+            ui.get_mut(at).expect("a live bar").set_title(menu, l.text());
+        }
+        "mbutton" => {
+            let at = app.bars[&id(l)];
+            let (side, button) = (l.int(), id(l));
+            let bar = ui.get_mut(at).expect("a live bar");
+            let side = if side == 0 { &mut bar.leading } else { &mut bar.trailing };
+            let on = l.int();
+            (side[button].on, side[button].enabled) = ((on >= 0).then_some(on > 0), l.bool());
+        }
+        "mstate" => {
+            let number = id(l);
+            let bar = ui.get(app.bars[&number]).expect("a live bar");
+            let open = bar.open_index().map_or(-1, |at| at as i64);
+            let tip = bar.hovered_tooltip().unwrap_or("").to_owned();
+            app.say(format_args!("bar {number} open {open} tip {tip}"));
+        }
         "tabsel" => {
             let at = app.strips[&id(l)];
             let to = usize::try_from(l.int()).expect("a tab");
@@ -2638,6 +2729,209 @@ fn tab_strips_look_and_answer_as_the_csharp_ones_do() {
         script.push("frame");
         for _ in 0..14 {
             tabs.step(&mut script);
+            script.push("frame");
+        }
+        let mut want: Reply = oracle.ask(&script);
+        for bytes in want.iter_mut().skip(1).step_by(3) {
+            *bytes = unparked(std::mem::take(bytes));
+        }
+        let (script, mut want) = without_refused(&script, want);
+        let got = port(&script);
+        for (part, (want, got)) in want.iter_mut().zip(&got).enumerate() {
+            if part % 3 == 1 {
+                halved(want, got);
+            }
+        }
+        assert_replies(&script, &want, &got);
+    }
+}
+
+/// Menu bars of a script being made: each menu's Alt letter, and how many buttons a side has.
+struct Bars {
+    g: Gen,
+    bars: Vec<Barred>,
+}
+
+struct Barred {
+    id: usize,
+    letters: Vec<bool>,
+    buttons: [Vec<bool>; 2],
+}
+
+impl Bars {
+    fn menus(&mut self) -> (String, Vec<bool>) {
+        const TITLES: &[&str] = &["File", "Edit", "View", "f", "好x", "Run it", "", "éa"];
+        let count = self.g.rng.below(6);
+        let mut list = format!("{count}");
+        let mut letters = Vec::new();
+        for _ in 0..count {
+            let title = *self.g.rng.pick(TITLES);
+            let (tag, letter) = (self.g.rng.one_in(5), !self.g.rng.one_in(5));
+            let items = self.g.items();
+            letters.push(letter);
+            list.push_str(&format!(
+                " {} {} {} {}",
+                Script::quote(title),
+                u8::from(tag),
+                u8::from(letter),
+                Script::quote(&items)
+            ));
+        }
+        (list, letters)
+    }
+
+    fn buttons(&mut self) -> (String, Vec<bool>) {
+        const ICONS: &[&str] = &["←", "→", "◧", "x", "好", "ab"];
+        let count = if self.g.rng.one_in(2) { 0 } else { self.g.rng.range(1, 4) };
+        let mut list = format!("{count}");
+        let mut toggles = Vec::new();
+        for n in 0..count {
+            let icon = *self.g.rng.pick(ICONS);
+            let off = if self.g.rng.one_in(2) { "□" } else { "" };
+            let tip = if self.g.rng.one_in(3) { String::new() } else { format!("tip {n}") };
+            let on = *self.g.rng.pick(&[-1, -1, 0, 1]);
+            toggles.push(on >= 0);
+            list.push_str(&format!(
+                " {} {} {} {on} {}",
+                Script::quote(icon),
+                Script::quote(off),
+                Script::quote(&tip),
+                u8::from(!self.g.rng.one_in(4))
+            ));
+        }
+        (list, toggles)
+    }
+
+    fn bar(&mut self, script: &mut Script, id: usize) {
+        let width = if self.g.rng.one_in(4) { self.g.rng.below(50) } else { -1 };
+        let height = if self.g.rng.one_in(8) { self.g.rng.below(3) } else { 1 };
+        let hover = u8::from(self.g.rng.one_in(2));
+        let shortcuts = u8::from(!self.g.rng.one_in(6));
+        let search = u8::from(self.g.rng.one_in(2));
+        let text = self.g.text();
+        let (leading, lead) = self.buttons();
+        let (trailing, trail) = self.buttons();
+        let (menus, letters) = self.menus();
+        script.push(format!(
+            "mbar {id} 0 {width} {height} 0 {hover} {shortcuts} {search} {} {leading} {trailing} \
+             {menus}",
+            Script::quote(&text)
+        ));
+        self.bars.push(Barred { id, letters, buttons: [lead, trail] });
+    }
+
+    /// The mouse somewhere, mostly on the bars or in the menus under them.
+    fn mouse(&mut self, code: i32, end: char) -> String {
+        let (w, h) = self.g.size;
+        let x = self.g.rng.below(w + 2) + 1;
+        let y = if self.g.rng.one_in(2) {
+            self.g.rng.below(self.bars.len() as i32) + 1
+        } else {
+            self.g.rng.below(h + 1) + 1
+        };
+        format!("input {}", Script::quote(&format!("\x1b[<{code};{x};{y}{end}")))
+    }
+
+    fn step(&mut self, script: &mut Script) {
+        let at = self.g.rng.below(self.bars.len() as i32) as usize;
+        let id = self.bars[at].id;
+        let menus = self.bars[at].letters.len() as i32;
+        match self.g.rng.below(20) {
+            0..=4 => {
+                let x = self.g.rng.below(self.g.size.0) + 1;
+                let y = if self.g.rng.one_in(3) {
+                    self.g.rng.below(self.g.size.1) + 1
+                } else {
+                    at as i32 + 1
+                };
+                let line = |end| {
+                    let text = format!("\x1b[<0;{x};{y}{end}");
+                    format!("input {}", Script::quote(&text))
+                };
+                press(script, line('M'));
+                script.push(line('m'));
+            }
+            5..=9 => {
+                for _ in 0..self.g.rng.range(1, 4) {
+                    let line = self.mouse(35, 'M');
+                    script.push(line);
+                }
+            }
+            10..=13 => {
+                for _ in 0..self.g.rng.range(1, 5) {
+                    let keys = [
+                        "\x1b[21~", "\x1b[D", "\x1b[C", "\x1b[C", "\x1b[A", "\x1b[B", "\x1b[B",
+                        "\r", "\x1bf", "\x1be", "\x1bv", "\x1br", "q",
+                    ];
+                    let key = *self.g.rng.pick(&keys);
+                    script.push(format!("input {}", Script::quote(key)));
+                }
+            }
+            14 => {
+                let to = self.g.rng.below(menus + 2) - 1;
+                script.push(format!("mopen {id} {to}"));
+            }
+            15 => {
+                let (list, letters) = self.menus();
+                self.bars[at].letters = letters;
+                script.push(format!("mmenus {id} {list}"));
+            }
+            16 => {
+                let fixed = (0..menus as usize).find(|&i| !self.bars[at].letters[i]);
+                if let Some(menu) = fixed {
+                    let text = self.g.text();
+                    script.push(format!("mtitle {id} {menu} {}", Script::quote(&text)));
+                }
+            }
+            17 => {
+                let side = self.g.rng.below(2) as usize;
+                let count = self.bars[at].buttons[side].len() as i32;
+                if count > 0 {
+                    let button = self.g.rng.below(count);
+                    let toggles = self.bars[at].buttons[side][button as usize];
+                    let on = if toggles { self.g.rng.below(2) } else { -1 };
+                    let enabled = u8::from(!self.g.rng.one_in(3));
+                    script.push(format!("mbutton {id} {side} {button} {on} {enabled}"));
+                }
+            }
+            18 => {
+                if self.g.rng.one_in(3) {
+                    self.g.size = (self.g.rng.range(1, 60), self.g.rng.range(2, 12));
+                    script.push(format!("resize {} {}", self.g.size.0, self.g.size.1));
+                } else {
+                    script.push("tick 700");
+                }
+            }
+            _ => script.push(format!("mstate {id}")),
+        }
+    }
+}
+
+#[test]
+fn menu_bars_look_and_answer_as_the_csharp_ones_do() {
+    let mut oracle = Oracle::start();
+    let mut made = Bars { g: generator(0xba7), bars: Vec::new() };
+    for _ in 0..3000 {
+        made.bars.clear();
+        made.g.size = (made.g.rng.range(4, 60), made.g.rng.range(2, 12));
+        let mut script = Script::new("screen");
+        script.push(format!("new {} {}", made.g.size.0, made.g.size.1));
+        let count = if made.g.rng.one_in(6) { 2 } else { 1 };
+        for id in 1..=count {
+            made.bar(&mut script, id);
+        }
+        script.push("frame");
+        for _ in 0..14 {
+            // a frame after every input: a key read before a menu is drawn scrolls it there
+            // (DIVERGENCES, "Not there until it is drawn")
+            let mut step = Script::new("screen");
+            made.step(&mut step);
+            for line in step.lines() {
+                script.push(line.clone());
+                if line.starts_with("input ") {
+                    script.push("frame");
+                }
+            }
             script.push("frame");
         }
         let mut want: Reply = oracle.ask(&script);
