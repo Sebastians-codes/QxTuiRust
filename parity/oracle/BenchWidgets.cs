@@ -37,6 +37,11 @@ internal static class BenchWidgets
                 scenes[$"app-{name}-resize{suffix}"] = () => Run((s, frame) =>
                     s.Term.Resize(scale * (150 + frame * 7 % 80), scale * (40 + frame * 3 % 25)));
                 scenes[$"app-{name}-churn{suffix}"] = () => Run(Churn);
+                scenes[$"app-{name}-width{suffix}"] = () => Run((s, frame) =>
+                {
+                    s.Labels[s.One].Node.Width = 4 + frame % 9;
+                    s.App.RequestLayout();
+                });
             }
         }
         foreach (var (width, height, suffix) in new[] { (200, 60, ""), (600, 180, "-600x180") })
@@ -214,6 +219,7 @@ internal static class BenchWidgets
         public readonly Sink Term = new();
         public readonly VirtualTimeSource Clock = new();
         public string[] Texts = [];
+        public readonly List<Label> Labels = [];
         public int One;
         public Container Root = null!;
         public Container? Extra;
@@ -234,7 +240,12 @@ internal static class BenchWidgets
         return c;
     }
 
-    private static Label Reads(State s, int i) => new(() => s.Texts[i]);
+    private static Label Reads(State s, int i)
+    {
+        var label = new Label(() => s.Texts[i]);
+        s.Labels.Add(label);
+        return label;
+    }
 
     internal static State Build(bool deep, int width, int height)
     {

@@ -12,6 +12,8 @@ mod tests;
 
 pub use placement::near;
 
+use std::cell::Cell;
+
 use crate::geom::{Rect, Size};
 
 /// Removes the one `item` of `list`, looking from both ends at once: who empties a long list
@@ -221,17 +223,46 @@ struct Node {
     rect: Rect,
     previous: Rect,
     changed: bool,
+    /// Whether a node below may be `changed`.
+    changed_below: bool,
+    /// The [`Layout::epoch`] in which everything below was laid out, with nothing touched
+    /// since. Zero when something was, and then it is zero in every node above too.
+    settled: u32,
+    /// What the children add up to along a row, and along a column.
+    sums: [Cell<Sum>; 2],
     generation: u32,
 }
 
+/// An answer of [`Sums::of`], kept for as long as nothing below the node is touched.
+#[derive(Clone, Copy, Debug, Default)]
+struct Sum {
+    /// The [`Layout::epoch`] it holds in.
+    epoch: u32,
+    natural: bool,
+    /// The room across that it was asked with; unset when it is the same in any.
+    cross_room: Option<i32>,
+    value: i32,
+}
+
 /// The nodes of one or more trees, and the passes over them.
-#[derive(Debug, Default)]
+///
+/// A pass lays out what was touched since the last one and what gets another size; the rest
+/// stays or is moved whole.
+#[derive(Debug)]
 pub struct Layout {
     nodes: Vec<Node>,
     free: Vec<u32>,
     /// Main sizes of the containers being laid out, one slice each, innermost last.
     sizes: Vec<i32>,
     stalled: bool,
+    /// Counts the times all content may have changed, from one.
+    epoch: u32,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self { nodes: Vec::new(), free: Vec::new(), sizes: Vec::new(), stalled: false, epoch: 1 }
+    }
 }
 
 impl Layout {
@@ -262,6 +293,7 @@ impl Layout {
     /// not be `parent` or above it.
     pub fn append(&mut self, parent: NodeId, child: NodeId) {
         self.detach(child);
+        self.touch(parent);
         self.node_mut(parent).children.push(child);
         self.node_mut(child).parent = Some(parent);
     }
@@ -269,6 +301,7 @@ impl Layout {
     /// Takes a node out of its parent; it and its subtree stay.
     pub fn detach(&mut self, id: NodeId) {
         if let Some(parent) = self.node_mut(id).parent.take() {
+            self.touch(parent);
             let children = &mut self.node_mut(parent).children;
             // a node is under its parent once
             take_out(children, id);
@@ -298,6 +331,8 @@ impl Layout {
         let mut children = std::mem::take(&mut self.node_mut(parent).children);
         children.retain(|&child| self.alive(child));
         self.node_mut(parent).children = children;
+        // what is left takes the room
+        self.touch(parent);
     }
 
     fn alive(&self, id: NodeId) -> bool {
@@ -328,7 +363,33 @@ impl Layout {
     }
 
     pub fn style_mut(&mut self, id: NodeId) -> &mut Style {
+        self.touch(id);
         &mut self.node_mut(id).style
+    }
+
+    /// Says that the node's content may answer another size than before.
+    pub fn content_changed(&mut self, id: NodeId) {
+        self.touch(id);
+    }
+
+    /// Says that any node's content may answer another size than before.
+    pub fn all_content_changed(&mut self) {
+        // zero is for what was touched
+        self.epoch = self.epoch.checked_add(1).unwrap_or(1);
+    }
+
+    /// Has the next pass lay out the node and what is above it anew.
+    fn touch(&mut self, id: NodeId) {
+        let mut at = Some(id);
+        while let Some(id) = at {
+            let node = self.node_mut(id);
+            if node.settled == 0 {
+                break;
+            }
+            node.settled = 0;
+            node.sums = Default::default();
+            at = node.parent;
+        }
     }
 
     pub fn parent(&self, id: NodeId) -> Option<NodeId> {
@@ -379,10 +440,14 @@ impl Layout {
 
     /// Appends the nodes of the subtree that the last pass changed, parents first.
     pub fn collect_changed(&self, id: NodeId, into: &mut Vec<NodeId>) {
-        if self.changed(id) {
+        let node = self.node(id);
+        if node.changed {
             into.push(id);
         }
-        for &child in self.children(id) {
+        if !node.changed_below && node.settled != 0 {
+            return;
+        }
+        for &child in &node.children {
             // most are leaves, settled without a call
             let node = self.node(child);
             if !node.children.is_empty() {
@@ -395,6 +460,7 @@ impl Layout {
 
     /// True when the last [`Layout::compute`] or [`Layout::place`] met growing children that
     /// had all reached their maximum while cells were still to be handed out, and left them.
+    /// Those it had no need to lay out again don't count.
     pub fn stalled(&self) -> bool {
         self.stalled
     }
@@ -413,9 +479,7 @@ impl Layout {
             own_height(&style, available)
                 .unwrap_or_else(|| intrinsic(content.measure(root, available), available).h),
         );
-        let at = root.index as usize;
-        self.set_rect(at, Rect::new(0, 0, w.min(width).max(0), h.min(height).max(0)));
-        self.layout_children(at, content);
+        self.arrange_top(root, Rect::new(0, 0, w.min(width).max(0), h.min(height).max(0)), content);
     }
 
     /// Puts a node at a hand-chosen rect and lays out its children: for what lives outside the
@@ -426,25 +490,31 @@ impl Layout {
         if node.rect == rect && !node.changed {
             return;
         }
-        let at = id.index as usize;
-        self.set_rect(at, rect);
-        self.layout_children(at, content);
+        self.arrange_top(id, rect, content);
+    }
+
+    fn arrange_top(&mut self, id: NodeId, rect: Rect, content: &mut impl Content) {
+        // a parent's pass would put it elsewhere
+        if let Some(parent) = self.node(id).parent {
+            self.touch(parent);
+        }
+        self.arrange(id.index as usize, rect, content);
     }
 
     /// [`Layout::place`] even when the rect is the one it had: for when what is under it may
     /// have changed.
     pub fn fill(&mut self, id: NodeId, rect: Rect, content: &mut impl Content) {
         self.stalled = false;
-        self.node(id);
-        let at = id.index as usize;
-        self.set_rect(at, rect);
-        self.layout_children(at, content);
+        self.arrange_top(id, rect, content);
     }
 
     /// Puts a node at a rect and leaves its children to be placed one by one.
     pub fn pin(&mut self, id: NodeId, rect: Rect) {
-        self.node(id);
-        self.set_rect(id.index as usize, rect);
+        // touched: what is below is placed by other calls, which this node does not see
+        self.touch(id);
+        let node = self.node_mut(id);
+        node.previous = std::mem::replace(&mut node.rect, rect);
+        node.changed = rect != node.previous;
     }
 
     /// How tall the node wants to be at a width: its own height, else what its children add up
@@ -454,7 +524,7 @@ impl Layout {
         let h = match node.style.height {
             Some(h) => h,
             None if !node.children.is_empty() => {
-                sum_intrinsic(&self.nodes, id.index as usize, false, width, true, content)
+                self.sums(false, true, false).of(id.index as usize, width, content).value
             }
             None => content.natural(id, Size::new(width, i32::MAX / 4)).map_or(0, |s| s.h),
         };
@@ -467,7 +537,7 @@ impl Layout {
         let w = match node.style.width {
             Some(w) => w,
             None if !node.children.is_empty() => {
-                sum_intrinsic(&self.nodes, id.index as usize, true, height, true, content)
+                self.sums(true, true, false).of(id.index as usize, height, content).value
             }
             None => content.natural(id, Size::new(i32::MAX / 4, height)).map_or(0, |s| s.w),
         };
@@ -486,11 +556,58 @@ impl Layout {
         node
     }
 
-    fn set_rect(&mut self, at: usize, rect: Rect) {
+    /// Puts a node at `rect` with everything below it, and answers whether any of them moved.
+    fn arrange(&mut self, at: usize, rect: Rect, content: &mut impl Content) -> bool {
+        let epoch = self.epoch;
         let node = &mut self.nodes[at];
-        node.previous = node.rect;
-        node.rect = rect;
-        node.changed = rect != node.previous;
+        let from = std::mem::replace(&mut node.rect, rect);
+        node.previous = from;
+        node.changed = rect != from;
+        let changed = node.changed;
+        if node.children.is_empty() {
+            node.changed_below = false;
+        } else if node.settled == epoch && !changed {
+            if node.changed_below {
+                self.rest(at);
+            }
+        } else if node.settled == epoch && moves_whole(from, rect) {
+            self.shift(at, rect.x - from.x, rect.y - from.y);
+        } else {
+            self.nodes[at].changed_below = self.layout_children(at, content);
+        }
+        let node = &mut self.nodes[at];
+        node.settled = epoch;
+        changed || node.changed_below
+    }
+
+    /// Everything below stays where the last pass put it.
+    fn rest(&mut self, at: usize) {
+        self.nodes[at].changed_below = false;
+        for i in 0..self.nodes[at].children.len() {
+            let child = self.child(at, i);
+            let node = &mut self.nodes[child];
+            node.previous = node.rect;
+            node.changed = false;
+            if node.changed_below {
+                self.rest(child);
+            }
+        }
+    }
+
+    /// Everything below goes along with the node.
+    fn shift(&mut self, at: usize, dx: i32, dy: i32) {
+        self.nodes[at].changed_below = true;
+        for i in 0..self.nodes[at].children.len() {
+            let child = self.child(at, i);
+            let node = &mut self.nodes[child];
+            node.previous = node.rect;
+            node.rect.x = node.rect.x.saturating_add(dx);
+            node.rect.y = node.rect.y.saturating_add(dy);
+            node.changed = true;
+            if !node.children.is_empty() {
+                self.shift(child, dx, dy);
+            }
+        }
     }
 
     fn child(&self, at: usize, i: usize) -> usize {
@@ -510,11 +627,10 @@ impl Layout {
         kids.iter().map(|id| &nodes[id.index as usize].style).zip(sizes)
     }
 
-    fn layout_children(&mut self, at: usize, content: &mut impl Content) {
+    /// Lays out what is below a node, and answers whether any of it moved.
+    fn layout_children(&mut self, at: usize, content: &mut impl Content) -> bool {
         let n = self.nodes[at].children.len();
-        if n == 0 {
-            return;
-        }
+        let mut changed = false;
         let (style, rect) = (self.nodes[at].style, self.nodes[at].rect);
         let row = style.direction == Direction::Row;
         let inset_x = style.child_inset.saturating_add(style.pad_x);
@@ -529,8 +645,7 @@ impl Layout {
         for i in 0..n {
             if self.child_style(at, i).collapsed {
                 let child = self.child(at, i);
-                self.set_rect(child, Rect::new(inner_x, inner_y, 0, 0));
-                self.layout_children(child, content);
+                changed |= self.arrange(child, Rect::new(inner_x, inner_y, 0, 0), content);
             } else {
                 live += 1;
             }
@@ -622,14 +737,14 @@ impl Layout {
                     main,
                 )
             };
-            self.set_rect(child, placed);
-            self.layout_children(child, content);
+            changed |= self.arrange(child, placed, content);
 
             let extra = if gap_index < gaps { between + i32::from(gap_index < odd) } else { 0 };
             offset = offset.saturating_add(main.saturating_add(style.gap).saturating_add(extra));
             gap_index += 1;
         }
         self.sizes.truncate(base);
+        changed
     }
 
     /// Pushes each child's size before flexing (fixed, basis, percent, content, in that order)
@@ -666,7 +781,7 @@ impl Layout {
             } else if !node.children.is_empty() {
                 // a container shrinks to fit what is in it
                 let at = id.index as usize;
-                sum_intrinsic(&self.nodes, at, row, cross_room, s.grow <= 0.0, content)
+                self.sums(row, s.grow <= 0.0, true).of(at, cross_room, content).value
             } else if s.grow <= 0.0
                 && let Some(n) = content.natural(id, available)
             {
@@ -681,6 +796,10 @@ impl Layout {
             grow_sum += s.grow;
         }
         grow_sum
+    }
+
+    fn sums(&self, row: bool, natural: bool, in_pass: bool) -> Sums<'_> {
+        Sums { nodes: &self.nodes, epoch: self.epoch, row, natural, in_pass }
     }
 
     fn used(&self, base: usize, total_gap: i32) -> i32 {
@@ -869,87 +988,120 @@ fn revealed(reveal: f32, size: i32) -> i32 {
     ((size as f32 * reveal.clamp(0.0, 1.0)).round_ties_even() as i32).max(0)
 }
 
-/// The size a container without one of its own has along its parent's main axis: its children
-/// summed (with gaps) when its own axis is that one, else the largest; frames and padding
-/// included.
-fn sum_intrinsic(
-    nodes: &[Node],
-    at: usize,
-    parent_row: bool,
-    cross_room: i32,
-    natural: bool,
-    content: &mut impl Content,
-) -> i32 {
-    let node = &nodes[at];
-    let s = &node.style;
-    let (pad_along, pad_across) = if parent_row { (s.pad_x, s.pad_y) } else { (s.pad_y, s.pad_x) };
-    let frame = s.child_inset.saturating_add(pad_along).saturating_mul(2);
-    if node.children.is_empty() {
-        return frame;
-    }
-    let kid_cross = cross_room
-        .saturating_sub(s.child_inset.saturating_add(pad_across).saturating_mul(2))
-        .max(0);
-
-    let aligned = (s.direction == Direction::Row) == parent_row;
-    // counted only where there is a gap to multiply: this runs for every node below every
-    // container without a size of its own
-    let mut sum = 0;
-    if aligned && s.gap != 0 {
-        let live = node.children.iter().filter(|c| !nodes[c.index as usize].style.collapsed);
-        sum = s.gap.saturating_mul((live.count() as i32 - 1).max(0));
-    }
-    let mut max = 0;
-    for &kid in &node.children {
-        if nodes[kid.index as usize].style.collapsed {
-            continue;
-        }
-        let room = if natural { kid_cross } else { cross_room };
-        let v = intrinsic_along(nodes, kid, parent_row, room, natural, content);
-        if aligned {
-            sum = sum.saturating_add(v);
-        } else {
-            max = max.max(v);
-        }
-    }
-    (if aligned { sum } else { max }).saturating_add(frame)
+/// Whether a node that goes from one rect to the other takes what is below it along as it is.
+/// Far off any screen the places below may have been cut short, so there they are made anew.
+fn moves_whole(from: Rect, to: Rect) -> bool {
+    let near = |r: Rect| [r.x, r.y].iter().all(|v| v.unsigned_abs() < 1 << 24);
+    from.w == to.w && from.h == to.h && near(from) && near(to)
 }
 
-/// One child's size along an axis: fixed, basis (only along the child's own main axis),
-/// content, what is in it, natural.
-fn intrinsic_along(
-    nodes: &[Node],
-    id: NodeId,
-    along_row: bool,
-    cross_room: i32,
+/// The sizes that containers without one of their own have along their parent's main axis.
+struct Sums<'a> {
+    nodes: &'a [Node],
+    epoch: u32,
+    /// Whether the parent's main axis is a row's.
+    row: bool,
+    /// Whether leaves are asked for their natural size.
     natural: bool,
-    content: &mut impl Content,
-) -> i32 {
-    let node = &nodes[id.index as usize];
-    let s = &node.style;
-    let along = |size: Size| if along_row { size.w } else { size.h };
-    if let Some(fixed) = if along_row { s.width } else { s.height } {
-        return fixed;
+    /// In a pass, which settles every node it asks about.
+    in_pass: bool,
+}
+
+/// A size, and whether it depends on the room it was asked with.
+#[derive(Clone, Copy)]
+struct Asked {
+    value: i32,
+    by_room: bool,
+}
+
+impl Asked {
+    const fn always(value: i32) -> Self {
+        Self { value, by_room: false }
     }
-    let aligned = (s.direction == Direction::Row) == along_row;
-    if aligned && let Some(basis) = s.basis {
-        return (basis as i32).max(0);
-    }
-    if let Some(m) = content.measure(id, Size::new(cross_room, cross_room)) {
-        return along(m);
-    }
-    if !node.children.is_empty() {
-        let at = id.index as usize;
-        return sum_intrinsic(nodes, at, along_row, cross_room, natural, content);
-    }
-    if natural {
-        // the child's own cross size, when it has one, is the width its text wraps in
-        let cross = if along_row { s.height } else { s.width }.unwrap_or(cross_room);
-        let available =
-            if along_row { Size::new(cross_room, cross) } else { Size::new(cross, cross_room) };
-        if let Some(n) = content.natural(id, available) {
-            return along(n);
+}
+
+impl Sums<'_> {
+    /// A container's children summed (with gaps) when its own axis is the parent's, else the
+    /// largest; frames and padding included.
+    fn of(&self, at: usize, cross_room: i32, content: &mut impl Content) -> Asked {
+        let node = &self.nodes[at];
+        let kept = &node.sums[usize::from(self.row)];
+        let known = kept.get();
+        if known.epoch == self.epoch
+            && known.natural == self.natural
+            && known.cross_room.is_none_or(|room| room == cross_room)
+        {
+            return Asked { value: known.value, by_room: known.cross_room.is_some() };
         }
+        let sum = self.add_up(node, cross_room, content);
+        // a touch stops at a node touched before, so only those that will be settled may
+        // hold something for it to clear
+        if self.in_pass || node.settled == self.epoch {
+            kept.set(Sum {
+                epoch: self.epoch,
+                natural: self.natural,
+                cross_room: sum.by_room.then_some(cross_room),
+                value: sum.value,
+            });
+        }
+        sum
     }
-    0
+
+    fn add_up(&self, node: &Node, cross_room: i32, content: &mut impl Content) -> Asked {
+        let s = &node.style;
+        let (pad_along, pad_across) =
+            if self.row { (s.pad_x, s.pad_y) } else { (s.pad_y, s.pad_x) };
+        let frame = s.child_inset.saturating_add(pad_along).saturating_mul(2);
+        let kid_cross = cross_room
+            .saturating_sub(s.child_inset.saturating_add(pad_across).saturating_mul(2))
+            .max(0);
+        let room = if self.natural { kid_cross } else { cross_room };
+
+        let aligned = (s.direction == Direction::Row) == self.row;
+        let (mut sum, mut max, mut live) = (0_i32, 0, 0);
+        let mut by_room = false;
+        for &kid in &node.children {
+            if self.nodes[kid.index as usize].style.collapsed {
+                continue;
+            }
+            let kid = self.along(kid, room, content);
+            by_room |= kid.by_room;
+            live += 1;
+            sum = sum.saturating_add(kid.value);
+            max = max.max(kid.value);
+        }
+        let gaps = s.gap.saturating_mul((live - 1).max(0));
+        let value = if aligned { sum.saturating_add(gaps) } else { max };
+        Asked { value: value.saturating_add(frame), by_room }
+    }
+
+    /// One child's size: fixed, basis (only along the child's own main axis), content, what
+    /// is in it, natural.
+    fn along(&self, id: NodeId, cross_room: i32, content: &mut impl Content) -> Asked {
+        let node = &self.nodes[id.index as usize];
+        let s = &node.style;
+        let along = |size: Size| if self.row { size.w } else { size.h };
+        if let Some(fixed) = if self.row { s.width } else { s.height } {
+            return Asked::always(fixed);
+        }
+        let aligned = (s.direction == Direction::Row) == self.row;
+        if aligned && let Some(basis) = s.basis {
+            return Asked::always((basis as i32).max(0));
+        }
+        if let Some(m) = content.measure(id, Size::new(cross_room, cross_room)) {
+            return Asked { value: along(m), by_room: true };
+        }
+        if !node.children.is_empty() {
+            return self.of(id.index as usize, cross_room, content);
+        }
+        if self.natural {
+            // the child's own cross size, when it has one, is the width its text wraps in
+            let cross = if self.row { s.height } else { s.width }.unwrap_or(cross_room);
+            let available =
+                if self.row { Size::new(cross_room, cross) } else { Size::new(cross, cross_room) };
+            let value = content.natural(id, available).map_or(0, along);
+            return Asked { value, by_room: true };
+        }
+        Asked::always(0)
+    }
 }

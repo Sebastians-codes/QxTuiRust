@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 
-use super::chars::{lower, number, one_line, upper};
+use super::chars::{lower, one_line, upper};
 use super::{CellBuffer, TextStyle, width};
 use crate::{Color, Rect};
 
@@ -58,11 +58,18 @@ fn keys(mut step: &str) -> impl Iterator<Item = &str> {
 /// One key's name to show: modifiers and named keys spelled the usual way, another's first
 /// letter upper case.
 pub fn name(key: &str) -> String {
-    named(key).into_owned()
+    let Name { first, rest } = named(key);
+    first.into_iter().chain(rest.chars()).collect()
 }
 
-/// [`name`], borrowing where the name is one of ours or the key as it is.
-fn named(key: &str) -> Cow<'_, str> {
+/// A key's name without a string of its own: one of ours or the key as it is, or the key's
+/// first letter in upper case and what follows it.
+struct Name<'a> {
+    first: Option<char>,
+    rest: &'a str,
+}
+
+fn named(key: &str) -> Name<'_> {
     // the names to know are short, and lowered without a string of their own
     let mut short = [0; 9];
     let low = match short.get_mut(..key.len()) {
@@ -73,7 +80,7 @@ fn named(key: &str) -> Cow<'_, str> {
         }
         _ => Cow::Owned(lower(key)),
     };
-    Cow::Borrowed(match &*low {
+    let known = match &*low {
         "ctrl" | "control" => "Ctrl",
         "shift" => "⇧",
         "alt" | "meta" | "option" => "Alt",
@@ -93,26 +100,16 @@ fn named(key: &str) -> Cow<'_, str> {
         "home" => "Home",
         "end" => "End",
         "insert" => "Ins",
-        _ if is_function_key(&low) => return Cow::Owned(low.chars().map(upper).collect()),
         _ => {
             let mut chars = key.chars();
-            return match chars.next() {
-                Some(first) if first.len_utf16() == 1 && !chars.as_str().is_empty() => {
-                    let first_up = upper(first);
-                    if first_up == first {
-                        Cow::Borrowed(key)
-                    } else {
-                        Cow::Owned(format!("{first_up}{}", chars.as_str()))
-                    }
-                }
-                _ => Cow::Borrowed(key),
+            let first = chars.next().filter(|c| c.len_utf16() == 1 && !chars.as_str().is_empty());
+            return match first {
+                Some(first) => Name { first: Some(upper(first)), rest: chars.as_str() },
+                None => Name { first: None, rest: key },
             };
         }
-    })
-}
-
-fn is_function_key(low: &str) -> bool {
-    low.strip_prefix('f').and_then(|n| number(n, 10)).is_some_and(|n| i32::try_from(n).is_ok())
+    };
+    Name { first: None, rest: known }
 }
 
 /// Appends one step's keys, joined. A letter with a modifier is written upper case (Ctrl+K),
@@ -123,11 +120,14 @@ fn join(step: &str, out: &mut String) {
         if i > 0 {
             out.push('+');
         }
-        let key = named(key);
-        let mut chars = key.chars();
+        let Name { first, rest } = named(key);
+        out.extend(first);
+        let mut chars = rest.chars();
         match (chars.next(), chars.next()) {
-            (Some(c), None) if several && c.len_utf16() == 1 => out.push(upper(c)),
-            _ => out.push_str(&key),
+            (Some(c), None) if several && first.is_none() && c.len_utf16() == 1 => {
+                out.push(upper(c));
+            }
+            _ => out.push_str(rest),
         }
     }
 }
@@ -144,16 +144,15 @@ pub fn text(hint: &str) -> String {
     out
 }
 
-/// Hands `each` one cap a step, its keys joined and a blank either side, with its place.
-fn caps(hint: &str, mut each: impl FnMut(usize, &str)) {
-    // one string for all of them
-    let mut cap = String::with_capacity(32);
+/// Hands `each` one cap a step, its keys joined and a blank either side, with its place. They
+/// are put together in `cap`, one after the other.
+fn caps(hint: &str, cap: &mut String, mut each: impl FnMut(usize, &str)) {
     for (i, step) in written(hint).enumerate() {
         cap.clear();
         cap.push(' ');
-        join(step, &mut cap);
+        join(step, cap);
         cap.push(' ');
-        each(i, &cap);
+        each(i, cap);
     }
 }
 
@@ -163,7 +162,9 @@ pub fn columns(hint: &str, style: KeyHintStyle) -> i32 {
         KeyHintStyle::Text => width::of_text(hint),
         KeyHintStyle::Caps => {
             let mut columns = 0;
-            caps(hint, |i, cap| columns += i32::from(i > 0) + width::of_text(cap));
+            caps(hint, &mut String::new(), |i, cap| {
+                columns += i32::from(i > 0) + width::of_text(cap)
+            });
             columns
         }
     }
@@ -186,7 +187,8 @@ pub fn draw(
         return width::of_text(hint);
     }
     let mut taken = 0_i32;
-    caps(hint, |i, cap| {
+    let mut text = std::mem::take(&mut buf.scratch);
+    caps(hint, &mut text, |i, cap| {
         taken = taken.saturating_add(i32::from(i > 0));
         buf.write_text_clipped(
             clip,
@@ -197,6 +199,7 @@ pub fn draw(
         );
         taken = taken.saturating_add(width::of_text(cap));
     });
+    buf.scratch = text;
     taken
 }
 
