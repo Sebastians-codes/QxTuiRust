@@ -19,11 +19,14 @@ use crate::render::{Cell, CellBuffer, RenderResult, Renderer, Style as CellStyle
 use crate::terminal::{KeyEvent, MouseEvent, restore};
 use crate::{Rect, Size};
 
+mod clipboard;
 mod drag;
 mod held;
+mod hosted;
 mod input;
 mod menu;
 mod mouse;
+mod notice;
 mod overlay;
 mod resize;
 mod rest;
@@ -33,6 +36,7 @@ mod tip;
 mod work;
 
 pub use drag::{Drag, DragData, DropEffect, Lift};
+pub use hosted::{AppHost, Ended, HostSender, TimerId, ViewId};
 pub use menu::{ContextMenu, MenuItem};
 pub use overlay::{Overlay, OverlaySettings};
 pub use resize::Resizable;
@@ -205,10 +209,14 @@ pub(crate) struct Store<A: App> {
     /// Under the pointer, and held down by a button. May be stale.
     pub(crate) hovered: Option<WidgetId>,
     pub(crate) pressed: Option<WidgetId>,
+    /// Those showing the pushed-down look after a click.
+    pub(crate) flashing: Vec<WidgetId>,
     pub(crate) keys: KeyboardState,
     /// Out while a handler is handed it.
     pub(crate) drag: Option<Drag>,
     pub(crate) looks: Looks,
+    /// Where the pointer last was, in cells.
+    pub(crate) pointer: Option<crate::Point>,
     /// [`OverlaySettings::at_top`], for the widgets that place a box.
     pub(crate) overlays_at_top: bool,
 }
@@ -223,6 +231,12 @@ impl<A: App> Store<A> {
     pub(crate) fn id(&self, index: u32) -> WidgetId {
         let generation = self.slots[index as usize].generation;
         WidgetId { ui: self.tag, index, generation }
+    }
+
+    /// Whether `child`, listed by `parent`, is still its child: [`Ui::remove_all`] leaves
+    /// those it removed in the list until it is done.
+    fn holds(&self, parent: u32, child: u32) -> bool {
+        self.slots[child as usize].parent == parent
     }
 
     /// Whether `id` is the widget in `slot` or lies under it.
@@ -305,7 +319,14 @@ pub struct Ui<A: App> {
     rest: rest::Rest<A>,
     /// From a drag's start to its end, whether it is at home or handed to a handler.
     dragging: bool,
+    /// The modes asked for beyond what entering a terminal turns on.
+    modes: Vec<&'static [u8]>,
+    /// Whether a paste nobody else takes goes to the focused widget.
+    paste_into_inputs: bool,
+    /// Who gives the keyboard up once what was said has been heard, if it still has it.
+    let_go: Option<WidgetId>,
     drag_serial: u32,
+    drag_scroll: drag::AutoScroll,
 
     /// A resize the next frame has to take on.
     resized: bool,
@@ -324,6 +345,10 @@ pub struct Ui<A: App> {
     pub(super) gallery: Gallery,
     /// The terminal, once one is connected.
     host: Option<Box<run::Host>>,
+    /// Declared after `host`: it may wait for a tool, and the terminal is given back first.
+    clipboard: clipboard::Clipboard,
+    /// `None` until the first notice.
+    notifier: Option<notice::Notify>,
     /// Runs external programs in place of the `Ui`.
     runner: Option<run::Runner>,
     quitting: bool,
@@ -412,9 +437,11 @@ impl<A: App> Ui<A> {
                 focus: None,
                 hovered: None,
                 pressed: None,
+                flashing: Vec::new(),
                 keys: KeyboardState::new(),
                 drag: None,
                 looks: Looks::default(),
+                pointer: None,
                 overlays_at_top: false,
             },
             layout: Layout::new(),
@@ -440,7 +467,13 @@ impl<A: App> Ui<A> {
             overlays: overlay::Overlays::default(),
             rest: rest::Rest::default(),
             dragging: false,
+            clipboard: clipboard::Clipboard::default(),
+            notifier: None,
+            modes: Vec::new(),
+            paste_into_inputs: false,
+            let_go: None,
             drag_serial: 0,
+            drag_scroll: drag::AutoScroll::default(),
             resized: false,
             base: CellBuffer::new(width, height),
             renderer: Renderer::new(width, height),
@@ -584,19 +617,23 @@ impl<A: App> Ui<A> {
         self.stack.clear();
         self.stack.push(top as u32);
         while let Some(index) = self.stack.pop() {
+            // not those `remove_all` freed: a task queued for one would reach whoever gets its
+            // place next
+            let listed = &self.store.slots[index as usize].children;
+            self.stack.extend(listed.iter().filter(|&&child| self.store.holds(index, child)));
             let slot = &mut self.store.slots[index as usize];
             slot.flags &= !MOUNTED;
             slot.pos = NONE;
             if layer.is_none() && slot.rect.intersect(cover) != slot.rect {
                 vacate(&mut self.vacated, slot.rect, self.size);
             }
-            self.stack.extend(slot.children.iter());
             let id = self.store.id(index);
             unfocused |= self.store.focus == Some(id);
             // nor may a gesture go on into it
             self.store.hovered.take_if(|held| *held == id);
             self.store.pressed.take_if(|held| *held == id);
             self.mouse.resizing.take_if(|resize| resize.id == id);
+            self.drag_scroll.forget(id);
             if let Some(drag) = &mut self.store.drag {
                 drag.forget(id);
             }
@@ -643,14 +680,60 @@ impl<A: App> Ui<A> {
     /// Destroys a widget and everything under it.
     pub fn remove(&mut self, id: impl Into<WidgetId>) {
         let Some(index) = self.store.find(id.into()) else { return };
+        self.destroy(index, None);
+        self.forget_removed();
+    }
+
+    /// [`Ui::remove`] for each of `ids` in turn, with the same said by everyone in the same
+    /// order, in a time that grows with their number and not with its square: a parent's
+    /// list of children is closed up once, at the end.
+    pub fn remove_all(&mut self, ids: impl IntoIterator<Item = impl Into<WidgetId>>) {
+        let mut thinned = Vec::new();
+        for id in ids {
+            if let Some(index) = self.store.find(id.into()) {
+                self.destroy(index, Some(&mut thinned));
+            }
+        }
+        thinned.sort_unstable();
+        thinned.dedup();
+        for parent in thinned {
+            // one that went itself has no list left
+            if self.store.slots[parent as usize].flags & LIVE != 0 {
+                let mut children = std::mem::take(&mut self.store.slots[parent as usize].children);
+                children.retain(|&child| self.store.holds(parent, child));
+                self.store.slots[parent as usize].children = children;
+                self.layout.sweep(self.store.slots[parent as usize].node);
+            }
+        }
+        self.forget_removed();
+    }
+
+    /// Ends what was started for widgets that are gone.
+    fn forget_removed(&mut self) {
+        self.forget_timers();
+        self.work.forget(&self.store);
+    }
+
+    /// With `thinned`, the parent keeps the widget in its list and is noted there instead.
+    fn destroy(&mut self, index: usize, thinned: Option<&mut Vec<u32>>) {
         let parent = self.store.slots[index].parent;
         // what a closing overlay says still finds who opened it
         let id = self.store.id(index as u32);
         let kept = self.overlays.hidden.iter().find(|h| h.0 == id).and_then(|h| h.1);
         let owner = self.overlays.owner_of(index as u32).or(kept);
         self.unmount(index);
-        self.unlink(index);
-        self.layout.remove(self.store.slots[index].node);
+        let node = self.store.slots[index].node;
+        match thinned {
+            Some(thinned) if self.store.slots[index].parent != NONE => {
+                thinned.push(self.store.slots[index].parent);
+                self.store.slots[index].parent = NONE;
+                self.layout.remove_unswept(node);
+            }
+            _ => {
+                self.unlink(index);
+                self.layout.remove(node);
+            }
+        }
         if self.root == index as u32 {
             self.root = NONE;
         }
@@ -658,8 +741,11 @@ impl<A: App> Ui<A> {
         let mut doomed = vec![(index as u32, parent)];
         while let Some((index, parent)) = doomed.pop() {
             let id = self.store.id(index);
+            let mut children = std::mem::take(&mut self.store.slots[index as usize].children);
+            let held = children.drain(..).filter(|&child| self.store.holds(index, child));
+            doomed.extend(held.map(|child| (child, Some(id))));
             let slot = &mut self.store.slots[index as usize];
-            doomed.extend(slot.children.drain(..).map(|child| (child, Some(id))));
+            slot.children = children;
             self.rest.forget(id);
             self.overlays.hidden.retain(|h| h.0 != id);
             let widget = slot.widget.take();
@@ -678,8 +764,6 @@ impl<A: App> Ui<A> {
                 self.free.push(index);
             }
         }
-        self.forget_timers();
-        self.work.forget(&self.store);
         // an opener that was off the screen leaves what it had hidden
         self.close_orphans();
     }
@@ -907,7 +991,7 @@ impl<A: App> Ui<A> {
             return;
         }
         self.store.slots[index].flags ^= DISABLED;
-        if self.focused().is_some_and(|id| !self.enabled(id)) {
+        if !enabled && self.focused().is_some_and(|id| !self.enabled(id)) {
             self.blur();
         }
         self.stack.clear();
@@ -957,6 +1041,12 @@ impl<A: App> Ui<A> {
 
     pub fn size(&self) -> Size {
         self.size
+    }
+
+    /// Lets the terminal scroll what a widget says has moved, where it is as wide as the
+    /// screen: only for a terminal known to do it cleanly.
+    pub fn set_hardware_scroll(&mut self, on: bool) {
+        self.renderer.hardware_scroll = on;
     }
 
     /// The terminal's size, which the next frame takes on. Below one cell counts as one.
@@ -1020,6 +1110,10 @@ impl<A: App> Ui<A> {
                 self.run_task(app, task);
             } else if let Some((from, event)) = self.said.pop_front() {
                 self.deliver(app, from, event);
+            } else if let Some(id) = self.let_go.take() {
+                if self.focused() == Some(id) {
+                    self.set_focus(None);
+                }
             } else {
                 break;
             }
@@ -1112,6 +1206,8 @@ impl<A: App> Ui<A> {
     pub fn frame(&mut self, app: &mut A, out: &mut Vec<u8>) -> RenderResult {
         self.settle(app);
         self.deliver_posted(app);
+        // what a handler asked of the terminal goes between two frames, never inside one
+        out.append(&mut self.clipboard.control);
         self.compose(app, out)
     }
 
@@ -1128,6 +1224,7 @@ impl<A: App> Ui<A> {
             self.settle_at = None;
         }
         self.tick_timers(app);
+        self.drag_scroll_due(app);
         self.follow_pictures();
         self.rest_due(app);
         self.overlays.tick(self.timers.clock.now());
@@ -1395,8 +1492,9 @@ impl<A: App> Ui<A> {
                 None => &mut ui.base,
             };
             let before = cells.set_clip(clip);
-            let mut canvas =
-                Canvas::new(cells, rect, clip, &ui.store.theme).with_pictures(ui.gallery.brush());
+            let mut hint = None;
+            let mut canvas = Canvas::new(cells, rect, clip, &ui.store.theme, &mut hint)
+                .with_pictures(ui.gallery.brush());
             let view =
                 View { app, store: &ui.store, slot: index, now, intact, watches: true.into() };
             let failed = guarded::<A, ()>(|| widget.paint(&view, &mut canvas)).err();
@@ -1404,6 +1502,10 @@ impl<A: App> Ui<A> {
                 paint_error(&mut canvas, widget.name(), what);
             }
             cells.set_clip(before);
+            // a hint names rows of the screen, which an overlay's cells are not
+            if let (None, Some((rect, delta))) = (layer, hint) {
+                ui.renderer.scroll_hint(rect, delta);
+            }
             if off {
                 dim(cells, area, &ui.store.theme);
             }

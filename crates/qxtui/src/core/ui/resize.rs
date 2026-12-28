@@ -223,7 +223,8 @@ impl<A: App> Ui<A> {
         if !how.height() {
             style.height = resize.style.1;
         }
-        self.needs_layout = true;
+        // no layout of its own: only an axis taken away under the drag has anything to give back,
+        // and in the original that shows with the next layout
     }
 }
 

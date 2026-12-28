@@ -1,10 +1,12 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::process::Command;
 use std::time::Instant;
 
 use super::*;
 use crate::core::canvas::Canvas;
-use crate::core::{Id, View, Widget};
+use crate::core::{AppHost, Id, View, ViewId, Widget};
 use crate::render::{CellBuffer, image};
+use crate::terminal::pictures::Wait;
 use crate::terminal::pictures::tests::far::{Far, Manner, Seen, Zemes};
 use crate::terminal::{HeadlessHandle, HeadlessTerminal};
 use crate::{Color, Rect};
@@ -30,6 +32,8 @@ struct Wall {
     can: Option<Graphics>,
     asks: bool,
     bare: bool,
+    /// Keeps one cell clear on every side.
+    framed: bool,
 }
 
 impl Widget<Mine> for Wall {
@@ -43,6 +47,8 @@ impl Widget<Mine> for Wall {
         let size = canvas.size();
         let all = Rect::new(0, 0, size.w, size.h);
         canvas.fill(Color::DEFAULT);
+        let inside = Rect::new(1, 1, size.w - 2, size.h - 2);
+        let mut canvas = canvas.clipped(if self.framed { inside } else { all });
         if let Some(picture) = cx.app.picture.as_ref().filter(|_| !self.bare) {
             canvas.picture(all, picture.id(), Rect { w: size.w - 1, ..all }, BG);
         }
@@ -68,18 +74,23 @@ const PLAIN: Manner =
 
 impl Bench {
     fn new(manner: Manner, wall: Wall) -> Self {
+        Self::after(manner, wall, |_| None)
+    }
+
+    /// The terminal comes after `first`, which may make the picture.
+    fn after(
+        manner: Manner,
+        wall: Wall,
+        first: impl FnOnce(&mut Ui<Mine>) -> Option<Picture>,
+    ) -> Self {
         let mut ui = Ui::new(SCREEN.w, SCREEN.h);
         let wall = ui.root(wall);
+        let app = Mine { picture: first(&mut ui) };
         let terminal = HeadlessTerminal::new(SCREEN).unwrap();
         let handle = terminal.handle();
-        // it says who it is, so that the tests don't depend on where they run
-        handle.input(if manner.kitty {
-            b"\x1bP>|kitty(0.40)\x1b\\"
-        } else {
-            b"\x1bP>|foot(1.2)\x1b\\"
-        });
+        name(&handle, manner);
         ui.connect(terminal).unwrap();
-        Self { ui, app: Mine::default(), wall, far: Far::new(manner), handle }
+        Self { ui, app, wall, far: Far::new(manner), handle }
     }
 
     fn turn(&mut self) {
@@ -109,6 +120,15 @@ impl Bench {
         let cell = self.ui.screen().get(0, 0).unwrap();
         if cell.ch() == '█' { (cell.fg, cell.fg) } else { (cell.fg, cell.bg) }
     }
+}
+
+/// The terminal says who it is, so that the tests don't depend on where they run.
+fn name(handle: &HeadlessHandle, manner: Manner) {
+    handle.input(if manner.kitty {
+        b"\x1bP>|kitty(0.40)\x1b\\"
+    } else {
+        b"\x1bP>|foot(1.2)\x1b\\"
+    });
 }
 
 fn plain(color: [u8; 4], size: Size) -> Vec<u8> {
@@ -199,6 +219,26 @@ fn an_app_without_pictures_asks_nothing() {
 }
 
 #[test]
+fn a_picture_made_before_the_terminal_is_there_goes_to_each_one_that_comes() {
+    let (size, bytes) = (Size::new(3, 3), plain([10, 20, 30, 0], Size::new(3, 3)));
+    let kitty = Manner { kitty: true, ..PLAIN };
+    let still = Still::pixels(size, Format::Rgbx, bytes);
+    let mut b = Bench::after(kitty, Wall::default(), |ui| Some(ui.picture(still)));
+    let id = b.app.picture.as_ref().unwrap().id().0;
+    b.until(|b| b.far.sees(id).is_some());
+
+    // another terminal has none of what the last one was sent
+    b.far = Far::new(kitty);
+    b.ui.reattach();
+    name(&b.handle, kitty);
+    b.until(|b| b.far.sees(id).is_some());
+
+    b.far = Far::new(kitty);
+    assert_eq!(b.ui.run_external(&mut Command::new("true"), false), Some(0));
+    b.until(|b| b.far.sees(id).is_some());
+}
+
+#[test]
 fn a_silent_terminal_is_not_waited_for() {
     let mut b = Bench::new(Manner { silent: true, ..PLAIN }, Wall::default());
     let (color, size) = ([7, 8, 9, 0], Size::new(2, 2));
@@ -207,4 +247,64 @@ fn a_silent_terminal_is_not_waited_for() {
     b.until(|b| b.corner() == (Color::rgb(7, 8, 9), Color::rgb(7, 8, 9)));
     b.turn();
     assert_eq!(b.ui.gallery.deadline(), None);
+}
+
+#[test]
+fn a_picture_keeps_to_the_inside_of_a_widget_with_a_margin() {
+    let mut b = Bench::new(PLAIN, Wall { framed: true, ..Wall::default() });
+    let (size, color) = (Size::new(4, 4), Color::rgb(1, 2, 3));
+    let (picture, mut frames) = b.ui.video(size, Format::Rgbx);
+    b.app.picture = Some(picture);
+    b.until(|_| frames.put(&plain([1, 2, 3, 0], size), 16));
+    b.until(|b| b.ui.screen().get(1, 1).unwrap().fg == color);
+    for (y, x) in (0..SCREEN.h).flat_map(|y| (0..SCREEN.w).map(move |x| (y, x))) {
+        let within = (1..SCREEN.w - 1).contains(&x) && (1..SCREEN.h - 1).contains(&y);
+        let blank = b.ui.screen().get(x, y).unwrap().is_blank();
+        assert_eq!(blank, !within, "{x},{y}");
+    }
+}
+
+/// Adds a view with a video in it to `host`.
+fn view(host: &mut AppHost<Mine>) -> (ViewId, Id<Wall>, Frames, HeadlessHandle) {
+    let mut ui = Ui::new(SCREEN.w, SCREEN.h);
+    let wall = ui.root(Wall::default());
+    let (picture, frames) = ui.video(Size::new(4, 4), Format::Rgbx);
+    let terminal = HeadlessTerminal::new(SCREEN).unwrap();
+    let handle = terminal.handle();
+    let id = host.add(ui, Mine { picture: Some(picture) }, terminal).unwrap();
+    (id, wall, frames, handle)
+}
+
+#[test]
+fn in_a_host_a_frame_wakes_only_the_view_that_shows_it() {
+    let mut host = AppHost::<Mine>::new().unwrap();
+    let (one, wall, mut frames, _one) = view(&mut host);
+    let (other, others, _frames, _other) = view(&mut host);
+    let end = Instant::now() + Duration::from_secs(20);
+    let pass = |host: &mut AppHost<Mine>| {
+        assert!(Instant::now() < end, "it did not happen");
+        std::thread::sleep(Duration::from_millis(1));
+        host.run_once()
+    };
+    // these terminals never answer: only the time they are given ends the wait
+    let waits = |host: &mut AppHost<Mine>, id| host.view_mut(id).unwrap().0.next_deadline();
+    while waits(&mut host, one).is_some() || waits(&mut host, other).is_some() {
+        pass(&mut host);
+    }
+    while pass(&mut host) {}
+    let painted = |host: &mut AppHost<Mine>, id, wall| {
+        host.view_mut(id).unwrap().0.get::<Wall>(wall).unwrap().painted
+    };
+    let before = (painted(&mut host, one, wall), painted(&mut host, other, others));
+    while pass(&mut host) {}
+
+    assert!(frames.put(&plain([1, 2, 3, 0], Size::new(4, 4)), 16));
+    while !pass(&mut host) {}
+    while pass(&mut host) {}
+    let after = (painted(&mut host, one, wall), painted(&mut host, other, others));
+    assert_eq!(after, (before.0 + 1, before.1));
+
+    // the view goes before its app does, which still holds the picture
+    assert!(host.remove(one));
+    assert_eq!(frames.wait(Duration::ZERO), Wait::Over);
 }

@@ -424,7 +424,7 @@ fn code(
                 continue;
             }
             if b.is_ascii_alphabetic() || b == b'_' {
-                let to = word_end(line, i);
+                let to = word_end(&line[..end], i);
                 if let Some(kind) = word_kind(line, i, to, end, language, &mut naming) {
                     push(tokens, i, to - i, kind);
                 }
@@ -480,14 +480,14 @@ fn code(
             && char_at(line, i + 1).is_some_and(is_word_start)
             && (i == start || char_before(line, i).is_some_and(|p| !is_word_char(p) && p != ':'))
         {
-            let to = word_end(line, i + 1);
+            let to = word_end(&line[..end], i + 1);
             push(tokens, i, to - i, TokenKind::Constant);
             i = to;
         } else if special
             && has(&language.directive_chars, c)
             && (i == start || char_before(line, i).is_some_and(|p| p.is_whitespace() || p == '['))
         {
-            let to = word_end(line, i + c.len_utf8());
+            let to = word_end(&line[..end], i + c.len_utf8());
             push(tokens, i, to - i, TokenKind::Directive);
             i = to;
         } else if c.is_ascii_digit()
@@ -497,7 +497,7 @@ fn code(
             push(tokens, i, to - i, TokenKind::Number);
             i = to;
         } else if is_word_start(c) {
-            let to = word_end(line, i);
+            let to = word_end(&line[..end], i);
             if let Some(kind) = word_kind(line, i, to, end, language, &mut naming) {
                 push(tokens, i, to - i, kind);
             }
@@ -838,7 +838,7 @@ fn char_or_lifetime(
     if is_char {
         return scan_string(line, i, i, end, language, tokens, holes);
     }
-    let to = word_end(line, i + 1);
+    let to = word_end(&line[..end], i + 1);
     push(tokens, i, (to - i).max(1), TokenKind::Type);
     to.max(i + 1)
 }
@@ -858,9 +858,9 @@ fn variable_end(line: &str, i: usize, end: usize) -> Option<usize> {
     if first == '$' && (next.is_ascii_digit() || "@?#*!$".contains(next)) {
         Some(after + 1)
     } else if first == '@' && next == '@' {
-        Some(word_end(line, after + 1))
+        Some(word_end(&line[..end], after + 1))
     } else {
-        is_word_start(next).then(|| word_end(line, after))
+        is_word_start(next).then(|| word_end(&line[..end], after))
     }
 }
 

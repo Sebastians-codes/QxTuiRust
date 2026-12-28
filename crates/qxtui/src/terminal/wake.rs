@@ -32,7 +32,7 @@ impl Waker {
 
 /// What a descriptor polled for input has to say.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Answer {
+pub(crate) enum Answer {
     #[default]
     Nothing,
     /// Input or its end.
@@ -43,13 +43,13 @@ pub(super) enum Answer {
 }
 
 /// The waiting side.
-pub(super) struct Wake {
+pub(crate) struct Wake {
     pipe: OwnedFd,
     waker: Waker,
 }
 
 impl Wake {
-    pub(super) fn new() -> io::Result<Self> {
+    pub(crate) fn new() -> io::Result<Self> {
         let (read, write) = rustix::pipe::pipe()?;
         fcntl_setfd(&read, FdFlags::CLOEXEC)?;
         fcntl_setfd(&write, FdFlags::CLOEXEC)?;
@@ -57,22 +57,24 @@ impl Wake {
         Ok(Self { pipe: read, waker: Waker(Arc::new(sender)) })
     }
 
-    pub(super) fn waker(&self) -> Waker {
+    /// Readable once woken, until a wait has taken note.
+    pub(crate) fn fd(&self) -> BorrowedFd<'_> {
+        self.pipe.as_fd()
+    }
+
+    pub(crate) fn waker(&self) -> Waker {
         self.waker.clone()
     }
 
     /// Sleeps until a wake, until one of `others` can be read, or until `limit` passes. A
     /// signal ends the wait too.
     /// Says what each of `others` had to say.
-    pub(super) fn wait(
+    pub(crate) fn wait(
         &self,
         others: [Option<BorrowedFd<'_>>; 2],
         limit: Option<Duration>,
     ) -> [Answer; 2] {
-        let limit = limit.map(|limit| Timespec {
-            tv_sec: limit.as_secs().try_into().unwrap_or(i64::MAX),
-            tv_nsec: limit.subsec_nanos().into(),
-        });
+        let limit = limit.map(timespec);
         let wake = self.pipe.as_fd();
         let mut fds = [wake; 3].map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN));
         let mut n = 1;
@@ -99,6 +101,34 @@ impl Wake {
             self.waker.0.pending.swap(false, Ordering::SeqCst);
         }
         answers
+    }
+
+    /// Which of `fds` have something to say, their ends and errors with it: their places in
+    /// it.
+    pub(crate) fn readable(fds: &[BorrowedFd<'_>], limit: Option<Duration>) -> Vec<usize> {
+        let limit = limit.map(timespec);
+        let mut polled: Vec<PollFd<'_>> =
+            fds.iter().map(|fd| PollFd::from_borrowed_fd(*fd, PollFlags::IN)).collect();
+        if poll(&mut polled, limit.as_ref()).is_err() {
+            return Vec::new();
+        }
+        let said = polled.iter().enumerate().filter(|(_, fd)| !fd.revents().is_empty());
+        said.map(|(at, _)| at).collect()
+    }
+
+    /// Sleeps until a wake, until one of `others` has something, or until `limit` passes,
+    /// and leaves all of it to be read.
+    pub(crate) fn sleep(&self, others: &[BorrowedFd<'_>], limit: Option<Duration>) {
+        let mut fds = vec![self.pipe.as_fd()];
+        fds.extend_from_slice(others);
+        Self::readable(&fds, limit);
+    }
+}
+
+fn timespec(limit: Duration) -> Timespec {
+    Timespec {
+        tv_sec: limit.as_secs().try_into().unwrap_or(i64::MAX),
+        tv_nsec: limit.subsec_nanos().into(),
     }
 }
 

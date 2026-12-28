@@ -1,6 +1,7 @@
 //! The frame loop over a terminal, and handing the terminal to another program and back.
 
 use std::io;
+use std::os::fd::BorrowedFd;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus};
 use std::time::Duration;
@@ -28,8 +29,6 @@ pub(super) struct Host {
     pacer: Option<FramePacer>,
     out: Vec<u8>,
     frames: u64,
-    /// The modes asked for beyond what entering turns on, to ask for again.
-    modes: Vec<&'static [u8]>,
     pictures: Option<Pictures>,
     /// The keyboard protocol flags pushed on the terminal; 0 for none.
     pub(super) flags: u8,
@@ -79,6 +78,7 @@ impl<A: App> Ui<A> {
     pub fn connect(&mut self, terminal: impl Terminal + 'static) -> io::Result<()> {
         let mut terminal: Box<dyn Terminal> = Box::new(terminal);
         terminal.enter()?;
+        let local = terminal.is_local();
         let waker = terminal.waker();
         self.work.set_waker(waker.clone());
         let presenter =
@@ -102,11 +102,12 @@ impl<A: App> Ui<A> {
             pacer: FramePacer::new(60.0),
             out: Vec::new(),
             frames: 0,
-            modes: Vec::new(),
             pictures: None,
             flags: 0,
             framed: false,
         }));
+        self.submit_modes();
+        self.find_clipboard(local);
         self.connect_pictures();
         Ok(())
     }
@@ -146,6 +147,7 @@ impl<A: App> Ui<A> {
             }
             if limit != Some(Duration::ZERO) {
                 host.terminal.wait(limit);
+                self.pass_drag_beats();
             }
         }
     }
@@ -188,6 +190,11 @@ impl<A: App> Ui<A> {
         let mut out = std::mem::take(&mut host.out);
         self.compose(app, &mut out);
         let Some(host) = &mut self.host else { return };
+        // ahead of the frame, as the clipboard's sequence is what a handler asked for
+        if !self.clipboard.control.is_empty() {
+            host.presenter.submit_control(&self.clipboard.control);
+            self.clipboard.control.clear();
+        }
         if !out.is_empty() {
             host.frames += 1;
             host.presenter.submit(&mut out, host.frames);
@@ -237,9 +244,7 @@ impl<A: App> Ui<A> {
         if self.frames_follow() || self.ask_again || keys {
             return Some(Duration::ZERO);
         }
-        let due =
-            [self.next_deadline(), self.rest_deadline(), self.settle_at, self.gallery.deadline()];
-        let due = due.into_iter().flatten().min();
+        let due = self.next_deadline();
         let now = self.timers.clock.now();
         let mut due = due.map(|at| at.saturating_sub(now).max(Duration::from_millis(1)));
         if self.live_poll && self.watching() {
@@ -251,8 +256,34 @@ impl<A: App> Ui<A> {
         due
     }
 
+    /// What a host of several `Ui`s sleeps on for this one.
+    pub(super) fn terminal_fds(&self) -> [Option<BorrowedFd<'_>>; 3] {
+        self.host.as_ref().map_or([None; 3], |host| host.terminal.fds())
+    }
+
+    /// Its terminal does not tell what to sleep on.
+    pub(super) fn terminal_blind(&self) -> bool {
+        self.terminal_fds().iter().all(Option::is_none)
+    }
+
+    /// Lets the terminal take note of what woke it, without waiting.
+    pub(super) fn look_at_terminal(&mut self) {
+        if let Some(host) = &mut self.host {
+            host.terminal.wait(Some(Duration::ZERO));
+        }
+    }
+
+    /// The far end is gone, or nothing can be written to it any more.
+    pub(super) fn terminal_gone(&self) -> bool {
+        self.host.as_ref().is_some_and(|h| h.terminal.closed() || h.presenter.ended())
+    }
+
+    pub(super) fn quitting(&self) -> bool {
+        self.quitting
+    }
+
     /// Whether the next frame has something to do without anything coming in.
-    fn frames_follow(&self) -> bool {
+    pub(super) fn frames_follow(&self) -> bool {
         let marked = self.dirty.iter().any(|&w| w != 0);
         let changed = self.needs_layout || self.tree_changed || self.resized;
         marked || changed || self.overlays.changed || self.unsent || self.animating()
@@ -267,10 +298,22 @@ impl<A: App> Ui<A> {
 
     /// Asks the terminal for a mode by its sequence, now and each time it is entered again.
     pub fn ask_mode(&mut self, on: &'static [u8]) {
-        let Some(host) = &mut self.host else { return };
-        if !host.modes.contains(&on) {
-            host.modes.push(on);
-            host.presenter.submit_control(on);
+        if !self.modes.contains(&on) {
+            self.modes.push(on);
+            if let Some(host) = &mut self.host {
+                host.presenter.submit_control(on);
+            }
+        }
+    }
+
+    fn submit_modes(&mut self) {
+        if let Some(host) = &mut self.host {
+            for on in &self.modes {
+                host.presenter.submit_control(on);
+            }
+            if self.paste_into_inputs && !self.modes.contains(&super::input::PASTE_ON) {
+                host.presenter.submit_control(super::input::PASTE_ON);
+            }
         }
     }
 
@@ -283,6 +326,7 @@ impl<A: App> Ui<A> {
     /// its exit code, 128 and the signal's number for one a signal ended, `None` when it did
     /// not start. With `keep_screen` the last frame stays up while it starts.
     pub fn run_external(&mut self, command: &mut Command, keep_screen: bool) -> Option<i32> {
+        self.cancel_tooltip();
         if let Some(run) = &mut self.runner {
             return run(command);
         }
@@ -305,6 +349,7 @@ impl<A: App> Ui<A> {
     /// The terminal was swapped or came back, as a detached session's does: every mode is
     /// asked for again and the next frame sends everything.
     pub fn reattach(&mut self) {
+        self.cancel_tooltip();
         if let Some(host) = &mut self.host {
             // the old screen's frame must not land after entering clears
             host.presenter.drain(DRAIN);
@@ -319,10 +364,8 @@ impl<A: App> Ui<A> {
         if let Some(host) = &mut self.host {
             _ = host.terminal.enter();
             host.presenter.pause_graphics(false);
-            for on in &host.modes {
-                host.presenter.submit_control(on);
-            }
         }
+        self.submit_modes();
         self.gallery.entered(same, self.timers.clock.now());
         self.ask_keyboard(true);
         // keys went up while the terminal was away

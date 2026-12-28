@@ -13,6 +13,8 @@ pub(super) enum Due {
     Animation(WidgetId, u32),
     /// A place in [`Ui::listed`].
     Listed(u32),
+    /// The pushed-down look after a click.
+    Flash(WidgetId),
 }
 
 pub(super) struct Timer<A: App> {
@@ -66,9 +68,18 @@ impl<A: App> Ui<A> {
         }
     }
 
-    /// When the next timer is due, on the `Ui`'s clock.
+    /// When [`Ui::turn`] next has something to do by time alone, on the `Ui`'s clock: a
+    /// timer, the pointer's rest, a drag held at an edge, a resize that has settled, or a
+    /// terminal that has had its time to say how it shows pictures.
     pub fn next_deadline(&self) -> Option<Duration> {
-        self.timers.next_deadline()
+        let due = [
+            self.timers.next_deadline(),
+            self.rest_deadline(),
+            self.drag_scroll_deadline(),
+            self.settle_at,
+            self.gallery.deadline(),
+        ];
+        due.into_iter().flatten().min()
     }
 
     /// Whether a transition runs, or an overlay is growing open or folding shut: every frame
@@ -97,10 +108,13 @@ impl<A: App> Ui<A> {
 
     /// Ends what belongs to widgets that are gone.
     pub(super) fn forget_timers(&mut self) {
+        let mut flashing = std::mem::take(&mut self.store.flashing);
+        flashing.retain(|&id| self.store.find(id).is_some());
+        self.store.flashing = flashing;
         let (store, listed) = (&self.store, &mut self.listed);
         let gone = |id: WidgetId| store.find(id).is_none();
         self.timers.cancel_if(|due| match due {
-            Due::Tick(id, _) | Due::Animation(id, _) => gone(id),
+            Due::Tick(id, _) | Due::Animation(id, _) | Due::Flash(id) => gone(id),
             Due::Listed(place) => {
                 let place = &mut listed[place as usize];
                 let ends = matches!(place, Some(Timer { to: To::Widget(id, _), .. }) if gone(*id));
@@ -132,6 +146,14 @@ impl<A: App> Ui<A> {
                 if self.store.find(id).is_some() {
                     self.invalidate(id);
                     self.call(id, |w, ui| w.animate(app, ui, id, key, value));
+                }
+            }
+            (Due::Flash(id), Step::Value(_)) => {
+                if self.store.find(id).is_some() {
+                    self.invalidate(id);
+                }
+                if self.timers.ending() {
+                    self.store.flashing.retain(|&held| held != id);
                 }
             }
             (Due::Listed(place), Step::Cycle(cycle)) => {
@@ -174,6 +196,28 @@ impl<A: App> Ui<A> {
         }
         self.invalidate(id);
         self.call(id, |w, ui| w.tick(app, ui, id, key, cycle));
+    }
+}
+
+impl<A: App> Ui<A> {
+    /// Shows `id` pushed down for a moment, so that a click too quick to be seen is not. A
+    /// click does this itself; it is for what a key presses.
+    pub fn flash_pressed(&mut self, id: impl Into<WidgetId>) {
+        const FLASH: Duration = Duration::from_millis(120);
+        let id = id.into();
+        // nothing to show, so no frames to draw
+        if self.store.find(id).is_none() {
+            return;
+        }
+        if self.store.flashing.contains(&id) {
+            // only the latest click's end lets go
+            self.timers.cancel_if(|due| matches!(due, Due::Flash(held) if held == id));
+        } else {
+            self.store.flashing.push(id);
+        }
+        self.invalidate(id);
+        let transition = Transition { duration: FLASH, ..Transition::default() };
+        self.timers.animate(0.0, 1.0, transition, Due::Flash(id));
     }
 }
 

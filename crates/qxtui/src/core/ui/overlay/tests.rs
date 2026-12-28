@@ -977,6 +977,26 @@ fn each_item_has_its_own_hint_and_a_widget_the_one_it_was_given() {
 }
 
 #[test]
+fn a_hint_is_gone_after_a_reattach_and_another_program() {
+    let (mut rig, _) = resting();
+    rig.ui.set_tooltip(rig.under, "tip");
+    rig.ui.set_runner(|_| Some(0));
+    for (column, away) in [
+        (30, (|ui: &mut Ui<Shell>| ui.reattach()) as fn(&mut Ui<Shell>)),
+        (3, |ui| {
+            ui.run_external(&mut std::process::Command::new("true"), false);
+        }),
+    ] {
+        rig.move_to(column, 3);
+        rig.rest();
+        assert_eq!(rig.ui.overlay_count(), 1);
+        away(&mut rig.ui);
+        rig.frame();
+        assert_eq!(rig.ui.overlay_count(), 0);
+    }
+}
+
+#[test]
 fn the_loop_wakes_when_a_resting_pointer_is_due_its_tooltip() {
     let (mut rig, _) = resting();
     rig.ui.set_tooltip(rig.under, "tip");
@@ -1440,4 +1460,32 @@ fn what_a_widget_opened_stays_its_own_while_hidden() {
     rig.ui.hide(modal);
     rig.ui.remove(widget);
     assert!(!rig.ui.show(modal));
+}
+
+#[test]
+fn an_overlay_closed_while_opening_animates_no_longer_than_its_fold() {
+    let (mut rig, _) = Rig::new(20, 6);
+    rig.ui.set_overlay_settings(OverlaySettings { animate: true, ..rig.ui.overlay_settings() });
+    rig.step = Duration::ZERO;
+    let id = rig.open(Modal::new("m").line("text"));
+    rig.frame();
+    rig.ui.close(id);
+    assert!(rig.ui.animating());
+    // past the fold, short of the entrance
+    rig.step = rig.ui.overlay_settings().exit;
+    rig.frame();
+    assert!(!rig.ui.animating());
+}
+
+#[test]
+fn a_resize_ends_the_fold_along_with_its_frame() {
+    let (mut rig, _) = Rig::new(20, 6);
+    rig.ui.set_overlay_settings(OverlaySettings { animate: true, ..rig.ui.overlay_settings() });
+    let id = rig.open(Modal::new("m").line("text"));
+    rig.frame();
+    rig.ui.close(id);
+    assert!(rig.ui.animating());
+    rig.ui.resize(21, 6);
+    rig.frame();
+    assert!(!rig.ui.animating());
 }

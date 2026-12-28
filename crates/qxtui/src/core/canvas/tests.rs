@@ -4,7 +4,7 @@ use super::*;
 fn painted(w: i32, h: i32, paint: impl FnOnce(&mut Canvas<'_>)) -> CellBuffer {
     let mut b = CellBuffer::new(w, h);
     let all = Rect::new(0, 0, w, h);
-    paint(&mut Canvas::new(&mut b, all, all, &Theme::NIGHT));
+    paint(&mut Canvas::new(&mut b, all, all, &Theme::NIGHT, &mut None));
     b
 }
 
@@ -39,7 +39,8 @@ fn a_canvas_counts_from_the_widget_and_keeps_to_it() {
     let theme = Theme::NIGHT;
     let mut b = CellBuffer::new(20, 4);
     let widget = Rect::new(4, 1, 12, 2);
-    let mut c = Canvas::new(&mut b, widget, widget, &theme);
+    let mut hint = None;
+    let mut c = Canvas::new(&mut b, widget, widget, &theme, &mut hint);
     c.fill(Color::DEFAULT);
     let dim = TextStyle { fg: c.color(ThemeRole::Dim), ..TextStyle::default() };
     c.text(0, 0, "level", dim);
@@ -60,7 +61,8 @@ fn a_widget_half_off_screen_paints_what_shows() {
     let mut b = CellBuffer::new(6, 3);
     let widget = Rect::new(-3, -1, 8, 3);
     let theme = Theme::NIGHT;
-    let mut c = Canvas::new(&mut b, widget, widget, &theme);
+    let mut hint = None;
+    let mut c = Canvas::new(&mut b, widget, widget, &theme, &mut hint);
     c.text(0, 1, "abcdefgh", TextStyle::default());
     c.style(0, 1, 100, Style::UNDERLINE);
     c.style(0, 0, i32::MAX, Style::UNDERLINE);
@@ -68,4 +70,15 @@ fn a_widget_half_off_screen_paints_what_shows() {
     c.fill_rect(Rect::new(i32::MAX, i32::MAX, i32::MAX, i32::MAX), theme.accent);
     assert_eq!(row(&b, 0), "defgh");
     assert!(b.get(4, 0).unwrap().style().has(Style::UNDERLINE));
+}
+
+#[test]
+fn a_canvas_within_the_canvas_scrolls_the_whole_widget() {
+    let mut b = CellBuffer::new(20, 5);
+    let widget = Rect::new(4, 1, 12, 3);
+    let theme = Theme::NIGHT;
+    let mut hint = None;
+    let mut c = Canvas::new(&mut b, widget, widget, &theme, &mut hint);
+    c.clipped(Rect::new(1, 1, 5, 1)).scroll_hint(2);
+    assert_eq!(hint, Some((widget, 2)));
 }

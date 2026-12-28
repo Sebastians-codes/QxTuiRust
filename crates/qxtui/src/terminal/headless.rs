@@ -2,6 +2,7 @@
 //! read as text. A [`HeadlessHandle`] types into it and reads what was written.
 
 use std::io::{self, Write};
+use std::os::fd::BorrowedFd;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -103,6 +104,10 @@ impl Terminal for HeadlessTerminal {
         if !waiting {
             self.wake.wait([None, None], limit);
         }
+    }
+
+    fn fds(&self) -> [Option<BorrowedFd<'_>>; 3] {
+        [Some(self.wake.fd()), None, None]
     }
 
     fn waker(&self) -> Waker {

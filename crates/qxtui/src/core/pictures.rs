@@ -60,6 +60,13 @@ pub(super) struct Brush<'a> {
     pub painted: &'a mut Vec<u32>,
 }
 
+impl Brush<'_> {
+    /// The same for a canvas within the canvas.
+    pub fn again(&mut self) -> Brush<'_> {
+        Brush { pictures: self.pictures, painted: self.painted }
+    }
+}
+
 impl Gallery {
     pub fn brush(&mut self) -> Option<Brush<'_>> {
         let painted = &mut self.painted;
