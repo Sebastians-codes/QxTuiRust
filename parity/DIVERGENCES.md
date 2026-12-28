@@ -411,3 +411,21 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   such a widget under it (`parity/oracle/Screens.cs`).
   Test: `a_widget_taken_out_under_the_pointer_comes_back_neither_hovered_nor_pressed`. Agreed
   by the overseer.
+- **Closed before it was drawn** (`Core/ContextMenuPopup.cs`, `MenuRect`, a C# bug). With
+  animated overlays, one closed before its first frame folds shut from a box worked out against
+  an empty screen: a menu's is one cell in the top left corner, blanked for a frame. The port
+  leaves nothing. The overlay scripts draw a frame after every step when overlays are animated
+  (`crates/parity/tests/screen.rs`).
+  Test: `a_popup_closed_before_it_was_drawn_leaves_no_trace`. Agreed by the overseer.
+- **Not there until it is drawn** (`Core/App.cs`, `TopMostAt`, a C# bug). An overlay gets its
+  rect in the first frame after it is pushed. A mouse event read before that frame passes it by,
+  so a press reaches whatever lies under a modal that has just opened. The port's overlays have
+  the screen's size from the moment they open. The overlay scripts draw a frame after every
+  input (`crates/parity/tests/screen.rs`).
+  Test: `a_modal_blocks_the_mouse_before_it_is_first_drawn`. Agreed by the overseer.
+- **Hidden while opening** (`Core/App.cs`, `PushOverlay`, a C# bug). An overlay taken away
+  with its entrance under way and pushed again is still driven by the first entrance, which
+  writes after the new one: it comes back part open and is whole early. The port opens it
+  afresh. The overlay scripts let the first entrance end before they show an overlay again
+  (`crates/parity/tests/screen.rs`).
+  Test: `an_overlay_hidden_while_opening_starts_over_when_shown`. Agreed by the overseer.

@@ -2,8 +2,11 @@
 //! pointer at every step.
 
 use super::*;
-use crate::Point;
+use crate::render::text::ellipsize;
+use crate::render::{TextStyle, width};
 use crate::terminal::MouseEvent;
+use crate::{Color, Point};
+use std::fmt::Write as _;
 
 /// What a drop would do, as the target decides it, usually from the modifiers held.
 /// [`DropEffect::None`]: not here.
@@ -23,6 +26,25 @@ pub struct DragData {
     pub label: String,
     /// How many things are dragged.
     pub count: usize,
+    /// The item itself, to travel with the pointer; without it a label does.
+    pub lift: Option<Lift>,
+}
+
+/// What is picked up off the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lift {
+    /// The item's cells on screen.
+    pub area: Rect,
+    /// Where it was pressed: it stays held there.
+    pub grab: Point,
+}
+
+struct Lifted {
+    cells: Vec<Cell>,
+    w: i32,
+    h: i32,
+    /// Where in them the pointer holds them.
+    grab: Point,
 }
 
 /// A drag in progress.
@@ -35,6 +57,12 @@ pub struct Drag {
     alt: bool,
     target: Option<WidgetId>,
     effect: DropEffect,
+    lifted: Option<Lifted>,
+    /// Which drag of the [`Ui`] this is: one that was cancelled may still be in a handler's
+    /// hands while the next runs.
+    pub(super) serial: u32,
+    /// Who had the keyboard when it began.
+    focus_before: Option<WidgetId>,
     /// Words a target adds while it accepts ("into Downloads"); empty again before every
     /// [`Widget::drag_over`] round.
     pub hint: Option<String>,
@@ -107,9 +135,13 @@ impl<A: App> Ui<A> {
         if self.dragging || self.store.find(source).is_none() {
             return false;
         }
+        self.cancel_tooltip();
         self.release_pressed();
         self.forget_right_press();
         self.dragging = true;
+        self.drag_serial = self.drag_serial.wrapping_add(1);
+        let lifted = data.lift.and_then(|lift| self.lift_cells(lift));
+        self.overlays.changed = true;
         self.store.drag = Some(Drag {
             source,
             data,
@@ -119,13 +151,15 @@ impl<A: App> Ui<A> {
             alt: false,
             target: None,
             effect: DropEffect::None,
+            lifted,
+            serial: self.drag_serial,
             hint: None,
+            focus_before: self.focused(),
         });
+        self.open_drag_layer();
         self.invalidate(source);
         // the pointer is the drag's now: what it was over is no longer under it
-        if let Some(left) = self.store.hovered.take() {
-            self.invalidate(left);
-        }
+        self.reset_hover();
         self.tasks.push_back(Task::DragStarted);
         true
     }
@@ -137,8 +171,15 @@ impl<A: App> Ui<A> {
 
     /// Ends the drag without a drop, once the handler that called this has returned.
     pub fn cancel_drag(&mut self) {
-        if self.dragging {
-            self.tasks.push_back(Task::DragCancel);
+        if !self.dragging {
+            return;
+        }
+        // another may begin at once; this one is told it ended when the app is at hand
+        self.dragging = false;
+        self.overlays.changed = true;
+        if let Some(drag) = self.store.drag.take() {
+            self.close_drag_layer(&drag);
+            self.tasks.push_back(Task::DragCancel(Box::new(drag)));
         }
     }
 
@@ -148,11 +189,24 @@ impl<A: App> Ui<A> {
         }
     }
 
+    fn current(&self, drag: &Drag) -> bool {
+        self.dragging && drag.serial == self.drag_serial
+    }
+
+    /// Takes the drag back from the handler that had it; one cancelled meanwhile ends here.
+    fn give_back(&mut self, app: &mut A, drag: Drag) {
+        if self.current(&drag) {
+            self.store.drag = Some(drag);
+        } else {
+            self.end_drag(app, drag, DropEffect::None);
+        }
+    }
+
     /// Asks the widget under the pointer, then those around it, what a drop would do; the
     /// first that accepts is the target.
     pub(super) fn resolve_drag(&mut self, app: &mut A) {
         let Some(mut drag) = self.store.drag.take() else { return };
-        let mut at = self.widget_at(app, drag.at.x, drag.at.y);
+        let mut at = self.target_at(app, drag.at.x, drag.at.y);
         let (mut target, mut effect, mut hint) = (None, DropEffect::None, None);
         while let Some(id) = at {
             drag.hint = None;
@@ -172,26 +226,28 @@ impl<A: App> Ui<A> {
             self.call(old, |w, ui| w.drag_leave(app, ui, old, &drag));
         }
         (drag.target, drag.effect, drag.hint) = (target, effect, hint);
-        self.store.drag = Some(drag);
+        self.give_back(app, drag);
     }
 
     pub(super) fn drag_motion(&mut self, app: &mut A, event: &MouseEvent) {
         let Some(drag) = &mut self.store.drag else { return };
         drag.follow(event);
+        self.overlays.changed = true;
         self.resolve_drag(app);
         if let Some(drag) = self.store.drag.take() {
             let source = drag.source;
             self.call(source, |w, ui| w.drag_moved(app, ui, source, &drag));
-            self.store.drag = Some(drag);
+            self.give_back(app, drag);
         }
     }
 
     pub(super) fn drag_release(&mut self, app: &mut A, event: &MouseEvent) {
         let Some(drag) = &mut self.store.drag else { return };
         drag.follow(event);
+        let serial = drag.serial;
         // the modifiers at the release decide: Ctrl pressed just before letting go copies
         self.resolve_drag(app);
-        let Some(mut drag) = self.store.drag.take() else { return };
+        let Some(mut drag) = self.store.drag.take_if(|drag| drag.serial == serial) else { return };
         let effect = drag.effect;
         let Some(target) = drag.target.take() else {
             return self.end_drag(app, drag, DropEffect::None);
@@ -203,14 +259,133 @@ impl<A: App> Ui<A> {
         self.end_drag(app, drag, effect);
     }
 
-    fn end_drag(&mut self, app: &mut A, mut drag: Drag, result: DropEffect) {
+    pub(super) fn end_drag(&mut self, app: &mut A, mut drag: Drag, result: DropEffect) {
         let source = drag.source;
         self.invalidate(source);
         if let Some(target) = drag.target.take() {
             self.call(target, |w, ui| w.drag_leave(app, ui, target, &drag));
         }
-        self.dragging = false;
+        if drag.serial == self.drag_serial {
+            self.dragging = false;
+        }
+        self.overlays.changed = true;
+        self.close_drag_layer(&drag);
+        self.reset_hover();
+        // the focus is heard of before the drag's end, and what already waits comes after both
+        let waiting = std::mem::take(&mut self.tasks);
+        self.give_focus_back(drag.focus_before);
+        self.settle(app);
+        self.tasks.extend(waiting);
         self.call(source, |w, ui| w.drag_ended(app, ui, source, &drag, result));
+    }
+
+    /// Copies the item off the last frame, no wider than what is written in it.
+    fn lift_cells(&self, lift: Lift) -> Option<Lifted> {
+        let screen = self.screen();
+        let area = lift.area.intersect(Rect::new(0, 0, screen.width(), screen.height()));
+        if area.w <= 0 || area.h <= 0 {
+            return None;
+        }
+        let cell = |x: i32, y: i32| screen.get(x, y).copied().unwrap_or(Cell::EMPTY);
+        let written = |x: i32| (area.y..area.bottom()).any(|y| !cell(x, y).is_blank());
+        let last = (area.x..area.right()).rev().find(|&x| written(x)).unwrap_or(area.x);
+        // one cell of breathing room
+        let w = area.w.min(last - area.x + 2);
+        let cells = (area.y..area.bottom())
+            .flat_map(|y| (area.x..area.x + w).map(move |x| cell(x, y)))
+            .collect();
+        let grab = Point::new(
+            lift.grab.x.wrapping_sub(area.x).clamp(0, w - 1),
+            lift.grab.y.wrapping_sub(area.y).clamp(0, area.h - 1),
+        );
+        Some(Lifted { cells, w, h: area.h, grab })
+    }
+
+    /// What travels with the pointer: the item or its label, how many more come with it,
+    /// and what dropping would do. `rects` gets the cells it covers.
+    pub(super) fn paint_drag_ghost(
+        &self,
+        drag: &Drag,
+        back: &mut CellBuffer,
+        rects: &mut Vec<Rect>,
+        line: &mut String,
+    ) {
+        let theme = &self.store.theme;
+        let screen = Rect::new(0, 0, back.width(), back.height());
+        let (accent, raised) = (theme.accent, theme.panel_bg);
+        let more = drag.count() - 1;
+        // a space, the plus, the digits and a space
+        let badge_w = more.checked_ilog10().map_or(0, |log| log as i32 + 4);
+        let at = drag.at;
+        let (body, badge_at) = match &drag.lifted {
+            Some(item) => {
+                let (x, y) = (at.x.saturating_sub(item.grab.x), at.y.saturating_sub(item.grab.y));
+                let body = Rect::new(x, y, item.w, item.h);
+                for (i, &cell) in item.cells.iter().enumerate() {
+                    let (dx, dy) = (i as i32 % item.w, i as i32 / item.w);
+                    if let Some(to) = back.get_mut(x.saturating_add(dx), y.saturating_add(dy)) {
+                        *to = cell;
+                        if to.bg.is_default() {
+                            to.bg = raised;
+                        }
+                    }
+                }
+                for dy in 0..item.h {
+                    let y = y.saturating_add(dy);
+                    if let Some(to) = back.get_mut(x.saturating_sub(1), y) {
+                        *to = Cell::new('▐', accent, Color::DEFAULT);
+                    }
+                }
+                // with the accent edge one cell left of the item
+                rects.push(Rect::new(x.saturating_sub(1), y, item.w.saturating_add(1), item.h));
+                (body, Some(Point::new(body.right(), body.y)))
+            }
+            None => {
+                line.clear();
+                _ = write!(line, " ⧉ {}", drag.label());
+                let w = (width::of_text(line) + badge_w).min(screen.w.max(1));
+                let mut x = at.x.saturating_add(2);
+                if x.saturating_add(w) > screen.w {
+                    x = at.x.saturating_sub(w).saturating_sub(1).max(0);
+                }
+                let body = Rect::new(x, at.y.saturating_add(1), w, 1);
+                back.fill_rect(body, Cell::new(' ', theme.text, raised));
+                let look = TextStyle { fg: theme.text, bg: raised, bold: false };
+                back.write_text_clipped(screen, x, body.y, &ellipsize(line, w), look);
+                rects.push(body);
+                (body, None)
+            }
+        };
+        if let Some(to) = badge_at
+            && badge_w > 0
+        {
+            line.clear();
+            _ = write!(line, " +{more} ");
+            let look = TextStyle { fg: Color::palette(232), bg: accent, bold: true };
+            back.write_text_clipped(screen, to.x, to.y, line, look);
+            rects.push(Rect::new(to.x, to.y, badge_w, 1));
+        }
+        let hint = drag.hint.as_deref().filter(|h| !h.is_empty());
+        let chip = match drag.effect {
+            DropEffect::Copy => Some("+ copy"),
+            DropEffect::Move => Some("→ move"),
+            DropEffect::Link => Some("↗ link"),
+            DropEffect::None => None,
+        };
+        if let Some(chip) = chip {
+            line.clear();
+            _ = match hint {
+                Some(hint) => write!(line, " {chip} {hint} "),
+                None => write!(line, " {chip} "),
+            };
+            // under the item, or above it at the bottom edge
+            let y = if body.bottom() < screen.h { body.bottom() } else { body.y - 1 };
+            let room = (screen.w - width::of_text(line)).max(0);
+            let x = at.x.saturating_add(1).clamp(0, room);
+            let look = TextStyle { fg: Color::palette(232), bg: accent, bold: false };
+            back.write_text_clipped(screen, x, y, line, look);
+            rects.push(Rect::new(x, y, width::of_text(line), 1));
+        }
     }
 
     fn local(&self, id: WidgetId, at: Point) -> Point {

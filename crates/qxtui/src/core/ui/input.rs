@@ -31,6 +31,17 @@ impl<A: App> Ui<A> {
         self.tab_cycles = cycles;
     }
 
+    /// The keyboard goes back to where it was before an overlay or a drag, when nothing has
+    /// taken it since.
+    pub(super) fn give_focus_back(&mut self, before: Option<WidgetId>) {
+        if let Some(before) = before
+            && self.focused().is_none()
+            && self.store.find(before).is_some_and(|i| self.store.slots[i].flags & MOUNTED != 0)
+        {
+            self.set_focus(Some(before));
+        }
+    }
+
     pub(super) fn set_focus(&mut self, to: Option<WidgetId>) {
         let from = self.focused();
         if from == to {
@@ -120,12 +131,27 @@ impl<A: App> Ui<A> {
             self.hand_out_release(app, key);
             return;
         }
+        self.cancel_tooltip();
+        self.settle(app);
         if key.key == Key::Escape && self.dragging {
             self.end_cancelled(app);
             return;
         }
         if self.with_app(app, |app, ui| app.key_preview(ui, key)) {
             return;
+        }
+        // the overlays hear it first, whoever has the focus, from the front
+        let mut layer = self.overlays.len();
+        while layer > 0 {
+            layer -= 1;
+            // one that took the key may have closed itself and others
+            if layer >= self.overlays.len() {
+                continue;
+            }
+            let root = self.store.id(self.overlays.root(layer));
+            if self.key_to(app, root, key) {
+                return;
+            }
         }
         if matches!(key.key, Key::Tab | Key::BackTab) && self.tab_cycles {
             self.cycle_focus(key.key == Key::BackTab);

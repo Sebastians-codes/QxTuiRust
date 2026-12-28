@@ -218,7 +218,8 @@ impl<A: App> Ui<A> {
         if self.frames_follow() || self.ask_again || keys {
             return Some(Duration::ZERO);
         }
-        let due = [self.next_deadline(), self.settle_at].into_iter().flatten().min();
+        let due = [self.next_deadline(), self.rest_deadline(), self.settle_at];
+        let due = due.into_iter().flatten().min();
         let now = self.timers.clock.now();
         let mut due = due.map(|at| at.saturating_sub(now).max(Duration::from_millis(1)));
         if self.live_poll && self.watching() {
@@ -234,7 +235,7 @@ impl<A: App> Ui<A> {
     fn frames_follow(&self) -> bool {
         let marked = self.dirty.iter().any(|&w| w != 0);
         let changed = self.needs_layout || self.tree_changed || self.resized;
-        marked || changed || self.unsent || self.animating()
+        marked || changed || self.overlays.changed || self.unsent || self.animating()
     }
 
     /// Waits until all that was sent is on the terminal, at most a second.

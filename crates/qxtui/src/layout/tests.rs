@@ -434,3 +434,15 @@ fn append_moves_a_child_and_detach_forgets_its_parent() {
     tree.detach(child);
     assert_eq!((tree.children(b), tree.parent(child)), (&[][..], None));
 }
+
+#[test]
+fn an_item_is_taken_out_from_wherever_it_stands() {
+    for gone in 0..5 {
+        let mut list = vec![0, 1, 2, 3, 4];
+        super::take_out(&mut list, gone);
+        assert_eq!(list, (0..5).filter(|&n| n != gone).collect::<Vec<_>>());
+    }
+    let mut none: Vec<i32> = Vec::new();
+    super::take_out(&mut none, 1);
+    assert!(none.is_empty());
+}
