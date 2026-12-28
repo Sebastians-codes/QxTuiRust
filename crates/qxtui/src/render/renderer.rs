@@ -188,6 +188,14 @@ impl Renderer {
         self.resync && self.clear_pending
     }
 
+    /// Makes room for [`Renderer::hold`] ahead of it: whether a frame has to be held is up to
+    /// the writer's timing, so left to the first hold it would allocate in whichever frame
+    /// that turned out to be.
+    pub(crate) fn make_room_to_hold(&mut self) {
+        self.held.reserve(self.prev.len().saturating_sub(self.held.len()));
+        self.held_lines.reserve(self.prev_lines.len().saturating_sub(self.held_lines.len()));
+    }
+
     /// Keeps what the terminal shows now, so that the next frame can be taken back with
     /// [`Renderer::undo`]. It copies the screen: for when that frame may have to wait.
     pub fn hold(&mut self) {
