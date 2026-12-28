@@ -45,6 +45,8 @@ pub struct Modal<A: App> {
     pub lines: Vec<String>,
     /// Buttons, each with the digit that presses it: 1 to 9.
     pub chips: Vec<String>,
+    /// The button that is filled and Enter presses; Left and Right move it.
+    pub main: usize,
     pub backdrop: Backdrop,
     /// The rows the body gets.
     pub body_rows: i32,
@@ -87,6 +89,7 @@ impl<A: App> Modal<A> {
             title: title.into(),
             lines: Vec::new(),
             chips: Vec::new(),
+            main: 0,
             backdrop: Backdrop::Dim,
             body_rows: 0,
             fit_body: None,
@@ -337,7 +340,8 @@ impl<A: App> Widget<A> for Modal<A> {
         canvas.frame(b, &BoxStyle::ROUNDED, Some(border), Some(&self.title), Some(title));
         let ink = Color::palette(232);
         let original = cx.original_look();
-        let close = if original || self.hover_close {
+        // a backdrop of none hears nothing of a pointer that has left the box
+        let close = if original || (self.hover_close && cx.hovered()) {
             TextStyle { fg: ink, bg: danger, bold: true }
         } else {
             TextStyle { fg: dim, ..TextStyle::default() }
@@ -352,10 +356,11 @@ impl<A: App> Widget<A> for Modal<A> {
             canvas.text(b.x + 2, y, &ellipsize(line, b.w - 4), look);
         }
         let places = self.chip_places(b.w - 4);
+        let main = self.main.min(self.chips.len().saturating_sub(1));
         for (i, (place, label)) in places.zip(&self.chips).enumerate() {
             let r = Self::chip_rect(b, place, original);
             // one button stands out, the others wait quietly
-            let filled = original || i == 0;
+            let filled = original || i == main;
             let (fg, bg) = match () {
                 _ if self.hover_chip == Some(i) => (ink, title),
                 _ if filled => (ink, accent),
@@ -386,6 +391,30 @@ impl<A: App> Widget<A> for Modal<A> {
                 cx.ui.emit(ModalEvent::Chip(chip));
             }
             return true;
+        }
+        // a floating one that has not the keyboard leaves these to what has it
+        let ours = modal || cx.ui.focused() == Some(cx.ui.me());
+        let plain = !key.ctrl && !key.alt && !key.shift;
+        let original = cx.ui.overlay_settings().original_look;
+        if ours && plain && !original && !self.chips.is_empty() {
+            let last = self.chips.len() - 1;
+            match key.key {
+                Key::Left | Key::Right => {
+                    let main = self.main.min(last);
+                    self.main = if key.key == Key::Left {
+                        main.saturating_sub(1)
+                    } else {
+                        (main + 1).min(last)
+                    };
+                    cx.ui.repaint();
+                    return true;
+                }
+                Key::Enter => {
+                    cx.ui.emit(ModalEvent::Chip(self.main.min(last)));
+                    return true;
+                }
+                _ => {}
+            }
         }
         // a floating one takes only its own: typing goes on in what has the focus
         modal

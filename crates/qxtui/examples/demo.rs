@@ -9,8 +9,8 @@ use std::time::Duration;
 use qxtui::core::canvas::Canvas;
 use qxtui::core::theme::ThemeRole;
 use qxtui::core::{
-    App, ContextMenu, Cx, DragData, DropEffect, Flags, Id, MenuItem, OverlaySettings, Styled, Ui,
-    View, Widget, WidgetId,
+    App, ContextMenu, Cx, DragData, DropEffect, Flags, Id, MenuItem, OverlaySettings, Resizable,
+    Styled, Ui, View, Widget, WidgetId,
 };
 use qxtui::render::TextStyle;
 use qxtui::render::frame::BoxStyle;
@@ -75,6 +75,7 @@ enum Naming {
 #[derive(Clone)]
 enum Msg {
     Filter(String),
+    Searched,
     Select(u32),
     Toggled(u32),
     Open(u32),
@@ -200,6 +201,7 @@ impl Demo {
         let mut modal = Modal::new(title).chip("ok").chip("cancel");
         modal.body_rows = 1;
         let modal = ui.open(modal);
+        ui.set_resizable(modal, Resizable::Both);
         let mut field = TextField::new().placeholder("name");
         field.set_text(name);
         field.select_all();
@@ -253,6 +255,7 @@ impl App for Demo {
                 self.filter = text;
                 self.rebuild(ui);
             }
+            Msg::Searched => ui.focus(self.tree),
             Msg::Select(id) => {
                 self.selected = id;
                 ui.invalidate(self.page);
@@ -347,12 +350,14 @@ impl App for Demo {
                     &[one] => self.note(one).map(|n| n.name.clone()).unwrap_or_default(),
                     many => format!("{} notes", many.len()),
                 };
-                let modal = ui.open(
-                    Modal::new("Delete")
-                        .line(format!("Delete {what}?"))
-                        .chip("delete")
-                        .chip("keep"),
-                );
+                let mut modal = Modal::new("Delete")
+                    .line(format!("Delete {what}?"))
+                    .chip("delete")
+                    .chip("keep");
+                // Enter must not destroy by habit
+                modal.main = 1;
+                let modal = ui.open(modal);
+                ui.set_resizable(modal, Resizable::Both);
                 ui.on(modal, move |e| match e {
                     ModalEvent::Chip(0) => Some(Msg::Delete(modal, ids.clone())),
                     ModalEvent::Chip(_) | ModalEvent::Dismissed => Some(Msg::Close(modal)),
@@ -397,6 +402,25 @@ impl App for Demo {
 
     fn on_key(&mut self, ui: &mut Ui<Self>, key: &KeyEvent) {
         match key.key {
+            // the filter goes on being typed into while these move the list under it
+            Key::Up | Key::Down | Key::PageUp | Key::PageDown
+                if ui.focused() == Some(self.field.into()) =>
+            {
+                let page = (ui.rect(self.tree).h - 1).max(1);
+                let rows = match key.key {
+                    Key::Up => -1,
+                    Key::Down => 1,
+                    Key::PageUp => -page,
+                    _ => page,
+                };
+                ui.with(self, self.tree, |tree, cx| {
+                    tree.move_cursor_by(cx, rows);
+                    // that leaves the selection behind, and the selection is what shows
+                    if let Some(&id) = tree.selected() {
+                        tree.scroll_to_node(cx, &id);
+                    }
+                });
+            }
             Key::F5 => {
                 self.settings.animate = !self.settings.animate;
                 self.apply_settings(ui);
@@ -531,11 +555,12 @@ struct Guide;
 const GUIDE: &[(&str, &str)] = &[
     ("Tree", "arrows, Enter, Space"),
     ("", "click, wheel, ctrl+click"),
-    ("Filter", "/ or Tab, type, Esc"),
+    ("Filter", "/ type, ↑↓ Enter Esc"),
     ("", "click, drag to select"),
     ("Modal", "n new, Enter, Esc"),
-    ("", "d delete, then 1 or 2"),
+    ("", "d delete, ← → Enter"),
     ("", "click x, drag the title"),
+    ("Size", "right-drag pane, dialog"),
     ("Menu", "m, arrows, → ← Enter"),
     ("", "right-click, hover Move to"),
     ("Edges", "c: each corner in turn"),
@@ -603,7 +628,10 @@ fn build(ui: &mut Ui<Demo>) -> Demo {
             .grow(1.0),
     );
     let page = ui.add(body, Page.grow(1.0));
-    ui.add(body, Guide.width(36));
+    let guide = ui.add(body, Guide.width(36));
+    ui.set_resizable(left, Resizable::Width);
+    ui.set_resizable(page, Resizable::Both);
+    ui.set_resizable(guide, Resizable::Width);
     let bar = ui.add(root, Container::row().height(1).gap(1));
     let new = ui.add(bar, Button("New (n)"));
     let delete = ui.add(bar, Button("Delete (d)"));
@@ -634,7 +662,7 @@ fn build(ui: &mut Ui<Demo>) -> Demo {
     ui.set_tooltip(status, "F5 to F8 change these");
     ui.on(field, |e| match e {
         TextEvent::Changed(text) => Some(Msg::Filter(text)),
-        TextEvent::Submitted(_) => None,
+        TextEvent::Submitted(_) => Some(Msg::Searched),
     });
     ui.on(tree, |e| match e {
         TreeEvent::SelectionChanged(id) => Some(Msg::Select(id)),

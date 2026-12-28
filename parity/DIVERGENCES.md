@@ -492,10 +492,27 @@ look byte for byte; each difference is pinned by a test in `core/ui/overlay/test
   `coloured_grounds_fade_behind_a_dimming_modal`.
 - **Shadows spoil no text** (`Core/App.cs`, the shadow). On a default ground the C# can only
   darken the characters there; the port casts none on such a cell unless the theme names a
-  shadow, and halves a palette colour without turning it black. Tests:
+  shadow (a soft one still only shades blank cells there), and halves a palette colour without
+  turning it black. Tests:
   `no_shadow_spoils_a_character_on_the_terminals_own_background`,
   `a_shadow_leaves_what_is_on_a_coloured_ground_legible`.
-- **A modal's inside** (`Widgets/Modal.cs`). Blank rows between title, body and buttons; the first
+- **Buttons by the arrows** (`Widgets/Modal.cs`, `HandleKey`). The C# presses a button by its
+  digit or a click only. In the port Left and Right also move which one is filled, and Enter
+  presses it. A field in the body keeps its own arrows. Tests:
+  `left_and_right_move_the_main_button_and_enter_presses_it`,
+  `a_field_in_a_modal_keeps_its_arrows`.
+- **A submenu stands beside its menu** (`Core/ContextMenu.cs`). The C# lays its border over
+  the menu's, cutting the ends of the separators. Test:
+  `resting_the_pointer_on_a_row_opens_its_submenu_beside_the_menu`.
+- **A tooltip casts no shadow** (`Core/App.cs`, `ShowTooltip`): the C#'s darkens half of the
+  buttons under it. Test: `a_tooltip_casts_no_shadow`.
+- **A resize counts from where it started** (`Core/Widget.cs`, `ApplyResizeSize`): a C# bug,
+  asked for by the user. The C# takes each step's difference from the last layout's rect off
+  the neighbour again, so motions that come before a layout can crush it to one column, and
+  dragging back does not give it its size again. Test:
+  `a_resize_depends_on_where_the_pointer_is_not_on_how_it_got_there`. Parity scripts keep the
+  C# counting through `OverlaySettings::original_look`.
+- **A modal's inside** (`Widgets/Modal.cs`). Blank rows between title, body and buttons; the main
   button filled and the others quiet; the x quiet until the pointer is on it. Tests:
   `one_button_is_filled_and_the_x_waits_for_the_pointer`,
   `a_body_has_a_blank_row_above_and_below`.

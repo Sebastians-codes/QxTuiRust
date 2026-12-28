@@ -210,11 +210,13 @@ impl<A: App> ContextMenu<A> {
         let boxed = self.boxed(cx);
         // the rows go to the submenu while it is open; the emptied list still marks the row
         let items = std::mem::take(self.items[row].submenu.as_mut().expect("just seen"));
-        let at = Point::new(boxed.right() - 1, boxed.y + (row as i32 - self.scroll as i32));
+        // beside this one; the original look lays one border over the other
+        let lap = i32::from(cx.ui.overlay_settings().original_look);
+        let at = Point::new(boxed.right() - lap, boxed.y + (row as i32 - self.scroll as i32));
         let mut child = ContextMenu::new(items, at);
         let mut chain = self.parent.as_ref().map_or_else(Vec::new, |p| p.chain.clone());
         chain.push((cx.ui.me(), row));
-        child.parent = Some(Parent { chain, flip_to: boxed.x + 1 });
+        child.parent = Some(Parent { chain, flip_to: boxed.x + lap });
         let child = cx.ui.open(child);
         self.child = Some((child.into(), row));
         cx.ui.repaint();

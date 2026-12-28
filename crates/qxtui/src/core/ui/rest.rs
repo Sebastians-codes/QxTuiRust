@@ -238,7 +238,7 @@ impl<A: App> Ui<A> {
         {
             let index = self.insert(Node {
                 style: Default::default(),
-                widget: TipBox::new(text, self.rest.anchor),
+                widget: TipBox::new(text, self.rest.anchor, self.overlays.settings.original_look),
             });
             self.rest.tip = Some(self.store.id(index));
             self.push_layer(index, None);

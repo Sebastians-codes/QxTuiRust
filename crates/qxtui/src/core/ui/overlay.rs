@@ -47,7 +47,8 @@ pub struct OverlaySettings {
     pub shadows: bool,
     /// Boxes keep to the top of the screen, for an app that draws in a band of the terminal.
     pub at_top: bool,
-    /// Overlays without the solid ground, the fading backdrop and the roomier modal, for the
+    /// Overlays without the solid ground, the fading backdrop and the roomier modal, and a
+    /// right drag counted step by step, for the
     /// scripts that compare the screen with a program that has none of them.
     #[doc(hidden)]
     pub original_look: bool,

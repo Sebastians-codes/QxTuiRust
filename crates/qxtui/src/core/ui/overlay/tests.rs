@@ -10,6 +10,7 @@ use crate::core::{ContextMenu, Cx, Flags, MenuItem, Styled, View, Widget};
 use crate::render::TextStyle;
 use crate::terminal::{Key, KeyEvent, KeyParser, MouseEvent, MouseKind};
 use crate::testing::TerminalScreen;
+use crate::widgets::TextField;
 use crate::widgets::{Backdrop, Container, Modal, ModalEvent};
 use crate::{Color, Point, Rect};
 
@@ -971,6 +972,8 @@ fn resting_the_pointer_on_a_row_opens_its_submenu_beside_the_menu() {
     let (cx, cy) = rig.find("Comment").unwrap();
     let (kx, ky) = rig.find("Code").unwrap();
     assert!(cy == ky && cx > kx + 4, "{cx},{cy} {kx},{ky}");
+    // the two frames stand side by side
+    assert!(rig.row(ky).contains("││"), "{}", rig.row(ky));
     rig.mouse(MouseKind::Motion, 3, 3, 1);
     assert_eq!(rig.ui.get_mut(outer).unwrap().submenu(), None);
     rig.mouse(MouseKind::Motion, 3, 3, 2);
@@ -1142,6 +1145,19 @@ fn the_loop_wakes_when_a_resting_pointer_is_due_its_tooltip() {
     rig.frame();
     let limit = rig.ui.sleep_limit().expect("the rest is due");
     assert!(limit > Duration::from_millis(200) && limit <= Duration::from_millis(300), "{limit:?}");
+}
+
+#[test]
+fn a_tooltip_casts_no_shadow() {
+    let (mut rig, _) = resting();
+    let tint = Color::palette(52);
+    rig.ui.set_overlay_settings(OverlaySettings { shadows: true, ..rig.ui.overlay_settings() });
+    themed(&mut rig, |theme| theme.shadow = Some(tint));
+    rig.ui.set_tooltip(rig.under, "tip");
+    rig.move_to(30, 3);
+    rig.rest();
+    assert!(rig.anywhere("tip"));
+    assert!((0..10).all(|y| (0..40).all(|x| rig.bg(x, y) != tint)));
 }
 
 #[test]
@@ -1793,4 +1809,65 @@ fn what_changes_under_a_modal_asks_for_one_frame_and_no_more() {
         rig.frame();
         assert!(!rig.ui.frames_follow(), "{backdrop:?} {original_look}");
     }
+}
+
+#[test]
+fn left_and_right_move_the_main_button_and_enter_presses_it() {
+    let (mut rig, _) = Rig::new(40, 14);
+    let modal = rig.open(Modal::new("t").chip("yes").chip("no"));
+    rig.ui.focus(modal);
+    rig.frame();
+    let filled = |rig: &Rig| {
+        let accent = rig.ui.theme().accent;
+        let of = |label: &str| {
+            let (x, y) = rig.find(label).unwrap();
+            rig.bg(x, y) == accent
+        };
+        (of("yes"), of("no"))
+    };
+    let arrow = |key| KeyEvent::of(key);
+    assert_eq!(filled(&rig), (true, false));
+    rig.key(&arrow(Key::Right));
+    rig.key(&arrow(Key::Right));
+    rig.frame();
+    assert_eq!(filled(&rig), (false, true));
+    rig.key(&arrow(Key::Enter));
+    assert_eq!(rig.said(), ["t Chip(1)"]);
+    rig.key(&arrow(Key::Left));
+    rig.key(&arrow(Key::Enter));
+    rig.key(&typed('2'));
+    assert_eq!(rig.said(), ["t Chip(0)", "t Chip(1)"]);
+}
+
+#[test]
+fn a_field_in_a_modal_keeps_its_arrows() {
+    let (mut rig, _) = Rig::new(40, 14);
+    let mut modal = Modal::new("t").chip("yes").chip("no");
+    modal.body_rows = 1;
+    let modal = rig.open(modal);
+    let field = rig.ui.add(modal, TextField::new());
+    rig.ui.focus(field);
+    rig.frame();
+    rig.key(&typed('a'));
+    rig.key(&typed('b'));
+    rig.key(&KeyEvent::of(Key::Left));
+    rig.key(&typed('c'));
+    rig.key(&KeyEvent::of(Key::Right));
+    assert_eq!(rig.ui.get(field).unwrap().text(), "acb");
+    assert_eq!(rig.ui.get(modal).unwrap().main, 0);
+}
+
+#[test]
+fn the_x_of_a_modal_without_a_backdrop_is_quiet_once_the_pointer_has_left() {
+    let (mut rig, _) = Rig::new(40, 14);
+    rig.open(Modal::new("t").line("x").backdrop(Backdrop::None));
+    rig.frame();
+    let (x, y) = rig.find(" x ").unwrap();
+    let quiet = rig.bg(x + 1, y);
+    rig.mouse(MouseKind::Motion, 3, x + 1, y);
+    rig.frame();
+    assert_ne!(rig.bg(x + 1, y), quiet);
+    rig.mouse(MouseKind::Motion, 3, x + 1, y - 1);
+    rig.frame();
+    assert_eq!(rig.bg(x + 1, y), quiet);
 }
