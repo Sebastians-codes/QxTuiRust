@@ -261,8 +261,10 @@ All ported from `App.cs` as it is, rule for rule, since parity is whole screens:
   `ui.close(id)` (destroy) or `ui.hide(id)` (keep, `ui.show(id)` opens it again). What it does
   as an overlay (hides the base, closes on a press beside it, shadow, entrance, raising) the
   widget says in `overlay()`, its box in `overlay_box`, its body's place in `body_rect`.
-  Closing puts focus back where it was. A dimming or clearing modal takes every key and freezes
-  the painting below; a floating card passes on the keys it has no use for. A click beside an
+  Closing puts focus back where it was. A focused widget inside an overlay hears a key before
+  that overlay does; a dimming or clearing modal takes all that is left, so nothing behind it
+  hears one, and freezes the painting below; a floating card passes on the keys it has no use
+  for. A click beside an
   overlay's box reaches what is under it. Entrance and exit animate as in the C#. `ui.is_open(id)`
   is true from `open` to `close` or `hide`.
 - **An overlay opened by a widget** (`cx.ui.open`: a text field's suggestions, a menu bar's
@@ -484,11 +486,16 @@ fn ask_delete(&self, ui: &mut Ui<Self>, path: PathBuf) {
 
 As in the C#, a chip (a click or its number) does not close the modal: the app does. Esc
 closes it and says `ModalEvent::Dismissed`. A
-widget inside is added as its body, which gives the app its id to read when a chip is pressed:
+widget inside is added as its body, which gives the app its id to read when a chip is pressed.
+Give it the rows (`body_rows`) and the focus: what it takes (a field's digits, say) presses no
+chip, and Esc still closes the modal unless the widget has its own use for it:
 
 ```rust
-let modal = ui.open(Modal::new("Rename").chip("rename").chip("cancel"));
+let mut rename = Modal::new("Rename").chip("rename").chip("cancel");
+rename.body_rows = 1;
+let modal = ui.open(rename);
 let name = ui.add(modal, TextField::new());
+ui.focus(name);
 // Msg::Rename: let text = ui.get(name)?.text().to_owned();
 ```
 

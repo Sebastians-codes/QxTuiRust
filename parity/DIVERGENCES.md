@@ -439,6 +439,14 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   afresh. The overlay scripts let the first entrance end before they show an overlay again
   (`crates/parity/tests/screen.rs`).
   Test: `an_overlay_hidden_while_opening_starts_over_when_shown`. Agreed by the overseer.
+- **A focused widget inside an overlay comes first** (`Core/App.cs`, the key loop;
+  `Widgets/Modal.cs`, `HandleKey`, a C# bug). The overlays hear a key before the focused widget,
+  and a dimming or clearing modal swallows all of them, so its own text field cannot be typed
+  into. In the port the focused widget is offered the key just before the overlay it is inside,
+  which gets only what it leaves: digits go into a field instead of pressing a chip. Nothing
+  behind a modal hears a key, as before. The scripts give the original the same order
+  (`parity/oracle/Screens.cs`, `FocusedFirst`).
+  Test: `a_field_in_a_modal_is_typed_into`. Asked for by the overseer.
 
 ## Tree view
 

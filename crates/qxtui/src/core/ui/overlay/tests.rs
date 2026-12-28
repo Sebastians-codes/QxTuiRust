@@ -394,6 +394,93 @@ fn a_floating_modal_leaves_typing_to_the_app_and_one_that_passes_keys_takes_none
     assert_eq!(rig.ui.overlay_count(), 1);
 }
 
+/// Takes what is typed, and Esc too while it has a use for it.
+#[derive(Default)]
+struct Typed {
+    text: String,
+    keeps_esc: bool,
+}
+
+impl Styled for Typed {}
+
+impl Widget<Shell> for Typed {
+    type Event = ();
+
+    fn flags(&self) -> Flags {
+        Flags { focusable: true, ..Flags::default() }
+    }
+
+    fn key(&mut self, _cx: &mut Cx<'_, Shell, ()>, key: &KeyEvent) -> bool {
+        if key.key == Key::Char {
+            self.text.push(key.ch);
+            return true;
+        }
+        key.key == Key::Escape && std::mem::take(&mut self.keeps_esc)
+    }
+
+    fn paint(&mut self, _cx: &View<'_, Shell>, _canvas: &mut Canvas<'_>) {}
+}
+
+fn with_field(rig: &mut Rig) -> Id<Typed> {
+    let mut modal = Modal::new("t").chip("ok");
+    modal.body_rows = 1;
+    let modal = rig.open(modal);
+    let field = rig.ui.add(modal, Typed::default());
+    rig.ui.focus(field);
+    rig.frame();
+    field
+}
+
+#[test]
+fn a_field_in_a_modal_is_typed_into() {
+    let (mut rig, _) = Rig::new(30, 12);
+    let field = with_field(&mut rig);
+    rig.key(&typed('a'));
+    rig.key(&typed('1'));
+    assert_eq!(rig.ui.get(field).unwrap().text, "a1");
+    // neither the chip nor anything behind the modal heard them
+    assert!(rig.said().is_empty());
+    rig.ui.get_mut(field).unwrap().keeps_esc = true;
+    rig.key(&esc());
+    assert_eq!(rig.ui.overlay_count(), 1);
+    rig.key(&esc());
+    assert_eq!(rig.ui.overlay_count(), 0);
+    assert_eq!(rig.said(), ["t Dismissed"]);
+}
+
+#[test]
+fn a_chip_is_pressed_by_what_the_focused_widget_leaves() {
+    let (mut rig, _) = Rig::new(30, 12);
+    let modal = rig.open(Modal::new("t").chip("ok"));
+    rig.ui.focus(modal);
+    rig.key(&typed('1'));
+    rig.key(&typed('x'));
+    assert_eq!(rig.said(), ["t Chip(0)"]);
+}
+
+#[test]
+fn a_card_over_a_modal_does_not_keep_its_field_from_typing() {
+    let (mut rig, _) = Rig::new(30, 12);
+    let field = with_field(&mut rig);
+    rig.open(floating("card", "c"));
+    rig.ui.focus(field);
+    rig.key(&typed('a'));
+    assert_eq!(rig.ui.get(field).unwrap().text, "a");
+    assert!(rig.said().is_empty());
+}
+
+#[test]
+fn a_modal_in_front_keeps_a_field_behind_it_from_hearing() {
+    let (mut rig, _) = Rig::new(30, 12);
+    let field = with_field(&mut rig);
+    rig.open(Modal::new("front"));
+    rig.ui.focus(field);
+    rig.key(&typed('a'));
+    rig.key(&typed('1'));
+    assert_eq!(rig.ui.get(field).unwrap().text, "");
+    assert!(rig.said().is_empty());
+}
+
 #[test]
 fn a_resized_screen_keeps_nothing_of_the_old_box() {
     let (mut rig, _) = Rig::new(40, 12);

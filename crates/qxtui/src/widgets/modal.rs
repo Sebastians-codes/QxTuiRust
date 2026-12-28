@@ -35,7 +35,8 @@ pub enum ModalEvent {
 type Fit<A> = Box<dyn Fn(&View<'_, A>) -> Size>;
 
 /// A window opened with [`Ui::open`](crate::core::Ui::open). With a backdrop it is modal: it
-/// takes every key and press. Without one it floats, and only its own keys are its.
+/// takes every press, and every key the focused widget inside it leaves. Without one it
+/// floats, and only its own keys are its.
 ///
 /// Its first child is its body, placed between the lines and the buttons once
 /// [`Modal::body_rows`] or [`Modal::fit_body`] asks for room.
