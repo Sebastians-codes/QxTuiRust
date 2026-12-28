@@ -1,5 +1,11 @@
 //! A text input, one line or several.
 
+mod suggestions;
+
+pub use suggestions::Suggestion;
+use suggestions::{Ask, Suggest, SuggestionPopup};
+
+use std::any::Any;
 use std::borrow::Cow;
 use std::ops::Range;
 use std::time::Duration;
@@ -7,7 +13,7 @@ use std::time::Duration;
 use crate::anim::AnimId;
 use crate::core::canvas::Canvas;
 use crate::core::theme::ThemeRole;
-use crate::core::{App, Cx, Flags, Styled, View, Widget};
+use crate::core::{App, Cx, Flags, Id, MenuItem, MenuPicked, Styled, View, Widget};
 use crate::render::{TextStyle, grapheme};
 use crate::terminal::keys::KeyEvent;
 use crate::terminal::{MouseEvent, MouseKind};
@@ -42,6 +48,9 @@ pub struct TextField {
     blink: Option<AnimId>,
     /// The button went down in the field and is not up again.
     dragging: bool,
+    /// What to offer under the field.
+    suggest: Suggest,
+    popup: Option<Id<SuggestionPopup>>,
     /// Enter leaves the field focused.
     pub keep_focus_on_submit: bool,
 }
@@ -62,6 +71,8 @@ impl TextField {
             blink_on: true,
             blink: None,
             dragging: false,
+            suggest: Suggest::default(),
+            popup: None,
             keep_focus_on_submit: false,
         }
     }
@@ -88,6 +99,53 @@ impl TextField {
     pub fn mask(mut self, mask: char) -> Self {
         self.edit.mask = Some(mask);
         self
+    }
+
+    /// Offers completions under the focused field, asking `suggest` for those of the text
+    /// after every change to it and after a click. Up and Down pick one, Tab puts it in (and
+    /// asks again, so a path can be completed folder by folder), a click or Enter submits it,
+    /// Esc closes the list.
+    pub fn suggest<A: 'static>(
+        mut self,
+        mut suggest: impl FnMut(&A, &str) -> Vec<Suggestion> + 'static,
+    ) -> Self {
+        self.suggest.ask = Some(Box::new(move |app: &dyn Any, text: &str| {
+            debug_assert!(app.is::<A>(), "suggest was given a closure for another app");
+            app.downcast_ref::<A>().map_or_else(Vec::new, |app| suggest(app, text))
+        }));
+        self
+    }
+
+    /// What is offered; the list shows them while the field is focused.
+    pub fn suggestions(&self) -> &[Suggestion] {
+        &self.suggest.items
+    }
+
+    /// The suggestion Enter would submit.
+    pub fn highlight(&self) -> Option<usize> {
+        self.suggest.highlight
+    }
+
+    /// Asks again for the current text.
+    pub fn refresh_suggestions<A: App>(&mut self, cx: &mut Cx<'_, A, TextEvent>) {
+        let focused = cx.ui.focused() == Some(cx.ui.me());
+        let text = self.edit.text();
+        if !self.suggest.refresh(cx.app, focused.then_some(text)) {
+            return;
+        }
+        if self.popup.is_some_and(|popup| cx.ui.is_open(popup)) {
+            self.show_suggestions(cx);
+        } else if !self.suggest.items.is_empty() {
+            let me = cx.ui.me();
+            self.popup = Some(cx.ui.open(SuggestionPopup::new(me)));
+        }
+    }
+
+    /// Has the list painted again.
+    fn show_suggestions<A: App>(&mut self, cx: &mut Cx<'_, A, TextEvent>) {
+        if let Some(popup) = self.popup {
+            cx.ui.get_mut(popup);
+        }
     }
 
     pub fn text(&self) -> &str {
@@ -142,20 +200,11 @@ impl TextField {
         let edit = self.edit.key(key, inner(cx.ui.rect().w));
         match edit {
             Edit::Ignored => return false,
-            Edit::Submit => {
-                cx.ui.emit(TextEvent::Submitted(self.edit.text().to_owned()));
-                // Enter confirms and hands the keyboard back, as in a search box, unless
-                // whoever heard of it has sent it somewhere else
-                if !self.keep_focus_on_submit {
-                    let me = cx.ui.me();
-                    cx.ui.let_go(me);
-                }
-            }
-            Edit::Paste => {
-                if let Some(text) = cx.ui.read_clipboard() {
-                    self.insert_text(cx, &text);
-                }
-            }
+            Edit::Submit => match self.suggest.highlight {
+                Some(index) => self.accept(cx, index, true),
+                None => self.submit(cx),
+            },
+            Edit::Paste => self.paste_clipboard(cx),
             Edit::Cut(ref text) => {
                 cx.ui.copy(text);
                 self.edited(cx, &edit);
@@ -163,6 +212,64 @@ impl TextField {
             _ => self.edited(cx, &edit),
         }
         true
+    }
+
+    fn submit<A: App>(&mut self, cx: &mut Cx<'_, A, TextEvent>) {
+        self.close_suggestions(cx);
+        cx.ui.emit(TextEvent::Submitted(self.edit.text().to_owned()));
+        // Enter confirms and hands the keyboard back, as in a search box, unless whoever
+        // heard of it has sent it somewhere else
+        if !self.keep_focus_on_submit {
+            let me = cx.ui.me();
+            cx.ui.let_go(me);
+        }
+    }
+
+    fn close_suggestions<A: App>(&mut self, cx: &mut Cx<'_, A, TextEvent>) {
+        if self.suggest.refresh(cx.app, None) {
+            self.show_suggestions(cx);
+        }
+    }
+
+    /// Puts suggestion `index` in the field.
+    fn accept<A: App>(&mut self, cx: &mut Cx<'_, A, TextEvent>, index: usize, submit: bool) {
+        let Some(suggestion) = self.suggest.items.get(index) else { return };
+        let edit = self.edit.replace_all(&suggestion.text);
+        cx.ui.repaint();
+        debug_assert_eq!(edit, Edit::Changed);
+        cx.ui.emit(TextEvent::Changed(self.edit.text().to_owned()));
+        if submit {
+            self.submit(cx);
+        } else {
+            self.refresh_suggestions(cx);
+        }
+    }
+
+    fn paste_clipboard<A: App>(&mut self, cx: &mut Cx<'_, A, TextEvent>) {
+        if let Some(text) = cx.ui.read_clipboard() {
+            self.insert_text(cx, &text);
+        }
+    }
+
+    /// What a row of the right-click menu does.
+    fn edit_menu_picked<A: App>(&mut self, cx: &mut Cx<'_, A, TextEvent>, row: u32) {
+        match row {
+            CUT => {
+                let edit = self.edit.cut();
+                if let Edit::Cut(text) = &edit {
+                    cx.ui.copy(text);
+                }
+                self.edited(cx, &edit);
+            }
+            COPY => {
+                if let Some(text) = self.edit.selected_text() {
+                    cx.ui.copy(text);
+                }
+            }
+            PASTE => self.paste_clipboard(cx),
+            SELECT_ALL if self.select_all() => cx.ui.repaint(),
+            _ => {}
+        }
     }
 
     /// The rows the text takes when the field is `width` columns wide, at least one.
@@ -180,6 +287,9 @@ impl TextField {
         cx.ui.repaint();
         if matches!(edit, Edit::Changed | Edit::Cut(_)) {
             cx.ui.emit(TextEvent::Changed(self.edit.text().to_owned()));
+            if self.suggest.ask.is_some() {
+                self.refresh_suggestions(cx);
+            }
         }
     }
 
@@ -253,6 +363,12 @@ impl TextField {
     }
 }
 
+/// The rows of the right-click menu.
+const CUT: u32 = 0;
+const COPY: u32 = 1;
+const PASTE: u32 = 2;
+const SELECT_ALL: u32 = 3;
+
 /// How long the caret stays in each half of its blink.
 const BLINK: Duration = Duration::from_millis(500);
 
@@ -287,6 +403,24 @@ impl<A: App> Widget<A> for TextField {
             self.dragging = false;
         } else if self.blink.is_none() {
             self.blink = Some(cx.ui.every(0, BLINK));
+        }
+    }
+
+    fn mounted(&mut self, cx: &mut Cx<'_, A, TextEvent>) {
+        // the list closed when the field left the screen, and what it offered still stands:
+        // Enter would submit a row nobody sees
+        let open = self.popup.is_some_and(|popup| cx.ui.is_open(popup));
+        if !open && !self.suggest.items.is_empty() {
+            let me = cx.ui.me();
+            self.popup = Some(cx.ui.open(SuggestionPopup::new(me)));
+        }
+    }
+
+    // a field moved several times between two frames hears of each leaving and return only
+    // afterwards, in turn: one that ends up gone must not keep the list a return opened
+    fn detached(&mut self, cx: &mut Cx<'_, A, TextEvent>) {
+        if let Some(popup) = self.popup.take() {
+            cx.ui.close(popup);
         }
     }
 
@@ -341,6 +475,43 @@ impl<A: App> Widget<A> for TextField {
             _ => {}
         }
         false
+    }
+
+    fn click(&mut self, cx: &mut Cx<'_, A, TextEvent>, _at: Point) {
+        if self.suggest.ask.is_some() {
+            self.refresh_suggestions(cx);
+        }
+    }
+
+    fn menu(&self, _cx: &View<'_, A>, _at: Point) -> Vec<MenuItem<A::Msg>> {
+        let row = |label, number, hint: &str, enabled| {
+            let hint = Some(hint.to_owned());
+            MenuItem { hint, enabled, ..MenuItem::own(label, number) }
+        };
+        let selected = self.edit.selected_text().is_some();
+        vec![
+            row("cut", CUT, "ctrl+x", selected),
+            row("copy", COPY, "ctrl+c", selected),
+            row("paste", PASTE, "ctrl+v", true),
+            row("select all", SELECT_ALL, "ctrl+a", !self.edit.text().is_empty()),
+        ]
+    }
+
+    fn asked(&mut self, cx: &mut Cx<'_, A, TextEvent>, question: &mut dyn Any) -> bool {
+        if let Some(&MenuPicked(row)) = question.downcast_ref() {
+            self.edit_menu_picked(cx, row);
+            return true;
+        }
+        match question.downcast_ref::<Ask>() {
+            Some(&Ask::Move(by)) => {
+                self.suggest.move_highlight(by);
+                self.show_suggestions(cx);
+            }
+            Some(&Ask::Accept { index, submit }) => self.accept(cx, index, submit),
+            Some(Ask::Close) => self.close_suggestions(cx),
+            None => return false,
+        }
+        true
     }
 
     fn double_click(&mut self, cx: &mut Cx<'_, A, TextEvent>, at: Point) {

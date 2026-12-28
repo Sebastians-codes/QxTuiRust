@@ -12,7 +12,8 @@ use qxtui::terminal::{HeadlessTerminal, KeyEvent};
 use qxtui::text::syntax::{SyntaxLines, for_name};
 use qxtui::widgets::{
     BarButton, Container, Finder, FinderItem, FinderPreview, Label, Menu, MenuBar, Modal, Picker,
-    Prompt, Setting, SettingsSection, SettingsView, TabStrip, TextField, TreeItem, TreeView,
+    Prompt, Setting, SettingsSection, SettingsView, Suggestion, TabStrip, TextField, TreeItem,
+    TreeView,
 };
 
 struct Counting;
@@ -286,6 +287,37 @@ fn a_menu_bar_and_a_tab_strip_are_drawn_without_allocating() {
             out.clear();
             ui.invalidate(bar);
             ui.get_mut(strip).expect("a live strip").set_selected(i % 20);
+            ui.frame(&mut app, &mut out);
+        }
+    });
+    assert_eq!(painted, 0);
+}
+
+#[test]
+fn a_field_s_suggestions_are_drawn_without_allocating() {
+    let (mut ui, mut app) = (Ui::new(40, 12), Game::default());
+    let root = ui.root(Container::column());
+    let words = |_: &Game, text: &str| {
+        let longer = ["apple", "apricot and a label far wider than the field is"];
+        longer.iter().map(|word| Suggestion::from(format!("{text}{word}"))).collect()
+    };
+    let field = ui.add(root, TextField::new().suggest(words));
+    ui.focus(field);
+    let terminal = HeadlessTerminal::new(Size { w: 40, h: 12 }).unwrap();
+    let term = terminal.handle();
+    ui.connect(terminal).unwrap();
+    term.input(b"a");
+    ui.turn(&mut app);
+    let mut out = Vec::with_capacity(1 << 20);
+    for _ in 0..3 {
+        ui.invalidate_all();
+        ui.frame(&mut app, &mut out);
+    }
+    assert_eq!(ui.get(field).map(|f| f.suggestions().len()), Some(2), "no list to draw");
+    let painted = allocations(|| {
+        for _ in 0..100 {
+            out.clear();
+            ui.invalidate_all();
             ui.frame(&mut app, &mut out);
         }
     });

@@ -623,6 +623,16 @@ impl<'a, A: App> View<'a, A> {
         self.store.overlays_at_top
     }
 
+    /// Where another widget is.
+    pub(crate) fn rect_of(&self, id: WidgetId) -> Rect {
+        self.store.find(id).map_or(Rect::default(), |index| self.store.rect(index as u32))
+    }
+
+    /// Whether another widget has the keyboard.
+    pub(crate) fn has_focus(&self, id: WidgetId) -> bool {
+        self.store.focus == Some(id)
+    }
+
     pub(crate) fn original_look(&self) -> bool {
         self.store.original_look
     }
