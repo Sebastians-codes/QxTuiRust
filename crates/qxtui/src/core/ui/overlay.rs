@@ -966,8 +966,11 @@ fn fade(dst: &mut CellBuffer, band: Rect, theme: &Theme) {
     let mut fgs = (Color::DEFAULT, Color::DEFAULT);
     let mut bgs = (Color::DEFAULT, Color::DEFAULT);
     for y in band.y..band.bottom() {
-        for x in 0..dst.width() {
-            let Some(cell) = dst.get_mut(x, y) else { continue };
+        let (cells, lines) = dst.row_mut(y);
+        for line in lines {
+            *line = line.faded(into, 0.5);
+        }
+        for cell in cells {
             // a picture cannot be made faint, and left bright it would not be behind
             if cell.place().is_some() {
                 *cell = Cell::new(' ', Color::DEFAULT, cell.bg);
@@ -985,12 +988,7 @@ fn fade(dst: &mut CellBuffer, band: Rect, theme: &Theme) {
                 cell.set_style(cell.style().with(CellStyle::FAINT));
             }
             cell.set_style(cell.style().without(CellStyle::BOLD));
-            let line = dst.underline(x, y);
-            if !line.is_default() {
-                dst.set_underline(Rect::new(x, y, 1, 1), line.faded(into, 0.5));
-            }
         }
-        dst.mark_row(y);
     }
 }
 

@@ -105,6 +105,9 @@ pub fn scenes() -> Vec<(String, Build)> {
                 |_: &mut State, _: &mut Ui<State>, _| {}
             })
         });
+        // Its ratio to the original compares two looks: the original's dim hides the page, so
+        // it writes nothing here. The port shows the page behind the modal and redoes each
+        // changed row across the whole width, as changes are tracked by row.
         look("under", |size| {
             scene_in(size, false, |ui| {
                 ui.open(modal(Backdrop::Dim));
