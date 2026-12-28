@@ -2,7 +2,7 @@
 //! parity/oracle/BenchOverlays.cs. Each runs at 200x60, 600x180 and 1920x540.
 
 use qxtui::Point;
-use qxtui::core::{ContextMenu, Id, MenuItem, Ui};
+use qxtui::core::{ContextMenu, Id, MenuItem, OverlaySettings, Ui};
 use qxtui::terminal::KeyParser;
 use qxtui::widgets::{Backdrop, Modal};
 
@@ -30,6 +30,8 @@ where
     F: FnMut(&mut State, &mut Ui<State>, usize) + 'static,
 {
     let (mut app, mut ui) = wide(size);
+    // the hashes are compared with a program that has the plain look only
+    ui.set_overlay_settings(OverlaySettings { original_look: true, ..ui.overlay_settings() });
     let change = open(&mut ui);
     let mut out = Vec::with_capacity(1 << 20);
     ui.frame(&mut app, &mut out);

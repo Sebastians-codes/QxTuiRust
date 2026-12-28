@@ -11,6 +11,8 @@ use crate::{Color, Point};
 pub struct Overlay {
     /// Nothing below is painted while it is open: it hides or dims the whole screen.
     pub blocks_base: bool,
+    /// What lies below it, beside its box, is faded and stays in sight.
+    pub dims: bool,
     /// A press beside its box closes it and does nothing else.
     pub outside_closes: bool,
     /// It casts a shadow, where the app has shadows on.
@@ -25,6 +27,7 @@ impl Default for Overlay {
     fn default() -> Self {
         Self {
             blocks_base: false,
+            dims: false,
             outside_closes: false,
             shadow: true,
             animates: true,
@@ -44,6 +47,10 @@ pub struct OverlaySettings {
     pub shadows: bool,
     /// Boxes keep to the top of the screen, for an app that draws in a band of the terminal.
     pub at_top: bool,
+    /// Overlays without the solid ground, the fading backdrop and the roomier modal, for the
+    /// scripts that compare the screen with a program that has none of them.
+    #[doc(hidden)]
+    pub original_look: bool,
 }
 
 impl Default for OverlaySettings {
@@ -54,6 +61,7 @@ impl Default for OverlaySettings {
             exit: Duration::from_millis(140),
             shadows: false,
             at_top: false,
+            original_look: false,
         }
     }
 }
@@ -98,6 +106,8 @@ struct DragLayer {
 struct Ghost {
     buf: CellBuffer,
     rects: Vec<Rect>,
+    /// What of the screen stands on the overlays' ground.
+    boxed: Rect,
     shadow: bool,
     closed: Duration,
     from: f32,
@@ -351,6 +361,7 @@ impl<A: App> Ui<A> {
     pub fn set_overlay_settings(&mut self, settings: OverlaySettings) {
         self.overlays.settings = settings;
         self.store.overlays_at_top = settings.at_top;
+        self.store.original_look = settings.original_look;
         self.overlays.changed = true;
         self.needs_layout = true;
     }
@@ -471,7 +482,9 @@ impl<A: App> Ui<A> {
         let shadow = self.shadows_under(&rects);
         let from = if layer.opened.take().is_some() { layer.reveal } else { 1.0 };
         let closed = self.timers.clock.now();
-        let ghost = Ghost { buf: layer.buf, rects, shadow, closed, from, reveal: from };
+        // the ghost of a drag is all box
+        let boxed = Rect::new(0, 0, self.size.w, self.size.h);
+        let ghost = Ghost { buf: layer.buf, rects, boxed, shadow, closed, from, reveal: from };
         self.overlays.ghosts.push(ghost);
     }
 
@@ -496,6 +509,7 @@ impl<A: App> Ui<A> {
             self.overlays.ghosts.push(Ghost {
                 buf: layer.buf,
                 rects,
+                boxed: layer.boxed.unwrap_or(Rect::new(0, 0, self.size.w, self.size.h)),
                 shadow,
                 closed: self.timers.clock.now(),
                 from,
@@ -556,7 +570,12 @@ impl<A: App> Ui<A> {
     /// Whether an overlay hides the screen below it.
     pub(super) fn base_blocked(&self) -> bool {
         let mut layers = 0..self.overlays.len();
-        layers.any(|i| self.overlay_of(self.overlays.root(i)).blocks_base)
+        layers.any(|i| self.hides_below(self.overlays.root(i)))
+    }
+
+    fn hides_below(&self, slot: u32) -> bool {
+        let what = self.overlay_of(slot);
+        what.blocks_base || what.dims && self.overlays.settings.original_look
     }
 
     /// The cells an overlay's layer shows, from the box of its last frame.
@@ -574,7 +593,7 @@ impl<A: App> Ui<A> {
         if !layer.arranged {
             return;
         }
-        if self.overlay_of(slot).blocks_base {
+        if self.hides_below(slot) {
             rects.push(screen);
             return;
         }
@@ -697,17 +716,21 @@ impl<A: App> Ui<A> {
         self.lay_over();
     }
 
-    /// Ghosts first, then the overlays from the bottom, each narrowed to how far it is open
-    /// and casting its shadow first.
+    /// Ghosts first, then the overlays from the bottom, each narrowed to how far it is open,
+    /// fading what is below and casting its shadow first.
     fn lay_over(&mut self) {
         let Some(mut back) = self.overlays.back.take() else { return };
         self.overlays.rows.fill(false);
         let mut rows = std::mem::take(&mut self.overlays.rows);
         let mut rects = std::mem::take(&mut self.overlays.rects);
+        let original = self.overlays.settings.original_look;
+        let theme = &self.store.theme;
+        let ground = if original { Color::DEFAULT } else { theme.overlay_ground() };
         for ghost in &self.overlays.ghosts {
             for &rect in &ghost.rects {
-                let shade = ghost.shadow.then_some(&self.store.theme);
-                lay(&mut back, &ghost.buf, reveal(rect, ghost.reveal), shade, &mut rows);
+                let shade = ghost.shadow.then_some(Shade { theme, original });
+                let on = Ground { color: ground, within: ghost.boxed };
+                lay(&mut back, &ghost.buf, reveal(rect, ghost.reveal), shade, on, &mut rows);
             }
         }
         let mut drag = self.overlays.drag.take();
@@ -728,9 +751,16 @@ impl<A: App> Ui<A> {
             self.add_painted_rects(slot, &mut rects);
             let shadow = self.casts_shadow(slot, &rects);
             let layer = &self.overlays.layers[at];
+            let theme = &self.store.theme;
+            if !original && !rects.is_empty() && self.overlay_of(slot).dims {
+                fade(&mut back, theme);
+                rows.fill(true);
+            }
+            let within = layer.boxed.unwrap_or(Rect::new(0, 0, self.size.w, self.size.h));
             for &rect in &rects {
-                let shade = shadow.then_some(&self.store.theme);
-                lay(&mut back, &layer.buf, reveal(rect, layer.reveal), shade, &mut rows);
+                let shade = shadow.then_some(Shade { theme, original });
+                let on = Ground { color: ground, within };
+                lay(&mut back, &layer.buf, reveal(rect, layer.reveal), shade, on, &mut rows);
             }
         }
         self.overlays.drag = drag;
@@ -750,20 +780,38 @@ impl<A: App> Ui<A> {
         rects.clear();
         self.paint_drag_ghost(drag, &mut layer.buf, rects, &mut layer.line);
         let shadow = self.shadows_under(rects);
+        let original = self.overlays.settings.original_look;
+        let theme = &self.store.theme;
+        let color = if original { Color::DEFAULT } else { theme.overlay_ground() };
         for &rect in rects.iter() {
-            let shade = shadow.then_some(&self.store.theme);
-            lay(back, &layer.buf, reveal(rect, layer.reveal), shade, rows);
+            let shade = shadow.then_some(Shade { theme, original });
+            let on = Ground { color, within: rect };
+            lay(back, &layer.buf, reveal(rect, layer.reveal), shade, on, rows);
         }
     }
 }
 
-/// Lays `rect` of `src` over `dst`, with a shadow below it when there is a theme to take it
-/// from, and notes the rows written.
+/// Where a default background means `color`; no colour, nowhere.
+#[derive(Clone, Copy)]
+struct Ground {
+    color: Color,
+    within: Rect,
+}
+
+#[derive(Clone, Copy)]
+struct Shade<'a> {
+    theme: &'a Theme,
+    original: bool,
+}
+
+/// Lays `rect` of `src` over `dst`, on its ground and with a shadow below it, and notes the
+/// rows written.
 fn lay(
     dst: &mut CellBuffer,
     src: &CellBuffer,
     rect: Rect,
-    shadow: Option<&Theme>,
+    shadow: Option<Shade<'_>>,
+    on: Ground,
     rows: &mut [bool],
 ) {
     if rect.w <= 0 || rect.h <= 0 {
@@ -775,12 +823,70 @@ fn lay(
             rows[y as usize] = true;
         }
     };
-    if let Some(theme) = shadow {
-        shade(dst, rect, theme);
+    if let Some(shadow) = shadow {
+        shade(dst, rect, shadow);
         touched(rect.y + 1, rect.bottom() + 1);
     }
     dst.blit_from(src, rect);
+    ground(dst, rect.intersect(on.within), on.color);
     touched(rect.y, rect.bottom());
+}
+
+fn ground(dst: &mut CellBuffer, area: Rect, color: Color) {
+    if color.is_default() {
+        return;
+    }
+    for y in area.y.max(0)..area.bottom().min(dst.height()) {
+        for x in area.x.max(0)..area.right().min(dst.width()) {
+            if let Some(cell) = dst.get_mut(x, y)
+                && cell.bg.is_default()
+            {
+                cell.bg = color;
+            }
+        }
+    }
+}
+
+/// Makes the whole screen faint: text and coloured grounds fade, a default ground stays the
+/// terminal's own, as nothing darkens what shows through it.
+fn fade(dst: &mut CellBuffer, theme: &Theme) {
+    let into = theme.fade_into();
+    let ink = theme.dim;
+    // cells come in runs of one look, so a colour is worked out once a run
+    let memo = |last: &mut (Color, Color), color: Color| {
+        if last.0 != color {
+            *last = (color, color.faded(into, 0.5));
+        }
+        last.1
+    };
+    let mut fgs = (Color::DEFAULT, Color::DEFAULT);
+    let mut bgs = (Color::DEFAULT, Color::DEFAULT);
+    for y in 0..dst.height() {
+        for x in 0..dst.width() {
+            let Some(cell) = dst.get_mut(x, y) else { continue };
+            // a picture cannot be made faint, and left bright it would not be behind
+            if cell.place().is_some() {
+                *cell = Cell::new(' ', Color::DEFAULT, cell.bg);
+            }
+            cell.bg = memo(&mut bgs, cell.bg);
+            let blank = cell.ch() == ' ' && !cell.is_pad() && cell.style() == CellStyle::NONE;
+            if blank {
+                continue;
+            }
+            if !cell.fg.is_default() {
+                cell.fg = memo(&mut fgs, cell.fg);
+            } else if !ink.is_default() {
+                cell.fg = ink;
+            } else {
+                cell.set_style(cell.style().with(CellStyle::FAINT));
+            }
+            if !cell.underline.is_default() {
+                cell.underline = cell.underline.faded(into, 0.5);
+            }
+            cell.set_style(cell.style().without(CellStyle::BOLD));
+        }
+        dst.mark_row(y);
+    }
 }
 
 /// Cells are tall: two columns read as one row's depth.
@@ -788,30 +894,30 @@ const SHADOW_W: i32 = 2;
 
 /// Darkens what is below a rect's lower right edge: a strip down its right side and one row
 /// along its bottom.
-fn shade(dst: &mut CellBuffer, r: Rect, theme: &Theme) {
+fn shade(dst: &mut CellBuffer, r: Rect, Shade { theme, original }: Shade<'_>) {
     let (right, bottom) = (r.right(), r.bottom());
     if theme.shadow_style == ShadowStyle::Soft {
         let shade = theme.shadow.unwrap_or(Color::rgb(0, 0, 0));
         for y in r.y + 1..bottom {
-            soft(dst, right, y, '▌', shade);
+            soft(dst, right, y, '▌', shade, original);
         }
         for x in r.x + 1..right {
-            soft(dst, x, bottom, '▀', shade);
+            soft(dst, x, bottom, '▀', shade, original);
         }
-        soft(dst, right, bottom, '▘', shade);
+        soft(dst, right, bottom, '▘', shade, original);
         return;
     }
     for y in r.y + 1..=bottom {
         for k in 0..SHADOW_W {
-            darken(dst, right + k, y, theme.shadow);
+            darken(dst, right + k, y, theme.shadow, original);
         }
     }
     for x in r.x + SHADOW_W..right {
-        darken(dst, x, bottom, theme.shadow);
+        darken(dst, x, bottom, theme.shadow, original);
     }
 }
 
-fn darken(dst: &mut CellBuffer, x: i32, y: i32, tint: Option<Color>) {
+fn darken(dst: &mut CellBuffer, x: i32, y: i32, tint: Option<Color>, original: bool) {
     let Some(cell) = dst.get_mut(x, y) else { return };
     // a picture's cells name it by their colour: darkening would name another
     if cell.place().is_some() {
@@ -824,11 +930,18 @@ fn darken(dst: &mut CellBuffer, x: i32, y: i32, tint: Option<Color>) {
             cell.fg = toward(cell.fg, shadow);
         }
     } else {
+        // on the terminal's own background no shadow shows, so darkening what stands there
+        // would only spoil stray characters
+        if cell.bg.is_default() && !original {
+            return;
+        }
         // the terminal's own background stays: it may be see-through, and black would punch
         // a block through it
         for color in [&mut cell.bg, &mut cell.fg] {
             if !color.is_default() {
-                *color = halved(*color);
+                // a palette colour gone to black would take the text on it along
+                *color =
+                    if original { halved(*color) } else { color.faded(Color::rgb(0, 0, 0), 0.5) };
             }
         }
     }
@@ -837,7 +950,7 @@ fn darken(dst: &mut CellBuffer, x: i32, y: i32, tint: Option<Color>) {
 
 /// A soft shadow's cell: a blank one takes the half block in the shadow's colour, one with
 /// text keeps it, a little dimmer.
-fn soft(dst: &mut CellBuffer, x: i32, y: i32, edge: char, shade: Color) {
+fn soft(dst: &mut CellBuffer, x: i32, y: i32, edge: char, shade: Color, original: bool) {
     let Some(cell) = dst.get_mut(x, y) else { return };
     if cell.place().is_some() {
         return;
@@ -849,6 +962,9 @@ fn soft(dst: &mut CellBuffer, x: i32, y: i32, edge: char, shade: Color) {
         cell.fg = fg;
         cell.set_style(CellStyle::default());
     } else {
+        if cell.bg.is_default() && !original {
+            return;
+        }
         if mixes(cell.fg) {
             cell.fg = Color::mix(cell.fg, shade, 0.35);
         }

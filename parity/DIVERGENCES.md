@@ -448,6 +448,33 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   (`parity/oracle/Screens.cs`, `FocusedFirst`).
   Test: `a_field_in_a_modal_is_typed_into`. Asked for by the overseer.
 
+## Overlays, as they look
+
+Asked for by the user, after menus and modals looked patchy on a see-through terminal. The screen
+scripts and the overlay benchmarks set `OverlaySettings::original_look`, so they compare the C#'s
+look byte for byte; each difference is pinned by a test in `core/ui/overlay/tests.rs`.
+
+- **One solid ground** (`Core/Canvas.cs`, `Widgets/Modal.cs`). The C# leaves a frame, a title and
+  a chip's digit on the terminal's own background, which shows through in patches. In the port a
+  default background inside an overlay's box is the overlay's ground: the theme's `overlay`, else
+  its panel, else (a panel of "none") a solid grey. A theme whose `overlay` is "none" keeps them
+  see-through. Tests: `a_box_stands_on_one_solid_ground_whatever_the_panel`,
+  `a_theme_may_leave_its_overlays_see_through`.
+- **Dimming dims** (`Widgets/Modal.cs`, `Backdrop.Dim`). The C# covers the screen in flat grey.
+  The port leaves the page there, faint: text and coloured grounds fade, a default ground stays
+  the terminal's own, pictures are blanked, and the page goes on painting. Tests:
+  `the_screen_behind_a_dimming_modal_goes_on_painting_and_stays_faint`,
+  `coloured_grounds_fade_behind_a_dimming_modal`.
+- **Shadows spoil no text** (`Core/App.cs`, the shadow). On a default ground the C# can only
+  darken the characters there; the port casts none on such a cell unless the theme names a
+  shadow, and halves a palette colour without turning it black. Tests:
+  `no_shadow_spoils_a_character_on_the_terminals_own_background`,
+  `a_shadow_leaves_what_is_on_a_coloured_ground_legible`.
+- **A modal's inside** (`Widgets/Modal.cs`). Blank rows between title, body and buttons; the first
+  button filled and the others quiet; the x quiet until the pointer is on it. Tests:
+  `one_button_is_filled_and_the_x_waits_for_the_pointer`,
+  `a_body_has_a_blank_row_above_and_below`.
+
 ## Tree view
 
 The C# holds the cursor, the anchor and a multiple selection as row numbers (`Widgets/TreeView.cs`,

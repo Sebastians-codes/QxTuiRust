@@ -5,6 +5,7 @@ use std::time::Duration;
 use super::*;
 use crate::anim::Clock;
 use crate::core::canvas::Canvas;
+use crate::core::theme::{ShadowStyle, Theme};
 use crate::core::{ContextMenu, Cx, Flags, MenuItem, Styled, View, Widget};
 use crate::render::TextStyle;
 use crate::terminal::{Key, KeyEvent, KeyParser, MouseEvent, MouseKind};
@@ -169,6 +170,10 @@ impl Rig {
         self.ui.screen().get(x, y).expect("on screen").ch()
     }
 
+    fn fg(&self, x: i32, y: i32) -> Color {
+        self.ui.screen().get(x, y).expect("on screen").fg
+    }
+
     fn bg(&self, x: i32, y: i32) -> Color {
         self.ui.screen().get(x, y).expect("on screen").bg
     }
@@ -260,12 +265,13 @@ fn a_dimming_modal_dims_the_screen_and_closing_gives_it_back() {
     let (mut rig, _) = Rig::new(30, 12);
     let modal = rig.open(Modal::new("title").line("hello modal"));
     rig.frame();
-    assert_eq!(rig.bg(15, 0), Color::palette(236));
+    // the screen stays, faint, and its own background stays the terminal's
+    let dim = rig.ui.theme().dim;
+    assert_eq!((rig.ch(0, 0), rig.fg(0, 0), rig.bg(0, 0)), ('T', dim, Color::DEFAULT));
     assert!(rig.anywhere("hello modal"));
     rig.ui.close(modal);
     rig.frame();
-    assert_eq!(rig.bg(15, 0), Color::DEFAULT);
-    assert_eq!(rig.ch(15, 0), 'T');
+    assert_eq!((rig.ch(0, 0), rig.fg(0, 0)), ('T', Color::DEFAULT));
 }
 
 #[test]
@@ -289,7 +295,7 @@ fn closing_the_last_overlay_sends_what_the_writer_had_not_taken() {
 #[test]
 fn the_screen_under_a_backdrop_is_not_painted() {
     let (mut rig, base) = Rig::new(30, 12);
-    let modal = rig.open(Modal::new("t").line("x"));
+    let modal = rig.open(Modal::new("t").line("x").backdrop(Backdrop::Clear));
     rig.frame();
     let before = base.paints.get();
     let under = rig.under;
@@ -299,6 +305,21 @@ fn the_screen_under_a_backdrop_is_not_painted() {
     rig.ui.close(modal);
     rig.frame();
     assert_eq!(base.paints.get(), before + 1);
+}
+
+#[test]
+fn the_screen_behind_a_dimming_modal_goes_on_painting_and_stays_faint() {
+    let (mut rig, base) = Rig::new(30, 12);
+    rig.open(Modal::new("t").line("x"));
+    let under = rig.under;
+    let before = base.paints.get();
+    for _ in 0..3 {
+        rig.ui.invalidate(under);
+        rig.frame();
+    }
+    assert_eq!(base.paints.get(), before + 3);
+    let dim = rig.ui.theme().dim;
+    assert_eq!((rig.ch(0, 0), rig.fg(0, 0)), ('T', dim));
 }
 
 #[test]
@@ -319,15 +340,18 @@ fn the_screen_beside_a_floating_box_goes_on_painting_and_stays_under_it() {
 
 #[test]
 fn a_floating_box_may_clear_or_dim_what_is_around_it() {
-    for (backdrop, ch, bg) in [
+    for (backdrop, ch, fg) in [
         (Backdrop::None, 'T', Color::DEFAULT),
         (Backdrop::Clear, ' ', Color::DEFAULT),
-        (Backdrop::Dim, ' ', Color::palette(236)),
+        (Backdrop::Dim, 'T', Color::palette(244)),
     ] {
         let (mut rig, _) = Rig::new(40, 12);
         let modal = rig.open(floating("box", "hello").backdrop(backdrop));
         rig.frame();
-        assert_eq!((rig.ch(0, 0), rig.bg(0, 0)), (ch, bg), "{backdrop:?}");
+        assert_eq!((rig.ch(0, 0), rig.bg(0, 0)), (ch, Color::DEFAULT), "{backdrop:?}");
+        if ch != ' ' {
+            assert_eq!(rig.fg(0, 0), fg, "{backdrop:?}");
+        }
         rig.ui.close(modal);
         rig.frame();
         assert_eq!((rig.ch(0, 0), rig.bg(0, 0)), ('T', Color::DEFAULT), "{backdrop:?}");
@@ -354,13 +378,13 @@ fn a_digit_or_a_click_presses_a_button_and_leaves_the_modal_open() {
     // no second button: taken all the same
     rig.key(&typed('2'));
     assert!(rig.said().is_empty());
-    // the box is (8,2,24,7), the buttons' row is 7
-    rig.click(13, 7);
+    // the box is (8,2,24,7), the buttons' row is 6
+    rig.click(13, 6);
     assert_eq!(rig.said(), ["t Chip(0)"]);
     assert_eq!(rig.ui.overlay_count(), 1);
     // pressed beside it and let go over it
     rig.mouse(MouseKind::Press, 0, 9, 4);
-    rig.mouse(MouseKind::Release, 0, 13, 7);
+    rig.mouse(MouseKind::Release, 0, 13, 6);
     assert!(rig.said().is_empty());
 }
 
@@ -1340,7 +1364,8 @@ fn what_covers_the_whole_screen_casts_no_shadow() {
     rig.ui.open(Fill::new('#'));
     rig.frame();
     assert_eq!(rig.count('#'), 200);
-    assert!((0..20).all(|x| rig.bg(x, 9) == Color::DEFAULT));
+    let ground = rig.ui.theme().overlay_ground();
+    assert!((0..20).all(|x| rig.bg(x, 9) == ground));
 }
 
 #[test]
@@ -1585,4 +1610,153 @@ fn a_resize_ends_the_fold_along_with_its_frame() {
     rig.ui.resize(21, 6);
     rig.frame();
     assert!(!rig.ui.animating());
+}
+
+// ---- the look ---------------------------------------------------------------------------
+
+/// The cells of `area` that still show the terminal's own background.
+fn holes(rig: &Rig, area: Rect) -> Vec<Point> {
+    let cells = (area.y..area.bottom()).flat_map(|y| (area.x..area.right()).map(move |x| (x, y)));
+    cells.filter(|&(x, y)| rig.bg(x, y).is_default()).map(|(x, y)| Point::new(x, y)).collect()
+}
+
+/// The box whose top left and bottom right corners are on screen.
+fn framed(rig: &Rig) -> Rect {
+    let find = |ch: char| {
+        let rows = (0..rig.ui.size().h).find_map(|y| {
+            (0..rig.ui.size().w).find(|&x| rig.ch(x, y) == ch).map(|x| Point::new(x, y))
+        });
+        rows.expect("a corner")
+    };
+    let (from, to) = (find('╭'), find('╯'));
+    Rect::new(from.x, from.y, to.x - from.x + 1, to.y - from.y + 1)
+}
+
+fn themed(rig: &mut Rig, change: impl FnOnce(&mut Theme)) {
+    let mut theme = rig.ui.theme().clone();
+    change(&mut theme);
+    rig.ui.set_theme(theme);
+    rig.frame();
+}
+
+#[test]
+fn a_box_stands_on_one_solid_ground_whatever_the_panel() {
+    for panel in [Color::palette(233), Color::DEFAULT] {
+        let (mut rig, _) = Rig::new(40, 14);
+        themed(&mut rig, |theme| theme.panel_bg = panel);
+        rig.open(Modal::new("title").line("text").chip("one").chip("two"));
+        rig.frame();
+        assert_eq!(holes(&rig, framed(&rig)), [], "{panel:?}");
+        // beside the box nothing is filled
+        assert_eq!(rig.bg(0, 0), Color::DEFAULT);
+    }
+    let (mut rig, _) = Rig::new(40, 14);
+    let rows = vec![MenuItem::new("a", String::new()), MenuItem::separator()];
+    let mut menu = ContextMenu::new(rows, Point::new(3, 2));
+    menu.title = "menu".into();
+    themed(&mut rig, |theme| theme.panel_bg = Color::DEFAULT);
+    rig.ui.open(menu);
+    rig.frame();
+    assert_eq!(holes(&rig, framed(&rig)), []);
+}
+
+#[test]
+fn a_theme_may_leave_its_overlays_see_through() {
+    let (mut rig, _) = Rig::new(40, 14);
+    themed(&mut rig, |theme| {
+        theme.panel_bg = Color::DEFAULT;
+        theme.overlay = Some(Color::DEFAULT);
+    });
+    rig.open(Modal::new("title").line("text"));
+    rig.frame();
+    let boxed = framed(&rig);
+    assert_eq!(rig.bg(boxed.x, boxed.y), Color::DEFAULT);
+    assert_eq!(holes(&rig, boxed).len() as i32, boxed.w * boxed.h);
+}
+
+#[test]
+fn coloured_grounds_fade_behind_a_dimming_modal() {
+    let (mut rig, _) = Rig::new(30, 12);
+    let root = rig.ui.root(Container::column());
+    let under = rig.ui.add(root, Tinted(Color::rgb(200, 100, 0)));
+    rig.ui.style_mut(under).unwrap().grow = 1.0;
+    themed(&mut rig, |theme| theme.panel_bg = Color::rgb(0, 0, 0));
+    rig.open(Modal::new("t").line("x"));
+    rig.frame();
+    let faded = Color::rgb(100, 50, 0);
+    assert_eq!(rig.bg(29, 11), faded);
+    // once, however often the screen is put together again
+    rig.ui.invalidate(under);
+    rig.frame();
+    assert_eq!(rig.bg(29, 11), faded);
+}
+
+#[test]
+fn no_shadow_spoils_a_character_on_the_terminals_own_background() {
+    let (mut rig, _) = Rig::new(20, 10);
+    rig.ui.set_overlay_settings(OverlaySettings { shadows: true, ..rig.ui.overlay_settings() });
+    rig.ui.open(Floater { area: Rect::new(5, 3, 8, 4), taken: false, presses: Rc::default() });
+    for style in [ShadowStyle::Block, ShadowStyle::Soft] {
+        themed(&mut rig, |theme| (theme.shadow_style, theme.text) = (style, Color::rgb(9, 9, 9)));
+        assert_eq!(
+            (rig.ch(13, 4), rig.fg(13, 4), rig.bg(13, 4)),
+            ('T', Color::DEFAULT, Color::DEFAULT)
+        );
+    }
+    // one the theme names shows there
+    let tint = Color::palette(52);
+    themed(&mut rig, |theme| (theme.shadow_style, theme.shadow) = (ShadowStyle::Block, Some(tint)));
+    assert_eq!(rig.bg(13, 4), tint);
+}
+
+#[test]
+fn one_button_is_filled_and_the_x_waits_for_the_pointer() {
+    let (mut rig, _) = Rig::new(40, 14);
+    rig.open(Modal::new("t").line("x").chip("yes").chip("no"));
+    rig.frame();
+    let theme = rig.ui.theme().clone();
+    let boxed = framed(&rig);
+    let buttons = boxed.bottom() - 3;
+    // a blank row above the buttons and one below
+    assert!(
+        [buttons - 1, buttons + 1]
+            .iter()
+            .all(|&y| { (boxed.x + 1..boxed.right() - 1).all(|x| rig.ch(x, y) == ' ') })
+    );
+    let at = |word: &str| {
+        let byte = rig.row(buttons).find(word).expect("a button");
+        rig.row(buttons)[..byte].chars().count() as i32
+    };
+    let (yes, no) = (at("yes"), at("no"));
+    assert_eq!((rig.bg(yes, buttons), rig.bg(no, buttons)), (theme.accent, theme.faint));
+    let cross = (boxed.right() - 3, boxed.y);
+    assert_eq!((rig.ch(cross.0, cross.1), rig.fg(cross.0, cross.1)), ('x', theme.dim));
+    rig.mouse(MouseKind::Motion, -1, cross.0, cross.1);
+    assert_eq!(rig.bg(cross.0, cross.1), theme.danger);
+    rig.mouse(MouseKind::Motion, -1, 0, 0);
+    assert_eq!(rig.fg(cross.0, cross.1), theme.dim);
+}
+
+#[test]
+fn a_body_has_a_blank_row_above_and_below() {
+    let (mut rig, _) = Rig::new(40, 14);
+    let mut modal = Modal::new("t").chip("ok");
+    modal.body_rows = 1;
+    let id = rig.open(modal);
+    let body = rig.ui.add(id, Fill::new('#'));
+    rig.ui.style_mut(body).unwrap().grow = 1.0;
+    rig.frame();
+    let boxed = framed(&rig);
+    let rows: Vec<bool> =
+        (boxed.y + 1..boxed.bottom() - 1).map(|y| rig.row(y).contains('#')).collect();
+    assert_eq!(rows, [false, true, false, false, false]);
+    assert!(rig.row(boxed.bottom() - 3).contains("ok"));
+}
+
+#[test]
+fn a_shadow_leaves_what_is_on_a_coloured_ground_legible() {
+    let rig = card_over(Color::palette(252));
+    let dark = Color::palette(252).faded(Color::rgb(0, 0, 0), 0.5);
+    assert_eq!(rig.bg(13, 4), dark);
+    assert!(dark.to_rgb().luma() > 100);
 }

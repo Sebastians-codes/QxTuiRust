@@ -150,6 +150,10 @@ pub struct Theme {
     /// What an overlay's shadow darkens toward. Unset: black, and cells with the terminal's own
     /// background keep it, since it may be see-through.
     pub shadow: Option<Color>,
+    /// What overlays stand on: inside their boxes a default background means this one.
+    /// `None`: the panel's, or where that is the terminal's own a solid colour that suits the
+    /// text. `Some(Color::DEFAULT)` leaves them see-through.
+    pub overlay: Option<Color>,
     pub shadow_style: ShadowStyle,
     pub current_row: RowMark,
     pub key_hints: KeyHintStyle,
@@ -242,6 +246,25 @@ impl Theme {
     /// The glyph a [`RowMark::Bar`] row starts with.
     pub const ROW_BAR_GLYPH: &'static str = "▌";
 
+    /// The background of an overlay, see [`Theme::overlay`].
+    pub fn overlay_ground(&self) -> Color {
+        self.overlay.unwrap_or_else(|| {
+            if self.panel_bg.is_default() { self.solid_ground() } else { self.panel_bg }
+        })
+    }
+
+    /// A near black, or a near white under dark text.
+    fn solid_ground(&self) -> Color {
+        let dark_ink = !self.text.is_default() && self.text.to_rgb().luma() < 128;
+        Color::palette(if dark_ink { 255 } else { 235 })
+    }
+
+    /// What the screen behind a dimming overlay fades into.
+    pub(crate) fn fade_into(&self) -> Color {
+        let ground = self.overlay_ground();
+        if ground.is_default() { self.solid_ground() } else { ground }
+    }
+
     /// A theme of these ten colours, in the order of the fields, and code colours.
     pub const fn new(roles: [Color; 10], syntax: Option<SyntaxColors>) -> Theme {
         let [border, title, text, dim, faint, accent, success, warning, danger, panel_bg] = roles;
@@ -261,6 +284,7 @@ impl Theme {
             glyphs: ControlGlyphs::CLASSIC,
             field: None,
             shadow: None,
+            overlay: None,
             shadow_style: ShadowStyle::Block,
             current_row: RowMark::Fill,
             key_hints: KeyHintStyle::Text,

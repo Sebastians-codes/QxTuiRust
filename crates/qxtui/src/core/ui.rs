@@ -214,6 +214,8 @@ pub(crate) struct Store<A: App> {
     pub(crate) pointer: Option<crate::Point>,
     /// [`OverlaySettings::at_top`], for the widgets that place a box.
     pub(crate) overlays_at_top: bool,
+    /// [`OverlaySettings::original_look`], likewise.
+    pub(crate) original_look: bool,
 }
 
 impl<A: App> Store<A> {
@@ -423,6 +425,7 @@ impl<A: App> Ui<A> {
                 drag: None,
                 pointer: None,
                 overlays_at_top: false,
+                original_look: false,
             },
             layout: Layout::new(),
             node_slots: Vec::new(),
