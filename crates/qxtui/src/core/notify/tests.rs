@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -12,9 +12,10 @@ fn tool(test: &str, name: &str, script: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp").join(test);
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    let file = dir.join(name);
-    fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    // a link and what it sources: no test writes a program it then starts
+    symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tools/stand-in"), dir.join(name))
+        .unwrap();
+    fs::write(dir.join(format!("{name}.sh")), script).unwrap();
     dir
 }
 
