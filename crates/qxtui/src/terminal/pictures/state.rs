@@ -114,6 +114,18 @@ struct Sending {
     /// It only replaced pixels.
     again: bool,
     at: Instant,
+    /// The question asked right before it, until that is answered.
+    fence: Option<u32>,
+    /// Nobody waits for its answer any more. It may still come, and must not be taken for that
+    /// of a later one.
+    lost: bool,
+}
+
+/// Buffers the terminal was asked for.
+#[derive(Clone, Copy)]
+struct Asked {
+    at: Instant,
+    size: Size,
 }
 
 pub struct Picture {
@@ -140,7 +152,7 @@ pub struct Picture {
 
     /// The last one asked for: the ring in use may still be an earlier one.
     generation: u32,
-    asked: Option<Instant>,
+    asked: Option<Asked>,
     refused: bool,
     /// How often in a row its buffers were taken away.
     gone: u8,
@@ -215,6 +227,8 @@ enum Stage {
 struct Link {
     session: u32,
     first: Option<Arc<Packets>>,
+    /// Wakes its thread, which sleeps for good while the terminal owes no answer.
+    asked: Option<Waker>,
     stage: Stage,
 }
 
@@ -343,7 +357,7 @@ impl State {
     pub fn open_link(&mut self) -> u32 {
         self.close_link();
         let session = next(&mut self.sessions);
-        self.link = Some(Link { session, first: None, stage: Stage::Opening });
+        self.link = Some(Link { session, first: None, asked: None, stage: Stage::Opening });
         session
     }
 
@@ -368,10 +382,10 @@ impl State {
     }
 
     /// Whether it is still wanted.
-    pub fn link_opened(&mut self, session: u32, first: &Arc<Packets>) -> bool {
+    pub fn link_opened(&mut self, session: u32, first: &Arc<Packets>, asked: Waker) -> bool {
         match &mut self.link {
             Some(link) if link.session == session => {
-                link.first = Some(first.clone());
+                (link.first, link.asked) = (Some(first.clone()), Some(asked));
                 true
             }
             _ => false,
@@ -467,7 +481,7 @@ impl State {
         }
         let p = self.pictures.get_mut(&id).expect("a picture");
         p.generation += 1;
-        p.asked = Some(Instant::now());
+        p.asked = Some(Asked { at: Instant::now(), size: p.size });
         p.resized = None;
         let alpha = p.alpha();
         let wanted = Wanted {
@@ -483,6 +497,9 @@ impl State {
             },
         };
         self.say(&message::picture(&wanted));
+        if let Some(Link { asked: Some(asked), .. }) = &self.link {
+            asked.wake();
+        }
     }
 
     pub fn buffers_came(&mut self, came: &message::Ring, attached: &mut Vec<OwnedFd>) {
@@ -525,10 +542,9 @@ impl State {
 
     pub fn refused(&mut self, id: u32, generation: u32) {
         if let Some(p) = self.pictures.get_mut(&id)
-            && p.asked.is_some()
             && p.generation == generation
         {
-            (p.asked, p.refused) = (None, true);
+            p.not_given();
             self.choose_for(id);
         }
     }
@@ -585,9 +601,9 @@ impl State {
         let mut first: Option<Instant> = None;
         let mut late = Vec::new();
         for (&id, p) in &mut self.pictures {
-            let Some(at) = p.asked.map(|asked| asked + limit) else { continue };
+            let Some(at) = p.asked.map(|asked| asked.at + limit) else { continue };
             if at <= now {
-                (p.asked, p.refused) = (None, true);
+                p.not_given();
                 late.push(id);
             } else {
                 first = Some(first.map_or(at, |first| first.min(at)));
@@ -645,8 +661,16 @@ impl State {
         }
         if had == Way::Shared {
             self.say(&message::drop(id));
-        } else if had.kitty() && !way.kitty() {
-            self.delete_image(id);
+        } else if had.kitty()
+            && !way.kitty()
+            && let Some(output) = &self.output
+        {
+            // among the images and in place of one still waiting: control bytes go out behind
+            // them, and would take off the next image instead
+            let delete = kitty::delete(id);
+            if output.submit(id as i32, delete.clone()) == Queued::No {
+                output.control(&delete);
+            }
         }
         self.drop_ring(id);
         let p = self.pictures.get_mut(&id).expect("just found");
@@ -789,7 +813,7 @@ impl State {
         self.probe = None;
     }
 
-    /// Takes the image and what is known of its place off the terminal.
+    /// Takes the image and what is known of its place off the terminal, for good.
     fn delete_image(&mut self, id: u32) {
         let p = &self.pictures[&id];
         if let Some(output) = &self.output
@@ -873,34 +897,33 @@ impl State {
     /// when to look again.
     pub fn tend(&mut self, id: u32, now: Instant) -> Option<Instant> {
         let p = self.pictures.get_mut(&id)?;
-        let lost = p.sending.front().map(|sent| sent.at + p.way.patience());
-        if lost.is_some_and(|at| at <= now) {
-            let sent = p.sending.pop_front().expect("just seen");
-            p.spare.extend(sent.file);
+        let patience = p.way.patience();
+        if let Some(sent) = p.sending.iter_mut().find(|sent| !sent.lost)
+            && sent.at + patience <= now
+        {
+            sent.lost = true;
             p.known = None;
             if sent.again {
                 // it doesn't know how to put pixels in an image's place: the others that did
                 // no more than that are lost as well
                 self.not_replaced = GIVEN_UP;
-                let newest = p.sending.back().is_none_or(|sent| sent.again);
-                for sent in std::mem::take(&mut p.sending) {
-                    if sent.again {
-                        p.spare.extend(sent.file);
-                    } else {
-                        p.sending.push_back(sent);
-                    }
+                for sent in &mut p.sending {
+                    sent.lost |= sent.again;
                 }
-                if newest {
+                if p.sending.back().is_some_and(|newest| newest.again) {
                     p.unsent = true;
                     self.jobs.push_back(id);
                 }
             }
+            p.keep_few_lost();
             self.stirred = true;
         }
         let rested = p.resized.map(|at| at + REST);
         if rested.is_some_and(|at| at <= now) {
             p.resized = None;
-            let fits = p.ring.as_ref().is_some_and(|ring| ring.size == p.way.fit(p.size));
+            // what was asked for last takes the place of what is there
+            let ring = p.ring.as_ref().map(|ring| ring.size);
+            let fits = p.asked.map(|asked| asked.size).or(ring) == Some(p.way.fit(p.size));
             let way = p.way;
             self.choose_for(id);
             if self.pictures[&id].way == way && !fits {
@@ -912,7 +935,8 @@ impl State {
             }
         }
         let p = &self.pictures[&id];
-        let lost = p.sending.front().map(|sent| sent.at + p.way.patience());
+        let owed = p.sending.iter().find(|sent| !sent.lost);
+        let lost = owed.map(|sent| sent.at + p.way.patience());
         [lost, p.resized.map(|at| at + REST)].into_iter().flatten().min()
     }
 
@@ -920,7 +944,7 @@ impl State {
     pub fn ready(&self, id: u32) -> Ready {
         let Some(p) = self.pictures.get(&id) else { return Ready::Over };
         let seen = match p.way {
-            Way::Files | Way::Text => p.sending.len() < p.way.unanswered().1,
+            Way::Files | Way::Text => p.owed() < p.way.unanswered().1,
             _ => p.seen,
         };
         if p.hidden || self.away && p.way != Way::Shared || p.way == Way::Nothing {
@@ -935,7 +959,7 @@ impl State {
     /// The buffer to draw the next frame into.
     fn free(&self, p: &Picture) -> Option<usize> {
         let ring = p.ring.as_ref()?;
-        if p.way.kitty() && (self.away || p.sending.len() >= p.way.unanswered().0) {
+        if p.way.kitty() && (self.away || p.owed() >= p.way.unanswered().0) {
             return None;
         }
         let free = ring.slots.iter().enumerate().filter(|(_, slot)| {
@@ -1027,7 +1051,7 @@ impl State {
     /// Whether another image may be sent the kitty way.
     pub fn room(&self, id: u32) -> bool {
         let p = self.pictures.get(&id);
-        !self.away && p.is_some_and(|p| p.sending.len() < p.way.unanswered().0)
+        !self.away && p.is_some_and(|p| p.owed() < p.way.unanswered().0)
     }
 
     /// Sends an image the kitty way.
@@ -1042,22 +1066,31 @@ impl State {
         // one of another size may be on its way, and be there when this one arrives
         let fits = p.known == Some(size) && p.sending.iter().all(|sent| sent.size == size);
         let again = fits && body.replaces() && self.not_replaced < GIVEN_UP;
-        let image = Image { id, size, cells: p.cells, again };
+        let mut bytes = kitty::send(&Image { id, size, cells: p.cells, again }, &body);
+        let mut fence = None;
+        if p.sending.iter().any(|sent| sent.lost) {
+            // so that whatever is said after its answer is about this image
+            let question = kitty::FENCES | next(&mut self.serials) % kitty::FENCES;
+            bytes.splice(..0, kitty::question(question));
+            fence = Some(question);
+        }
         let queued = match &self.output {
-            Some(output) if !self.away => output.submit(id as i32, kitty::send(&image, &body)),
+            Some(output) if !self.away => output.submit(id as i32, bytes),
             _ => Queued::No,
         };
         if queued == Queued::No {
             p.spare.extend(file);
             return;
         }
+        // otherwise what it replaced was no image, or one nobody waits for
         if queued == Queued::Replaced
-            && let Some(before) = p.sending.pop_back()
+            && let Some(before) = p.sending.pop_back_if(|before| !before.lost)
         {
             p.spare.extend(before.file);
         }
         p.unsent = false;
-        p.sending.push_back(Sending { frame, size, file, again, at: Instant::now() });
+        let at = Instant::now();
+        p.sending.push_back(Sending { frame, size, file, again, at, fence, lost: false });
     }
 
     /// The pixels of a still whose file had to be read here, if it could be.
@@ -1091,22 +1124,28 @@ impl State {
     /// The terminal took the oldest image of `id` it has not answered for, or did not.
     pub fn answered(&mut self, id: u32, ok: bool) {
         let Some(p) = self.pictures.get_mut(&id) else { return };
-        let Some(sent) = p.sending.pop_front() else { return };
-        if matches!(p.source, Source::Video { .. }) {
-            p.spare.extend(sent.file);
-        }
+        // with a question before it still open, this is about an image forgotten since
+        let Some(mut sent) = p.sending.pop_front_if(|sent| sent.fence.is_none()) else { return };
+        p.read(sent.file.take());
         self.stirred = true;
+        if !p.way.kitty() {
+            return;
+        }
         if ok {
-            if sent.again && self.not_replaced < GIVEN_UP {
-                self.not_replaced = 0;
-            }
-            p.known = Some(sent.size);
-            p.failures = 0;
             p.shown = Some(Shown { frame: sent.frame, at: Instant::now(), refresh: None });
+            if !sent.lost {
+                if sent.again && self.not_replaced < GIVEN_UP {
+                    self.not_replaced = 0;
+                }
+                p.known = Some(sent.size);
+                p.failures = 0;
+            }
             return;
         }
         p.known = None;
-        if sent.again {
+        if sent.lost {
+            // it says nothing of the way that is used now
+        } else if sent.again {
             self.not_replaced = (self.not_replaced + 1).min(GIVEN_UP);
         } else {
             p.failures += 1;
@@ -1123,6 +1162,23 @@ impl State {
         if p.sending.is_empty() {
             p.unsent = true;
             self.jobs.push_back(id);
+        }
+    }
+
+    /// The terminal answered a question: what was sent before it and has no answer gets none.
+    pub fn passed(&mut self, fence: u32) {
+        for p in self.pictures.values_mut() {
+            let Some(at) = p.sending.iter().position(|sent| sent.fence == Some(fence)) else {
+                continue;
+            };
+            for mut sent in p.sending.drain(..at).collect::<Vec<_>>() {
+                if !sent.lost {
+                    p.known = None;
+                }
+                p.read(sent.file.take());
+            }
+            p.sending[0].fence = None;
+            self.stirred = true;
         }
     }
 }
@@ -1148,9 +1204,41 @@ impl Picture {
         self.ring.as_ref().is_some_and(|ring| ring.shared == Some(generation))
     }
 
+    /// The buffers asked for don't come. Those of a size nobody wants any more say nothing
+    /// about others.
+    fn not_given(&mut self) {
+        if let Some(asked) = self.asked.take() {
+            self.refused |= asked.size == self.size;
+        }
+    }
+
+    /// How many images the terminal is still waited for.
+    fn owed(&self) -> usize {
+        self.sending.iter().filter(|sent| !sent.lost).count()
+    }
+
+    /// The terminal is done with `file`.
+    fn read(&mut self, file: Option<NamedFile>) {
+        if matches!(self.source, Source::Video { .. }) {
+            self.spare.extend(file);
+        }
+    }
+
+    /// A terminal that has stopped answering must not cost more and more memory.
+    fn keep_few_lost(&mut self) {
+        while self.sending.iter().filter(|sent| sent.lost).count() > RING {
+            let oldest = self.sending.iter().position(|sent| sent.lost).expect("just counted");
+            self.sending.remove(oldest);
+        }
+    }
+
     /// The terminal has no image of it.
     fn forget(&mut self) {
-        self.sending.clear();
+        for sent in &mut self.sending {
+            // nothing is to come of them, so their files can go too
+            (sent.lost, sent.file) = (true, None);
+        }
+        self.keep_few_lost();
         self.spare.clear();
         self.known = None;
         self.failures = 0;

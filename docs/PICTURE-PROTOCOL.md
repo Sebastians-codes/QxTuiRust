@@ -81,7 +81,9 @@ one packet, and buffers travel as descriptors beside it (`SCM_RIGHTS`). Other sy
   the other runs as the same user (`SO_PEERCRED`).
 - The program speaks first, with `Hello` and the token. The terminal answers `Hello`, or `End` and
   hangs up.
-- **T4.** Nothing before a good `Hello` may cost the terminal more than reading one message.
+- **T4.** Until a good `Hello` the terminal only reads, one message at a time, and keeps nothing
+  of them. It skips messages it doesn't know, as everywhere, and SHOULD hang up when no `Hello`
+  has come within a second.
 - **P5.** Until `Hello` has come, and for good if it hasn't within a second, the program uses its
   other ways.
 

@@ -2,16 +2,17 @@
 //! as long as any of its connections is open. What goes the other way is sent by whoever has
 //! it to say.
 
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::message::{self, ELSEWHERE, LONGEST, PACE, Said, Token, VERSION};
-use super::packets::{Got, Packets, Sent, wait};
+use super::packets::{Got, Packets, Sent};
 use super::state::State;
 use super::{GRACE, Shared};
 use crate::Size;
+use crate::terminal::wake::Wake;
 
 /// How long the terminal has for each of its answers before pictures go another way.
 const ANSWER: Duration = Duration::from_secs(1);
@@ -41,6 +42,8 @@ struct Talk<'a> {
     /// Which of the state's links this is: a later one has taken its place when they differ.
     session: u32,
     first: Arc<Packets>,
+    /// Others ask the terminal for buffers, and this thread watches how long it takes.
+    asked: Wake,
     /// The connection the last `Move` brought.
     moved: Option<Arc<Packets>>,
     /// Pictures only go over a moved connection.
@@ -53,12 +56,13 @@ struct Talk<'a> {
 
 /// Connects to `address` and passes on what the terminal says until it hangs up.
 pub fn follow(shared: &Arc<Shared>, address: &Address, session: u32) {
-    if let Ok(first) = Packets::connect(&address.path) {
+    if let (Ok(first), Ok(asked)) = (Packets::connect(&address.path), Wake::new()) {
         let now = Instant::now();
         let talk = Talk {
             shared,
             session,
             first: Arc::new(first),
+            asked,
             moved: None,
             elsewhere: false,
             due: Some(now + ANSWER),
@@ -71,7 +75,8 @@ pub fn follow(shared: &Arc<Shared>, address: &Address, session: u32) {
 
 impl Talk<'_> {
     fn run(mut self, token: &Token) {
-        if !self.shared.with(|state| state.link_opened(self.session, &self.first))
+        let asked = self.asked.waker();
+        if !self.shared.with(|state| state.link_opened(self.session, &self.first, asked))
             || self.first.send(&message::hello(token), &[]) != Sent::Yes
         {
             return;
@@ -112,7 +117,8 @@ impl Talk<'_> {
             });
             let Ok(limit) = limit else { break };
             let limit = limit.map(|at| at.saturating_duration_since(now));
-            wait(&self.first, self.moved.as_deref(), limit);
+            let moved = self.moved.as_ref().map(|moved| moved.as_fd());
+            self.asked.wait([Some(self.first.as_fd()), moved], limit);
         }
         self.first.hang_up();
         if let Some(moved) = &self.moved {

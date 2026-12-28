@@ -1,7 +1,7 @@
 //! The other end: a terminal that keeps the pictures it is sent, by kitty's protocol and by
 //! Zemes, and fails in every way a real one can.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
@@ -68,6 +68,10 @@ pub enum Fault {
     Lose,
     /// The next image sent as text or files is taken, and the answer gets lost.
     Swallow,
+    /// Images are taken from here on, and the answers held back until they are let go.
+    Late,
+    /// Whoever asks for buffers from here on hears nothing.
+    Ignore,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,8 +117,10 @@ pub struct Far {
     store: Arc<Mutex<Store>>,
     /// The command being sent in pieces: its head and the text so far.
     pieces: Option<(String, String)>,
-    lose: u32,
+    /// How many of the next images are refused.
+    pub lose: u32,
     swallow: bool,
+    late: Option<VecDeque<String>>,
     /// The images that came the kitty way, each by the letter of its command.
     pub images: String,
     server: Option<Server>,
@@ -145,6 +151,7 @@ impl Far {
             pieces: None,
             lose: 0,
             swallow: false,
+            late: None,
             images: String::new(),
             server,
         }
@@ -162,9 +169,37 @@ impl Far {
         match (fault, &self.server) {
             (Fault::Lose, _) => self.lose = 2,
             (Fault::Swallow, _) => self.swallow = true,
+            (Fault::Late, _) => self.late = Some(VecDeque::new()),
             (_, Some(server)) => server.orders.send(fault).unwrap(),
             _ => {}
         }
+    }
+
+    /// As long as this is held the terminal takes nothing of what is written.
+    pub fn takes_nothing(&self) -> impl Drop + use<> {
+        struct Full(Option<JoinHandle<()>>, Sender<()>);
+        impl Drop for Full {
+            fn drop(&mut self) {
+                self.1 = channel().0;
+                self.0.take().unwrap().join().unwrap();
+            }
+        }
+        let written = self.written.0.clone();
+        let ((full, is_full), (release, released)) = (channel(), channel::<()>());
+        let thread = std::thread::spawn(move || {
+            let _written = written.lock().unwrap();
+            full.send(()).unwrap();
+            let _ = released.recv();
+        });
+        is_full.recv().unwrap();
+        Full(Some(thread), release)
+    }
+
+    /// Lets go of the oldest answers held back; once none is left later ones come at once.
+    pub fn let_go(&mut self, count: usize) {
+        let Some(late) = &mut self.late else { return };
+        self.answers.extend(late.drain(..count.min(late.len())));
+        self.late.take_if(|late| late.is_empty());
     }
 
     pub fn broken(&self) -> Vec<String> {
@@ -275,7 +310,11 @@ impl Far {
         let done = self.command(&head, &text, id);
         if !quiet {
             let word = if done.is_some() { "OK" } else { "ENODATA:no" };
-            self.answer(&format!("\x1b_Gi={id};{word}\x1b\\"));
+            let answer = format!("\x1b_Gi={id};{word}\x1b\\");
+            match &mut self.late {
+                Some(late) => late.push_back(answer),
+                None => self.answer(&answer),
+            }
         }
     }
 
@@ -416,6 +455,7 @@ impl Server {
                 moved: None,
                 pictures: HashMap::new(),
                 refuse: 0,
+                ignore: false,
             };
             thread = Some(std::thread::spawn(move || serving.run(&listener, &taken)));
         }
@@ -440,6 +480,7 @@ struct Serving {
     moved: Option<Packets>,
     pictures: HashMap<u32, Shared>,
     refuse: u32,
+    ignore: bool,
 }
 
 /// A picture that came over the connection.
@@ -540,6 +581,7 @@ impl Serving {
     fn fail(&mut self, fault: Fault) {
         match fault {
             Fault::Refuse => self.refuse += 1,
+            Fault::Ignore => self.ignore = true,
             Fault::TakeBack => {
                 for (&id, p) in &mut self.pictures {
                     if !p.buffers.is_empty() {
@@ -571,7 +613,7 @@ impl Serving {
                     self.say(&next(id, p.frame), &[]);
                 }
             }
-            Fault::Move | Fault::Unwatched | Fault::Lose | Fault::Swallow => {}
+            Fault::Move | Fault::Unwatched | Fault::Lose | Fault::Swallow | Fault::Late => {}
         }
     }
 
@@ -637,6 +679,9 @@ impl Serving {
         let last = self.pictures.get(&id).map_or(0, |p| p.generation);
         if generation <= last {
             return self.broken(format!("generation {generation} after {last}"));
+        }
+        if self.ignore {
+            return true;
         }
         if self.refuse > 0 {
             self.refuse -= 1;

@@ -324,6 +324,141 @@ fn an_answer_that_gets_lost_spoils_no_later_image() {
     }
 }
 
+/// By then the thread that listens to the terminal has nothing to wait for.
+#[test]
+fn buffers_that_never_come_are_not_waited_for_even_later_on() {
+    for resized in [false, true] {
+        let mut screen = Screen::new(manner(Zemes::Here), ALL);
+        let mut video = Video::new(&mut screen, Size::new(8, 8), Format::Bgrx);
+        let mut rng = Rng(5);
+        assert!(video.finish(&mut screen, &mut rng));
+        assert_eq!(screen.way(video.id), Way::Shared);
+        screen.far.fail(Fault::Ignore);
+        std::thread::sleep(Duration::from_millis(50));
+        if resized {
+            video.frames.resize(Size::new(12, 5));
+        } else {
+            video = Video::new(&mut screen, Size::new(12, 5), Format::Bgrx);
+        }
+        assert!(
+            screen.until(|s| {
+                video.frames.wait(Duration::ZERO);
+                s.way(video.id) == Way::Files
+            }),
+            "resized: {resized}"
+        );
+        assert!(video.finish(&mut screen, &mut rng), "resized: {resized}");
+    }
+}
+
+/// The buffers of the size in between come after others were asked for, or are refused before.
+#[test]
+fn a_video_back_at_its_old_size_stays_there() {
+    let (one, other) = (Size::new(8, 8), Size::new(12, 5));
+    for refused in [false, true] {
+        let mut screen = Screen::new(manner(Zemes::Here), ALL);
+        let mut video = Video::new(&mut screen, one, Format::Bgrx);
+        let mut rng = Rng(5);
+        assert!(video.finish(&mut screen, &mut rng));
+        let rest = Duration::from_millis(110);
+        video.frames.resize(other);
+        std::thread::sleep(rest);
+        if refused {
+            screen.far.fail(Fault::Refuse);
+        }
+        screen.far.fail(Fault::Stall);
+        std::thread::sleep(Duration::from_millis(if refused { 80 } else { 10 }));
+        video.frames.wait(Duration::ZERO); // asks for the other size
+        video.frames.resize(one);
+        std::thread::sleep(rest);
+        video.frames.wait(Duration::ZERO);
+        std::thread::sleep(rest);
+        assert!(video.finish(&mut screen, &mut rng), "refused: {refused}");
+        assert_eq!(video.last().unwrap().size, one, "refused: {refused}");
+        assert_eq!(screen.way(video.id), Way::Shared, "refused: {refused}");
+    }
+}
+
+/// The last image is refused, and the terminal says so only after it has answered for others
+/// nobody waits for any more: one that took too long, or more than are remembered.
+#[test]
+fn a_late_answer_counts_for_its_own_image() {
+    for forgotten in [0, 4] {
+        let mut screen = Screen::new(manner(Zemes::No), ALL);
+        let mut video = Video::new(&mut screen, Size::new(8, 8), Format::Bgrx);
+        let mut rng = Rng(5);
+        assert!(screen.until(|s| s.way(video.id) == Way::Files));
+        screen.far.fail(Fault::Late);
+        assert!(video.draw(&mut rng));
+        assert!(screen.until(|s| s.far.images.len() == 1));
+        for n in 1..=forgotten {
+            screen.pictures.suspend();
+            screen.pictures.entered(true);
+            assert!(screen.until(|s| s.far.images.len() == 1 + n), "{n}");
+        }
+        if forgotten == 0 {
+            assert!(screen.until(|_| video.frames.wait(Duration::ZERO) == Wait::Draw));
+        }
+        screen.far.lose = 1;
+        assert!(screen.until(|_| video.draw(&mut rng)));
+        assert!(screen.until(|s| s.far.images.len() == 2 + forgotten));
+        screen.far.let_go(usize::MAX);
+        assert!(video.stands(&mut screen), "forgotten: {forgotten}");
+        assert_eq!(screen.way(video.id), Way::Files);
+    }
+}
+
+#[test]
+fn what_is_said_of_files_is_not_taken_for_text() {
+    let mut screen = Screen::new(manner(Zemes::No), ALL);
+    let mut video = Video::new(&mut screen, Size::new(8, 8), Format::Bgrx);
+    let mut rng = Rng(5);
+    assert!(screen.until(|s| s.way(video.id) == Way::Files));
+    screen.far.fail(Fault::Late);
+    screen.far.lose = 3;
+    for n in 1..=3 {
+        assert!(screen.until(|_| video.draw(&mut rng)), "{n}");
+        assert!(screen.until(|s| s.far.images.len() == n), "{n}");
+    }
+    screen.far.let_go(2);
+    assert!(screen.until(|s| s.way(video.id) == Way::Text && s.far.images.len() == 4));
+    screen.far.let_go(usize::MAX);
+    assert!(video.stands(&mut screen));
+    for _ in 0..30 {
+        screen.turn();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // the text was taken: nothing goes there again
+    assert_eq!(screen.far.images, "TTTT");
+}
+
+/// The terminal is slow, and the picture goes another way and back before it has read of it.
+#[test]
+fn an_image_is_not_taken_off_with_the_one_before_it() {
+    for files in [false, true] {
+        let mut screen = Screen::new(Manner { files, ..manner(Zemes::No) }, ALL);
+        let size = Size::new(6, 5);
+        let still = Still::pixels(size, Format::Rgba, vec![200; 6 * 5 * 4]);
+        let id = screen.pictures.still(still.clone());
+        screen.add(id);
+        let want = Held::of(&still).unwrap();
+        assert!(screen.until(|s| s.shows(id, &want)));
+
+        let a_moment = || std::thread::sleep(Duration::from_millis(30));
+        let full = screen.far.takes_nothing();
+        screen.far.presenter.submit_control(b"-");
+        a_moment(); // the writer is stuck with that
+        screen.pictures.allow(Ways { files: false, text: false, ..ALL });
+        assert_eq!(screen.way(id), Way::Blocks);
+        screen.pictures.allow(ALL);
+        a_moment(); // the image waits
+        drop(full);
+        a_moment();
+        assert!(screen.until(|s| s.shows(id, &want)), "files: {files}");
+        assert_eq!(screen.far.images, "TT");
+    }
+}
+
 /// Whatever fails at whatever time, by whichever way: in the end the terminal shows the last
 /// frame of every video, and every still.
 #[test]

@@ -224,6 +224,7 @@ impl Pictures {
                     state.said_kitty = ok && caps::kitty_graphics(name, term_program, term);
                 }
                 Reply::Image { id: KITTY_FILE_QUERY_ID, ok } => state.said_files = ok,
+                Reply::Image { id: id @ kitty::FENCES.., .. } => state.passed(id),
                 Reply::Image { id, ok } => state.answered(id, ok),
                 Reply::Capability(value) => self.follow(state, &value),
                 Reply::Attributes => state.answers_are_in(),

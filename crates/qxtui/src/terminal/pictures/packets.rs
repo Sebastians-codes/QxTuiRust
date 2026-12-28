@@ -1,13 +1,11 @@
 //! A connection that carries whole messages with descriptors beside them (`SOCK_SEQPACKET`).
-//! Nothing here waits but [`wait`].
+//! Nothing here waits.
 
 use std::io::{self, IoSlice, IoSliceMut};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
-use std::time::Duration;
 
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use rustix::net::{
     AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
@@ -127,16 +125,4 @@ impl AsFd for Packets {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.0.as_fd()
     }
-}
-
-/// Sleeps until one of two connections has something to say or `limit` passes. `false` when it
-/// passed.
-pub fn wait(first: &Packets, second: Option<&Packets>, limit: Option<Duration>) -> bool {
-    let limit = limit.map(|limit| Timespec {
-        tv_sec: limit.as_secs().try_into().unwrap_or(i64::MAX),
-        tv_nsec: limit.subsec_nanos().into(),
-    });
-    let second = second.unwrap_or(first);
-    let mut fds = [first, second].map(|p| PollFd::new(p, PollFlags::IN));
-    !matches!(poll(&mut fds, limit.as_ref()), Ok(0))
 }

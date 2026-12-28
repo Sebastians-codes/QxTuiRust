@@ -115,11 +115,20 @@ pub fn delete(id: u32) -> Vec<u8> {
     format!("\x1b_Ga=d,d=I,i={id},q=2\x1b\\").into_bytes()
 }
 
+/// The ids of questions between images, from here on; pictures have lower ones.
+pub const FENCES: u32 = 0x100_0000;
+
+/// A question that changes nothing and is answered in its turn: once it is, no image sent
+/// before it gets an answer any more.
+pub fn question(id: u32) -> Vec<u8> {
+    format!("\x1b_Gi={id},s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\").into_bytes()
+}
+
 /// Asks for all that decides how pictures are sent: whether the terminal has kitty's graphics,
 /// whether it can read `file` (3 bytes) and whether it has Zemes. The last question is one every
 /// terminal answers: what has no answer by then has none.
 pub fn questions(file: Option<&Path>) -> Vec<u8> {
-    let mut out = format!("\x1b_Gi={KITTY_QUERY_ID},s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\").into_bytes();
+    let mut out = question(KITTY_QUERY_ID);
     if let Some(file) = file {
         let _ = write!(out, "\x1b_Gi={KITTY_FILE_QUERY_ID},s=1,v=1,a=q,f=24,t=f");
         pieces(file.as_os_str().as_encoded_bytes(), &mut out);
@@ -199,6 +208,11 @@ mod tests {
         let unplaced = Image { cells: None, ..first };
         let file = Body::here(b"foo", Pixels::Png);
         assert_eq!(text(send(&unplaced, &file)), "\x1b_Ga=t,i=7,f=100;Zm9v\x1b\\");
+    }
+
+    #[test]
+    fn a_question_has_an_id_no_picture_has() {
+        assert_eq!(text(question(FENCES | 5)), "\x1b_Gi=16777221,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\");
     }
 
     #[test]
