@@ -1489,3 +1489,33 @@ fn a_resize_ends_the_fold_along_with_its_frame() {
     rig.frame();
     assert!(!rig.ui.animating());
 }
+
+/// Numbered rows that say they moved.
+struct Scrolled(i32);
+
+impl Styled for Scrolled {}
+
+impl Widget<Shell> for Scrolled {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, Shell>, canvas: &mut Canvas<'_>) {
+        for y in 0..canvas.height() {
+            let row = format!("row {}", y + self.0);
+            canvas.text(0, y, &row, TextStyle::default());
+        }
+        canvas.scroll_hint(self.0);
+    }
+}
+
+#[test]
+fn an_overlay_that_says_it_scrolled_does_not_scroll_the_terminal() {
+    let (mut rig, _) = Rig::new(20, 10);
+    rig.ui.set_hardware_scroll(true);
+    let open = rig.ui.open(Scrolled(0));
+    rig.frame();
+    rig.ui.get_mut(open).unwrap().0 = 1;
+    rig.frame();
+    // a scroll of rows, up
+    assert!(!rig.out.windows(3).any(|bytes| bytes == b"\x1b[r"));
+    assert!(!rig.out.is_empty());
+}
