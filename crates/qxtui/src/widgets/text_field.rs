@@ -51,6 +51,8 @@ pub struct TextField {
     /// What to offer under the field.
     suggest: Suggest,
     popup: Option<Id<SuggestionPopup>>,
+    /// It has had a list before: only the first takes the hover off what it may cover.
+    listed: bool,
     /// Enter leaves the field focused.
     pub keep_focus_on_submit: bool,
 }
@@ -73,6 +75,7 @@ impl TextField {
             dragging: false,
             suggest: Suggest::default(),
             popup: None,
+            listed: false,
             keep_focus_on_submit: false,
         }
     }
@@ -136,6 +139,10 @@ impl TextField {
         if self.popup.is_some_and(|popup| cx.ui.is_open(popup)) {
             self.show_suggestions(cx);
         } else if !self.suggest.items.is_empty() {
+            if !self.listed {
+                self.listed = true;
+                cx.ui.reset_hover();
+            }
             let me = cx.ui.me();
             self.popup = Some(cx.ui.open(SuggestionPopup::new(me)));
         }

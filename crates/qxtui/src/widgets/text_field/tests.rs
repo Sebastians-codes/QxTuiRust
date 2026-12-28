@@ -6,10 +6,10 @@ use super::{TextEvent, TextField};
 use crate::Color;
 use crate::anim::Clock;
 use crate::core::theme::ThemeRole;
-use crate::core::{App, Id, Styled, Ui};
+use crate::core::{App, Id, Styled, Ui, View, Widget};
 use crate::terminal::keys::{Key, KeyEvent};
 use crate::terminal::{MouseEvent, MouseKind};
-use crate::widgets::{Container, Suggestion};
+use crate::widgets::{Canvas, Container, Suggestion};
 
 #[derive(Default)]
 struct Mine {
@@ -428,6 +428,12 @@ impl Desk {
     }
 
     fn pointer(&mut self, kind: MouseKind, button: u8, x: i32, y: i32) {
+        self.undrawn(kind, button, x, y);
+        self.frame();
+    }
+
+    /// An event with no frame after it.
+    fn undrawn(&mut self, kind: MouseKind, button: u8, x: i32, y: i32) {
         let event = MouseEvent {
             x,
             y,
@@ -440,7 +446,6 @@ impl Desk {
             alt: false,
         };
         self.ui.dispatch_mouse(&mut self.app, &event);
-        self.frame();
     }
 
     fn click(&mut self, button: u8, x: i32, y: i32) {
@@ -609,6 +614,19 @@ fn a_press_on_the_part_of_the_list_past_the_screen_is_not_the_list_s() {
 }
 
 #[test]
+fn a_list_over_its_field_takes_a_second_click_only_once_drawn() {
+    let offer = |_: &Mine, _: &str| ["ab", "ac", "ad", "ae"].map(Suggestion::from).to_vec();
+    let mut desk = Desk::new(TextField::new().suggest(offer), 20, 2);
+    for kind in [MouseKind::Press, MouseKind::Release, MouseKind::Press, MouseKind::Release] {
+        desk.undrawn(kind, 0, 2, 1);
+    }
+    assert_eq!(desk.submitted(), Vec::<&str>::new());
+    desk.frame();
+    desk.click(0, 2, 1);
+    assert_eq!(desk.submitted(), ["ac"]);
+}
+
+#[test]
 fn a_field_moved_about_between_two_frames_has_one_list_or_none() {
     let offer = |_: &Mine, _: &str| vec![Suggestion::from("apple")];
     let mut desk = Desk::in_a_column(TextField::new().suggest(offer));
@@ -627,4 +645,45 @@ fn a_field_moved_about_between_two_frames_has_one_list_or_none() {
     desk.ui.detach(desk.field);
     desk.frame();
     assert_eq!(desk.ui.overlay_count(), 0);
+}
+
+/// Says whether the pointer is over it.
+struct Lit;
+
+impl Styled for Lit {}
+
+impl Widget<Mine> for Lit {
+    type Event = ();
+
+    fn paint(&mut self, cx: &View<'_, Mine>, canvas: &mut Canvas<'_>) {
+        canvas.fill(Color::palette(if cx.hovered() { 2 } else { 1 }));
+    }
+}
+
+#[test]
+fn only_a_field_s_first_list_takes_the_hover() {
+    let offer = |_: &Mine, _: &str| vec![Suggestion::from("apple")];
+    let mut desk = Desk::in_a_column(TextField::new().suggest(offer));
+    let root = desk.ui.parent(desk.field).unwrap();
+    // the list is one row, under the field: the button is clear of it
+    desk.ui.add(root, Container::column().height(1));
+    desk.ui.add(root, Lit.height(1));
+    desk.frame();
+    let ground = |desk: &Desk| desk.ui.screen().get(1, 2).unwrap().bg;
+    let plain = ground(&desk);
+    desk.pointer(MouseKind::Motion, 3, 1, 2);
+    let lit = ground(&desk);
+    assert_eq!((plain, lit), (Color::palette(1), Color::palette(2)));
+    desk.types("a");
+    assert_eq!(ground(&desk), plain);
+    desk.pointer(MouseKind::Motion, 3, 2, 2);
+    desk.ui.detach(desk.field);
+    desk.ui.attach(root, desk.field);
+    desk.frame();
+    // the list is back with the field
+    assert_eq!(desk.ui.overlay_count(), 1);
+    desk.ui.focus(desk.field);
+    desk.types("p");
+    // the field came back below the button, which has its row
+    assert_eq!(desk.ui.screen().get(1, 1).unwrap().bg, lit);
 }
