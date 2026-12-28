@@ -638,8 +638,10 @@ selected throughout, wider than the fault needs; flat trees cover several.
   whose reload takes the selected node away selects the first row again. Test:
   `a_node_that_goes_hands_the_cursor_to_the_next_then_the_one_before_then_its_parent`. Agreed by the overseer.
 - **The mark on what a selected folder holds** is there when the folder is scrolled above the
-  view, and under a selected folder inside a selected folder. The C# drops it in both. Test:
-  `a_selected_folder_above_the_view_marks_the_rows_under_it`. Agreed by the overseer.
+  view, under a selected folder inside a selected folder, and behind a selected row inside one.
+  The C# drops it in all three (`Widgets/TreeView.cs:740`). Tests:
+  `a_selected_folder_above_the_view_marks_the_rows_under_it`,
+  `a_selected_row_inside_a_selected_folder_does_not_end_its_mark`. Agreed by the overseer.
 - **The row under the pointer lights up however the pointer got there.** The C# paints again
   only when the pointer's row number changes (`Core/Widget.cs:615`, a C# bug), so a pointer that
   comes onto a row from the scrollbar beside it, or moves along it after a resize, lights
