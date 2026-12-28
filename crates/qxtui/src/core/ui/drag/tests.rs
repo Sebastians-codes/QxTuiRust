@@ -319,6 +319,16 @@ fn the_loops_deadline_covers_a_drag_at_an_edge() {
 }
 
 #[test]
+fn the_longest_interval_never_comes_due() {
+    let mut rig = Rig::new();
+    rig.ui.set_drag_scroll_interval(Duration::MAX);
+    rig.pick_up();
+    rig.hold(14, 3);
+    assert_eq!(rig.ui.next_deadline(), Some(Duration::MAX));
+    assert_eq!(rig.pass(500), Vec::<String>::new());
+}
+
+#[test]
 fn a_zero_interval_scrolls_nothing() {
     let mut rig = Rig::new();
     rig.ui.set_drag_scroll_interval(Duration::ZERO);

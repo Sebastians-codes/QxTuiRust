@@ -938,6 +938,16 @@ impl Rig {
 }
 
 #[test]
+fn the_longest_tooltip_delay_never_comes_due() {
+    let (mut rig, log) = resting();
+    rig.ui.set_default_tooltip_delay(Duration::MAX);
+    rig.move_to(3, 2);
+    rig.rest();
+    assert_eq!(rig.ui.rest_deadline(), Some(Duration::MAX));
+    assert!(log.borrow().is_empty());
+}
+
+#[test]
 fn a_resting_pointer_is_told_once_for_each_item_and_when_it_moves_on() {
     let (mut rig, log) = resting();
     let told = || std::mem::take(&mut *log.borrow_mut());
