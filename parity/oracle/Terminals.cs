@@ -123,8 +123,12 @@ internal static class Terminals
                     lock (gate.Bytes)
                     {
                         r.Add(Runs(gate.Bytes.ToArray()));
-                        gate.Bytes.SetLength(0);
                     }
+                    // Drain is over once a frame's id is written, before the frame is counted. The
+                    // writer takes these bytes only after it has counted it.
+                    presenter.SubmitControl("."u8);
+                    presenter.Drain(10_000);
+                    lock (gate.Bytes) gate.Bytes.SetLength(0);
                     r.Add($"{presenter.ClaimedId} {presenter.WrittenId} {presenter.PresentedCount} {presenter.DroppedCount}");
                     break;
                 default: throw new ArgumentException(l.Verb);
