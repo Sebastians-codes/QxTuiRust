@@ -2,11 +2,14 @@
 //! parity/oracle/BenchWidgets.cs. Each runs at 200x60 and 600x180, a full repaint and a small
 //! change also at 1920x540. The wide tree's rows grow in height with the screen to cover it.
 
+use std::time::Duration;
+
+use qxtui::anim::Clock;
 use qxtui::core::theme::Theme;
 use qxtui::core::{App, Id, Node, OverlaySettings, Styled, Ui, WidgetId};
 use qxtui::layout::Direction;
 use qxtui::widgets::{
-    Container, Divider, KeyEntry, KeyGuide, LabelText, LiveLabel, Panel, PanelFrame, Split,
+    Container, Divider, KeyEntry, KeyGuide, LabelText, LiveLabel, Panel, PanelFrame, Spinner, Split,
 };
 
 use super::{Build, Scene};
@@ -190,6 +193,10 @@ pub fn scenes() -> Vec<(String, Build)> {
             let build: Build = Box::new(move || guided(size, change));
             scenes.push((format!("app-guide-{what}{suffix}"), build));
         }
+        for (what, millis) in [("still", 0), ("turn", 100)] {
+            let build: Build = Box::new(move || spinning(size, millis));
+            scenes.push((format!("app-spinners-{what}{suffix}"), build));
+        }
     }
     scenes
 }
@@ -242,6 +249,42 @@ fn covered((width, height): (i32, i32)) -> (State, Ui<State>) {
     }
     let app = State { texts: (0..40).map(|i| WORDS[i % WORDS.len()]).collect() };
     (app, ui)
+}
+
+struct Spinning {
+    app: State,
+    ui: Ui<State>,
+    out: Vec<u8>,
+    /// How far the clock moves before a frame.
+    step: Duration,
+}
+
+impl Scene for Spinning {
+    fn step(&mut self, _frame: i32) -> &[u8] {
+        self.out.clear();
+        self.ui.clock_mut().advance(self.step);
+        self.ui.frame(&mut self.app, &mut self.out);
+        &self.out
+    }
+}
+
+/// Forty rows of a spinner and a label, the clock standing or giving each a step a frame.
+fn spinning((width, height): (i32, i32), millis: u64) -> Box<dyn Scene> {
+    let mut ui: Ui<State> = Ui::new(width, height);
+    ui.set_theme(Theme::NIGHT);
+    ui.set_clock(Clock::Virtual(Duration::ZERO));
+    let root = ui.root(Container::column());
+    for i in 0..40 {
+        let row = ui.add(root, Container::row().height(1));
+        ui.add(row, Spinner::new(12));
+        ui.add(row, label(i));
+    }
+    let mut app = State { texts: (0..40).map(|i| WORDS[i % WORDS.len()]).collect() };
+    let mut out = Vec::with_capacity(1 << 20);
+    ui.frame(&mut app, &mut out);
+    ui.clock_mut().advance(Duration::from_secs(1));
+    ui.frame(&mut app, &mut out);
+    Box::new(Spinning { app, ui, out, step: Duration::from_millis(millis) })
 }
 
 struct Guided {

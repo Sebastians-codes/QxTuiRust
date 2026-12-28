@@ -55,6 +55,8 @@ internal static class BenchWidgets
                 scenes[$"app-panels-{what}{suffix}"] = () => OfPanels(width, height, what);
             scenes[$"app-guide-steady{suffix}"] = () => OfGuide(width, height, change: false);
             scenes[$"app-guide-change{suffix}"] = () => OfGuide(width, height, change: true);
+            scenes[$"app-spinners-still{suffix}"] = () => OfSpinners(width, height, millis: 0);
+            scenes[$"app-spinners-turn{suffix}"] = () => OfSpinners(width, height, millis: 100);
         }
         return scenes;
     }
@@ -182,6 +184,28 @@ internal static class BenchWidgets
         {
             if (change) guide.Show("Space", frame % 2 == 0 ? second : first);
         });
+    }
+
+    /// <summary>Forty rows of a spinner and a label, the clock standing or giving each a step
+    /// a frame.</summary>
+    private static Step OfSpinners(int width, int height, int millis)
+    {
+        var s = new State { Root = Column(), Texts = new string[40] };
+        for (int i = 0; i < s.Texts.Length; i++) s.Texts[i] = Words[i % Words.Length];
+        for (int i = 0; i < 40; i++)
+        {
+            var row = new Container();
+            row.Node.Direction = FlexDirection.Row;
+            row.Node.Height = 1;
+            row.AddChild(new Spinner());
+            row.AddChild(Reads(s, i));
+            s.Root.AddChild(row);
+        }
+        s.Term.Resize(width, height);
+        s.Term.ConsumeResize();
+        s.App = new App(s.Term, s.Root.Node, targetFps: 60, time: s.Clock, asyncPresenting: false);
+        s.App.Theme = Theme.Night;
+        return Frames(s, _ => s.Clock.Advance(TimeSpan.FromMilliseconds(millis)));
     }
 
     private static readonly string[] Words = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta"];

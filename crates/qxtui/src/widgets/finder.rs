@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use super::spinner::FRAMES;
 use super::{card, extent};
 use crate::anim::AnimId;
 use crate::core::canvas::Canvas;
@@ -23,7 +24,6 @@ use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
 use crate::text::{fuzzy, syntax};
 use crate::{Color, Rect};
 
-const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SPIN_EVERY: Duration = Duration::from_millis(80);
 /// Dark text on the accent background.
 const HIT_FG: Color = Color::palette(232);
@@ -855,7 +855,7 @@ impl Finder {
         canvas.text(x + caret - at, y, under, TextStyle { fg: bg, bg: accent, bold: false });
         if self.busy() {
             let style = TextStyle { fg: accent, bg, bold: false };
-            canvas.text(list.right() - 1 - count - busy, y, SPINNER[self.spin_frame], style);
+            canvas.text(list.right() - 1 - count - busy, y, FRAMES[self.spin_frame], style);
         }
         let style = TextStyle { fg: dim, bg, bold: false };
         canvas.text(list.right() - 1 - count, y, &self.count, style);
@@ -1316,7 +1316,7 @@ where
                 self.run_search(cx);
             }
         } else {
-            self.spin_frame = (self.spin_frame + 1) % SPINNER.len();
+            self.spin_frame = (self.spin_frame + 1) % FRAMES.len();
             cx.ui.repaint();
         }
     }

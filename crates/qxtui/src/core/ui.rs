@@ -992,6 +992,14 @@ impl<A: App> Ui<A> {
         self.store.find(id.into()).map_or(0, |i| self.store.slots[i].painted_times)
     }
 
+    /// Whether any cell of `id` is where it may paint, as of the frame being painted: for
+    /// [`Widget::prepare`] to ask.
+    pub(crate) fn on_screen(&mut self, id: WidgetId) -> bool {
+        let Some(index) = self.store.find(id) else { return false };
+        let (limit, _) = self.surroundings(index as u32);
+        !self.store.slots[index].rect.intersect(limit).is_empty()
+    }
+
     /// Paints the widget again in the next frame.
     pub fn invalidate(&mut self, id: impl Into<WidgetId>) {
         if let Some(index) = self.store.find(id.into()) {
