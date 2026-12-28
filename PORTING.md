@@ -54,6 +54,10 @@ First those xidian and Edi use, then the rest.
 Plasma brings its allocation case with it: a steady frame makes none (`PlasmaTests.cs:175`), in
 `crates/qxtui/tests/alloc.rs`.
 
+A whole frame of a tree, a field and a modal allocates nothing, with nothing new and with the
+three painted again (same file). Measured in the original (`notes-*` scenes, 200x60): none with
+nothing new, 4,224 bytes a frame with the three painted again.
+
 ## Left out for now
 
 Inline mode (InlineTerminal, InlineSequences, IInlineHost), Windows (WindowsTerminal,
