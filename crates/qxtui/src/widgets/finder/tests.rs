@@ -3,6 +3,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use super::{Row, rank};
+use crate::render::split::Split;
+
 use crate::anim::Clock;
 use crate::core::theme::{Theme, ThemeRole};
 use crate::core::{App, Id, OverlaySettings, Ui};
@@ -643,4 +646,29 @@ fn a_query_that_leaves_the_search_within_the_pause_runs_none() {
     rig.send(BACKSPACE);
     assert_eq!(rig.results(), FILES);
     assert!(queries.lock().expect("the list").is_empty());
+}
+
+#[test]
+fn rows_rank_alike_over_however_many_parts() {
+    // many ties in score and length, so that the order of equals shows
+    let words = ["render", "layout", "widget", "buffer", "héllo", "漢字"];
+    let pool: Vec<Row> = (0..997)
+        .map(|i| {
+            let text = format!("{}/{}_{}.rs", words[i % 6], words[i / 7 % 6], i % 13);
+            Arc::new(FinderItem::new(text))
+        })
+        .collect();
+    let ranked = |parts: usize, query: &str| {
+        let mut split = Split::new(1000);
+        split.fixed = Some(parts);
+        let rows = rank(&pool, query, None, &Mutex::new(split)).expect("not cancelled");
+        rows.iter().map(|row| Arc::as_ptr(row) as usize).collect::<Vec<_>>()
+    };
+    for query in ["r", "er", "lay rs", "漢", "zzz"] {
+        let one = ranked(1, query);
+        assert_eq!(one.is_empty(), query == "zzz", "{query}");
+        for parts in [2, 3, 8] {
+            assert!(ranked(parts, query) == one, "{query} in {parts}");
+        }
+    }
 }
