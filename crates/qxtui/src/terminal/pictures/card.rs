@@ -58,8 +58,16 @@ pub struct CardFrame<'a> {
     ring: Arc<CardRing>,
     buffer: usize,
     began: u64,
-    /// Neither shown nor given back yet.
-    lent: bool,
+}
+
+impl Target<'_> {
+    /// The size to draw this frame at.
+    pub fn size(&self) -> Size {
+        match self {
+            Self::Memory(frame) => frame.size(),
+            Self::Card(frame) => frame.ring.size,
+        }
+    }
 }
 
 impl Card {
@@ -93,15 +101,14 @@ impl CardFrames {
     /// Room for the next frame. `None` when all of it is in use: draw later. Never waits.
     pub fn begin(&mut self) -> Option<Target<'_>> {
         let (id, now) = (self.0.id, Instant::now());
-        let lent = self.0.shared.with(|state| {
+        let free = self.0.shared.with(|state| {
             state.tend(id, now);
-            state.lend(id)
+            state.free_on_card(id)
         });
-        match lent {
+        match free {
             Some((ring, buffer)) => {
                 let began = monotonic();
-                let frame = CardFrame { of: &mut self.0, ring, buffer, began, lent: true };
-                Some(Target::Card(frame))
+                Some(Target::Card(CardFrame { of: &mut self.0, ring, buffer, began }))
             }
             None => self.0.begin().map(Target::Memory),
         }
@@ -166,21 +173,13 @@ impl CardFrame<'_> {
         self.of.shared.with(|state| state.unusable(id, ring));
     }
 
-    fn hand_over(mut self, done: Option<OwnedFd>, changed: &[Rect]) -> u64 {
-        self.lent = false;
+    fn hand_over(self, done: Option<OwnedFd>, changed: &[Rect]) -> u64 {
         let (parts, count) = parts_of(changed, self.ring.size);
-        let (id, lent) = (self.of.id, (self.ring.id, self.buffer));
+        let (id, buffer) = (self.of.id, (self.ring.id, self.buffer));
         let done = done.as_ref().map(AsFd::as_fd);
-        self.of.shared.with(|state| state.show_lent(id, lent, done, self.began, &parts[..count]))
-    }
-}
-
-impl Drop for CardFrame<'_> {
-    fn drop(&mut self) {
-        if self.lent {
-            let id = self.of.id;
-            self.of.shared.with(|state| state.unlend(id, self.ring.id, self.buffer));
-        }
+        self.of
+            .shared
+            .with(|state| state.show_on_card(id, buffer, done, self.began, &parts[..count]))
     }
 }
 

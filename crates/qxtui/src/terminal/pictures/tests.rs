@@ -217,10 +217,7 @@ impl Video {
             Feed::Card(frames) => frames.begin(),
         };
         let Some(target) = target else { return false };
-        let size = match &target {
-            Target::Memory(frame) => frame.size(),
-            Target::Card(frame) => frame.ring().size,
-        };
+        let size = target.size();
         let wide = size.w as usize * 4;
         let noise = |rng: &mut Rng| [0; 4].map(|_| rng.next(256) as u8);
         let mut now = match self.drawn.last() {

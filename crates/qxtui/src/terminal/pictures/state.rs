@@ -107,8 +107,6 @@ pub struct Slot {
     pub frame: u64,
     /// The terminal may be reading it.
     pub taken: bool,
-    /// The app's card draws into it.
-    lent: bool,
 }
 
 /// An image sent the kitty way whose answer is still to come.
@@ -1035,7 +1033,7 @@ impl State {
         }
         let free = ring.slots.iter().enumerate().filter(|(_, slot)| {
             if ring.card.is_some() {
-                return !slot.taken && !slot.lent;
+                return !slot.taken;
             }
             let Some(memory) = &slot.memory else { return false };
             // the last frame is kept, for it may have to go another way; only where there is no
@@ -1071,24 +1069,12 @@ impl State {
         })
     }
 
-    /// A buffer on the card for the next frame.
-    pub fn lend(&mut self, id: u32) -> Option<(Arc<CardRing>, usize)> {
+    /// A buffer on the card for the next frame. One app draws one frame at a time, so none is
+    /// marked before it is shown.
+    pub fn free_on_card(&self, id: u32) -> Option<(Arc<CardRing>, usize)> {
         let p = self.pictures.get(&id)?;
         let card = p.ring.as_ref()?.card.clone()?;
-        let index = self.free(p)?;
-        let ring = self.pictures.get_mut(&id)?.ring.as_mut()?;
-        ring.slots[index].lent = true;
-        Some((card, index))
-    }
-
-    /// The buffer `index` of the ring `serial` was lent and nothing in it is to be shown.
-    pub fn unlend(&mut self, id: u32, serial: u32, index: usize) {
-        if let Some(p) = self.pictures.get_mut(&id)
-            && let Some(ring) = p.ring.as_mut().filter(|ring| ring.serial == serial)
-        {
-            ring.slots[index].lent = false;
-            self.stirred = true;
-        }
+        Some((card, self.free(p)?))
     }
 
     /// Whether the terminal takes a frame that a card still draws.
@@ -1103,7 +1089,7 @@ impl State {
 
     /// Shows what the card drew, or still draws until `done` says otherwise. Answers the
     /// frame's number.
-    pub fn show_lent(
+    pub fn show_on_card(
         &mut self,
         id: u32,
         (serial, index): (u32, usize),
@@ -1122,7 +1108,7 @@ impl State {
             return frame;
         };
         let slot = &mut ring.slots[index];
-        (slot.lent, slot.taken, slot.frame) = (false, true, frame);
+        (slot.taken, slot.frame) = (true, frame);
         self.tell_ready(id, index, began, if missed { &[] } else { changed }, done);
         frame
     }
