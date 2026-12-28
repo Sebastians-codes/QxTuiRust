@@ -429,3 +429,9 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   afresh. The overlay scripts let the first entrance end before they show an overlay again
   (`crates/parity/tests/screen.rs`).
   Test: `an_overlay_hidden_while_opening_starts_over_when_shown`. Agreed by the overseer.
+- **Cancelled, and run all the same** (`Core/CoreScheduler.cs`, `RunDueTimers`, a C# bug). The
+  callbacks due in a pass are collected before the first runs, so one that disposes of another
+  timer of the pass does not stop it. The port looks again before each. The scheduler's script
+  cancels only from outside a pass, or a timer itself (`crates/parity/tests/scheduler.rs`).
+  Test: `a_timer_cancelled_by_an_earlier_one_of_the_same_pass_does_not_run`. Put to the
+  overseer.

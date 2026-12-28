@@ -61,10 +61,7 @@ fn the_tool_that_reads_on_each_platform() {
 #[test]
 fn an_empty_entry_on_the_path_is_not_the_current_folder() {
     // tests run in the crate's folder, which has this file
-    let on = |path: &str| {
-        let system = System::new(Platform::Linux, |name| (name == "PATH").then(|| path.into()));
-        system.find("Cargo.toml").is_some()
-    };
+    let on = |path: &str| find(path.as_ref(), "Cargo.toml").is_some();
     assert!(on("."));
     assert!(!on("") && !on("/no/such/folder:"));
 }

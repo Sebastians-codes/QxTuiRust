@@ -1,6 +1,7 @@
 //! The frame loop over a terminal, and handing the terminal to another program and back.
 
 use std::io;
+use std::os::fd::BorrowedFd;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus};
 use std::time::Duration;
@@ -231,8 +232,29 @@ impl<A: App> Ui<A> {
         due
     }
 
+    /// What a host of several `Ui`s sleeps on for this one.
+    pub(super) fn terminal_fds(&self) -> [Option<BorrowedFd<'_>>; 3] {
+        self.host.as_ref().map_or([None; 3], |host| host.terminal.fds())
+    }
+
+    /// Lets the terminal take note of what woke it, without waiting.
+    pub(super) fn look_at_terminal(&mut self) {
+        if let Some(host) = &mut self.host {
+            host.terminal.wait(Some(Duration::ZERO));
+        }
+    }
+
+    /// The far end is gone, or nothing can be written to it any more.
+    pub(super) fn terminal_gone(&self) -> bool {
+        self.host.as_ref().is_some_and(|h| h.terminal.closed() || h.presenter.ended())
+    }
+
+    pub(super) fn quitting(&self) -> bool {
+        self.quitting
+    }
+
     /// Whether the next frame has something to do without anything coming in.
-    fn frames_follow(&self) -> bool {
+    pub(super) fn frames_follow(&self) -> bool {
         let marked = self.dirty.iter().any(|&w| w != 0);
         let changed = self.needs_layout || self.tree_changed || self.resized;
         marked || changed || self.overlays.changed || self.unsent || self.animating()

@@ -21,9 +21,11 @@ use crate::{Rect, Size};
 mod clipboard;
 mod drag;
 mod held;
+mod hosted;
 mod input;
 mod menu;
 mod mouse;
+mod notice;
 mod overlay;
 mod resize;
 mod rest;
@@ -33,6 +35,7 @@ mod tip;
 mod work;
 
 pub use drag::{Drag, DragData, DropEffect, Lift};
+pub use hosted::{AppHost, Ended, HostSender, TimerId, ViewId};
 pub use menu::{ContextMenu, MenuItem};
 pub use overlay::{Overlay, OverlaySettings};
 pub use resize::Resizable;
@@ -328,6 +331,8 @@ pub struct Ui<A: App> {
     host: Option<Box<run::Host>>,
     /// Declared after `host`: it may wait for a tool, and the terminal is given back first.
     clipboard: clipboard::Clipboard,
+    /// `None` until the first notice.
+    notifier: Option<notice::Notify>,
     /// Runs external programs in place of the `Ui`.
     runner: Option<run::Runner>,
     quitting: bool,
@@ -444,6 +449,7 @@ impl<A: App> Ui<A> {
             rest: rest::Rest::default(),
             dragging: false,
             clipboard: clipboard::Clipboard::default(),
+            notifier: None,
             modes: Vec::new(),
             paste_into_inputs: false,
             drag_serial: 0,

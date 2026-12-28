@@ -2,6 +2,7 @@
 //! that open and close a session, and the terminals themselves. No framework logic.
 
 use std::io::{self, Write};
+use std::os::fd::BorrowedFd;
 use std::time::Duration;
 
 use crate::geom::Size;
@@ -26,6 +27,7 @@ pub use mouse::{MouseEvent, MouseKind};
 pub use posix::PosixTerminal;
 pub use presenter::Presenter;
 pub use stream::{StreamHandle, StreamTerminal};
+pub(crate) use wake::Wake;
 pub use wake::Waker;
 
 /// What a client said its terminal is, where the process environment says nothing about it.
@@ -68,6 +70,13 @@ pub trait Terminal {
     fn wait(&mut self, limit: Option<Duration>);
 
     fn waker(&self) -> Waker;
+
+    /// What [`wait`](Self::wait) sleeps on, for a host that sleeps on several terminals at
+    /// once: once one of them has something, `wait` answers at once. All `None` where that
+    /// cannot be told; such a terminal is looked at every few milliseconds.
+    fn fds(&self) -> [Option<BorrowedFd<'_>>; 3] {
+        [None; 3]
+    }
 
     /// Whether it is the screen of this computer's own session, whose clipboard is then this
     /// computer's.

@@ -2,7 +2,7 @@
 //! terminals take, and the system's tools for those that do not.
 
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -111,19 +111,11 @@ impl System {
         }
     }
 
-    /// The program of that name on the path. An empty entry there is not the current folder.
-    fn find(&self, name: &str) -> Option<PathBuf> {
-        env::split_paths(&self.path)
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .map(|dir| dir.join(name))
-            .find(|file| file.is_file())
-    }
-
     /// The tool `choose` picks among those on the path, ready to run.
     fn command(&self, choose: Choose) -> Option<Command> {
-        let has = |name: &str| self.find(name).is_some();
+        let has = |name: &str| find(&self.path, name).is_some();
         let (name, args) = choose(self.platform, self.wayland, self.display, &has)?;
-        let mut command = Command::new(self.find(name)?);
+        let mut command = Command::new(find(&self.path, name)?);
         command.args(args).stderr(Stdio::null());
         Some(command)
     }
@@ -158,7 +150,7 @@ impl System {
             .ok()?;
         let started = Instant::now();
         let text = answered.recv_timeout(PATIENCE).ok();
-        finish(child, started);
+        finish(child, started, PATIENCE);
         text.map(|text| String::from_utf8_lossy(&text).into_owned())
     }
 }
@@ -187,7 +179,7 @@ fn copier(mut command: Command) -> Option<(Sender<String>, Receiver<()>)> {
                 let Ok(mut child) = command.spawn() else { continue };
                 let started = Instant::now();
                 let written = child.stdin.take().and_then(|stdin| feed(stdin, text));
-                finish(child, started);
+                finish(child, started, PATIENCE);
                 // what the tool left running may still be reading
                 if let Some(written) = written {
                     _ = written.recv_timeout(PATIENCE.saturating_sub(started.elapsed()));
@@ -213,10 +205,18 @@ fn feed(mut stdin: ChildStdin, text: String) -> Option<Receiver<()>> {
     Some(written)
 }
 
-/// Waits for `child` until it has had its time since `started`, then ends it.
-fn finish(mut child: Child, started: Instant) {
+/// The program of that name on `path`. An empty entry there is not the current folder.
+pub(super) fn find(path: &OsStr, name: &str) -> Option<PathBuf> {
+    env::split_paths(path)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| dir.join(name))
+        .find(|file| file.is_file())
+}
+
+/// Waits for `child` until it has had `patience` since `started`, then ends it.
+pub(super) fn finish(mut child: Child, started: Instant, patience: Duration) {
     while matches!(child.try_wait(), Ok(None)) {
-        if started.elapsed() >= PATIENCE {
+        if started.elapsed() >= patience {
             _ = child.kill();
             _ = child.wait();
             return;
