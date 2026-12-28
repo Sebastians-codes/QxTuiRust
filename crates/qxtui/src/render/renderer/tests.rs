@@ -246,6 +246,157 @@ fn a_struck_blank_keeps_the_line_and_the_one_after_is_not_struck() {
     assert!(!after.contains(' ') && after.ends_with("\x1b[29m"), "{s:?}");
 }
 
+const LINES: [Style; 4] = [
+    Style::STRIKE,
+    Style::UNDERLINE,
+    Style::UNDERLINE.with(Style::DOUBLE_UNDERLINE),
+    Style::UNDERLINE.with(Style::CURLY_UNDERLINE),
+];
+
+#[test]
+fn a_line_through_or_under_a_blank_has_the_blanks_own_colour() {
+    for line in LINES {
+        let mut back = CellBuffer::new(8, 1);
+        for (x, ch) in "a  b  c".chars().enumerate() {
+            // the first three share a style, the later ones each change it
+            let style = if x < 4 { line } else { line.with(Style::from_bits(1 << (x % 2 * 6))) };
+            put(&mut back, x as i32, 0, plain_cell(ch, ink(x as u8 + 1), ink(9)).styled(style));
+        }
+        let mut lines = Vec::new();
+        write_lines(&back, &mut lines, true);
+        let mut frames = vec![String::from_utf8(lines).expect("UTF-8")];
+        for rep in [false, true] {
+            let mut r = renderer(8, 1);
+            r.use_rep = rep;
+            back.mark_all_dirty();
+            frames.push(frame(&mut r, &mut back));
+        }
+        for drawn in frames {
+            // the line break would scroll the one row away
+            let mut screen = TerminalScreen::new(8, 1);
+            screen.feed(drawn.trim_end_matches('\n').as_bytes());
+            for x in 0..7 {
+                let (cell, shown) = (at(&back, x, 0), screen.get(x, 0));
+                assert_eq!((shown.fg, shown.style), (cell.fg, cell.style()), "{x} in {drawn:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_blank_whose_text_colour_nobody_sees_keeps_the_pens() {
+    let mut back = CellBuffer::new(5, 1);
+    for (x, ch) in "a b c".chars().enumerate() {
+        let lined = if x < 3 { Style::UNDERLINE } else { Style::NONE };
+        // the first blank's underline has a colour of its own, the second has no line
+        put(&mut back, x as i32, 0, plain_cell(ch, ink(1 + x as u8 % 2), NONE).styled(lined));
+    }
+    back.set_underline(Rect::new(0, 0, 3, 1), ink(3));
+    let drawn = frame(&mut renderer(5, 1), &mut back);
+    assert!(drawn.contains("a b\x1b[24m c") && !drawn.contains("38;5;2"), "{drawn:?}");
+}
+
+#[test]
+fn a_block_caret_on_a_blank_sends_it_in_its_own_colours() {
+    let caret = |x, y, shape| Some(Caret { x, y, shape, blink: false });
+    let mut back = CellBuffer::new(10, 3);
+    text(&mut back, 0, 0, "ab", ink(1), NONE);
+    fill(&mut back, 2, 0, 8, 1, plain_cell(' ', ink(2), ink(4)));
+    let mut r = renderer(10, 3);
+    r.caret = caret(3, 0, CaretShape::Block);
+    let blank = "\x1b[1;4H\x1b[0;38;5;2;48;5;4m \x1b[1;4H";
+    let s = frame(&mut r, &mut back);
+    assert!(s.ends_with(&format!("{blank}\x1b[2 q\x1b[?25h")), "{s:?}");
+    assert_eq!(frame(&mut r, &mut back), "");
+
+    // a frame that draws elsewhere leaves the blank as it is
+    text(&mut back, 0, 1, "c", ink(1), NONE);
+    let s = frame(&mut r, &mut back);
+    assert!(s.contains('c') && !s.contains(blank) && s.ends_with("\x1b[1;4H\x1b[?25h"), "{s:?}");
+    // one that draws over it doesn't
+    fill(&mut back, 2, 0, 8, 1, plain_cell(' ', ink(5), ink(4)));
+    let s = frame(&mut r, &mut back);
+    assert!(s.contains("\x1b[1;4H\x1b[0;38;5;5;48;5;4m \x1b[1;4H"), "{s:?}");
+    // nor one that sends everything
+    let mut out = Vec::new();
+    r.render(&mut back, &mut out, true);
+    let s = String::from_utf8(out).expect("UTF-8");
+    assert!(s.contains("\x1b[1;4H\x1b[0;38;5;5;48;5;4m \x1b[1;4H"), "{s:?}");
+
+    // the other shapes are drawn in a colour of the terminal's, a character has its own already
+    r.caret = caret(4, 0, CaretShape::Bar);
+    assert_eq!(frame(&mut r, &mut back), "\x1b[?25l\x1b[1;5H\x1b[6 q\x1b[?25h");
+    r.caret = caret(1, 0, CaretShape::Block);
+    assert_eq!(frame(&mut r, &mut back), "\x1b[?25l\x1b[1;2H\x1b[2 q\x1b[?25h");
+    // outside the screen there is no blank
+    for (x, y) in [(10, 0), (-1, 0), (0, 3), (0, -1), (i32::MAX, i32::MAX), (i32::MIN, i32::MIN)] {
+        r.caret = caret(x, y, CaretShape::Block);
+        let s = frame(&mut r, &mut back);
+        assert!(!s.contains(' ') && !s.contains('m'), "{s:?}");
+    }
+}
+
+#[test]
+fn lines_and_a_block_caret_on_blanks_have_the_blanks_colours_in_every_frame() {
+    let glyphs = ['a', ' ', ' ', ' ', '中', '😀'];
+    let colours = [NONE, TINT, ink(4), ink(1)];
+    let mut rng = Rng(23);
+    let (mut lined, mut under) = (0, 0);
+    for round in 0..400 {
+        // every tenth is big enough for bands
+        let (w, h) = if round % 10 == 0 { (200, 101) } else { (14, 6) };
+        let mut back = CellBuffer::new(w, h);
+        let mut r = renderer(w, h);
+        r.threads = 4;
+        r.hardware_scroll = true;
+        r.use_rep = rng.below(3) == 0;
+        let mut screen = TerminalScreen::new(w, h);
+        for n in 0..10 {
+            for _ in 0..rng.below(if w > 100 { 300 } else { 5 }) {
+                let (x, y) = (rng.below(w as u32) as i32, rng.below(h as u32) as i32);
+                let (fg, bg) = (rng.pick(&colours), rng.pick(&colours));
+                let mut cell = plain_cell(rng.pick(&glyphs), fg, bg);
+                if rng.below(2) == 0 {
+                    cell.set_style(Style::from_bits(rng.below(256) as u16));
+                }
+                let area = Rect::new(x, y, 1 + rng.below(9) as i32, 1 + rng.below(3) as i32);
+                match rng.below(5) {
+                    0 => back.set_underline(area, rng.pick(&colours)),
+                    1 => back.move_rows(area, if rng.below(2) == 0 { 1 } else { -1 }),
+                    2 => fill(&mut back, x, y, w, 1, plain_cell(' ', fg, bg)),
+                    3 => fill(&mut back, area.x, area.y, area.w, area.h, cell),
+                    _ => put(&mut back, x, y, cell),
+                }
+            }
+            if rng.below(4) == 0 {
+                let area = Rect::new(0, 1, w, h - 2);
+                back.move_rows(area, 1);
+                r.scroll_hint(area, -1);
+            }
+            if rng.below(3) == 0 {
+                let (x, y) = (rng.below(w as u32) as i32, rng.below(h as u32) as i32);
+                let shape = if rng.below(4) == 0 { CaretShape::Bar } else { CaretShape::Block };
+                r.caret = (rng.below(6) > 0).then_some(Caret { x, y, shape, blink: false });
+            }
+            let mut out = Vec::new();
+            r.render(&mut back, &mut out, rng.below(20) == 0);
+            screen.feed(&out);
+            shows(&screen, &back, &format!("round {round} frame {n}"));
+            lined += screen.cells().iter().filter(|c| c.ch == ' ' && c.seen().fg != NONE).count();
+
+            let Some(Caret { x, y, shape: CaretShape::Block, .. }) = r.caret else { continue };
+            let (want, shown) = (ScreenCell::printed(&back, x, y), screen.get(x, y));
+            if want.ch == ' ' && !want.pad {
+                // its text colour shows as a character's does
+                let look = |cell| ScreenCell { ch: 'x', ..cell }.seen();
+                assert_eq!(look(shown), look(want), "round {round} frame {n}: caret ({x},{y})");
+                under += 1;
+            }
+        }
+    }
+    assert!(lined > 1000 && under > 500, "{lined} lined blanks, {under} under a block caret");
+}
+
 #[test]
 fn a_run_of_text_ends_where_the_underline_colour_changes() {
     let mut r = renderer(6, 1);
@@ -659,10 +810,10 @@ fn a_frame_with_a_caret_goes_to_its_rows_and_then_the_caret() {
 fn a_caret_alone_is_sent_when_it_changes_and_its_shape_once() {
     let mut back = CellBuffer::new(10, 3);
     let mut r = renderer(10, 3);
-    r.caret = Some(Caret { x: 1, y: 2, shape: CaretShape::Block, blink: false });
-    assert_eq!(frame(&mut r, &mut back), "\x1b[3;2H\x1b[2 q\x1b[?25h");
+    r.caret = Some(Caret { x: 1, y: 2, shape: CaretShape::Underline, blink: false });
+    assert_eq!(frame(&mut r, &mut back), "\x1b[3;2H\x1b[4 q\x1b[?25h");
     assert_eq!(frame(&mut r, &mut back), "");
-    r.caret = Some(Caret { x: 4, y: 2, shape: CaretShape::Block, blink: false });
+    r.caret = Some(Caret { x: 4, y: 2, shape: CaretShape::Underline, blink: false });
     // without synchronized output the caret is hidden while the frame goes out
     assert_eq!(frame(&mut r, &mut back), "\x1b[?25l\x1b[3;5H\x1b[?25h");
     r.caret = None;
