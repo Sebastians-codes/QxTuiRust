@@ -1,6 +1,7 @@
 //! What a widget is, and what it is given while it works.
 
 use std::any::Any;
+use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
 use std::time::Duration;
@@ -74,6 +75,11 @@ pub trait Widget<A: App>: Any {
         false
     }
 
+    /// What copying takes from it, which Ctrl+C does when [`Widget::key`] did not use it.
+    fn selected_text<'a>(&'a self, _view: &View<'a, A>) -> Option<Cow<'a, str>> {
+        None
+    }
+
     /// The keyboard went to a widget under it: what a view that scrolls shows it.
     fn descendant_focused(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _focused: WidgetId) {}
 
@@ -128,6 +134,13 @@ pub trait Widget<A: App>: Any {
 
     /// Its own drag moved.
     fn drag_moved(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _drag: &Drag) {}
+
+    /// A drag is held on its top (`dir` -1) or bottom (1) row, or on that of something in it:
+    /// scroll a step that way. Asked every [`Ui::set_drag_scroll_interval`] while it is held
+    /// there, from the widget under the pointer outwards. `true`: it scrolled.
+    fn drag_auto_scroll(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _dir: i32) -> bool {
+        false
+    }
 
     /// Its own drag is over: with [`DropEffect::None`] when it was called off or nothing
     /// took it.
@@ -256,6 +269,7 @@ pub(crate) trait Erased<A: App>: Any {
     fn key_release(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, key: &KeyEvent) -> bool;
     fn paste(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, text: &str) -> bool;
     fn select_all(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId) -> bool;
+    fn selected_text<'a>(&'a self, view: &View<'a, A>) -> Option<Cow<'a, str>>;
     fn descendant_focused(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, focused: WidgetId);
     fn mouse(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, event: &MouseEvent) -> bool;
     fn click(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, at: Point);
@@ -282,6 +296,7 @@ pub(crate) trait Erased<A: App>: Any {
         effect: DropEffect,
     );
     fn drag_moved(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, drag: &Drag);
+    fn drag_auto_scroll(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, dir: i32) -> bool;
     fn drag_ended(
         &mut self,
         app: &mut A,
@@ -360,6 +375,10 @@ impl<A: App, W: Widget<A>> Erased<A> for W {
         Widget::select_all(self, &mut Cx::new(app, ui, me))
     }
 
+    fn selected_text<'a>(&'a self, view: &View<'a, A>) -> Option<Cow<'a, str>> {
+        Widget::selected_text(self, view)
+    }
+
     fn descendant_focused(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, focused: WidgetId) {
         Widget::descendant_focused(self, &mut Cx::new(app, ui, me), focused);
     }
@@ -417,6 +436,10 @@ impl<A: App, W: Widget<A>> Erased<A> for W {
 
     fn drag_moved(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, drag: &Drag) {
         Widget::drag_moved(self, &mut Cx::new(app, ui, me), drag);
+    }
+
+    fn drag_auto_scroll(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, dir: i32) -> bool {
+        Widget::drag_auto_scroll(self, &mut Cx::new(app, ui, me), dir)
     }
 
     fn drag_ended(
@@ -557,6 +580,21 @@ impl<'a, A: App> View<'a, A> {
         self.intact
     }
 
+    /// The widget being looked at from.
+    pub fn me(&self) -> WidgetId {
+        self.store.id(self.slot)
+    }
+
+    /// Where the pointer last was, in cells.
+    pub fn pointer(&self) -> Option<Point> {
+        self.store.pointer
+    }
+
+    /// The drag in progress. `None` inside the handlers that are handed it.
+    pub fn drag(&self) -> Option<&'a Drag> {
+        self.store.drag.as_ref()
+    }
+
     /// The keys held now.
     pub fn keys(&self) -> &'a KeyboardState {
         &self.store.keys
@@ -567,9 +605,11 @@ impl<'a, A: App> View<'a, A> {
         self.store.hovered == Some(self.store.id(self.slot))
     }
 
-    /// Whether a button is held down on it: the pushed-down look.
+    /// Whether it shows the pushed-down look: a button is held down on it, or it has just
+    /// been clicked ([`Ui::flash_pressed`]).
     pub fn pressed(&self) -> bool {
-        self.store.pressed == Some(self.store.id(self.slot))
+        let me = self.store.id(self.slot);
+        self.store.pressed == Some(me) || self.store.flashing.contains(&me)
     }
 
     /// Whether the widget has the keyboard.

@@ -53,7 +53,8 @@ fn port(script: &Script) -> Reply {
             "clear_dirty" => b.clear_dirty(),
             "canvas" => (area, clip) = (rect(&mut l), rect(&mut l)),
             verb => {
-                let mut c = Canvas::new(&mut b, area, clip, &theme);
+                let mut hint = None;
+                let mut c = Canvas::new(&mut b, area, clip, &theme, &mut hint);
                 match verb {
                     "fill" => c.fill(color(&mut l)),
                     "fill_rect" => {

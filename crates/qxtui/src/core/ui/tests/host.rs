@@ -50,6 +50,7 @@ impl Shared {
 /// Writes down every call, and can hold the writer thread inside a write.
 struct Recording {
     seen: Shared,
+    local: bool,
     /// For the waiting and waking only.
     inner: HeadlessTerminal,
 }
@@ -71,6 +72,10 @@ impl Terminal for Recording {
 
     fn writer(&self) -> Box<dyn Write + Send> {
         Box::new(Gated(self.seen.clone()))
+    }
+
+    fn is_local(&self) -> bool {
+        self.local
     }
 
     fn read(&mut self, _into: &mut [u8]) -> usize {
@@ -136,7 +141,7 @@ fn labelled() -> (Bench, Shared, WidgetId) {
     let title = b.ui.add(root, LiveLabel::new(|app: &Mine, out| out.push_str(&app.title)));
     b.ui.add(root, Label::new("steady"));
     let inner = HeadlessTerminal::new(Size { w: 30, h: 6 }).unwrap();
-    let terminal = Recording { seen: seen.clone(), inner };
+    let terminal = Recording { seen: seen.clone(), local: false, inner };
     b.ui.connect(terminal).unwrap();
     b.turn();
     (b, seen, title.raw())
@@ -156,6 +161,43 @@ impl Bench {
 /// The writes among `calls`, without what only marks a frame's ends.
 fn written(calls: &[String]) -> String {
     calls.iter().filter_map(|c| c.strip_prefix("write:")).collect()
+}
+
+struct Tell(Shared);
+
+impl Drop for Tell {
+    fn drop(&mut self) {
+        self.0.call("clipboard gone");
+    }
+}
+
+#[test]
+fn the_terminal_is_given_back_before_the_clipboard_is_waited_for() {
+    let (mut b, seen) = connected();
+    let tell = Tell(seen.clone());
+    b.ui.set_clipboard(move |_| _ = &tell, || None);
+    b.ui.drain();
+    seen.take();
+    drop(b);
+    let calls = seen.take();
+    let at = |what| calls.iter().position(|call| call == what).unwrap();
+    assert!(at("exit") < at("clipboard gone"), "{calls:?}");
+}
+
+#[test]
+fn the_systems_clipboard_is_for_a_local_terminal_and_the_hosts_word_stands() {
+    let connect = |ui: &mut Ui<Mine>, local| {
+        let inner = HeadlessTerminal::new(Size { w: 30, h: 6 }).unwrap();
+        ui.connect(Recording { seen: Shared::default(), local, inner }).unwrap();
+    };
+    let mut ui: Ui<Mine> = Ui::new(30, 6);
+    for local in [false, true, false] {
+        connect(&mut ui, local);
+        assert_eq!(ui.clipboard.system.is_some(), local);
+    }
+    ui.set_system_clipboard(None);
+    connect(&mut ui, true);
+    assert!(ui.clipboard.system.is_none());
 }
 
 #[test]
@@ -332,7 +374,7 @@ fn a_screen_without_watches_is_never_woken_for_them() {
     let mut b = Bench::new(30, 6);
     b.ui.root(Label::new("steady"));
     let inner = HeadlessTerminal::new(Size { w: 30, h: 6 }).unwrap();
-    b.ui.connect(Recording { seen: Shared::default(), inner }).unwrap();
+    b.ui.connect(Recording { seen: Shared::default(), local: false, inner }).unwrap();
     b.turn();
     b.ui.drain();
     b.turn();

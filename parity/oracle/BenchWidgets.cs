@@ -1,4 +1,5 @@
 using System.Buffers;
+using QxTui.Animation;
 using QxTui.Core;
 using QxTui.Layout;
 using QxTui.Terminal;
@@ -74,6 +75,7 @@ internal static class BenchWidgets
     internal sealed class State
     {
         public readonly Sink Term = new();
+        public readonly VirtualTimeSource Clock = new();
         public string[] Texts = [];
         public int One;
         public Container Root = null!;
@@ -141,7 +143,7 @@ internal static class BenchWidgets
         for (int i = 0; i < s.Texts.Length; i++) s.Texts[i] = Words[i % Words.Length];
         s.Term.Resize(width, height);
         s.Term.ConsumeResize();
-        s.App = new App(s.Term, s.Root.Node, targetFps: 60, asyncPresenting: false);
+        s.App = new App(s.Term, s.Root.Node, targetFps: 60, time: s.Clock, asyncPresenting: false);
         return s;
     }
 
@@ -172,10 +174,19 @@ internal static class BenchWidgets
         s.Extra = panel;
     }
 
+    /// <summary>The first frame, and the repaint it owes a moment after the first size, which
+    /// would else fall among the timed frames of a slow scene.</summary>
+    internal static void Settle(App app, VirtualTimeSource clock)
+    {
+        app.RunFrame();
+        clock.Advance(TimeSpan.FromSeconds(1));
+        app.RunFrame();
+    }
+
     private static Step Of(bool deep, int width, int height, Action<State, int> change)
     {
         var s = Build(deep, width, height);
-        s.App.RunFrame();
+        Settle(s.App, s.Clock);
         return frame =>
         {
             s.Term.Written.ResetWrittenCount();

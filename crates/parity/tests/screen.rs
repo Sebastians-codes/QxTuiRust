@@ -4,10 +4,12 @@
 #[path = "screen/controls.rs"]
 mod controls;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::process::Command;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,15 +19,18 @@ use qxtui::anim::{AnimId, Easing, Repeat, Transition};
 use qxtui::core::canvas::Canvas;
 use qxtui::core::theme::{ShadowStyle, ThemeRole};
 use qxtui::core::{
-    App, ContextMenu, Cx, Flags, Id, MenuItem, Node, OverlaySettings, Resizable, Styled, Ui, View,
-    Widget, WidgetId,
+    App, ContextMenu, Cx, DropEffect, Flags, Id, MenuItem, Node, OverlaySettings, Resizable,
+    Styled, Ui, View, Widget, WidgetId,
 };
 use qxtui::geom::Size;
 use qxtui::layout::{Direction, Style};
 use qxtui::terminal::{
     HeadlessHandle, HeadlessTerminal, Key, KeyEvent, MouseEvent, Terminal, Waker,
 };
-use qxtui::widgets::{Backdrop, Container, LiveLabel, Modal, ModalEvent};
+use qxtui::widgets::{
+    Backdrop, Container, LiveLabel, Modal, ModalEvent, TextEvent, TextField, TreeEvent, TreeItem,
+    TreeView,
+};
 
 use controls::{Control, told_key, told_mouse};
 
@@ -57,8 +62,16 @@ impl Log {
 
 #[derive(Default)]
 struct Texts {
+    /// Each widget's, by its number.
     texts: Vec<String>,
+    /// Each tree node's, by its key.
+    details: HashMap<i32, String>,
     log: Log,
+    /// What fields and trees said since the last frame, and what was copied.
+    events: Rc<RefCell<String>>,
+    /// What a paste reads.
+    clipboard: Rc<RefCell<String>>,
+    typed: Typed,
     ids: Vec<WidgetId>,
     numbers: HashMap<WidgetId, usize>,
     controls: HashMap<usize, Id<Control>>,
@@ -78,6 +91,24 @@ impl Texts {
     fn say(&mut self, what: std::fmt::Arguments<'_>) {
         self.log.say(what.to_string());
     }
+
+    fn event(&self, what: std::fmt::Arguments<'_>) {
+        // writing to a String cannot fail
+        _ = writeln!(self.events.borrow_mut(), "{what}");
+    }
+}
+
+fn hex(text: &str) -> String {
+    text.bytes().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The widgets a script reaches into.
+#[derive(Default)]
+struct Typed {
+    /// Trees light no row under the pointer.
+    unlit: bool,
+    trees: HashMap<usize, Id<TreeView<i32>>>,
+    fields: HashMap<usize, Id<TextField>>,
 }
 
 /// Opens a menu where it is clicked, as an app's own widget would.
@@ -95,7 +126,7 @@ impl Widget<Texts> for Opener {
     fn click(&mut self, cx: &mut Cx<'_, Texts, ()>, local: qxtui::Point) {
         let rect = cx.ui.rect();
         let at = qxtui::Point::new(rect.x + local.x, rect.y + local.y);
-        let rows = items(&cx.app.texts[self.number]);
+        let rows = menu_items(&cx.app.texts[self.number]);
         cx.ui.open(ContextMenu::new(rows, at));
     }
 
@@ -342,6 +373,209 @@ fn add(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
     app.numbers.insert(added, new);
 }
 
+/// The next node of a script and how deep it is.
+fn node(app: &mut Texts, l: &mut Line) -> (usize, TreeItem<i32>) {
+    let depth = id(l);
+    let key = l.int();
+    let open = l.bool();
+    let role = l.int();
+    let glyph = l.text().to_owned();
+    let glyph_role = l.int();
+    let mut item = TreeItem::new(key, l.text());
+    let detail = l.text();
+    if !detail.is_empty() {
+        app.details.insert(key, detail.to_owned());
+    }
+    item.expanded = open;
+    item.role = (role >= 0).then(|| ROLES[role as usize]);
+    item.glyph = (!glyph.is_empty()).then_some(glyph);
+    item.glyph_role = (glyph_role >= 0).then(|| ROLES[glyph_role as usize]);
+    (depth, item)
+}
+
+/// The items of `count` nodes in preorder, those at depth 1 and what is under them.
+fn items(app: &mut Texts, l: &mut Line, count: usize) -> Vec<TreeItem<i32>> {
+    // the open ancestors, the outermost first, under one that holds the answer
+    let mut path = vec![TreeItem::new(0, "")];
+    let close = |path: &mut Vec<TreeItem<i32>>, depth: usize| {
+        while path.len() > depth {
+            let done = path.pop().expect("deeper than the holder");
+            path.last_mut().expect("the holder stays").children.push(done);
+        }
+    };
+    for _ in 0..count {
+        let (depth, item) = node(app, l);
+        close(&mut path, depth);
+        path.push(item);
+    }
+    close(&mut path, 1);
+    path.pop().expect("the holder").children
+}
+
+/// A `field` or `tree` line.
+fn add_typed(ui: &mut Ui<Texts>, app: &mut Texts, verb: &str, l: &mut Line) {
+    let (new, parent) = (id(l), id(l));
+    let mut style = Style::default();
+    let given = |v: i32| (v >= 0).then_some(v);
+    style.width = given(l.int());
+    style.height = given(l.int());
+    style.grow = l.int() as f32;
+    assert_eq!((new, app.texts.len()), (app.ids.len(), app.ids.len()));
+    app.texts.push(String::new());
+    let parent = app.ids[parent];
+    if verb == "field" {
+        let multiline = l.bool();
+        let mask = l.text().chars().next();
+        let hint = l.text();
+        let mut field = TextField::new();
+        if multiline {
+            field = field.multiline();
+        }
+        if let Some(mask) = mask {
+            field = field.mask(mask);
+        }
+        if !hint.is_empty() {
+            field = field.placeholder(hint);
+        }
+        let added = ui.add(parent, field.styled(|s| *s = style));
+        let events = app.events.clone();
+        ui.on(added, move |said| {
+            let (what, text) = match said {
+                TextEvent::Changed(text) => ("changed", text),
+                TextEvent::Submitted(text) => ("submitted", text),
+            };
+            // writing to a String cannot fail
+            _ = writeln!(events.borrow_mut(), "{what} {new} {}", hex(&text));
+            None
+        });
+        app.typed.fields.insert(new, added);
+        app.ids.push(added.raw());
+        app.numbers.insert(added.raw(), new);
+        return;
+    }
+    let (root_shown, descend, bar, unfocused) = (l.bool(), l.bool(), l.bool(), l.bool());
+    let scroll_off = l.int();
+    let empty = l.text().to_owned();
+    let count = id(l);
+    let (_, mut root) = node(app, l);
+    root.children = items(app, l, count - 1);
+    let mut tree = TreeView::new(root)
+        .detail(|app: &Texts, key, out| {
+            if let Some(detail) = app.details.get(key) {
+                out.push_str(detail);
+            }
+        })
+        .accept_drop(|_: &Texts, _, onto: Option<&i32>| match onto {
+            Some(key) if key % 2 == 0 => DropEffect::Move,
+            _ => DropEffect::None,
+        })
+        .on_drop(move |app: &mut Texts, _, onto, effect| {
+            let onto = onto.copied().unwrap_or(-1);
+            app.event(format_args!("dropped {new} {onto} {}", effect as i32));
+        });
+    if !root_shown {
+        tree = tree.without_root();
+    }
+    tree.mark_descendants = descend;
+    tree.highlight_hover_row = !app.typed.unlit;
+    tree.show_scrollbar = bar;
+    tree.cursor_visible_unfocused = unfocused;
+    tree.scroll_off = scroll_off;
+    tree.empty_text = (!empty.is_empty()).then_some(empty);
+    let added = ui.add(parent, tree.styled(|s| *s = style));
+    let events = app.events.clone();
+    ui.on(added, move |said| {
+        let (what, key) = match said {
+            TreeEvent::Activated(key) => ("activated", key),
+            TreeEvent::DoubleClicked(key) => ("double clicked", key),
+            TreeEvent::Toggled(key) => ("toggled", key),
+            TreeEvent::SelectionChanged(key) => ("selection", key),
+            // no tree of a script is a drag source, and `on_drop` takes the others
+            TreeEvent::Dropped { .. } => return None,
+        };
+        // writing to a String cannot fail
+        _ = writeln!(events.borrow_mut(), "{what} {new} {key}");
+        None
+    });
+    app.typed.trees.insert(new, added);
+    app.ids.push(added.raw());
+    app.numbers.insert(added.raw(), new);
+}
+
+/// What a script does to a tree or a field.
+fn drive(ui: &mut Ui<Texts>, app: &mut Texts, verb: &str, l: &mut Line) {
+    let at = id(l);
+    if verb == "value" || verb == "range" {
+        // the script still drives one that went with a parent it was never attached away from:
+        // the C# refuses some attaches, which the script's maker cannot tell
+        let Some(field) = ui.get_mut(app.typed.fields[&at]) else { return };
+        if verb == "value" {
+            field.set_text(l.text());
+        } else {
+            let (start, length) = (id(l), id(l));
+            let byte = |text: &str, chars: usize| {
+                text.char_indices().nth(chars).map_or(text.len(), |(at, _)| at)
+            };
+            let from = byte(field.text(), start);
+            let to = byte(field.text(), start + length);
+            field.select(from, to - from);
+        }
+        return;
+    }
+    let tree = app.typed.trees[&at];
+    if ui.get(tree).is_none() {
+        return;
+    }
+    match verb {
+        "kids" => {
+            let key = l.int();
+            let count = id(l);
+            let items = items(app, l, count);
+            ui.get_mut(tree).expect("a live tree").set_children(&key, items);
+        }
+        "open" => {
+            let key = l.int();
+            ui.get_mut(tree).expect("a live tree").set_expanded(&key, l.bool());
+        }
+        "label" => {
+            let key = l.int();
+            ui.get_mut(tree).expect("a live tree").set_label(&key, l.text());
+        }
+        "top" => ui
+            .with(app, tree, |view, cx| {
+                let first = view.visible().next().copied();
+                match first {
+                    Some(first) => view.select_nodes([&first]),
+                    None => view.clear_selection(),
+                }
+                view.scroll_to(cx, 0);
+            })
+            .expect("a live tree"),
+        "pick" => {
+            let keys: Vec<i32> = (0..l.int()).map(|_| l.int()).collect();
+            ui.get_mut(tree).expect("a live tree").select_nodes(&keys);
+        }
+        "mark" => {
+            let key = l.int();
+            ui.get_mut(tree).expect("a live tree").set_marked(&key, l.bool());
+        }
+        "clear" => ui.get_mut(tree).expect("a live tree").clear_selection(),
+        "goto" => {
+            let key = l.int();
+            ui.with(app, tree, |view, cx| view.scroll_to_node(cx, &key)).expect("a live tree");
+        }
+        "scroll" => {
+            let rows = l.int();
+            ui.with(app, tree, |view, cx| view.scroll_by(cx, rows)).expect("a live tree");
+        }
+        "move" => {
+            let rows = l.int();
+            ui.with(app, tree, |view, cx| view.move_cursor_by(cx, rows)).expect("a live tree");
+        }
+        verb => panic!("no verb {verb}"),
+    }
+}
+
 /// One row of a script's menu, as `Screens.cs` reads it.
 fn item(spec: &str) -> MenuItem<Msg> {
     if spec == "-" {
@@ -370,7 +604,7 @@ fn item(spec: &str) -> MenuItem<Msg> {
     row
 }
 
-fn items(spec: &str) -> Vec<MenuItem<Msg>> {
+fn menu_items(spec: &str) -> Vec<MenuItem<Msg>> {
     spec.split('|').map(item).collect()
 }
 
@@ -558,7 +792,7 @@ fn run(app: &mut Texts, ui: &mut Ui<Texts>, l: &mut Line) {
             let at = qxtui::Point::new(l.int(), l.int());
             let title = l.text().to_owned();
             let (most, centered, selectable) = (l.int(), l.bool(), l.bool());
-            let mut menu = ContextMenu::new(items(l.text()), at);
+            let mut menu = ContextMenu::new(menu_items(l.text()), at);
             menu.title = title;
             menu.max_rows = usize::try_from(most).ok();
             (menu.centered, menu.selectable) = (centered, selectable);
@@ -570,7 +804,7 @@ fn run(app: &mut Texts, ui: &mut Ui<Texts>, l: &mut Line) {
             ui.set_menu(at, move |_, at| {
                 let here = Msg::Say("picked at".to_owned());
                 let mut rows = vec![MenuItem::new(format!("{},{}", at.x, at.y), here)];
-                rows.extend(items(&spec));
+                rows.extend(menu_items(&spec));
                 rows
             });
         }
@@ -596,7 +830,10 @@ fn run(app: &mut Texts, ui: &mut Ui<Texts>, l: &mut Line) {
             theme.shadow = tinted.then_some(theme.border);
             ui.set_theme(theme);
         }
-        verb => panic!("no verb {verb}"),
+        "unlit" => app.typed.unlit = true,
+        "clipboard" => l.text().clone_into(&mut app.clipboard.borrow_mut()),
+        "field" | "tree" => add_typed(ui, app, &verb, l),
+        verb => drive(ui, app, verb, l),
     }
 }
 
@@ -623,6 +860,15 @@ fn port(script: &Script) -> Reply {
                 let size = Size { w: l.int(), h: l.int() };
                 ui = Ui::new(size.w, size.h);
                 ui.set_clock(qxtui::anim::Clock::Virtual(Duration::ZERO));
+                app = Texts { log: app.log.clone(), ..Texts::default() };
+                let (events, clipboard) = (app.events.clone(), app.clipboard.clone());
+                ui.set_clipboard(
+                    move |text| {
+                        // writing to a String cannot fail
+                        _ = writeln!(events.borrow_mut(), "copy {}", hex(text));
+                    },
+                    move || Some(clipboard.borrow().clone()),
+                );
                 let headless = HeadlessTerminal::new(size).expect("a terminal");
                 terminal = Some(headless.handle());
                 ui.connect(Scripted(headless, app.log.clone())).expect("connects");
@@ -633,11 +879,6 @@ fn port(script: &Script) -> Reply {
                 ui.ask_mode(b"\x1b[?2004h");
                 ui.drain();
                 terminal.as_ref().expect("new comes first").take_output();
-                app.numbers.clear();
-                app.ids.clear();
-                app.texts.clear();
-                app.controls.clear();
-                app.timers.clear();
                 app.ids.push(ui.root(Container::column()).raw());
                 app.numbers.insert(app.ids[0], 0);
                 app.texts.push(String::new());
@@ -654,7 +895,15 @@ fn port(script: &Script) -> Reply {
             "frame" => {
                 ui.turn(&mut app);
                 ui.drain();
-                let next = ui.next_deadline().map_or("-".into(), |at| at.as_millis().to_string());
+                for event in std::mem::take(&mut *app.events.borrow_mut()).lines() {
+                    app.log.say(event);
+                }
+                // a drag of the original's has its timer all along, the port's only at an edge
+                let next = match ui.next_deadline() {
+                    _ if ui.drag().is_some() => "drag".into(),
+                    Some(at) => at.as_millis().to_string(),
+                    None => "-".into(),
+                };
                 app.log.say(format!("next {next} animating {}", u8::from(ui.animating())));
                 reply.push(std::mem::take(&mut *app.log.0.lock().unwrap()).into_bytes());
                 let handle = terminal.as_ref().expect("new comes first");
@@ -667,20 +916,71 @@ fn port(script: &Script) -> Reply {
     reply
 }
 
+/// The kinds of `add`, and the two that have verbs of their own.
+const LABEL: i32 = 2;
+/// A `Control` of the input steps: what `add` calls it.
+const CONTROL: i32 = 4;
+const PROBE: i32 = 3;
+// made by verbs of their own, these two only have to differ from what `add` makes
+const FIELD: i32 = 5;
+const TREE: i32 = 6;
+
 struct Made {
     parent: Option<usize>,
-    label: bool,
-    probe: bool,
+    kind: i32,
     gone: bool,
+    tree: Tree,
     /// An overlay or a part of one: only the overlay's own steps are about it.
     overlay: bool,
+}
+
+impl Made {
+    fn new(parent: Option<usize>, kind: i32) -> Self {
+        Self { parent, kind, gone: false, overlay: false, tree: Tree::default() }
+    }
+
+    /// A widget of an overlay: only the overlay's own steps are about it.
+    fn in_overlay(mut self) -> Self {
+        self.overlay = true;
+        self
+    }
+
+    fn holds(&self) -> bool {
+        !matches!(self.kind, LABEL | FIELD | TREE)
+    }
+}
+
+/// What the generator knows of a tree: the nodes it has, in preorder.
+#[derive(Default)]
+struct Tree {
+    nodes: Vec<Seen>,
+    /// Selected folders mark their rows, which the C# gets wrong once the folder is above the
+    /// view or inside another selected one: such a tree has one node selected, in view
+    /// (parity/DIVERGENCES.md).
+    descend: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Seen {
+    key: i32,
+    depth: usize,
 }
 
 struct Gen {
     rng: Rng,
     made: Vec<Made>,
     size: (i32, i32),
+    /// The last key given to a tree's node.
+    node_keys: i32,
     ctrl_wheel: bool,
+    /// Trees without folders, so that a gesture may come up anywhere. A click opens or closes
+    /// the folder under the release, and were that above the cursor, the original's selection,
+    /// a row number, would move to another node (parity/DIVERGENCES.md).
+    flat: bool,
+    /// A gesture comes up where it went down, and no more than one node is ever selected: a
+    /// folder closed over all of a selection is itself selected in the port
+    /// (parity/DIVERGENCES.md). Flat trees are where several are.
+    homing: bool,
     /// Overlays fold in and out in this script.
     animate: bool,
     /// Timers and jobs made, so that no key is used twice.
@@ -733,8 +1033,163 @@ impl Gen {
         (!fit.is_empty()).then(|| *self.rng.pick(&fit))
     }
 
+    /// The fields of one node of a tree at `depth`.
+    fn node(&mut self, depth: usize, nodes: &mut Vec<Seen>) -> String {
+        self.node_keys += 1;
+        let key = self.node_keys;
+        nodes.push(Seen { key, depth });
+        let open = u8::from(!self.rng.one_in(4));
+        let roles = ROLES.len() as i32;
+        let role = if self.rng.one_in(5) { self.rng.below(roles) } else { -1 };
+        let glyph = if self.rng.one_in(6) { *self.rng.pick(&["*", "M", "好"]) } else { "" };
+        let glyph_role = if self.rng.one_in(6) { self.rng.below(roles) } else { -1 };
+        let label = self.text();
+        let detail = if self.rng.one_in(5) { self.text() } else { String::new() };
+        format!(
+            "{depth} {key} {open} {role} {} {glyph_role} {} {}",
+            Script::quote(glyph),
+            Script::quote(&label),
+            Script::quote(&detail)
+        )
+    }
+
+    /// `count` nodes in preorder, none above depth `top`.
+    fn nodes(&mut self, top: usize, count: i32, nodes: &mut Vec<Seen>) -> String {
+        let mut line = String::new();
+        let mut depth = top;
+        for i in 0..count {
+            if i > 0 && !self.flat {
+                depth = match self.rng.below(5) {
+                    0 | 1 => depth + 1,
+                    2 | 3 => depth,
+                    _ => top + self.rng.below((depth - top) as i32 + 1) as usize,
+                };
+            }
+            line.push(' ');
+            line.push_str(&self.node(depth, nodes));
+        }
+        line
+    }
+
+    fn value(&mut self) -> String {
+        const CHARS: &[char] = &['a', 'b', 'c', ' ', ' ', 'é', '…', '你', '好', '-', '\n'];
+        let most = *self.rng.pick(&[1, 4, 12, 40]);
+        (0..self.rng.below(most)).map(|_| *self.rng.pick(CHARS)).collect()
+    }
+
+    /// A new field or tree.
+    fn add_typed(&mut self, kind: i32) -> String {
+        let parent = self.pick_shown(Made::holds).expect("the root stays");
+        let width = if self.rng.one_in(3) { self.rng.below(20) } else { -1 };
+        let height = if self.rng.one_in(3) { self.rng.below(7) } else { -1 };
+        let grow = *self.rng.pick(&[0, 1, 1, 2]);
+        let id = self.made.len();
+        let mut made = Made::new(Some(parent), kind);
+        let line = if kind == FIELD {
+            let multiline = u8::from(self.rng.one_in(2));
+            let mask = if self.rng.one_in(6) { "•" } else { "" };
+            let hint = if self.rng.one_in(2) { self.text() } else { String::new() };
+            format!(
+                "field {id} {parent} {width} {height} {grow} {multiline} {} {}",
+                Script::quote(mask),
+                Script::quote(&hint)
+            )
+        } else {
+            // a flat tree has no folder to close over a selection, not even a shown root
+            let root_shown = u8::from(!self.rng.one_in(3) && !self.flat);
+            // nor do the input scripts, whose wheel and clicks go where they please
+            made.tree.descend = self.rng.one_in(2) && !(self.flat || self.homing);
+            let bar = u8::from(!self.rng.one_in(4));
+            let unfocused = u8::from(self.rng.one_in(2));
+            let scroll_off = if self.rng.one_in(4) { self.rng.below(4) } else { 0 };
+            let empty = if self.rng.one_in(2) { "nothing" } else { "" };
+            let most = *self.rng.pick(&[1, 4, 12, 30]);
+            let below = self.rng.below(most);
+            let mut nodes = Vec::new();
+            let root = self.node(0, &mut nodes);
+            let rest = self.nodes(1, below, &mut nodes);
+            made.tree.nodes = nodes;
+            format!(
+                "tree {id} {parent} {width} {height} {grow} {root_shown} {} {bar} {unfocused} \
+                 {scroll_off} {} {} {root}{rest}",
+                u8::from(made.tree.descend),
+                Script::quote(empty),
+                below + 1
+            )
+        };
+        self.made.push(made);
+        line
+    }
+
+    fn drive_field(&mut self) -> Option<String> {
+        let at = self.pick(|m| m.kind == FIELD)?;
+        Some(if self.rng.one_in(3) {
+            format!("range {at} {} {}", self.rng.below(30), self.rng.below(20))
+        } else {
+            format!("value {at} {}", Script::quote(&self.value()))
+        })
+    }
+
+    /// A node of the tree `at`, the near ones more often.
+    fn node_of(&mut self, at: usize) -> i32 {
+        let count = self.made[at].tree.nodes.len() as i32;
+        let near = if self.rng.one_in(2) { count.min(5) } else { count };
+        let i = self.rng.below(near) as usize;
+        self.made[at].tree.nodes[i].key
+    }
+
+    fn drive_tree(&mut self) -> Option<String> {
+        let at = self.pick(|m| m.kind == TREE)?;
+        let descend = self.made[at].tree.descend;
+        Some(match self.rng.below(if descend { 6 } else { 11 }) {
+            // rows change only under the first row, the one selected
+            0 => {
+                format!("top {at}\nopen {at} {} {}\ntop {at}", self.node_of(at), self.rng.below(2))
+            }
+            1 => {
+                let key = self.node_of(at);
+                let nodes = &self.made[at].tree.nodes;
+                let i = nodes.iter().position(|n| n.key == key).expect("a node of the tree");
+                let depth = nodes[i].depth;
+                let under = nodes[i + 1..].iter().take_while(|n| n.depth > depth).count();
+                let count = self.rng.below(7);
+                let mut new = Vec::new();
+                // their depths are counted from the node
+                let line = self.nodes(1, count, &mut new);
+                for seen in &mut new {
+                    seen.depth += depth;
+                }
+                self.made[at].tree.nodes.splice(i + 1..i + 1 + under, new);
+                format!("top {at}\nkids {at} {key} {count}{line}\ntop {at}")
+            }
+            2 => format!("label {at} {} {}", self.node_of(at), Script::quote(&self.text())),
+            3 => format!("top {at}"),
+            4 => format!("clear {at}"),
+            5 => format!("goto {at} {}", self.node_of(at)),
+            6 => {
+                let count = self.rng.below(if self.homing { 2 } else { 4 });
+                let keys: String = (0..count).map(|_| format!(" {}", self.node_of(at))).collect();
+                format!("pick {at} {count}{keys}")
+            }
+            7 => {
+                let on = self.rng.below(2) * i32::from(!self.homing);
+                format!("mark {at} {} {on}", self.node_of(at))
+            }
+            8 | 9 => format!("scroll {at} {}", self.rng.range(-8, 8)),
+            // a move that leaves the selection where it is, so that the two part
+            _ => {
+                let verb = if self.homing { "scroll" } else { "move" };
+                format!("{verb} {at} {}", self.rng.range(-8, 8))
+            }
+        })
+    }
+
     fn add(&mut self) -> String {
-        let parent = self.pick_shown(|m| !m.label).expect("the root stays");
+        if self.rng.one_in(4) {
+            let kind = if self.rng.one_in(2) { FIELD } else { TREE };
+            return self.add_typed(kind);
+        }
+        let parent = self.pick_shown(Made::holds).expect("the root stays");
         let kind = self.rng.pick(&[0, 1, 2, 2, 2, 3]);
         let kind = *kind;
         let size = self.size();
@@ -745,8 +1200,7 @@ impl Gen {
         let inset = *inset;
         let text = self.text();
         let id = self.made.len();
-        let (label, probe) = (kind == 2, kind == 3);
-        self.made.push(Made { parent: Some(parent), label, probe, gone: false, overlay: false });
+        self.made.push(Made::new(Some(parent), kind));
         format!("add {id} {parent} {kind} {size} {pad} {fg} {bg} {inset} {}", Script::quote(&text))
     }
 
@@ -760,7 +1214,7 @@ impl Gen {
             }
             1 => format!("cancel {}", self.rng.below(self.keys.max(1))),
             2 => format!("post {}", Script::quote("cancel 0")),
-            _ => match self.pick(|m| m.label) {
+            _ => match self.pick(|m| m.kind == LABEL) {
                 Some(at) => format!("text {at} {}", Script::quote(&self.text())),
                 None => "cancel 0".into(),
             },
@@ -786,11 +1240,11 @@ impl Gen {
             }
             3 => format!("cancel {}", self.rng.below(self.keys.max(1))),
             4 => {
-                let at = self.pick_shown(|m| m.probe)?;
+                let at = self.pick_shown(|m| m.kind == PROBE)?;
                 format!("own {at} {} {}", self.key(), self.interval())
             }
             5 => {
-                let at = self.pick(|m| m.label)?;
+                let at = self.pick(|m| m.kind == LABEL)?;
                 let (from, to) = (self.rng.range(-9, 9), self.rng.range(-9, 90));
                 let duration = *self.rng.pick(&[0, 16, 100, 500]);
                 let easing = self.rng.below(7);
@@ -805,7 +1259,7 @@ impl Gen {
             6 => {
                 // to one that is gone too
                 let probes: Vec<usize> =
-                    (0..self.made.len()).filter(|&i| self.made[i].probe).collect();
+                    (0..self.made.len()).filter(|&i| self.made[i].kind == PROBE).collect();
                 if probes.is_empty() {
                     return None;
                 }
@@ -835,7 +1289,7 @@ impl Gen {
             }
             10 if self.rng.one_in(2) => Self::reattach(),
             11 | 12 => {
-                let at = self.pick(|m| m.probe)?;
+                let at = self.pick(|m| m.kind == PROBE)?;
                 format!("break {at} {}", u8::from(self.rng.one_in(2)))
             }
             _ => "frame".into(),
@@ -851,7 +1305,9 @@ impl Gen {
 
     /// A change to the tree or the screen.
     fn untimed_step(&mut self) -> Option<String> {
-        Some(match self.rng.below(24) {
+        Some(match self.rng.below(32) {
+            24..=28 => return self.drive_tree(),
+            29..=31 => return self.drive_field(),
             0..=4 => self.add(),
             5 => {
                 let at = self.pick_shown(|m| m.parent.is_some())?;
@@ -869,7 +1325,7 @@ impl Gen {
             }
             7 | 8 => {
                 let at = self.pick(|_| true).filter(|&at| at != 0)?;
-                let to = self.pick_shown(|m| !m.label)?;
+                let to = self.pick_shown(Made::holds)?;
                 // on screen, or all of what was taken off
                 if self.under(to, at) || !self.shown(at) && self.made[at].parent.is_some() {
                     return None;
@@ -878,7 +1334,7 @@ impl Gen {
                 format!("attach {to} {at}")
             }
             9..=13 => {
-                let at = self.pick(|m| m.label)?;
+                let at = self.pick(|m| m.kind == LABEL)?;
                 format!("text {at} {}", Script::quote(&self.text()))
             }
             14 => {
@@ -918,7 +1374,10 @@ fn generator(seed: u64) -> Gen {
         rng,
         made: Vec::new(),
         size: (0, 0),
+        node_keys: 0,
         ctrl_wheel: false,
+        flat: false,
+        homing: false,
         keys: 0,
         jobs: Vec::new(),
         animate: false,
@@ -930,8 +1389,7 @@ fn a_whole_app_shows_and_writes_what_the_csharp_one_does() {
     let mut oracle = Oracle::start();
     let mut g = generator(0x0c1b);
     for _ in 0..2500 {
-        g.made =
-            vec![Made { parent: None, label: false, probe: false, gone: false, overlay: false }];
+        g.made = vec![Made::new(None, 1)];
         (g.keys, g.jobs) = (0, Vec::new());
         g.size = (g.rng.range(1, 40), g.rng.range(1, 12));
         let mut script = Script::new("screen");
@@ -961,18 +1419,12 @@ fn a_whole_app_shows_and_writes_what_the_csharp_one_does() {
 /// The script's words for input, on top of [`Gen`]'s.
 impl Gen {
     fn control(&mut self) -> String {
-        let parent = self.pick_shown(|m| !m.label).expect("the root stays");
+        let parent = self.pick_shown(Made::holds).expect("the root stays");
         let id = self.made.len();
-        self.made.push(Made {
-            parent: Some(parent),
-            label: false,
-            probe: false,
-            gone: false,
-            overlay: false,
-        });
+        self.made.push(Made::new(Some(parent), CONTROL));
         let size = self.size();
         let mut lines = format!("add {id} {parent} 4 {size} 0 0 -1 0 \"\"");
-        _ = write!(lines, "\nflags {id} {}", self.rng.below(512));
+        _ = write!(lines, "\nflags {id} {}", self.rng.below(1024));
         if self.rng.one_in(3) {
             _ = write!(lines, "\nresizable {id} {}", self.rng.below(4));
         }
@@ -1001,8 +1453,18 @@ impl Gen {
     /// A button going down, moving and coming up, with frames here and there.
     fn gesture(&mut self) -> String {
         let button = *self.rng.pick(&[0, 0, 0, 0, 2, 2, 2, 1, 128]);
-        let held = if self.rng.one_in(6) { *self.rng.pick(&[4, 8, 16]) } else { 0 };
+        // flat trees are where a run of rows is selected from an anchor
+        let mut held = if self.rng.one_in(if self.flat { 2 } else { 6 }) {
+            *self.rng.pick(if self.flat { &[4, 4, 8, 16][..] } else { &[4, 8, 16] })
+        } else {
+            0
+        };
+        // Shift and Ctrl select several
+        if self.homing && held != 8 {
+            held = 0;
+        }
         let mut at = self.cell();
+        let down = at;
         let mut lines = vec![Self::said(&Self::report(at, button + held, false))];
         for _ in 0..self.rng.below(4) {
             at = if self.rng.one_in(3) { self.cell() } else { self.near(at) };
@@ -1010,6 +1472,13 @@ impl Gen {
             lines.push(Self::said(&Self::report(at, button + 32 + mods, false)));
             if self.rng.one_in(3) {
                 lines.push("frame".into());
+            }
+            // held still for some beats of the scrolling under a drag
+            if self.rng.one_in(3) {
+                for _ in 0..self.rng.range(1, 4) {
+                    let ms = self.rng.pick(&[30, 69, 70, 71, 120, 200]);
+                    lines.push(format!("tick {ms}\nframe"));
+                }
             }
             if self.rng.one_in(12) {
                 lines.push(Self::said(self.rng.pick(&["\x1b[27u", "\t", "a"])));
@@ -1021,10 +1490,13 @@ impl Gen {
             1 => {}
             _ => {
                 let mods = if self.rng.one_in(6) { 16 } else { held };
+                if self.homing {
+                    at = down;
+                }
                 lines.push(Self::said(&Self::report(at, button + mods, true)));
                 // a second click in the same place
                 if self.rng.one_in(4) {
-                    lines.push(format!("tick {}", self.rng.pick(&[0, 200, 449, 450, 600])));
+                    lines.push(format!("tick {}", self.rng.pick(&[0, 100, 200, 449, 450, 600])));
                     lines.push(Self::said(&Self::report(at, button, false)));
                     lines.push(Self::said(&Self::report(at, button, true)));
                 }
@@ -1159,17 +1631,6 @@ impl Gen {
     }
 }
 
-/// The C#'s last line of what happened says when a timer is next due: it has one while a drag
-/// runs and flashes what is clicked, neither of which the port does yet.
-fn untimed(mut reply: Reply) -> Reply {
-    for part in reply.iter_mut().step_by(3) {
-        let end = part.len().saturating_sub(1);
-        let from = part[..end].iter().rposition(|&b| b == b'\n').map_or(0, |at| at + 1);
-        part.truncate(from);
-    }
-    reply
-}
-
 /// The script and the replies without the `attach` steps the oracle says it left out.
 fn without_refused(script: &Script, mut reply: Reply) -> (Script, Reply) {
     let mut refused = Vec::new();
@@ -1203,11 +1664,13 @@ fn keys_mouse_and_paste_reach_the_widgets_the_csharp_one_gives_them_to() {
     let mut oracle = Oracle::start();
     let mut g = generator(0x0a2);
     for _ in 0..2500 {
-        g.made =
-            vec![Made { parent: None, label: false, probe: false, gone: false, overlay: false }];
+        g.made = vec![Made::new(None, 1)];
         (g.keys, g.jobs) = (0, Vec::new());
         g.size = (g.rng.range(4, 40), g.rng.range(2, 12));
         g.ctrl_wheel = g.rng.one_in(2);
+        // no folders: a mouse here goes anywhere, and would close one over the selection
+        // (parity/DIVERGENCES.md, "Tree view")
+        g.flat = true;
         let mut script = Script::new("screen");
         let push = |script: &mut Script, lines: String| {
             for line in lines.split('\n') {
@@ -1215,6 +1678,8 @@ fn keys_mouse_and_paste_reach_the_widgets_the_csharp_one_gives_them_to() {
             }
         };
         script.push(format!("new {} {}", g.size.0, g.size.1));
+        // a row lit under the pointer differs on purpose (parity/DIVERGENCES.md, "Tree view")
+        script.push("unlit");
         for _ in 0..g.rng.range(1, 7) {
             let lines = g.control();
             push(&mut script, lines);
@@ -1234,8 +1699,78 @@ fn keys_mouse_and_paste_reach_the_widgets_the_csharp_one_gives_them_to() {
         for bytes in want.iter_mut().skip(1).step_by(3) {
             *bytes = unparked(std::mem::take(bytes));
         }
-        let (script, want) = without_refused(&script, untimed(want));
-        assert_replies(&script, &want, &untimed(port(&script)));
+        let (script, want) = without_refused(&script, want);
+        assert_replies(&script, &want, &port(&script));
+    }
+}
+
+/// Words for the fields and trees to take.
+impl Gen {
+    fn editing(&mut self) -> String {
+        const KEYS: &[&str] = &[
+            "a",
+            "b",
+            "x y",
+            " ",
+            "中",
+            "é",
+            "\r",
+            "\r",
+            "\t",
+            "\x1b[Z",
+            "\x1b[27u",
+            "\x1b[13;2u",
+            "\x1b[A",
+            "\x1b[B",
+            "\x1b[C",
+            "\x1b[D",
+            "\x1b[H",
+            "\x1b[F",
+            "\x1b[5~",
+            "\x1b[6~",
+            "\x1b[1;2D",
+            "\x1b[1;2C",
+            "\x1b[1;2A",
+            "\x1b[1;2B",
+            "\x1b[1;5D",
+            "\x1b[1;6C",
+            "\x7f",
+            "\x1b[3~",
+            "\x01",
+            "\x16",
+            "\x18",
+            "\x1a",
+            "\x19",
+            "\x17",
+            "\x15",
+            "\x1b[200~two\nlines\x1b[201~",
+        ];
+        let mut bytes = String::new();
+        for _ in 0..self.rng.range(1, 5) {
+            bytes.push_str(self.rng.pick(KEYS));
+        }
+        Self::said(&bytes)
+    }
+
+    fn editing_step(&mut self) -> Option<String> {
+        Some(match self.rng.below(20) {
+            0..=5 => self.gesture(),
+            6..=10 => self.editing() + "\nframe",
+            11 => {
+                let at = self.cell();
+                let turn = *self.rng.pick(&[64, 65, 65]);
+                Self::said(&Self::report(at, turn, false))
+            }
+            12 => {
+                let at = self.cell();
+                Self::said(&Self::report(at, 35, false)) + "\nframe"
+            }
+            13 => format!("focus {}", self.pick_shown(|m| m.kind == FIELD || m.kind == TREE)?),
+            14 => format!("clipboard {}", Script::quote(&self.value())),
+            15 | 16 => self.drive_tree()?,
+            17 => self.drive_field()?,
+            _ => self.untimed_step()?,
+        })
     }
 }
 
@@ -1272,13 +1807,7 @@ impl Gen {
 
     fn modal(&mut self) -> String {
         let id = self.made.len();
-        self.made.push(Made {
-            parent: None,
-            label: true,
-            probe: false,
-            gone: false,
-            overlay: true,
-        });
+        self.made.push(Made::new(None, LABEL).in_overlay());
         let backdrop = self.rng.pick(&[0, 0, 1, 2, 2]);
         let body = *self.rng.pick(&[0, 0, 1, 3, 9]);
         let flag = |g: &mut Self, one: i32| u8::from(g.rng.one_in(one));
@@ -1310,19 +1839,13 @@ impl Gen {
         );
         if (body > 0 || fit != "-1 -1") && self.rng.one_in(2) {
             let child = self.made.len();
-            self.made.push(Made {
-                parent: Some(id),
-                label: false,
-                probe: false,
-                gone: false,
-                overlay: true,
-            });
+            self.made.push(Made::new(Some(id), CONTROL).in_overlay());
             if self.rng.one_in(3) {
                 let rows = Script::quote(&self.items()).to_string();
                 _ = write!(script, "\nadd {child} {id} 5 -1 -1 1 0 0 0 -1 0 {rows}");
             } else {
                 _ = write!(script, "\nadd {child} {id} 4 -1 -1 0 0 0 0 -1 0 \"\"");
-                _ = write!(script, "\nflags {child} {}", self.rng.below(512));
+                _ = write!(script, "\nflags {child} {}", self.rng.below(1024));
             }
             if self.rng.one_in(2) {
                 _ = write!(script, "\nfocus {child}");
@@ -1354,13 +1877,7 @@ impl Gen {
         Some(match self.rng.below(26) {
             24 => {
                 let id = self.made.len();
-                self.made.push(Made {
-                    parent: Some(0),
-                    label: true,
-                    probe: false,
-                    gone: false,
-                    overlay: false,
-                });
+                self.made.push(Made::new(Some(0), LABEL));
                 let rows = Script::quote(&self.items()).to_string();
                 format!("add {id} 0 5 -1 -1 1 0 0 0 -1 0 {rows}\nframe")
             }
@@ -1417,12 +1934,58 @@ impl Gen {
 }
 
 #[test]
+fn fields_and_trees_take_keys_and_mouse_as_the_csharp_ones_do() {
+    let mut oracle = Oracle::start();
+    let mut g = generator(0x0c2);
+    for _ in 0..2500 {
+        g.made = vec![Made::new(None, 1)];
+        g.size = (g.rng.range(4, 40), g.rng.range(2, 12));
+        // something to drag onto the trees, which then have no folders
+        g.flat = g.rng.one_in(3);
+        g.homing = !g.flat;
+        let mut script = Script::new("screen");
+        let push = |script: &mut Script, lines: String| {
+            for line in lines.split('\n') {
+                script.push(line);
+            }
+        };
+        script.push(format!("new {} {}", g.size.0, g.size.1));
+        // the port paints a tree again for any key it used, the original only when it changed:
+        // a band left behind by the pointer goes sooner (the mouse test lights the rows)
+        script.push("unlit");
+        for _ in 0..g.rng.range(1, 4) {
+            let kind = if g.rng.one_in(2) { FIELD } else { TREE };
+            let lines = g.add_typed(kind);
+            push(&mut script, lines);
+        }
+        if g.flat {
+            let lines = g.control();
+            push(&mut script, lines);
+            // a source of drags that keeps the pointer
+            script.push(format!("flags {} {}", g.made.len() - 1, 64 + 4 + 2));
+        }
+        script.push("frame");
+        for _ in 0..24 {
+            if let Some(lines) = g.editing_step() {
+                push(&mut script, lines);
+            }
+        }
+        script.push("frame");
+        let mut want: Reply = oracle.ask(&script);
+        for bytes in want.iter_mut().skip(1).step_by(3) {
+            *bytes = unparked(std::mem::take(bytes));
+        }
+        let (script, want) = without_refused(&script, want);
+        assert_replies(&script, &want, &port(&script));
+    }
+}
+
+#[test]
 fn modals_menus_and_tooltips_look_and_answer_as_the_csharp_ones_do() {
     let mut oracle = Oracle::start();
     let mut g = generator(0x0a3);
     for _ in 0..1500 {
-        g.made =
-            vec![Made { parent: None, label: false, probe: false, gone: false, overlay: false }];
+        g.made = vec![Made::new(None, 1)];
         (g.keys, g.jobs) = (0, Vec::new());
         g.size = (g.rng.range(10, 60), g.rng.range(4, 18));
         g.ctrl_wheel = g.rng.one_in(2);
@@ -1489,7 +2052,7 @@ fn modals_menus_and_tooltips_look_and_answer_as_the_csharp_ones_do() {
         for bytes in want.iter_mut().skip(1).step_by(3) {
             *bytes = unparked(std::mem::take(bytes));
         }
-        let (script, want) = without_refused(&script, untimed(want));
-        assert_replies(&script, &want, &untimed(port(&script)));
+        let (script, want) = without_refused(&script, want);
+        assert_replies(&script, &want, &port(&script));
     }
 }
