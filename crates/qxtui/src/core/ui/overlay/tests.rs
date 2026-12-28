@@ -286,7 +286,7 @@ fn closing_the_last_overlay_sends_what_the_writer_had_not_taken() {
     let row = (0..8).rev().find(|&y| rig.row(y).starts_with("TTTT")).expect("a free row");
     // a frame put together that the writer never got
     rig.ui.base.write_text(0, row, "late", TextStyle::default());
-    rig.ui.compose_layers(false);
+    rig.ui.compose_layers();
     rig.ui.close(modal);
     rig.frame();
     terminal.feed(&rig.out);
@@ -1905,4 +1905,158 @@ fn a_field_in_an_overlay_stands_out_from_its_ground() {
         assert_ne!(rig.bg(x, y), rig.bg(x, chip - 1), "{panel:?}");
         assert!(rig.ui.get(field).is_some());
     }
+}
+
+/// Rows of text on a mix of grounds, for the screen under the overlays.
+struct Noise {
+    rows: Vec<(char, Color, Color)>,
+}
+
+impl Styled for Noise {}
+
+impl Widget<Shell> for Noise {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, Shell>, canvas: &mut Canvas<'_>) {
+        let size = canvas.size();
+        for y in 0..size.h {
+            let (ch, fg, bg) = self.rows[y as usize % self.rows.len()];
+            for x in 0..size.w {
+                if let Some(at) = canvas.cell(x, y) {
+                    *at = Cell::new(if x % 3 == 0 { ch } else { '.' }, fg, bg);
+                }
+            }
+        }
+    }
+}
+
+fn below(seed: &mut u64, n: i32) -> i32 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    (*seed % n as u64) as i32
+}
+
+#[test]
+fn composing_the_written_rows_gives_the_cells_of_composing_the_whole_screen() {
+    let colours = [Color::DEFAULT, Color::palette(1), Color::palette(236), Color::rgb(90, 60, 30)];
+    for scenario in 0..300 {
+        let mut seed = 0x9e37_79b9_u64 + scenario * 7919;
+        let seed = &mut seed;
+        let (mut rig, _) = Rig::new(30, 12);
+        let root = rig.ui.root(Container::column());
+        let noise = rig.ui.add(root, Noise { rows: vec![('a', colours[1], colours[0]); 12] });
+        rig.ui.style_mut(noise).unwrap().grow = 1.0;
+        let animate = below(seed, 3) == 0;
+        rig.ui.set_overlay_settings(OverlaySettings { animate, ..rig.ui.overlay_settings() });
+        if animate {
+            rig.step = Duration::from_millis(30);
+        }
+        let mut modals: Vec<Id<Modal<Shell>>> = Vec::new();
+        let mut done = Vec::new();
+        for _ in 0..30 {
+            modals.retain(|&id| rig.ui.get(id).is_some());
+            let which = below(seed, modals.len().max(1) as i32) as usize;
+            let act = below(seed, 14);
+            done.push(act);
+            match act {
+                0..=2 => {
+                    let row = below(seed, 12) as usize;
+                    let (fg, bg) = (below(seed, 4) as usize, below(seed, 4) as usize);
+                    let ch = char::from(b'a' + below(seed, 26) as u8);
+                    rig.ui.get_mut(noise).unwrap().rows[row] = (ch, colours[fg], colours[bg]);
+                    rig.ui.invalidate(noise);
+                }
+                3 if modals.len() < 3 => {
+                    let backdrop = [Backdrop::Dim, Backdrop::None][below(seed, 2) as usize];
+                    let mut modal = Modal::new("m").line("one").chip("yes").chip("no");
+                    modal.backdrop = backdrop;
+                    modal.body_rows = below(seed, 2);
+                    let body = modal.body_rows > 0;
+                    let modal = rig.open(modal);
+                    if body {
+                        let field = rig.ui.add(modal, TextField::new());
+                        rig.ui.focus(field);
+                    }
+                    modals.push(modal);
+                }
+                4 if !modals.is_empty() => rig.ui.close(modals.remove(which)),
+                5 if !modals.is_empty() => {
+                    let modal = modals[which];
+                    let offset = Point::new(below(seed, 30) - 15, below(seed, 10) - 5);
+                    rig.ui.get_mut(modal).unwrap().offset = offset;
+                    rig.ui.invalidate(modal);
+                }
+                6 if !modals.is_empty() => {
+                    let modal = modals[which];
+                    let line = "x".repeat(below(seed, 12) as usize);
+                    rig.ui.get_mut(modal).unwrap().lines = vec![line];
+                    rig.ui.invalidate(modal);
+                }
+                7 => rig.key(&typed('q')),
+                8 => rig.ui.resize(20 + below(seed, 20), 6 + below(seed, 8)),
+                9 => rig.mouse(MouseKind::Motion, 3, below(seed, 30), below(seed, 12)),
+                10 => {
+                    let mut settings = rig.ui.overlay_settings();
+                    settings.shadows = !settings.shadows;
+                    rig.ui.set_overlay_settings(settings);
+                }
+                11 => {
+                    let mut theme = rig.ui.theme().clone();
+                    theme.shadow_style =
+                        [ShadowStyle::Block, ShadowStyle::Soft][below(seed, 2) as usize];
+                    theme.panel_bg = colours[below(seed, 4) as usize];
+                    rig.ui.set_theme(theme);
+                }
+                12 => {
+                    let at = Point::new(below(seed, 25), below(seed, 8));
+                    let items = (0..3).map(|i| item(&format!("item {i}"))).collect();
+                    rig.ui.open(menu(items, at.x, at.y));
+                }
+                _ => rig.key(&KeyEvent::of(Key::Escape)),
+            }
+            rig.frame();
+            if rig.ui.overlays.shown().is_none() {
+                continue;
+            }
+            let written = rig.ui.screen().cells().to_vec();
+            rig.ui.overlays.live = false;
+            rig.ui.compose_layers();
+            let whole = rig.ui.screen().cells();
+            let width = rig.ui.size().w as usize;
+            if let Some(at) = written.iter().zip(whole).position(|(a, b)| a != b) {
+                panic!(
+                    "scenario {scenario}, cell {},{}: {:?} for {:?}, after {done:?}",
+                    at % width,
+                    at / width,
+                    written[at],
+                    whole[at]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_new_theme_shows_in_a_shadow_over_rows_nothing_paints() {
+    let mut ui: Ui<Shell> = Ui::new(30, 12);
+    ui.set_clock(Clock::Virtual(Duration::ZERO));
+    ui.set_overlay_settings(OverlaySettings {
+        animate: false,
+        shadows: true,
+        ..ui.overlay_settings()
+    });
+    ui.root(Container::column());
+    ui.open(Modal::new("t").line("x").backdrop(Backdrop::None));
+    let (mut app, mut out) = (Shell::default(), Vec::new());
+    let mut theme = ui.theme().clone();
+    theme.shadow = Some(Color::palette(17));
+    ui.set_theme(theme.clone());
+    ui.frame(&mut app, &mut out);
+    let shaded = |ui: &Ui<Shell>, color| ui.screen().cells().iter().any(|c| c.bg == color);
+    assert!(shaded(&ui, Color::palette(17)));
+    theme.shadow = Some(Color::palette(52));
+    ui.set_theme(theme);
+    ui.frame(&mut app, &mut out);
+    assert!(!shaded(&ui, Color::palette(17)));
 }

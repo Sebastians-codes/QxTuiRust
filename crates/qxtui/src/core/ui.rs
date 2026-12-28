@@ -966,6 +966,8 @@ impl<A: App> Ui<A> {
 
     pub fn set_theme(&mut self, theme: Theme) {
         self.store.theme = theme;
+        // a shadow reaches rows that no widget paints
+        self.overlays.lay_again();
         self.invalidate_all();
     }
 
@@ -1179,7 +1181,7 @@ impl<A: App> Ui<A> {
         }
         let changed = std::mem::take(&mut self.overlays.changed);
         if painted || laid_out || settled || changed {
-            self.compose_layers(changed);
+            self.compose_layers();
         }
         if painted || laid_out || settled || changed || self.unsent {
             self.unsent = !self.host.as_ref().is_none_or(|host| host.make_way(&mut self.renderer));
