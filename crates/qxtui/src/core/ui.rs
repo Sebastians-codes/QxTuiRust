@@ -1188,7 +1188,7 @@ impl<A: App> Ui<A> {
     }
 
     /// Hands `message` to the app once everything already waiting has been delivered.
-    fn hand_on(&mut self, message: A::Msg) {
+    pub(crate) fn hand_on(&mut self, message: A::Msg) {
         self.tasks.push_back(Task::Update(message));
     }
 

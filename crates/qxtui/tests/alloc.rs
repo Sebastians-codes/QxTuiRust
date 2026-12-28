@@ -12,7 +12,8 @@ use qxtui::terminal::{HeadlessTerminal, KeyEvent};
 use qxtui::text::syntax::{SyntaxLines, for_name};
 use qxtui::widgets::{
     BarButton, Container, Finder, FinderItem, FinderPreview, Label, Menu, MenuBar, Modal, Picker,
-    Prompt, Suggestion, TabStrip, TextField, TreeItem, TreeView,
+    Prompt, Setting, SettingsSection, SettingsView, Suggestion, TabStrip, TextField, TreeItem,
+    TreeView,
 };
 
 struct Counting;
@@ -182,6 +183,44 @@ fn whole_frames_of_a_long_list_and_a_prompt_are_drawn_without_allocating() {
             out.clear();
             ui.invalidate(list);
             ui.invalidate(prompt);
+            ui.frame(&mut app, &mut out);
+        }
+    });
+    assert_eq!((steady, painted), (0, 0));
+}
+
+#[test]
+fn whole_frames_of_a_settings_page_are_drawn_without_allocating() {
+    let (mut ui, mut app) = (Ui::new(100, 30), Game::default());
+    ui.root(Label::new("x"));
+    let items = (0..40)
+        .map(|i| {
+            let title = format!("Setting {i}");
+            let setting = match i % 4 {
+                0 => Setting::toggle(title, |_: &Game| true, |_| ()),
+                1 => Setting::choice(title, ["Top", "Bottom", "Off"], |_: &Game| 1, |_| ()),
+                2 => Setting::number(title, 0..=1000, |_: &Game| 7, |_| ()).unit("ms"),
+                _ => Setting::action(title, "Edit…", || ()),
+            };
+            setting.description("What it does, said at some length so that it is wrapped.")
+        })
+        .collect();
+    let page = ui.open(SettingsView::new("Settings", vec![SettingsSection::new("All", items)]));
+    let mut out = Vec::with_capacity(1 << 20);
+    for _ in 0..3 {
+        ui.invalidate_all();
+        ui.frame(&mut app, &mut out);
+    }
+    let steady = allocations(|| {
+        for _ in 0..100 {
+            out.clear();
+            ui.frame(&mut app, &mut out);
+        }
+    });
+    let painted = allocations(|| {
+        for _ in 0..100 {
+            out.clear();
+            ui.invalidate(page);
             ui.frame(&mut app, &mut out);
         }
     });

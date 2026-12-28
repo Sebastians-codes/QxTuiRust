@@ -89,6 +89,20 @@ internal static class BenchOverlays
                 s.App.PushOverlay(new Prompt("commit message", "message", _ => { }));
                 return frame => Type(s, frame);
             });
+            // a settings page: gone down and back up, and searched
+            Add("settings-move", s =>
+            {
+                s.App.PushOverlay(Settings());
+                return frame =>
+                {
+                    foreach (byte b in frame % 80 < 40 ? "\x1b[B"u8 : "\x1b[A"u8) s.Term.Input.Enqueue(b);
+                };
+            });
+            Add("settings-type", s =>
+            {
+                s.App.PushOverlay(Settings());
+                return frame => Type(s, frame);
+            });
         }
         return scenes;
     }
@@ -107,6 +121,28 @@ internal static class BenchOverlays
         var finder = new Finder("Files") { RankInPlaceLimit = int.MaxValue };
         finder.SetItems([.. Enumerable.Range(0, 100_000).Select(i => new FinderItem($"item {i}"))]);
         return finder;
+    }
+
+    /// <summary>A hundred settings in four sections, a kind after another.</summary>
+    private static SettingsView Settings()
+    {
+        string[] options = ["Top", "Bottom", "Off"];
+        var sections = Enumerable.Range(0, 4).Select(section => new SettingsSection($"Section {section}",
+            [.. Enumerable.Range(section * 25, 25).Select(Setting)]));
+        return new SettingsView("Settings", [.. sections]);
+
+        Setting Setting(int i)
+        {
+            string title = $"Setting {i}";
+            string description = $"What setting {i} does, said at some length so that a narrow box has to wrap it.";
+            return (i % 4) switch
+            {
+                0 => new ToggleSetting(title, () => i % 8 == 0, _ => { }, description),
+                1 => new ChoiceSetting(title, options, () => i % 3, _ => { }, description),
+                2 => new NumberSetting(title, 0, 1000, () => i, _ => { }, description) { Unit = "ms" },
+                _ => new ActionSetting(title, "Edit…", () => { }, description),
+            };
+        }
     }
 
     /// <summary>A letter typed, and in the next frame taken back.</summary>

@@ -604,6 +604,9 @@ internal static class Screens
                 case "picker": OpenPicker(l); break;
                 case "prompt": OpenPrompt(l); break;
                 case "finder": OpenFinder(l); break;
+                case "settings": OpenSettings(l); break;
+                case "sfilter": ((SettingsView)_widgets[l.Int()]).Filter = l.Text(); break;
+                case "sselect": ((SettingsView)_widgets[l.Int()]).Select(l.Text()); break;
                 // the original ranks and spins for a finder that is no longer on screen
                 // (parity/DIVERGENCES.md), so those are told nothing
                 case "fitems" or "fadd" or "floading":
@@ -876,6 +879,84 @@ internal static class Screens
             _widgets[id] = finder;
             _texts[id] = "";
             App.PushOverlay(finder);
+        }
+
+        /// <summary>A settings page, over the screen or (with a parent) in a layout. A section's line is "=title", a setting's
+        /// the kind, title, description, keywords and what the kind needs, by ';'.</summary>
+        private void OpenSettings(Line l)
+        {
+            int id = l.Int(), parent = l.Int(), grow = l.Int();
+            int maxW = l.Int(), maxH = l.Int(), side = l.Int();
+            string title = l.Text(), spec = l.Text();
+            var sections = new List<SettingsSection>();
+            var items = new List<Setting>();
+            foreach (var part in spec.Length == 0 ? [] : spec.Split('|'))
+            {
+                if (part.StartsWith('='))
+                {
+                    items = [];
+                    sections.Add(new SettingsSection(part[1..], items));
+                    continue;
+                }
+                var f = part.Split(';');
+                string name = f[1];
+                string? description = f[2].Length == 0 ? null : f[2];
+                string? keywords = f[3].Length == 0 ? null : f[3];
+                string at = $"{sections.Count - 1} {items.Count}";
+                void Set(int value) => Say($"set {id} {at} {value}");
+                switch (f[0])
+                {
+                    case "t":
+                    {
+                        bool on = f[4] == "1";
+                        items.Add(new ToggleSetting(name, () => on, v => { on = v; Set(v ? 1 : 0); }, description) { Keywords = keywords });
+                        break;
+                    }
+                    case "c":
+                    {
+                        int current = int.Parse(f[4]);
+                        string[] options = f[5].Length == 0 ? [] : f[5].Split(',');
+                        items.Add(new ChoiceSetting(name, options, () => current, v => { current = v; Set(v); }, description) { Keywords = keywords });
+                        break;
+                    }
+                    case "n":
+                    {
+                        int value = int.Parse(f[4]);
+                        items.Add(new NumberSetting(name, int.Parse(f[5]), int.Parse(f[6]), () => value, v => { value = v; Set(v); }, description)
+                        {
+                            Keywords = keywords,
+                            Step = int.Parse(f[7]),
+                            Unit = f[8].Length == 0 ? null : f[8],
+                        });
+                        break;
+                    }
+                    default:
+                        items.Add(new ActionSetting(name, f[4], () => Say($"run {id} {at}"), description) { Keywords = keywords });
+                        break;
+                }
+            }
+            var page = new SettingsView(title, sections)
+            {
+                MaxWidth = maxW,
+                MaxHeight = maxH,
+                SectionsWidth = side,
+                Closed = () => _owed.Add($"closed {id}"),
+                Changed = setting =>
+                {
+                    for (int s = 0; s < sections.Count; s++)
+                        for (int i = 0; i < sections[s].Items.Count; i++)
+                            if (ReferenceEquals(sections[s].Items[i], setting)) Say($"changed {id} {s} {i}");
+                },
+            };
+            _widgets[id] = page;
+            _texts[id] = "";
+            if (parent < 0)
+            {
+                App.PushOverlay(page);
+                return;
+            }
+            Size(page, -1, -1, grow, 0);
+            _widgets[parent].AddChild(page);
         }
 
         private void OpenModal(Line l)
@@ -1287,7 +1368,7 @@ internal static class Screens
         {
             if (_removed.Contains(widget)) return true;
             while (widget.Parent is { } parent) widget = parent;
-            return widget is Modal or ContextMenuPopup or Prompt or Picker or Finder
+            return widget is Modal or ContextMenuPopup or Prompt or Picker or Finder or SettingsView
                 && !Overlays(App).Contains(widget) && !_hidden.Contains(widget);
         }
 
