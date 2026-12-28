@@ -2,10 +2,11 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::io::{IoSlice, IoSliceMut};
+use std::io::{IoSlice, IoSliceMut, Write};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use qxtui::Rect;
@@ -13,7 +14,7 @@ use qxtui::core::{App, Styled, Ui};
 use qxtui::geom::Size;
 use qxtui::render::CellBuffer;
 use qxtui::render::status_line::{StatusItem, StatusLine};
-use qxtui::terminal::{HeadlessTerminal, KeyEvent};
+use qxtui::terminal::{HeadlessTerminal, KeyEvent, Terminal, Waker};
 use qxtui::text::syntax::{SyntaxLines, for_name};
 use qxtui::widgets::{
     BarButton, Container, Finder, FinderItem, FinderPreview, Label, Menu, MenuBar, Modal, Picker,
@@ -420,5 +421,101 @@ fn a_field_s_suggestions_are_drawn_without_allocating() {
             ui.frame(&mut app, &mut out);
         }
     });
+    assert_eq!(painted, 0);
+}
+
+/// A headless terminal whose writer stops at a frame with [`STUCK`] in it while the gate is
+/// shut.
+const STUCK: &str = "ZQXJ";
+
+struct Slow {
+    inner: HeadlessTerminal,
+    gate: Arc<Mutex<()>>,
+    /// Told of each write: whether it is the one that stops.
+    writing: Sender<bool>,
+}
+
+struct Gated(Box<dyn Write + Send>, Arc<Mutex<()>>, Sender<bool>);
+
+impl Write for Gated {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let stuck = bytes.windows(STUCK.len()).any(|at| at == STUCK.as_bytes());
+        _ = self.2.send(stuck);
+        if stuck {
+            drop(self.1.lock().unwrap_or_else(PoisonError::into_inner));
+        }
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl Terminal for Slow {
+    fn size(&self) -> Size {
+        self.inner.size()
+    }
+
+    fn enter(&mut self) -> std::io::Result<()> {
+        self.inner.enter()
+    }
+
+    fn exit(&mut self, keep_screen: bool) -> std::io::Result<()> {
+        self.inner.exit(keep_screen)
+    }
+
+    fn writer(&self) -> Box<dyn Write + Send> {
+        Box::new(Gated(self.inner.writer(), self.gate.clone(), self.writing.clone()))
+    }
+
+    fn read(&mut self, into: &mut [u8]) -> usize {
+        self.inner.read(into)
+    }
+
+    fn wait(&mut self, limit: Option<Duration>) {
+        self.inner.wait(limit);
+    }
+
+    fn waker(&self) -> Waker {
+        self.inner.waker()
+    }
+
+    fn take_resize(&mut self) -> bool {
+        self.inner.take_resize()
+    }
+
+    fn resize_pending(&self) -> bool {
+        self.inner.resize_pending()
+    }
+}
+
+#[test]
+fn a_frame_made_while_the_writer_is_behind_allocates_nothing() {
+    let (mut ui, mut app) = (Ui::new(40, 12), Game::default());
+    let root = ui.root(Container::column());
+    let label = ui.add(root, Label::new("behind"));
+    let gate = Arc::new(Mutex::new(()));
+    let inner = HeadlessTerminal::new(Size { w: 40, h: 12 }).unwrap();
+    let (writing, written) = channel();
+    ui.connect(Slow { inner, gate: gate.clone(), writing }).unwrap();
+    let mut out = Vec::with_capacity(1 << 20);
+    // what connecting wrote is out of the way: a writer still busy with it would have the
+    // screen held before the frame that is counted
+    while written.recv_timeout(Duration::from_millis(100)).is_ok() {}
+    ui.frame(&mut app, &mut out);
+    let shut = gate.lock().unwrap();
+    // its frame is now the writer's, which cannot finish it
+    ui.invalidate_all();
+    ui.get_mut(label).expect("added above").set_text(STUCK);
+    ui.turn(&mut app);
+    while !written.recv_timeout(Duration::from_secs(10)).expect("the writer never wrote") {}
+    out.clear();
+    ui.get_mut(label).expect("added above").set_text("behind still");
+    let painted = allocations(|| {
+        ui.frame(&mut app, &mut out);
+    });
+    drop(shut);
+    assert!(!out.is_empty(), "no frame was made");
     assert_eq!(painted, 0);
 }

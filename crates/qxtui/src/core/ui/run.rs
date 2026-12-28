@@ -109,6 +109,7 @@ impl Host {
     /// Before a frame is made: false when it has to wait, for the writer holds one that
     /// cannot be taken back.
     fn make_way(&self, renderer: &mut Renderer) -> bool {
+        renderer.make_room_to_hold();
         if self.presenter.waiting() {
             if !renderer.can_undo() {
                 return false;
