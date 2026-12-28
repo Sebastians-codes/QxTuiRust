@@ -29,7 +29,7 @@ impl Random {
         match self.below(4) {
             0 => cell.fg = Color::palette(7),
             1 => cell.bg = Color::rgb(0, 0, 1),
-            2 => cell.underline = Color::palette(1),
+            2 => cell.set_lined(!cell.is_lined()),
             _ => cell.set_style(Style::from_bits(cell.style().bits() ^ 0x80)),
         }
     }

@@ -14,8 +14,8 @@ fn text_style(l: &mut Line) -> TextStyle {
     TextStyle { fg: color(l), bg: color(l), bold: l.bool() }
 }
 
-/// A cell as the script describes it (see parity/oracle/Buffer.cs).
-fn cell(l: &mut Line) -> Cell {
+/// A cell as the script describes it (see parity/oracle/Buffer.cs), and its underline's colour.
+fn cell(l: &mut Line) -> (Cell, Color) {
     let mut cell = Cell::EMPTY;
     let kind = l.text().to_owned();
     match kind.as_str() {
@@ -29,9 +29,9 @@ fn cell(l: &mut Line) -> Cell {
     }
     cell.fg = color(l);
     cell.bg = color(l);
-    cell.underline = color(l);
+    let underline = color(l);
     cell.set_style(Style::from_bits(l.int() as u16));
-    cell
+    (cell, underline)
 }
 
 fn port(script: &Script) -> Reply {
@@ -66,14 +66,17 @@ fn port(script: &Script) -> Reply {
                         "reset_clip" => b.reset_clip(),
                         "put" => {
                             let (x, y) = (l.int(), l.int());
-                            let cell = cell(&mut l);
+                            let (cell, underline) = cell(&mut l);
                             if let Some(at) = b.get_mut(x, y) {
                                 *at = cell;
+                                b.set_underline(Rect::new(x, y, 1, 1), underline);
                             }
                         }
                         "fill" => {
                             let area = rect(&mut l);
-                            b.fill_rect(area, cell(&mut l));
+                            let (cell, underline) = cell(&mut l);
+                            b.fill_rect(area, cell);
+                            b.set_underline(area, underline);
                         }
                         "blit" => {
                             let from = l.int() as usize;

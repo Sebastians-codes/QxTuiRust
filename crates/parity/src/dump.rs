@@ -8,7 +8,8 @@ pub fn dump(b: &CellBuffer) -> String {
     let mut s = format!("{}x{} clipped {} rows ", b.width(), b.height(), u8::from(b.is_clipped()));
     s.extend(b.row_dirty().iter().map(|&row| if row { '1' } else { '0' }));
     for (i, c) in b.cells().iter().enumerate() {
-        if i % b.width() as usize == 0 {
+        let (x, y) = (i as i32 % b.width(), i as i32 / b.width());
+        if x == 0 {
             s.push('\n');
         }
         let mut units = [0; 2];
@@ -26,7 +27,7 @@ pub fn dump(b: &CellBuffer) -> String {
             u8::from(c.is_pad()),
             c.fg.raw(),
             c.bg.raw(),
-            c.underline.raw(),
+            b.underline(x, y).raw(),
             c.style().bits()
         );
     }

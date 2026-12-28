@@ -233,6 +233,16 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Gives the underlines of a run of cells already written a colour of their own; with
+    /// [`Color::DEFAULT`] they have the text's again.
+    pub fn underline(&mut self, x: i32, y: i32, columns: i32, color: Color) {
+        let (x0, x1) = (x.max(0), self.rect.w.min(x.saturating_add(columns)));
+        if y >= 0 && y < self.rect.h && x0 < x1 {
+            let run = Rect::new(self.screen_x(x0), self.screen_y(y), x1 - x0, 1);
+            self.buf.set_underline(run, color);
+        }
+    }
+
     fn screen_x(&self, x: i32) -> i32 {
         self.rect.x.saturating_add(x)
     }

@@ -29,23 +29,23 @@ fn color(l: &mut Line) -> Color {
     Color::from_raw(l.int())
 }
 
-fn make(ch: char, pad: bool, fg: Color, bg: Color, underline: Color, style: u16) -> Cell {
+fn make(ch: char, pad: bool, fg: Color, bg: Color, style: u16) -> Cell {
     let mut cell = Cell::new(' ', fg, bg);
     if pad {
         cell.set_pad(ch);
     } else {
         cell.set_ch(ch);
     }
-    cell.underline = underline;
     cell.set_style(Style::from_bits(style));
     cell
 }
 
-fn cell(l: &mut Line) -> Cell {
+/// A cell as the script describes it, and its underline's colour.
+fn cell(l: &mut Line) -> (Cell, Color) {
     let pad = l.text() == "p";
     let ch = l.text().chars().next().expect("a character");
     let (fg, bg, underline) = (color(l), color(l), color(l));
-    make(ch, pad, fg, bg, underline, l.int() as u16)
+    (make(ch, pad, fg, bg, l.int() as u16), underline)
 }
 
 /// The same frames as `Renders.Noise` in parity/oracle/Render.cs.
@@ -69,10 +69,12 @@ fn noise(b: &mut CellBuffer, seed: u64, percent: i32) {
                 x += 1;
                 continue;
             }
-            *b.get_mut(x, y).expect("inside") = make(ch, false, fg, bg, underline, style);
+            *b.get_mut(x, y).expect("inside") = make(ch, false, fg, bg, style);
+            b.set_underline(Rect::new(x, y, 1, 1), underline);
             if wide {
                 x += 1;
-                *b.get_mut(x, y).expect("inside") = make(ch, true, fg, bg, underline, style);
+                *b.get_mut(x, y).expect("inside") = make(ch, true, fg, bg, style);
+                b.set_underline(Rect::new(x, y, 1, 1), underline);
             }
             x += 1;
         }
@@ -171,13 +173,16 @@ fn port(script: &Script, cores: usize) -> Answer {
             }
             "fill" => {
                 let area = rect(&mut l);
-                back.fill_rect(area, cell(&mut l));
+                let (cell, underline) = cell(&mut l);
+                back.fill_rect(area, cell);
+                back.set_underline(area, underline);
             }
             "put" => {
                 let (x, y) = (l.int(), l.int());
-                let new = cell(&mut l);
+                let (new, underline) = cell(&mut l);
                 if let Some(old) = back.get_mut(x, y) {
                     *old = new;
+                    back.set_underline(Rect::new(x, y, 1, 1), underline);
                 }
             }
             "img" => {
@@ -215,7 +220,7 @@ fn port(script: &Script, cores: usize) -> Answer {
             "snap" => {
                 halve(&mut back);
                 snap = CellBuffer::new(back.width(), back.height());
-                snap.cells_mut().copy_from_slice(back.cells());
+                snap.blit_from(&back, Rect::new(0, 0, back.width(), back.height()));
             }
             "adopt" => r.adopt_prev(&snap),
             "resync" => r.resync(),

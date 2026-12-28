@@ -1,5 +1,5 @@
-//! One terminal cell, 16 bytes (the C# cell is 24): the diff, the copy to the front buffer and
-//! every fill are bound by memory, so a third less of it is a third less work.
+//! One terminal cell, 12 bytes (the C# cell is 24): the diff, the copy to the front buffer and
+//! every fill are bound by memory, so half of it is half the work.
 
 use crate::Color;
 
@@ -53,15 +53,23 @@ impl std::ops::BitOr for Style {
     }
 }
 
-/// One cell. Two cells are equal exactly when their 16 bytes are: there is no padding.
+/// One cell. Two cells are equal exactly when their 12 bytes are: there is no padding.
+///
+/// An underline of its own colour is too rare to have room in every cell: its buffer keeps the
+/// colour ([`CellBuffer::set_underline`]), and the cell only says that there is one. So a cell
+/// copied elsewhere by hand comes without it; [`CellBuffer::blit_from`] and
+/// [`CellBuffer::move_rows`] take it along.
+///
+/// [`CellBuffer::set_underline`]: super::CellBuffer::set_underline
+/// [`CellBuffer::blit_from`]: super::CellBuffer::blit_from
+/// [`CellBuffer::move_rows`]: super::CellBuffer::move_rows
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(C, align(16))]
+#[repr(C)]
 pub struct Cell {
     pub fg: Color,
     pub bg: Color,
-    /// The underline's colour (SGR 58); default is the text's own.
-    pub underline: Color,
-    // bits 0..21 the character (or an image cell's place), then the flags below, then Style
+    // bits 0..21 the character (or an image cell's place), then the flags below, then Style,
+    // then LINED
     glyph: u32,
 }
 
@@ -69,6 +77,7 @@ const CHAR: u32 = 0x1F_FFFF;
 const PLACE: u32 = 1 << 21;
 const PAD: u32 = 1 << 22;
 const STYLE_SHIFT: u32 = 23;
+const LINED: u32 = 1 << 31;
 const PLACE_COL_BITS: u32 = 10;
 
 impl Cell {
@@ -76,7 +85,7 @@ impl Cell {
     pub const EMPTY: Cell = Cell::new(' ', Color::DEFAULT, Color::DEFAULT);
 
     pub const fn new(ch: char, fg: Color, bg: Color) -> Self {
-        Self { fg, bg, underline: Color::DEFAULT, glyph: ch as u32 }
+        Self { fg, bg, glyph: ch as u32 }
     }
 
     pub const fn styled(mut self, style: Style) -> Self {
@@ -87,7 +96,7 @@ impl Cell {
     /// The right half of a wide character: it shows nothing of its own, the character before
     /// it covers it.
     pub const fn pad(fg: Color, bg: Color) -> Self {
-        Self { fg, bg, underline: Color::DEFAULT, glyph: PAD }
+        Self { fg, bg, glyph: PAD }
     }
 
     /// Makes this cell the right half of `wide`; colours and style stay.
@@ -109,12 +118,7 @@ impl Cell {
     /// the image's id as an RGB foreground.
     pub const fn image(row: u32, col: u32, id: Color, bg: Color) -> Self {
         debug_assert!(row < 1 << PLACE_COL_BITS && col < 1 << PLACE_COL_BITS);
-        Self {
-            fg: id,
-            bg,
-            underline: Color::DEFAULT,
-            glyph: PLACE | (row << PLACE_COL_BITS | col) & CHAR,
-        }
+        Self { fg: id, bg, glyph: PLACE | (row << PLACE_COL_BITS | col) & CHAR }
     }
 
     /// The character; a blank for an image cell or a wide character's right half.
@@ -134,12 +138,22 @@ impl Cell {
         self.glyph = self.glyph & !(CHAR | PLACE | PAD) | ch as u32;
     }
 
+    /// Whether the buffer keeps a colour for this cell's underline.
+    pub(super) const fn is_lined(&self) -> bool {
+        self.glyph & LINED != 0
+    }
+
+    pub(super) const fn set_lined(&mut self, lined: bool) {
+        self.glyph = self.glyph & !LINED | (lined as u32) << 31;
+    }
+
     pub const fn style(&self) -> Style {
         Style::from_bits((self.glyph >> STYLE_SHIFT) as u16)
     }
 
     pub const fn set_style(&mut self, style: Style) {
-        self.glyph = self.glyph & ((1 << STYLE_SHIFT) - 1) | (style.bits() as u32) << STYLE_SHIFT;
+        let kept = LINED | ((1 << STYLE_SHIFT) - 1);
+        self.glyph = self.glyph & kept | (style.bits() as u32) << STYLE_SHIFT;
     }
 
     pub const fn is_pad(&self) -> bool {
@@ -183,11 +197,7 @@ impl Cell {
 
     /// `==` without a branch per field, for the loops that compare whole screens.
     pub(super) const fn equals(&self, o: &Cell) -> bool {
-        (self.fg.raw() ^ o.fg.raw()
-            | self.bg.raw() ^ o.bg.raw()
-            | self.underline.raw() ^ o.underline.raw())
-            == 0
-            && self.glyph == o.glyph
+        (self.fg.raw() ^ o.fg.raw() | self.bg.raw() ^ o.bg.raw()) == 0 && self.glyph == o.glyph
     }
 
     /// Printable ASCII in exactly this style: no image, no half of a wide character.
@@ -229,14 +239,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_cell_is_sixteen_bytes_and_every_part_counts_in_equality() {
-        assert_eq!(size_of::<Cell>(), 16);
+    fn a_cell_is_twelve_bytes_and_every_part_counts_in_equality() {
+        assert_eq!(size_of::<Cell>(), 12);
         let a = Cell::new('x', Color::palette(3), Color::DEFAULT);
         let changes: [fn(&mut Cell); 6] = [
             |c| c.set_ch('y'),
             |c| c.fg = Color::palette(4),
             |c| c.bg = Color::palette(0),
-            |c| c.underline = Color::palette(1),
+            |c| c.set_lined(true),
             |c| c.set_style(Style::BLINK),
             |c| *c = Cell::image(0, 0, c.fg, c.bg),
         ];
@@ -261,6 +271,13 @@ mod tests {
         assert_eq!((image.place(), image.ch(), image.is_blank()), (Some((296, 295)), ' ', false));
         image.set_ch(' ');
         assert_eq!((image.place(), image.is_blank()), (None, true));
+
+        c.set_lined(true);
+        c.set_style(all);
+        c.set_ch('b');
+        assert_eq!((c.ch(), c.style(), c.is_lined()), ('b', all, true));
+        c.set_lined(false);
+        assert_eq!((c.ch(), c.style(), c.is_lined()), ('b', all, false));
 
         let mut pad = Cell::pad(Color::DEFAULT, Color::DEFAULT);
         assert!(pad.is_pad() && !pad.is_blank());
