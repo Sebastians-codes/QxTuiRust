@@ -1070,7 +1070,7 @@ impl State {
         let mut fence = None;
         if p.sending.iter().any(|sent| sent.lost) {
             // so that whatever is said after its answer is about this image
-            let question = kitty::FENCES | next(&mut self.serials) % kitty::FENCES;
+            let question = kitty::FENCES | (next(&mut self.serials) % kitty::FENCES);
             bytes.splice(..0, kitty::question(question));
             fence = Some(question);
         }

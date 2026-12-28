@@ -29,6 +29,7 @@ struct Wall {
     painted: u32,
     can: Option<Graphics>,
     asks: bool,
+    bare: bool,
 }
 
 impl Widget<Mine> for Wall {
@@ -42,7 +43,7 @@ impl Widget<Mine> for Wall {
         let size = canvas.size();
         let all = Rect::new(0, 0, size.w, size.h);
         canvas.fill(Color::DEFAULT);
-        if let Some(picture) = &cx.app.picture {
+        if let Some(picture) = cx.app.picture.as_ref().filter(|_| !self.bare) {
             canvas.picture(all, picture.id(), Rect { w: size.w - 1, ..all }, BG);
         }
     }
@@ -159,6 +160,22 @@ fn frames_paint_only_the_widgets_that_show_them() {
         b.turn();
     }
     assert_eq!(b.painted(), painted);
+}
+
+#[test]
+fn a_picture_in_an_overlay_moves_and_goes_with_it() {
+    let size = Size::new(4, 4);
+    let mut b = Bench::new(PLAIN, Wall { bare: true, ..Wall::default() });
+    let (picture, mut frames) = b.ui.video(size, Format::Rgbx);
+    b.app.picture = Some(picture);
+    let over = b.ui.open(Wall::default());
+    for color in [[1, 2, 3, 0], [4, 5, 6, 0]] {
+        b.until(|_| frames.put(&plain(color, size), 16));
+        let color = Color::rgb(color[0], color[1], color[2]);
+        b.until(|b| b.corner() == (color, color));
+    }
+    b.ui.close(over);
+    b.until(|b| b.ui.screen().get(0, 0).unwrap().is_blank());
 }
 
 #[test]
