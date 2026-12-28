@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::frames::make;
 use super::kitty::{Body, Pixels};
-use super::memory::NamedFile;
+use super::memory::{Files, NamedFile};
 use super::pixels::Held;
 use super::state::{Begun, Done, Made, Source, State, Way};
 use super::{Format, Shared, Still, monotonic, png};
@@ -115,7 +115,8 @@ impl Task {
                 shared.with(|state| state.decoded(id, still));
             }
             Doing::File { file, size, way } => {
-                let made = if way == Way::Files { in_file(&file) } else { in_text(&file) };
+                let made =
+                    if way == Way::Files { in_file(&file, &shared.files) } else { in_text(&file) };
                 shared.with(|state| {
                     if state.holds(id, serial, frame) {
                         state.send_image(id, frame, size, made);
@@ -123,7 +124,7 @@ impl Task {
                 });
             }
             Doing::Image { held, way, spare } => {
-                let made = make(&held, way, spare);
+                let made = make(&held, way, spare, &shared.files);
                 shared.with(|state| {
                     if state.holds(id, serial, frame) {
                         state.send_image(id, frame, held.size, made);
@@ -149,8 +150,8 @@ impl Task {
     }
 }
 
-fn in_file(png: &[u8]) -> Made {
-    let Ok(mut file) = NamedFile::new(png.len()) else { return Made::Nothing };
+fn in_file(png: &[u8], files: &Files) -> Made {
+    let Ok(mut file) = files.make(png.len()) else { return Made::Nothing };
     file.memory.bytes_mut().copy_from_slice(png);
     Made::Image(Body::file(file.path(), Pixels::Png), Some(file))
 }

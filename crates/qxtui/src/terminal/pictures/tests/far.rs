@@ -20,6 +20,13 @@ use crate::terminal::pictures::{Pictures, Still, png};
 use crate::terminal::wake::Wake;
 use crate::terminal::{KeyParser, Presenter};
 
+/// The card that draws its window, and the one the app draws with.
+pub const WINDOW: u64 = 226 << 8 | 128;
+pub const DEVICE: u64 = 1 << 32 | 226 << 8 | 129;
+
+/// Where the first row begins in buffers on a card.
+const OFFSET: u32 = 128;
+
 const TOKEN: &[u8; 32] = b"00112233445566778899aabbccddeeff";
 
 /// Where pictures of its Zemes go.
@@ -33,6 +40,24 @@ pub enum Zemes {
     Here,
     /// Over a connection of its own.
     Elsewhere,
+    /// The same, and that connection comes only with a `Fault::Move`.
+    Slow,
+}
+
+impl Zemes {
+    fn elsewhere(self) -> bool {
+        matches!(self, Self::Elsewhere | Self::Slow)
+    }
+}
+
+/// Whether its Zemes has buffers on a card, for which plain memory stands in here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cards {
+    No,
+    /// And it takes frames that are still being drawn.
+    Fenced,
+    /// Frames have to be done.
+    Unfenced,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -41,6 +66,7 @@ pub struct Manner {
     /// It can read this machine's files.
     pub files: bool,
     pub zemes: Zemes,
+    pub cards: Cards,
     /// It answers no question at all.
     pub silent: bool,
     /// New pixels for an image that is there mean nothing to it: it neither takes nor answers
@@ -53,6 +79,10 @@ pub struct Manner {
 pub enum Fault {
     /// The next buffers asked for are refused.
     Refuse,
+    /// The same for the next on the card, for this reason.
+    RefuseCard(u32),
+    /// The next buffers on the card are laid out in a way the app didn't name.
+    Misfit,
     /// All buffers are taken back.
     TakeBack,
     /// Everything goes over another connection from here on.
@@ -138,7 +168,7 @@ impl Far {
         let wake = Wake::new().unwrap();
         let presenter = Presenter::new(Box::new(written.clone()), Some(wake.waker())).unwrap();
         let store = Arc::new(Mutex::new(Store::default()));
-        let server = (manner.zemes != Zemes::No).then(|| Server::start(manner.zemes, &store));
+        let server = (manner.zemes != Zemes::No).then(|| Server::start(manner, &store));
         Self {
             manner,
             written,
@@ -433,7 +463,7 @@ fn unbase64(text: &str) -> Vec<u8> {
 // ---- Zemes ---------------------------------------------------------------------------------
 
 impl Server {
-    fn start(zemes: Zemes, store: &Arc<Mutex<Store>>) -> Self {
+    fn start(manner: Manner, store: &Arc<Mutex<Store>>) -> Self {
         static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let name = format!("qxtui-test-{}-{n}", std::process::id());
@@ -441,7 +471,7 @@ impl Server {
         let _ = std::fs::remove_file(&path);
         let (orders, taken) = channel();
         let mut thread = None;
-        if zemes != Zemes::Dead {
+        if manner.zemes != Zemes::Dead {
             let flags = SocketFlags::CLOEXEC | SocketFlags::NONBLOCK;
             let listener =
                 rustix::net::socket_with(AddressFamily::UNIX, SocketType::SEQPACKET, flags, None);
@@ -449,12 +479,15 @@ impl Server {
             rustix::net::bind(&listener, &SocketAddrUnix::new(&path).unwrap()).unwrap();
             rustix::net::listen(&listener, 8).unwrap();
             let serving = Serving {
-                zemes,
+                zemes: manner.zemes,
+                cards: manner.cards,
                 store: store.clone(),
                 first: None,
                 moved: None,
                 pictures: HashMap::new(),
                 refuse: 0,
+                refuse_card: None,
+                misfit: false,
                 ignore: false,
             };
             thread = Some(std::thread::spawn(move || serving.run(&listener, &taken)));
@@ -475,11 +508,14 @@ impl Drop for Server {
 
 struct Serving {
     zemes: Zemes,
+    cards: Cards,
     store: Arc<Mutex<Store>>,
     first: Option<Packets>,
     moved: Option<Packets>,
     pictures: HashMap<u32, Shared>,
     refuse: u32,
+    refuse_card: Option<u32>,
+    misfit: bool,
     ignore: bool,
 }
 
@@ -490,6 +526,8 @@ struct Shared {
     size: Size,
     alpha: bool,
     buffers: Vec<Mapped>,
+    /// Where the first row begins in each.
+    offset: u32,
     /// The buffer on the screen, and what was in it when it came.
     shown: Option<(u32, u64, Vec<u8>)>,
     frame: u64,
@@ -508,15 +546,25 @@ fn word(m: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(m[at..at + 4].try_into().unwrap())
 }
 
+const CARD: u32 = 1;
+const FENCE: u32 = 2;
 const PACE: u32 = 4;
 const ELSEWHERE: u32 = 32;
 
-fn hello(features: u32) -> Vec<u8> {
-    let longest = if features & ELSEWHERE == 0 { 4096 } else { 0 };
-    message(0x8001, 0, &[1, features, 1 << 28, 0, longest, longest, 64, 0, 0, 0, 1, 0])
-}
-
 impl Serving {
+    fn hello(&self, elsewhere: bool) -> Vec<u8> {
+        let cards = match self.cards {
+            Cards::No => 0,
+            Cards::Unfenced => CARD,
+            Cards::Fenced => CARD | FENCE,
+        };
+        let (more, longest) = if elsewhere { (ELSEWHERE, 0) } else { (cards, 4096) };
+        let window = [WINDOW as u32, (WINDOW >> 32) as u32];
+        let [kind, low, high] = if more & CARD == 0 { [0; 3] } else { [1, window[0], window[1]] };
+        let body = [1, PACE | more, 1 << 28, 0, longest, longest, 64, kind, low, high, 0, 0];
+        message(0x8001, 0, &body)
+    }
+
     fn run(mut self, listener: &OwnedFd, orders: &Receiver<Fault>) {
         loop {
             match orders.try_recv() {
@@ -572,7 +620,7 @@ impl Serving {
     fn move_on(&mut self) {
         let Some(first) = &self.first else { return };
         let (ours, theirs) = Packets::pair().unwrap();
-        ours.send(&hello(PACE), &[]);
+        ours.send(&self.hello(false), &[]);
         first.send(&message(0x8008, 1, &[0, 0]), &[theirs.as_fd()]);
         self.moved = Some(ours);
         self.forget();
@@ -581,6 +629,8 @@ impl Serving {
     fn fail(&mut self, fault: Fault) {
         match fault {
             Fault::Refuse => self.refuse += 1,
+            Fault::RefuseCard(why) => self.refuse_card = Some(why),
+            Fault::Misfit => self.misfit = true,
             Fault::Ignore => self.ignore = true,
             Fault::TakeBack => {
                 for (&id, p) in &mut self.pictures {
@@ -594,8 +644,8 @@ impl Serving {
                     }
                 }
             }
-            Fault::Move if self.zemes == Zemes::Elsewhere => self.move_on(),
-            Fault::Unwatched if self.zemes == Zemes::Elsewhere => {
+            Fault::Move if self.zemes.elsewhere() => self.move_on(),
+            Fault::Unwatched if self.zemes.elsewhere() => {
                 self.moved = None;
                 self.forget();
                 if let Some(first) = &self.first {
@@ -628,7 +678,7 @@ impl Serving {
                 Got::Over => return false,
                 Got::Cut => return self.broken("too long".into()),
                 Got::Message(n) => {
-                    if !self.take(on_first, &read[..n]) {
+                    if !self.take(on_first, &read[..n], &mut attached) {
                         return false;
                     }
                 }
@@ -636,30 +686,37 @@ impl Serving {
         }
     }
 
-    fn take(&mut self, on_first: bool, m: &[u8]) -> bool {
+    fn take(&mut self, on_first: bool, m: &[u8], attached: &mut Vec<OwnedFd>) -> bool {
         if m.len() < 8 || word(m, 0) as usize != m.len() || !m.len().is_multiple_of(8) {
             return self.broken(format!("not a message: {m:?}"));
         }
+        let fence = attached.pop();
+        let fenced = word(m, 4) == 0x1_0003 && word(m, 20) == 1 && self.cards == Cards::Fenced;
+        if fence.is_some() != fenced || !attached.is_empty() {
+            return self.broken(format!("a descriptor, or none: {m:?}"));
+        }
         let over_moved = self.moved.is_some() && !on_first;
-        match word(m, 4) {
+        match word(m, 4) & 0xFFFF {
             0x0001 => {
                 let token = if on_first { *TOKEN } else { [b'0'; 32] };
                 if m.len() != 48 || m[16..48] != token {
                     return self.broken("a wrong hello".into());
                 }
-                if on_first && self.zemes == Zemes::Elsewhere {
-                    self.say(&hello(PACE | ELSEWHERE), &[]);
-                    self.move_on();
+                if on_first && self.zemes.elsewhere() {
+                    self.say(&self.hello(true), &[]);
+                    if self.zemes == Zemes::Elsewhere {
+                        self.move_on();
+                    }
                 } else if on_first {
-                    self.say(&hello(PACE), &[]);
+                    self.say(&self.hello(false), &[]);
                 }
                 true
             }
-            _ if self.zemes == Zemes::Elsewhere && !over_moved => {
+            _ if self.zemes.elsewhere() && !over_moved => {
                 self.broken("a picture over the first connection".into())
             }
             0x0002 => self.picture(m),
-            0x0003 => self.ready(m),
+            0x0003 => self.ready(m, fence.as_ref()),
             0x0004 => {
                 let id = word(m, 8);
                 self.pictures.remove(&id);
@@ -673,7 +730,18 @@ impl Serving {
     fn picture(&mut self, m: &[u8]) -> bool {
         let (id, generation) = (word(m, 8), word(m, 12));
         let size = Size::new(word(m, 20) as i32, word(m, 24) as i32);
-        if m.len() != 72 || id == 0 || word(m, 16) != 1 || size.w < 1 || size.h < 1 {
+        let device = u64::from(word(m, 48)) | u64::from(word(m, 52)) << 32;
+        let modifiers = m[72..].chunks(8).map(|m| u64::from_le_bytes(m.try_into().unwrap()));
+        let modifiers: Vec<u64> = modifiers.collect();
+        let on_card = word(m, 16) == 2;
+        let right = match word(m, 16) {
+            1 => device == 0 && word(m, 56) == 0 && modifiers.is_empty(),
+            2 if self.cards == Cards::No => false,
+            2 => device == DEVICE && word(m, 56) == 1 && (1..=64).contains(&modifiers.len()),
+            _ => false,
+        };
+        let listed = word(m, 64) as usize == modifiers.len();
+        if !right || !listed || id == 0 || size.w < 1 || size.h < 1 {
             return self.broken(format!("a wrong picture: {m:?}"));
         }
         let last = self.pictures.get(&id).map_or(0, |p| p.generation);
@@ -688,23 +756,42 @@ impl Serving {
             self.say(&message(0x8003, 0, &[id, generation, 1, 0]), &[]);
             return true;
         }
+        if on_card && let Some(why) = self.refuse_card.take() {
+            self.say(&message(0x8003, 0, &[id, generation, why, 0]), &[]);
+            return true;
+        }
         // rows need not follow each other without a gap
-        let stride = (size.w as u32 * 4).next_multiple_of(64);
-        let len = stride * size.h as u32;
+        let (offset, gap) = if on_card { (OFFSET, 256) } else { (0, 64) };
+        let stride = (size.w as u32 * 4).next_multiple_of(gap);
+        let len = offset + stride * size.h as u32;
         let count = if word(m, 60) == 1 { 1 } else { 3 };
         let made: Vec<OwnedFd> = (0..count).map(|_| memory(len.into())).collect();
         let p = self.pictures.entry(id).or_default();
         p.alpha = word(m, 28) == 0x3432_5241;
         p.buffers = made.iter().map(|fd| Mapped::sealed(fd, len as usize).unwrap()).collect();
-        (p.generation, p.size, p.shown) = (generation, size, None);
+        (p.generation, p.size, p.offset, p.shown) = (generation, size, offset, None);
         let format = word(m, 28);
         let (w, h) = (size.w as u32, size.h as u32);
-        let body = [id, generation, count, 1, w, h, format, stride, 0, 0, 0, 0, len, 0];
+        let kind = word(m, 16);
+        let mut modifier = modifiers.first().copied().unwrap_or(0);
+        if on_card && std::mem::take(&mut self.misfit) {
+            modifier += 1;
+        }
+        let modifier = [modifier as u32, (modifier >> 32) as u32];
+        let [low, high] = modifier;
+        let body =
+            [id, generation, count, kind, w, h, format, stride, offset, 0, low, high, len, 0];
         self.say(&message(0x8002, made.len(), &body), &made);
         true
     }
 
-    fn ready(&mut self, m: &[u8]) -> bool {
+    fn ready(&mut self, m: &[u8], fence: Option<&OwnedFd>) -> bool {
+        if let Some(fence) = fence {
+            let limit = Timespec { tv_sec: 5, tv_nsec: 0 };
+            if poll(&mut [PollFd::new(fence, PollFlags::IN)], Some(&limit)) != Ok(1) {
+                return self.broken("a frame that is never done".into());
+            }
+        }
         let (id, generation, buffer) = (word(m, 8), word(m, 12), word(m, 16));
         let frame = u64::from(word(m, 24)) | u64::from(word(m, 28)) << 32;
         let Some(p) = self.pictures.get_mut(&id) else {
@@ -733,7 +820,7 @@ impl Serving {
         if rects > 0 && p.shown.is_none() {
             return self.broken(format!("generation {generation} begins with a part of a frame"));
         }
-        let bytes = memory.bytes().to_vec();
+        let bytes = memory.bytes()[p.offset as usize..].to_vec();
         let stride = bytes.len() / h as usize;
         // only what is said to have changed is looked at, as a terminal does that uploads
         // no more than that
@@ -762,7 +849,7 @@ impl Serving {
         drop(store);
         let before = p.shown.replace((buffer, frame, bytes));
         if let Some((buffer, frame, bytes)) = before {
-            if p.buffers[buffer as usize].bytes() != bytes {
+            if p.buffers[buffer as usize].bytes()[p.offset as usize..] != bytes {
                 return self.broken(format!("frame {frame} was written to while it was shown"));
             }
             let free = [id, generation, buffer, 0, frame as u32, (frame >> 32) as u32];

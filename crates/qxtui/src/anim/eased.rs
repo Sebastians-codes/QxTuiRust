@@ -54,6 +54,11 @@ impl Eased {
         self.value.round_ties_even() as i32
     }
 
+    /// The size [`Eased::follow`] would answer now; `None` before the first one.
+    pub fn now(&self) -> Option<i32> {
+        (!self.value.is_nan()).then(|| self.value.round_ties_even() as i32)
+    }
+
     /// A step of the glide.
     pub fn write(&mut self, value: f32) {
         self.value = value;
