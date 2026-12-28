@@ -1986,7 +1986,6 @@ impl Gen {
             // never more than one
             0 if self.homing => lines.push(Self::said(&Self::report(at, 35, false))),
             1 if self.homing => {}
-            0 | 1 => lines.push(Self::said(&Self::report(at, button, true))),
             _ => {
                 let mods = if self.rng.one_in(6) { 16 } else { held };
                 if self.homing {
