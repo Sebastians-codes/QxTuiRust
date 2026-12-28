@@ -183,6 +183,11 @@ impl<A: App> ContextMenu<A> {
         self
     }
 
+    /// Takes the menu along as far as what it hangs from has moved.
+    pub(crate) fn move_by(&mut self, by: Point) {
+        self.at = Point::new(self.at.x.saturating_add(by.x), self.at.y.saturating_add(by.y));
+    }
+
     pub fn items(&self) -> &[MenuItem<A::Msg>] {
         &self.items
     }
