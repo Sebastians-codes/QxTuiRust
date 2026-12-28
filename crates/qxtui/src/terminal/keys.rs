@@ -217,7 +217,8 @@ pub struct KeyParser {
     palette: [Option<Color>; 16],
     color_version: u32,
     keyboard_flags: Option<i32>,
-    focus_lost: bool,
+    /// Focus was lost: how many of the keys waiting came before.
+    focus_lost: Option<usize>,
     focus_now: Option<bool>,
     terminal_name: Option<String>,
     device_attributes_seen: bool,
@@ -282,7 +283,11 @@ impl KeyParser {
     }
 
     pub fn read_key(&mut self) -> Option<KeyEvent> {
-        self.keys.pop_front()
+        let key = self.keys.pop_front()?;
+        if let Some(before) = &mut self.focus_lost {
+            *before = before.saturating_sub(1);
+        }
+        Some(key)
     }
 
     pub fn read_mouse(&mut self) -> Option<MouseEvent> {
@@ -343,9 +348,15 @@ impl KeyParser {
     }
 
     /// True once after the terminal reported losing focus: keys held then will never report
-    /// their release here.
+    /// their release.
     pub fn take_focus_lost(&mut self) -> bool {
-        std::mem::take(&mut self.focus_lost)
+        self.focus_lost.take().is_some()
+    }
+
+    /// [`Self::take_focus_lost`] once the keys that came before the loss have been read, for
+    /// those are let go by it and those after it are not.
+    pub fn take_focus_lost_here(&mut self) -> bool {
+        self.focus_lost.take_if(|before| *before == 0).is_some()
     }
 
     /// The terminal's identity from its XTVERSION reply, e.g. "foot 1.14.0".
@@ -387,6 +398,11 @@ impl KeyParser {
         self.kitty_graphics_reply = None;
         self.terminal_name = None;
         self.replies.clear();
+    }
+
+    /// Forgets the answer about the keyboard, for another terminal to give its own.
+    pub fn forget_keyboard(&mut self) {
+        self.keyboard_flags = None;
     }
 
     /// Cell size in pixels, width and height (reply to CSI 16 t); zeros until it answers.
@@ -592,7 +608,10 @@ impl KeyParser {
             }
             (b'I' | b'O', _) if len == 0 => {
                 // focus reporting (?1004): CSI I in, CSI O out
-                self.focus_lost |= b == b'O';
+                if b == b'O' {
+                    // the later of two losses lets go of all the earlier one would
+                    self.focus_lost = Some(self.keys.len());
+                }
                 self.focus_now = Some(b == b'I');
             }
             (b'~', 27) if len > 3 => self.modify_other_keys(),

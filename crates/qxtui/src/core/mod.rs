@@ -2,6 +2,7 @@
 
 pub mod canvas;
 pub mod jobs;
+pub mod keyboard;
 pub mod markdown;
 mod pictures;
 pub mod post;
@@ -10,5 +11,8 @@ mod ui;
 mod widget;
 
 pub use pictures::{Graphics, Picture, PictureId};
-pub use ui::{App, Drag, DragData, DropEffect, Id, Resizable, Sender, Ui, WidgetId};
+pub use ui::{
+    App, ContextMenu, Drag, DragData, DropEffect, Id, Lift, MenuItem, Overlay, OverlaySettings,
+    Resizable, Sender, Ui, WidgetId,
+};
 pub use widget::{Cx, Flags, Node, Place, Styled, Tree, View, Widget};

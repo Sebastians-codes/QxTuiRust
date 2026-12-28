@@ -28,9 +28,11 @@ pub(super) struct Mouse {
     ctrl_wheel_until: Duration,
 }
 
-/// What the right button went down on: it resizes once the pointer leaves that cell.
+/// What the right button went down on: it resizes once the pointer leaves that cell, and
+/// opens a menu when let go there.
 struct RightPress {
     at: Point,
+    target: WidgetId,
     resize: Option<WidgetId>,
     moved: bool,
 }
@@ -62,28 +64,48 @@ impl<A: App> Ui<A> {
         self.mouse.double_click = window;
     }
 
-    /// The widget a press at this cell is for: the one that holds the mouse, else the topmost
-    /// one there.
+    /// The widget on screen at this cell, whoever holds the mouse.
     pub fn widget_at(&mut self, app: &A, x: i32, y: i32) -> Option<WidgetId> {
+        if self.tree_changed {
+            self.rebuild_order();
+        }
+        for layer in (0..self.overlays.len()).rev() {
+            // an overlay whose own widget isn't there has nothing in it either
+            if self.hit_test(app, self.overlays.root(layer), x, y) {
+                return self.topmost(app, self.overlays.range(layer), x, y);
+            }
+        }
+        let base = match self.overlays.len() {
+            0 => self.order.len(),
+            _ => self.overlays.range(0).start,
+        };
+        self.topmost(app, 0..base, x, y)
+    }
+
+    /// The widget a mouse event at this cell is for: the one that holds the mouse, else the
+    /// one there.
+    pub(super) fn target_at(&mut self, app: &A, x: i32, y: i32) -> Option<WidgetId> {
         if let Some(held) = self.store.pressed
             && self.flags(held).captures_mouse
         {
             return Some(held);
         }
-        if self.tree_changed {
-            self.rebuild_order();
-        }
-        let now = self.timers.clock.now();
-        let hit = self.order.iter().rev().find(|&&index| {
+        self.widget_at(app, x, y)
+    }
+
+    /// The last painted of these widgets that can be seen and hit at the cell.
+    fn topmost(&self, app: &A, range: std::ops::Range<usize>, x: i32, y: i32) -> Option<WidgetId> {
+        let hit = self.order[range].iter().rev().find(|&&index| {
             let slot = &self.store.slots[index as usize];
-            slot.rect.contains(x, y)
-                && self.shown(index, x, y)
-                && slot
-                    .widget
-                    .as_ref()
-                    .is_some_and(|w| w.hit_test(&self.view_of(app, index, now), x, y))
+            slot.rect.contains(x, y) && self.shown(index, x, y) && self.hit_test(app, index, x, y)
         });
         hit.map(|&index| self.store.id(index))
+    }
+
+    pub(super) fn hit_test(&self, app: &A, index: u32, x: i32, y: i32) -> bool {
+        let widget = self.store.slots[index as usize].widget.as_deref();
+        let now = self.timers.clock.now();
+        widget.is_some_and(|w| w.hit_test(&self.view_of(app, index, now), x, y))
     }
 
     /// Whether none of those around the widget clips the cell away from it.
@@ -100,7 +122,7 @@ impl<A: App> Ui<A> {
         true
     }
 
-    fn view_of<'a>(&'a self, app: &'a A, index: u32, now: Duration) -> View<'a, A> {
+    pub(super) fn view_of<'a>(&'a self, app: &'a A, index: u32, now: Duration) -> View<'a, A> {
         View { app, store: &self.store, slot: index, now, intact: false, watches: true.into() }
     }
 
@@ -120,6 +142,10 @@ impl<A: App> Ui<A> {
         if matches!(kind, WheelUp | WheelDown) && self.ctrl_wheel(app, event) {
             return;
         }
+        if kind == Press {
+            self.cancel_tooltip();
+            self.settle(app);
+        }
         // a release lost outside the window would leave a press holding the pointer; a new
         // press, or a motion with no button held, proves the button is up (an extra button's
         // press proves nothing)
@@ -135,7 +161,18 @@ impl<A: App> Ui<A> {
                 _ => {}
             }
         }
-        let target = self.widget_at(app, event.x, event.y);
+        // a press beside a menu closes it and does nothing else
+        if kind == Press && self.press_outside(app, Point::new(event.x, event.y)) {
+            return;
+        }
+        let target = self.target_at(app, event.x, event.y);
+        // the content slides out from under a hint
+        if matches!(kind, WheelUp | WheelDown | WheelLeft | WheelRight)
+            && self.climb(target, |ui, id| ui.scrollable(app, id))
+        {
+            self.cancel_tooltip();
+            self.settle(app);
+        }
         if event.button == 2 && kind == Press {
             self.mouse.right_taken = self.climb(target, |ui, id| ui.flags(id).takes_right_button);
         }
@@ -144,7 +181,7 @@ impl<A: App> Ui<A> {
         if let Some(mut resize) = self.mouse.resizing.take() {
             match kind {
                 Motion => {
-                    self.apply_resize(&mut resize, Point::new(event.x, event.y));
+                    self.apply_resize(app, &mut resize, Point::new(event.x, event.y));
                     self.mouse.resizing = Some(resize);
                     return;
                 }
@@ -158,11 +195,19 @@ impl<A: App> Ui<A> {
         }
         // the right button is the library's own unless a widget under it takes it
         if event.button == 2 && !self.mouse.right_taken {
-            self.right_button(target, event);
+            self.right_button(app, target, event);
             return;
         }
 
         let extra = event.button >= EXTRA_BUTTONS && matches!(kind, Press | Release);
+        // a press in a floating window brings it to the front
+        if !extra
+            && kind == Press
+            && let Some(id) = target
+            && self.raises_on_press(app, id, event.x, event.y)
+        {
+            self.raise(id, true);
+        }
         let mut clicked = None;
         if !extra {
             if kind == Press
@@ -187,7 +232,7 @@ impl<A: App> Ui<A> {
         }
         let Some(target) = target else { return };
         if kind == Motion {
-            self.hover(app, target);
+            self.rest_motion(app, target, Point::new(event.x, event.y));
         }
         if self.mouse_to(app, target, event) {
             return;
@@ -211,12 +256,19 @@ impl<A: App> Ui<A> {
         }
     }
 
-    fn right_button(&mut self, target: Option<WidgetId>, event: &MouseEvent) {
+    fn right_button(&mut self, app: &mut A, target: Option<WidgetId>, event: &MouseEvent) {
         let at = Point::new(event.x, event.y);
         match event.kind {
             MouseKind::Press => {
-                let resize = target.and_then(|id| self.resize_owner(id, at));
-                self.mouse.right = target.map(|_| RightPress { at, resize, moved: false });
+                self.mouse.right = target.map(|target| {
+                    let resize = self.resize_owner(app, target, at);
+                    RightPress { at, target, resize, moved: false }
+                });
+                if let Some(id) = target
+                    && self.raises_on_press(app, id, event.x, event.y)
+                {
+                    self.raise(id, true);
+                }
             }
             MouseKind::Motion => {
                 let Some(press) = &mut self.mouse.right else { return };
@@ -225,14 +277,55 @@ impl<A: App> Ui<A> {
                 }
                 press.moved = true;
                 let (from, owner) = (press.at, press.resize);
-                if let Some(mut resize) = owner.and_then(|id| self.begin_resize(id, from)) {
-                    self.apply_resize(&mut resize, at);
+                if let Some(mut resize) = owner.and_then(|id| self.begin_resize(app, id, from)) {
+                    self.apply_resize(app, &mut resize, at);
                     self.mouse.resizing = Some(resize);
                 }
             }
-            MouseKind::Release => self.mouse.right = None,
+            MouseKind::Release => {
+                if let Some(press) = self.mouse.right.take()
+                    && !press.moved
+                {
+                    self.open_context_menu(app, press.target, at);
+                }
+            }
             _ => {}
         }
+    }
+
+    /// Whether the press closed an overlay it was beside; the topmost that owns the cell
+    /// shields those below.
+    fn press_outside(&mut self, app: &A, at: Point) -> bool {
+        for layer in (0..self.overlays.len()).rev() {
+            let owns = self.owns(app, layer, at);
+            let root = self.overlays.root(layer);
+            if !owns && self.overlay_of(root).outside_closes {
+                self.remove(self.store.id(root));
+                return true;
+            }
+            if owns {
+                break;
+            }
+        }
+        false
+    }
+
+    fn raises_on_press(&self, app: &A, id: WidgetId, x: i32, y: i32) -> bool {
+        // nothing to raise without two overlays
+        if self.overlays.len() < 2 {
+            return false;
+        }
+        let Some(index) = self.store.find(id) else { return false };
+        let widget = self.store.slots[index].widget.as_deref();
+        let view = self.view_of(app, index as u32, self.timers.clock.now());
+        widget.is_some_and(|w| w.raises_on_press(&view, x, y))
+    }
+
+    fn scrollable(&self, app: &A, id: WidgetId) -> bool {
+        let Some(index) = self.store.find(id) else { return false };
+        let widget = self.store.slots[index].widget.as_deref();
+        let view = self.view_of(app, index as u32, self.timers.clock.now());
+        widget.is_some_and(|w| w.scrollable(&view))
     }
 
     fn climb(&mut self, from: Option<WidgetId>, f: impl Fn(&Self, WidgetId) -> bool) -> bool {
@@ -292,18 +385,6 @@ impl<A: App> Ui<A> {
         Some(held)
     }
 
-    fn hover(&mut self, app: &mut A, target: WidgetId) {
-        if self.store.hovered == Some(target) {
-            return;
-        }
-        let left = self.store.hovered.replace(target);
-        if let Some(left) = left {
-            self.invalidate(left);
-            self.call(left, |w, ui| w.pointer_left(app, ui, left, target));
-        }
-        self.invalidate(target);
-    }
-
     /// Offers an event to the widget. A disabled one hears nothing, and a press or release on
     /// it goes nowhere else either.
     fn mouse_to(&mut self, app: &mut A, id: WidgetId, event: &MouseEvent) -> bool {
@@ -323,7 +404,11 @@ impl<A: App> Ui<A> {
         self.call(id, |w, ui| w.click(app, ui, id, at));
         self.invalidate(id);
         // the first click did its own work; two on the same thing add a double click
-        let Some(index) = self.store.find(id) else { return };
+        // a click that took its widget away was still the last one
+        let Some(index) = self.store.find(id) else {
+            self.mouse.last_click = None;
+            return;
+        };
         let now = self.timers.clock.now();
         let widget = self.store.slots[index].widget.as_ref();
         let element =

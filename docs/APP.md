@@ -258,17 +258,20 @@ All ported from `App.cs` as it is, rule for rule, since parity is whole screens:
   and right release opens the menu unless a widget takes the right button; wheel climbs to the
   first scrollable; double click is the same widget and element within the window, timed by
   the `Ui`'s clock; drag and drop carries a `Box<dyn Any>`.
-- **Overlays** are extra roots, each with its own cell buffer: `ui.open(widget, Overlay {
-  modal, backdrop, outside_closes, shadow, place }) -> Id<W>`, then `ui.close(id)` (destroy)
-  or `ui.hide(id)` (keep, to open again). Closing puts focus back where it was. A dimming or
-  clearing modal takes every key and freezes the painting below; a floating card passes on the
-  keys it has no use for. A click beside an overlay's box reaches what is under it. Entrance
-  and exit animate as in the C#. `ui.is_open(id)` is true from `open` to `close` or `hide`.
+- **Overlays** are extra roots, each with its own cell buffer: `ui.open(widget) -> Id<W>`, then
+  `ui.close(id)` (destroy) or `ui.hide(id)` (keep, `ui.show(id)` opens it again). What it does
+  as an overlay (hides the base, closes on a press beside it, shadow, entrance, raising) the
+  widget says in `overlay()`, its box in `overlay_box`, its body's place in `body_rect`.
+  Closing puts focus back where it was. A dimming or clearing modal takes every key and freezes
+  the painting below; a floating card passes on the keys it has no use for. A click beside an
+  overlay's box reaches what is under it. Entrance and exit animate as in the C#. `ui.is_open(id)`
+  is true from `open` to `close` or `hide`.
 - **An overlay opened by a widget** (`cx.ui.open`: a text field's suggestions, a menu bar's
   menu, a submenu, a dropdown) belongs to it. What the overlay says is offered to the owner's
   `child` first and climbs from the owner, and it is closed when the owner leaves. One opened
   by the app (`ui.open`) has no owner; a widget that wants a dialog to outlive it says so in a
-  message and lets the app open it.
+  message and lets the app open it. Hiding keeps the owner: `show` answers false while the
+  owner is off screen, and destroying the owner destroys what it opened.
 - **Tooltips, context menus and toasts** are overlays the `Ui` opens itself.
 
 ## Layout and repaint
@@ -466,7 +469,7 @@ fn child(&mut self, cx: &mut Cx<Edi, FindEvent>, from: WidgetId, e: &dyn Any) ->
 
 ```rust
 fn ask_delete(&self, ui: &mut Ui<Self>, path: PathBuf) {
-    let modal = ui.open_modal(
+    let modal = ui.open(
         Modal::new("Delete note")
             .line(format!("{} goes to the trash", path.display()))
             .chip("delete")
@@ -481,11 +484,11 @@ fn ask_delete(&self, ui: &mut Ui<Self>, path: PathBuf) {
 ```
 
 As in the C#, a chip (a click or its number) does not close the modal: the app does. Esc
-closes it and says `ModalEvent::Dismissed`. `open_modal` is `open` with a modal's options. A
+closes it and says `ModalEvent::Dismissed`. A
 widget inside is added as its body, which gives the app its id to read when a chip is pressed:
 
 ```rust
-let modal = ui.open_modal(Modal::new("Rename").chip("rename").chip("cancel"));
+let modal = ui.open(Modal::new("Rename").chip("rename").chip("cancel"));
 let name = ui.add(modal, TextField::new());
 // Msg::Rename: let text = ui.get(name)?.text().to_owned();
 ```

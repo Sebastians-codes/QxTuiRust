@@ -28,6 +28,17 @@ impl<A: App> Ui<A> {
         self.tab_cycles = cycles;
     }
 
+    /// The keyboard goes back to where it was before an overlay or a drag, when nothing has
+    /// taken it since.
+    pub(super) fn give_focus_back(&mut self, before: Option<WidgetId>) {
+        if let Some(before) = before
+            && self.focused().is_none()
+            && self.store.find(before).is_some_and(|i| self.store.slots[i].flags & MOUNTED != 0)
+        {
+            self.set_focus(Some(before));
+        }
+    }
+
     pub(super) fn set_focus(&mut self, to: Option<WidgetId>) {
         let from = self.focused();
         if from == to {
@@ -114,21 +125,30 @@ impl<A: App> Ui<A> {
 
     fn route_key(&mut self, app: &mut A, key: &KeyEvent) {
         if key.kind == KeyKind::Release {
-            if let Some(id) = self.focused()
-                && self.call(id, |w, ui| w.key_release(app, ui, id, key)) == Some(true)
-            {
-                self.invalidate(id);
-                return;
-            }
-            self.with_app(app, |app, ui| app.on_key_release(ui, key));
+            self.hand_out_release(app, key);
             return;
         }
+        self.cancel_tooltip();
+        self.settle(app);
         if key.key == Key::Escape && self.dragging {
             self.end_cancelled(app);
             return;
         }
         if self.with_app(app, |app, ui| app.key_preview(ui, key)) {
             return;
+        }
+        // the overlays hear it first, whoever has the focus, from the front
+        let mut layer = self.overlays.len();
+        while layer > 0 {
+            layer -= 1;
+            // one that took the key may have closed itself and others
+            if layer >= self.overlays.len() {
+                continue;
+            }
+            let root = self.store.id(self.overlays.root(layer));
+            if self.key_to(app, root, key) {
+                return;
+            }
         }
         if matches!(key.key, Key::Tab | Key::BackTab) && self.tab_cycles {
             self.cycle_focus(key.key == Key::BackTab);
@@ -150,6 +170,17 @@ impl<A: App> Ui<A> {
             return;
         }
         self.with_app(app, |app, ui| app.on_key(ui, key));
+    }
+
+    /// To the focused widget, disabled or not, and past it to the app.
+    pub(super) fn hand_out_release(&mut self, app: &mut A, key: &KeyEvent) {
+        if let Some(id) = self.focused()
+            && self.call(id, |w, ui| w.key_release(app, ui, id, key)) == Some(true)
+        {
+            self.invalidate(id);
+            return;
+        }
+        self.with_app(app, |app, ui| app.on_key_release(ui, key));
     }
 
     /// Runs one of the app's own handlers: what widgets say in it arrives after it.
