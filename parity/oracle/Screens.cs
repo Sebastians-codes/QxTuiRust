@@ -68,6 +68,9 @@ internal static class Screens
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_overlays")]
     private static extern ref List<Widget> Overlays(App app);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_pressed")]
+    private static extern ref Widget? Pressed(App app);
+
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "CycleFocus")]
     private static extern void CycleFocus(App app, int dir);
 
@@ -109,7 +112,7 @@ internal static class Screens
 
         public override void OnClick(Point local)
         {
-            var menu = new ContextMenuPopup(_items(), Rect.X + local.X, Rect.Y + local.Y, "");
+            var menu = new ContextMenuPopup(_items(), Rect.X + local.X, Rect.Y + local.Y, "") { RaisesOnInteract = false };
             _menus.Add(menu);
             App?.PushOverlay(menu);
         }
@@ -184,7 +187,7 @@ internal static class Screens
             {
                 SayOwed();
                 Say($"mouse preview {Control.Told(m)}");
-                return m.Button == 1;
+                return Swallowed(m) || m.Button == 1;
             };
             App.CtrlWheel += turn => Say($"ctrl wheel {turn}");
             App.FocusChanged += w => Say(w is null ? "focus -" : $"focus {Id(w)}");
@@ -254,7 +257,12 @@ internal static class Screens
             return $"held {k.Count} {string.Concat(bits.Select(b => b ? '1' : '0'))}";
         }
 
-        private void Say(string what) => _log.Append(what).Append('\n');
+        private void Say(string what)
+        {
+            // what the motion after a lost release would tell a widget beside a modal
+            if (_behind && what.StartsWith("mouse ") && !what.StartsWith("mouse preview")) return;
+            _log.Append(what).Append('\n');
+        }
 
         private static string Hex(string text) =>
             Convert.ToHexStringLower(Encoding.UTF8.GetBytes(text));
@@ -648,6 +656,7 @@ internal static class Screens
                         MaxRows = most < 0 ? null : most,
                         Centered = centered,
                         Selectable = selectable,
+                        RaisesOnInteract = false,
                     });
                     break;
                 }
@@ -766,7 +775,7 @@ internal static class Screens
                 (row, query) => Answer($"picked {id} {row} {query}"),
                 commands ? (c, row, query) => Say($"key {id} {(int)c} {row} {query}") : null,
                 search ? q => [.. Lines().Where(line => line.Contains(q, StringComparison.Ordinal))] : null,
-                creates ? name => Answer($"created {id} {name}") : null);
+                creates ? name => Answer($"created {id} {name}") : null) { RaisesOnInteract = false };
             _widgets[id] = picker;
             App.PushOverlay(picker);
         }
@@ -786,6 +795,63 @@ internal static class Screens
             _widgets[id] = prompt;
             _texts[id] = "";
             App.PushOverlay(prompt);
+        }
+
+        /// <summary>Whether the button held was pressed beside a modal.</summary>
+        private bool _held, _behind;
+
+        // a drag and its release belong to a widget that captured the press, else they go by
+        // where they are
+        private bool Swallowed(MouseEvent m)
+        {
+            _behind = false;
+            if (m.Kind == MouseKind.Press) return _held = Shielded(m);
+            if (m.Kind is MouseKind.Release or MouseKind.Motion)
+            {
+                bool held = _held;
+                if (m.Kind == MouseKind.Release) _held = false;
+                if (held) return true;
+                if (App.Drag is not null)
+                {
+                    // a release lost ends the drag in both, and the motion that told of it is
+                    // heard by nothing
+                    _behind = Shielded(m);
+                    return false;
+                }
+                if (Pressed(App) is { CapturesMouse: true }) return false;
+            }
+            return Shielded(m);
+        }
+
+        /// <summary>The overlays below a modal that a press beside would have closed.</summary>
+        private readonly List<Widget> _covered = [];
+
+        // as the port has it: nothing beside a prompt is pressed or hovered, and a press closes
+        // nothing under a modal (parity/DIVERGENCES.md)
+        private bool Shielded(MouseEvent m)
+        {
+            foreach (var widget in _covered) widget.OutsideClickCloses = true;
+            _covered.Clear();
+            var open = Overlays(App);
+            bool under = false;
+            for (int i = open.Count - 1; i >= 0; i--)
+            {
+                var overlay = open[i];
+                if (under)
+                {
+                    if (overlay.OutsideClickCloses)
+                    {
+                        overlay.OutsideClickCloses = false;
+                        _covered.Add(overlay);
+                    }
+                }
+                else if (overlay.OwnsPoint(m.X, m.Y)) return false;
+                else if (overlay is Prompt) return true;
+                // one that closes on this press ends the walk by itself
+                else if (overlay.OutsideClickCloses && m.Kind == MouseKind.Press) return false;
+                else under = overlay is Modal { Backdrop: not ModalBackdrop.None };
+            }
+            return false;
         }
 
         private static bool Idle()
@@ -856,6 +922,7 @@ internal static class Screens
             string title = l.Text(), items = l.Text();
             var finder = new Finder(title)
             {
+                RaisesOnInteract = false,
                 RankInPlaceLimit = limit,
                 MaxResults = most,
                 MinSearchLength = least,
@@ -1351,7 +1418,12 @@ internal static class Screens
                 if (target is not Widget && (lasts == App.OverlayEntrance && easing == Easing.OutCubic
                     || lasts == App.OverlayExit && easing == Easing.InQuad)) continue;
                 if (target is Widget widget && lasts == TimeSpan.FromMilliseconds(120)
-                    && Destroyed(widget)) continue;
+                    && (_gone.Contains(run) || Destroyed(widget))) continue;
+                if (target is Widget popup && PutAway(popup))
+                {
+                    _gone.Add(run);
+                    continue;
+                }
                 return true;
             }
             return false;
@@ -1375,6 +1447,18 @@ internal static class Screens
             return false;
         }
 
+        /// <summary>What ran on a suggestion list when it was last put away.</summary>
+        private readonly HashSet<object> _gone = [];
+
+        // the port's suggestion list closes when it has nothing to show, and its flash with it
+        [DynamicDependency(DynamicallyAccessedMemberTypes.NonPublicFields, "QxTui.Widgets.SuggestionPopup", "QxTui")]
+        private static bool PutAway(Widget widget)
+        {
+            if (widget.GetType().Name != "SuggestionPopup") return false;
+            var field = widget.GetType().GetField("_field", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            return !((TextField)field.GetValue(widget)!).SuggestionsVisible;
+        }
+
         private bool Destroyed(Widget widget)
         {
             if (_removed.Contains(widget)) return true;
@@ -1387,6 +1471,12 @@ internal static class Screens
         {
             App.RunFrame();
             SayOwed();
+            // the port's suggestion list opens anew each time, at its top
+            foreach (var overlay in Overlays(App))
+            {
+                if (PutAway(overlay))
+                    overlay.GetType().GetField("_top", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(overlay, 0);
+            }
             foreach (var said in _events) Say(said);
             _events.Clear();
             // the drag's timer runs all along here, in the port only at an edge
