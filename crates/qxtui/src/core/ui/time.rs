@@ -99,12 +99,13 @@ impl<A: App> Ui<A> {
 
     /// Ends what belongs to widgets that are gone.
     pub(super) fn forget_timers(&mut self) {
+        let mut flashing = std::mem::take(&mut self.store.flashing);
+        flashing.retain(|&(id, _)| self.store.find(id).is_some());
+        self.store.flashing = flashing;
         let (store, listed) = (&self.store, &mut self.listed);
         let gone = |id: WidgetId| store.find(id).is_none();
         self.timers.cancel_if(|due| match due {
-            Due::Tick(id, _) | Due::Animation(id, _) => gone(id),
-            // runs out as it began: what waits on the frames it asks for is the same
-            Due::Flash(_) => false,
+            Due::Tick(id, _) | Due::Animation(id, _) | Due::Flash(id) => gone(id),
             Due::Listed(place) => {
                 let place = &mut listed[place as usize];
                 let ends = matches!(place, Some(Timer { to: To::Widget(id, _), .. }) if gone(*id));
@@ -197,15 +198,16 @@ impl<A: App> Ui<A> {
     pub fn flash_pressed(&mut self, id: impl Into<WidgetId>) {
         const FLASH: Duration = Duration::from_millis(120);
         let id = id.into();
-        // a click that took its widget away still has its frames follow one another
-        if self.store.find(id).is_some() {
-            let until = self.timers.clock.now() + FLASH;
-            match self.store.flashing.iter_mut().find(|(held, _)| *held == id) {
-                Some(flash) => flash.1 = until,
-                None => self.store.flashing.push((id, until)),
-            }
-            self.invalidate(id);
+        // nothing to show, so no frames to draw
+        if self.store.find(id).is_none() {
+            return;
         }
+        let until = self.timers.clock.now() + FLASH;
+        match self.store.flashing.iter_mut().find(|(held, _)| *held == id) {
+            Some(flash) => flash.1 = until,
+            None => self.store.flashing.push((id, until)),
+        }
+        self.invalidate(id);
         let transition = Transition { duration: FLASH, ..Transition::default() };
         self.timers.animate(0.0, 1.0, transition, Due::Flash(id));
     }

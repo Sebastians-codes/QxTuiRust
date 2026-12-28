@@ -271,11 +271,19 @@ fn a_second_flash_lasts_from_itself_and_a_key_can_ask_for_one() {
 }
 
 #[test]
-fn a_click_that_takes_its_widget_away_still_runs_out_its_flash() {
+fn a_click_that_takes_its_widget_away_starts_no_flash() {
     let (mut b, _) = pushed(true);
     quick_click(&mut b);
     b.frame();
-    assert!(b.ui.animating());
-    b.pass(120 * MS);
+    assert!(!b.ui.animating() && b.ui.next_deadline().is_none());
+}
+
+#[test]
+fn a_widget_removed_while_it_flashes_takes_its_flash_along() {
+    let (mut b, id) = pushed(false);
+    quick_click(&mut b);
+    b.frame();
+    b.ui.remove(id);
+    b.frame();
     assert!(!b.ui.animating());
 }

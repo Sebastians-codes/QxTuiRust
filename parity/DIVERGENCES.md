@@ -29,6 +29,23 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
 
 ## Animation
 
+- **An entrance nobody sees** (`Core/App.cs`, `PushOverlay`, a C# bug). The entrance's
+  transition of an overlay closed while opening runs on to its end, so the app draws frames at
+  full rate with nothing to draw. In the port only the fold animates.
+  Test: `an_overlay_closed_while_opening_animates_no_longer_than_its_fold`. Asked for by the
+  user.
+- **A fold a resize dropped** (`Core/App.cs`, `PopOverlay`, a C# bug). A resize drops the
+  frames of closed overlays, but their transitions run on. The port ends them with the frames.
+  Test: `a_resize_ends_the_fold_along_with_its_frame`. Asked for by the user.
+- **A flash nobody sees** (`Core/Widget.cs`, `FlashPressed`, a C# bug). A click that destroys
+  its widget still starts the 120 ms flash. The port starts none, and ends one when its widget
+  is removed. A detached widget, which may come back, flashes on as in C#.
+  Tests: `a_click_that_takes_its_widget_away_starts_no_flash`,
+  `a_widget_removed_while_it_flashes_takes_its_flash_along`. Asked for by the user.
+
+  For these three, the screen scripts' `animating` leaves out just those transitions
+  (`parity/oracle/Screens.cs`, `Animating`).
+
 - **A drag's timer** (`Core/App.cs`, `BeginDrag`). The auto-scroll timer runs from the start of
   a drag to its end, so the loop wakes every 70 ms however the pointer lies. The port counts
   the same beats but wakes for them only while the pointer is on a widget's top or bottom row.

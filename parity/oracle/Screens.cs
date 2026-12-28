@@ -1,5 +1,8 @@
 using QxTui.Terminal;
+using System.Collections;
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 using QxTui.Animation;
@@ -52,6 +55,9 @@ internal static class Screens
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_overlays")]
     private static extern ref List<Widget> Overlays(App app);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_entering")]
+    private static extern ref Dictionary<Widget, float> Entering(App app);
 
     private sealed record Do(string Line);
 
@@ -512,13 +518,54 @@ internal static class Screens
             foreach (var child in _widgets.Values.Where(c => c.Parent == w).ToArray()) Forget(child);
         }
 
+        /// <summary>Whether anything animates as the port has it: the original also runs out,
+        /// with nothing left to draw, the entrance of an overlay closed while opening, the fold
+        /// of one a resize dropped, and the flash of a widget a click destroyed.</summary>
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, "QxTui.Animation.AnimationScheduler", "QxTui")]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, "QxTui.Animation.AnimationScheduler.Running", "QxTui")]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.NonPublicFields, typeof(App))]
+        private bool Animating()
+        {
+            const BindingFlags any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            var ghosts = (ICollection)typeof(App).GetField("_ghosts", any)!.GetValue(App)!;
+            // entrances and folds are counted by what they still draw
+            if (Entering(App).Count > 0 || ghosts.Count > 0) return true;
+            var running = typeof(AnimationScheduler).GetField("_running", any)!.GetValue(App.Scheduler)!;
+            foreach (var run in (IEnumerable)running)
+            {
+                var type = run.GetType();
+                T Read<T>(string name) => type.GetProperty(name, any) is { } property
+                    ? (T)property.GetValue(run)!
+                    : (T)type.GetField(name, any)!.GetValue(run)!;
+                if (Read<bool>("Discrete") || Read<bool>("Cancelled")) continue;
+                var target = Read<Action<float>>("Write").Target;
+                var lasts = Read<TimeSpan>("Duration");
+                var easing = Read<Easing>("Easing");
+                // the app's own tweens, not a widget's
+                if (target is not Widget && (lasts == App.OverlayEntrance && easing == Easing.OutCubic
+                    || lasts == App.OverlayExit && easing == Easing.InQuad)) continue;
+                if (target is Widget widget && lasts == TimeSpan.FromMilliseconds(120)
+                    && Destroyed(widget)) continue;
+                return true;
+            }
+            return false;
+        }
+
+        private bool Destroyed(Widget widget)
+        {
+            if (_removed.Contains(widget)) return true;
+            while (widget.Parent is { } parent) widget = parent;
+            return widget is Modal or ContextMenuPopup
+                && !Overlays(App).Contains(widget) && !_hidden.Contains(widget);
+        }
+
         public void Frame(Reply r)
         {
             App.RunFrame();
             // the drag's timer runs all along here, in the port only at an edge
             var next = App.Drag is not null ? "drag"
                 : App.Scheduler.NextDiscreteDeadline() is { } at ? $"{(long)at.TotalMilliseconds}" : "-";
-            Say($"next {next} animating {(App.Scheduler.HasContinuousActive ? 1 : 0)}");
+            Say($"next {next} animating {(Animating() ? 1 : 0)}");
             r.Add(_log.ToString());
             r.Add(_desk.Terminal.Written.WrittenSpan);
             r.Add(Buffers.Dump(App.Back));
