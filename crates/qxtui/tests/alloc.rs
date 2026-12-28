@@ -324,7 +324,11 @@ fn take_cells(listener: &OwnedFd, frames: &Sender<()>) {
     loop {
         let into = &mut [IoSliceMut::new(&mut read)];
         let mut none = RecvAncillaryBuffer::default();
-        let got = rustix::net::recvmsg(&app, into, &mut none, RecvFlags::empty()).unwrap();
+        let got = match rustix::net::recvmsg(&app, into, &mut none, RecvFlags::empty()) {
+            // the app closed with a reply unread: said once, before what is still queued
+            Err(rustix::io::Errno::CONNRESET) => continue,
+            got => got.unwrap(),
+        };
         let words = read[..got.bytes].as_chunks::<4>().0.iter().map(|n| u32::from_le_bytes(*n));
         match words.collect::<Vec<_>>()[..] {
             [] => return,
