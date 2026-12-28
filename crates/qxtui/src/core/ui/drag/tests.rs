@@ -5,8 +5,10 @@ use std::time::Duration;
 use super::*;
 use crate::anim::Clock;
 use crate::core::canvas::Canvas;
+use crate::core::ui::hosted::AppHost;
 use crate::core::{Cx, Flags, Styled, View, Widget};
-use crate::terminal::{Key, KeyEvent, MouseKind};
+use crate::geom::Size;
+use crate::terminal::{HeadlessTerminal, Key, KeyEvent, MouseKind};
 use crate::widgets::Container;
 
 type Log = Rc<RefCell<Vec<String>>>;
@@ -336,4 +338,32 @@ fn a_zero_interval_scrolls_nothing() {
     rig.hold(14, 3);
     assert_eq!(rig.ui.drag_scroll_deadline(), None);
     assert_eq!(rig.pass(500), Vec::<String>::new());
+}
+
+#[test]
+fn a_hosted_drag_put_back_on_an_edge_waits_for_the_next_beat() {
+    let Rig { mut ui, log, .. } = Rig::new();
+    ui.set_clock(Clock::Virtual(Duration::ZERO));
+    let terminal = HeadlessTerminal::new(Size { w: 20, h: 4 }).unwrap();
+    let handle = terminal.handle();
+    let mut host = AppHost::new().unwrap();
+    host.set_clock(Clock::Virtual(Duration::ZERO));
+    let id = host.add(ui, Quiet, terminal).unwrap();
+    host.run_once();
+    let advance = |host: &mut AppHost<Quiet>, ms| {
+        host.clock_mut().advance(Duration::from_millis(ms));
+        host.view_mut(id).unwrap().0.clock_mut().advance(Duration::from_millis(ms));
+    };
+    // picked up on `a` and left off every edge
+    handle.input(b"\x1b[<0;3;2M\x1b[<32;4;2M\x1b[<32;15;2M");
+    host.run_once();
+    log.borrow_mut().clear();
+    advance(&mut host, 300);
+    handle.input(b"\x1b[<32;15;4M");
+    host.run_once();
+    assert_eq!(*log.borrow(), ["over b 4,3"]);
+    log.borrow_mut().clear();
+    advance(&mut host, 50);
+    host.run_once();
+    assert_eq!(*log.borrow(), ["scroll b 1", "over b 4,3"]);
 }

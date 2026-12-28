@@ -40,6 +40,10 @@ is designed before this starts.
 | Widgets/{Container, Label} | widgets/{container,label} | ui | done |
 | The whole screen, driven by a script (`parity/oracle/Screens.cs`) | core/ui | screen | wip: cells, bytes, resize, keys, mouse, paste, timers, messages, jobs, external programs, reattach, held keys |
 | Core/KeyboardState (`app.Keys`): held keys, and their releases when the terminal is handed on | core/{keyboard,ui} | screen | done; `TerminalFocused`, `TerminalFocusChanged` to come |
+| Core/Clipboard, copying a selection, pastes into the focused input | core/{clipboard,ui} | clipboard | done; the "copied N characters" toast comes with the toasts, pastes into an open picker or finder with those; Windows left out |
+| Core/{AppHost, CoreScheduler}: several apps on a thread, the work beside them | core/ui/hosted | scheduler | done; a timer cancelled by an earlier one of its pass stays unrun (DIVERGENCES) |
+| Core/FileWatcher | core/watch | (tests) | done on Linux; elsewhere it cannot be made |
+| Core/DesktopNotify | core/{notify,ui/notice} | (tests) | done; a toast's `desktop` flag and the app-wide one come with the toasts |
 | Overlays, tooltips, context menus, resting (`App.cs`, `ContextMenuPopup`), Widgets/Modal | core/ui/{overlay,menu,tip,rest}, widgets/modal | screen | done but for what only a menu bar uses (`PointerAway`, `Sideways`, `AlsoOwns`); the C# tests of toasts, prompt, picker, inline mode, `TreeView` fit and list hints come with those |
 
 ## 3. Widgets (after 2)

@@ -1,6 +1,7 @@
 //! The frame loop over a terminal, and handing the terminal to another program and back.
 
 use std::io;
+use std::os::fd::BorrowedFd;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus};
 use std::time::Duration;
@@ -27,8 +28,6 @@ pub(super) struct Host {
     pacer: Option<FramePacer>,
     out: Vec<u8>,
     frames: u64,
-    /// The modes asked for beyond what entering turns on, to ask for again.
-    modes: Vec<&'static [u8]>,
     /// The keyboard protocol flags pushed on the terminal; 0 for none.
     pub(super) flags: u8,
     /// Set by the first frame: the protocol keeps its flags per screen, so none are pushed
@@ -74,6 +73,7 @@ impl<A: App> Ui<A> {
     pub fn connect(&mut self, terminal: impl Terminal + 'static) -> io::Result<()> {
         let mut terminal: Box<dyn Terminal> = Box::new(terminal);
         terminal.enter()?;
+        let local = terminal.is_local();
         let waker = terminal.waker();
         self.work.set_waker(waker.clone());
         let presenter =
@@ -97,10 +97,11 @@ impl<A: App> Ui<A> {
             pacer: FramePacer::new(60.0),
             out: Vec::new(),
             frames: 0,
-            modes: Vec::new(),
             flags: 0,
             framed: false,
         }));
+        self.submit_modes();
+        self.find_clipboard(local);
         Ok(())
     }
 
@@ -231,8 +232,34 @@ impl<A: App> Ui<A> {
         due
     }
 
+    /// What a host of several `Ui`s sleeps on for this one.
+    pub(super) fn terminal_fds(&self) -> [Option<BorrowedFd<'_>>; 3] {
+        self.host.as_ref().map_or([None; 3], |host| host.terminal.fds())
+    }
+
+    /// Its terminal does not tell what to sleep on.
+    pub(super) fn terminal_blind(&self) -> bool {
+        self.terminal_fds().iter().all(Option::is_none)
+    }
+
+    /// Lets the terminal take note of what woke it, without waiting.
+    pub(super) fn look_at_terminal(&mut self) {
+        if let Some(host) = &mut self.host {
+            host.terminal.wait(Some(Duration::ZERO));
+        }
+    }
+
+    /// The far end is gone, or nothing can be written to it any more.
+    pub(super) fn terminal_gone(&self) -> bool {
+        self.host.as_ref().is_some_and(|h| h.terminal.closed() || h.presenter.ended())
+    }
+
+    pub(super) fn quitting(&self) -> bool {
+        self.quitting
+    }
+
     /// Whether the next frame has something to do without anything coming in.
-    fn frames_follow(&self) -> bool {
+    pub(super) fn frames_follow(&self) -> bool {
         let marked = self.dirty.iter().any(|&w| w != 0);
         let changed = self.needs_layout || self.tree_changed || self.resized;
         marked || changed || self.overlays.changed || self.unsent || self.animating()
@@ -247,10 +274,22 @@ impl<A: App> Ui<A> {
 
     /// Asks the terminal for a mode by its sequence, now and each time it is entered again.
     pub fn ask_mode(&mut self, on: &'static [u8]) {
-        let Some(host) = &mut self.host else { return };
-        if !host.modes.contains(&on) {
-            host.modes.push(on);
-            host.presenter.submit_control(on);
+        if !self.modes.contains(&on) {
+            self.modes.push(on);
+            if let Some(host) = &mut self.host {
+                host.presenter.submit_control(on);
+            }
+        }
+    }
+
+    fn submit_modes(&mut self) {
+        if let Some(host) = &mut self.host {
+            for on in &self.modes {
+                host.presenter.submit_control(on);
+            }
+            if self.paste_into_inputs && !self.modes.contains(&super::input::PASTE_ON) {
+                host.presenter.submit_control(super::input::PASTE_ON);
+            }
         }
     }
 
@@ -299,10 +338,8 @@ impl<A: App> Ui<A> {
         if let Some(host) = &mut self.host {
             _ = host.terminal.enter();
             host.presenter.pause_graphics(false);
-            for on in &host.modes {
-                host.presenter.submit_control(on);
-            }
         }
+        self.submit_modes();
         self.ask_keyboard(true);
         // keys went up while the terminal was away
         self.release_keys();

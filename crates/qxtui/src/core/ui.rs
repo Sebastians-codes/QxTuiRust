@@ -21,9 +21,11 @@ use crate::{Rect, Size};
 mod clipboard;
 mod drag;
 mod held;
+mod hosted;
 mod input;
 mod menu;
 mod mouse;
+mod notice;
 mod overlay;
 mod resize;
 mod rest;
@@ -33,6 +35,7 @@ mod tip;
 mod work;
 
 pub use drag::{Drag, DragData, DropEffect, Lift};
+pub use hosted::{AppHost, Ended, HostSender, TimerId, ViewId};
 pub use menu::{ContextMenu, MenuItem};
 pub use overlay::{Overlay, OverlaySettings};
 pub use resize::Resizable;
@@ -310,7 +313,10 @@ pub struct Ui<A: App> {
     rest: rest::Rest<A>,
     /// From a drag's start to its end, whether it is at home or handed to a handler.
     dragging: bool,
-    clipboard: clipboard::Clipboard,
+    /// The modes asked for beyond what entering a terminal turns on.
+    modes: Vec<&'static [u8]>,
+    /// Whether a paste nobody else takes goes to the focused widget.
+    paste_into_inputs: bool,
     /// Who gives the keyboard up once what was said has been heard, if it still has it.
     let_go: Option<WidgetId>,
     drag_serial: u32,
@@ -332,6 +338,10 @@ pub struct Ui<A: App> {
     work: work::Work<A>,
     /// The terminal, once one is connected.
     host: Option<Box<run::Host>>,
+    /// Declared after `host`: it may wait for a tool, and the terminal is given back first.
+    clipboard: clipboard::Clipboard,
+    /// `None` until the first notice.
+    notifier: Option<notice::Notify>,
     /// Runs external programs in place of the `Ui`.
     runner: Option<run::Runner>,
     quitting: bool,
@@ -451,6 +461,9 @@ impl<A: App> Ui<A> {
             rest: rest::Rest::default(),
             dragging: false,
             clipboard: clipboard::Clipboard::default(),
+            notifier: None,
+            modes: Vec::new(),
+            paste_into_inputs: false,
             let_go: None,
             drag_serial: 0,
             drag_scroll: drag::AutoScroll::default(),

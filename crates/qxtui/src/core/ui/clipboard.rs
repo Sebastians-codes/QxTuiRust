@@ -1,6 +1,10 @@
-//! The clipboard, each `Ui`'s own: copied to with OSC 52 until the host gives another way.
+//! The clipboard, each `Ui`'s own: OSC 52 and, on a local terminal, the system's tools, until
+//! the host gives another way.
+
+use std::borrow::Cow;
 
 use super::*;
+use crate::core::clipboard::{System, osc52};
 
 type Write = Box<dyn FnMut(&str)>;
 type Read = Box<dyn FnMut() -> Option<String>>;
@@ -9,6 +13,9 @@ type Read = Box<dyn FnMut() -> Option<String>>;
 pub(super) struct Clipboard {
     write: Option<Write>,
     read: Option<Read>,
+    pub(super) system: Option<System>,
+    /// The host has said which system clipboard, so connecting looks for none.
+    chosen: bool,
     /// What the next frame sends the terminal ahead of its cells.
     pub(super) control: Vec<u8>,
 }
@@ -24,63 +31,57 @@ impl<A: App> Ui<A> {
         self.clipboard.read = Some(Box::new(read));
     }
 
+    /// The system clipboard to reach by its tools, beside OSC 52; `None` for OSC 52 alone.
+    /// Unless this is called, [`Ui::connect`] finds it for a local terminal and drops it for any
+    /// other. A host's own clipboard comes first.
+    pub fn set_system_clipboard(&mut self, system: Option<System>) {
+        self.clipboard.system = system;
+        self.clipboard.chosen = true;
+    }
+
+    pub(super) fn find_clipboard(&mut self, local: bool) {
+        if self.clipboard.chosen {
+            return;
+        }
+        if !local {
+            self.clipboard.system = None;
+        } else if self.clipboard.system.is_none() {
+            self.clipboard.system = Some(System::from_env());
+        }
+    }
+
     /// Puts `text` on the clipboard; an empty one leaves it as it is.
     pub fn copy(&mut self, text: &str) {
         if text.is_empty() {
             return;
         }
-        match &mut self.clipboard.write {
-            Some(write) => write(text),
-            None => osc52(&mut self.clipboard.control, text.as_bytes()),
+        if let Some(write) = &mut self.clipboard.write {
+            write(text);
+            return;
+        }
+        osc52(&mut self.clipboard.control, text.as_bytes());
+        if let Some(system) = &mut self.clipboard.system {
+            system.copy(text);
         }
     }
 
-    /// The clipboard's text, if it can be read.
+    /// The clipboard's text, if it can be read. A system tool is waited for, so ask on a key
+    /// press, not each frame.
     pub fn read_clipboard(&mut self) -> Option<String> {
-        self.clipboard.read.as_mut().and_then(|read| read())
+        match &mut self.clipboard.read {
+            Some(read) => read(),
+            None => self.clipboard.system.as_ref()?.read(),
+        }
     }
 
     /// Copies what `id` has selected; `false` when that is nothing.
-    pub(super) fn copy_selection(&mut self, id: WidgetId) -> bool {
-        let widget = self.store.find(id).and_then(|i| self.store.slots[i].widget.as_deref());
-        let text = widget.and_then(|w| w.selected_text()).filter(|text| !text.is_empty());
-        let Some(text) = text.map(str::to_owned) else { return false };
+    pub(super) fn copy_selection(&mut self, app: &A, id: WidgetId) -> bool {
+        let Some(index) = self.store.find(id) else { return false };
+        let Some(widget) = self.store.slots[index].widget.as_deref() else { return false };
+        let view = self.view_of(app, index as u32, self.timers.clock.now());
+        let text = widget.selected_text(&view).filter(|text| !text.is_empty());
+        let Some(text) = text.map(Cow::into_owned) else { return false };
         self.copy(&text);
         true
-    }
-}
-
-/// The "set clipboard" sequence, `bytes` in base64.
-fn osc52(out: &mut Vec<u8>, bytes: &[u8]) {
-    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    out.extend_from_slice(b"\x1b]52;c;");
-    for chunk in bytes.chunks(3) {
-        let mut three = [0; 3];
-        three[..chunk.len()].copy_from_slice(chunk);
-        let bits = u32::from_be_bytes([0, three[0], three[1], three[2]]);
-        // n bytes make n + 1 digits, the rest of the four is padding
-        for digit in 0..4 {
-            out.push(if digit <= chunk.len() {
-                DIGITS[(bits >> (18 - 6 * digit)) as usize & 63]
-            } else {
-                b'='
-            });
-        }
-    }
-    out.push(0x07);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn copied_text_goes_out_in_base64() {
-        for (text, coded) in [("a", "YQ=="), ("ab", "YWI="), ("abc", "YWJj"), ("é>?", "w6k+Pw==")]
-        {
-            let mut out = Vec::new();
-            osc52(&mut out, text.as_bytes());
-            assert_eq!(out, format!("\x1b]52;c;{coded}\x07").as_bytes());
-        }
     }
 }

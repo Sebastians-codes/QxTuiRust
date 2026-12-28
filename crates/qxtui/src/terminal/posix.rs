@@ -3,7 +3,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -104,6 +104,10 @@ impl Terminal for PosixTerminal {
         self.size
     }
 
+    fn is_local(&self) -> bool {
+        true
+    }
+
     fn enter(&mut self) -> io::Result<()> {
         self.forget();
         self.gate.open();
@@ -165,6 +169,11 @@ impl Terminal for PosixTerminal {
         let [input, _] = self.wake.wait([input, Some(self.resizes.fd())], limit);
         self.ready = input == Answer::Input;
         self.hung |= input == Answer::Broken;
+    }
+
+    fn fds(&self) -> [Option<BorrowedFd<'_>>; 3] {
+        let input = (!self.paused && !self.hung).then(|| self.tty.as_fd());
+        [Some(self.wake.fd()), input, Some(self.resizes.fd())]
     }
 
     fn waker(&self) -> Waker {
