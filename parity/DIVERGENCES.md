@@ -84,6 +84,15 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   `a_larger_value_holding_a_nan_is_told_again_when_set_to_itself`. Parity's signals hold plain
   floats.
 
+## Widget tree
+
+- **No move makes a loop** (a C# bug, from reading it: `Core/Widget.cs`, `AddChild`, takes any
+  widget without a parent, one above the new parent too, and then recurses for ever). Above a
+  widget is its parent, or for an overlay whoever opened it (the C# has no openers): `attach`
+  and `reparent` that would make `id` lie above itself do nothing. An overlay given a parent is
+  an overlay no longer, where the C# would hold it as both. Tests: `core/ui/tests/moves.rs`.
+  Asked for by the overseer.
+
 ## Keys and terminal
 
 - **A character past U+FFFF is one `KeyEvent`.** C# holds a UTF-16 unit per key, so an emoji,
