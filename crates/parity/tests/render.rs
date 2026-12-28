@@ -87,11 +87,11 @@ fn halve(b: &mut CellBuffer) {
     let wide = |c: &Cell| !c.is_pad() && width::of(c.ch()) == 2;
     for y in 0..b.height() {
         for x in 0..b.width() {
-            let cell = *b.get(x, y).expect("inside");
+            let cell = b.get(x, y).expect("inside");
             let alone = if cell.is_pad() {
-                (!b.get(x - 1, y).is_some_and(wide)).then_some(' ')
+                (!b.get(x - 1, y).as_ref().is_some_and(wide)).then_some(' ')
             } else {
-                (wide(&cell) && !b.get(x + 1, y).is_some_and(Cell::is_pad)).then_some('?')
+                (wide(&cell) && !b.get(x + 1, y).is_some_and(|c| c.is_pad())).then_some('?')
             };
             if let Some(ch) = alone {
                 b.get_mut(x, y).expect("inside").set_ch(ch);
