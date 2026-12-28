@@ -128,6 +128,17 @@ impl CellBuffer {
         (&mut self.cells[row], colors)
     }
 
+    /// The cells of rows `from..to` of the buffer to write, the clip aside; the rows are
+    /// marked as written.
+    pub(crate) fn rows_mut(&mut self, from: i32, to: i32) -> &mut [Cell] {
+        let height = self.row_dirty.len();
+        let to = usize::try_from(to).unwrap_or(0).min(height);
+        let from = usize::try_from(from).unwrap_or(0).min(to);
+        self.row_dirty[from..to].fill(true);
+        let width = usize::try_from(self.width).unwrap_or(0);
+        &mut self.cells[from * width..to * width]
+    }
+
     /// All cells, row by row.
     pub fn cells(&self) -> &[Cell] {
         &self.cells

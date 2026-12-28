@@ -22,6 +22,13 @@ impl State {
     pub(super) fn change_one(&mut self, frame: usize) {
         self.texts[137] = WORDS[frame % WORDS.len()];
     }
+
+    /// The change of the `all` scenes.
+    pub(super) fn change_all(&mut self, frame: usize) {
+        for (i, text) in self.texts.iter_mut().enumerate() {
+            *text = WORDS[(i + frame) % WORDS.len()];
+        }
+    }
 }
 
 /// The wide tree, not yet framed.
@@ -137,11 +144,7 @@ pub fn scenes() -> Vec<(String, Build)> {
     let changes: [(&str, Change); 6] = [
         ("steady", |_, _| {}),
         ("one", |s, frame| s.app.texts[s.one] = WORDS[frame % WORDS.len()]),
-        ("all", |s, frame| {
-            for (i, text) in s.app.texts.iter_mut().enumerate() {
-                *text = WORDS[(i + frame) % WORDS.len()];
-            }
-        }),
+        ("all", |s, frame| s.app.change_all(frame)),
         ("resize", |s, frame| {
             let (w, h) = (150 + (frame as i32 * 7 % 80), 40 + (frame as i32 * 3 % 25));
             s.ui.resize(s.scale * w, s.scale * h);
