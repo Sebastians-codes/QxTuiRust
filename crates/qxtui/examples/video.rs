@@ -12,6 +12,7 @@ use std::error::Error;
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
+use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -30,7 +31,7 @@ const BANDS: usize = 10;
 struct Player {
     picture: Picture,
     small: bool,
-    resize: std::sync::mpsc::Sender<Size>,
+    resize: mpsc::Sender<Size>,
     size: Size,
     status: String,
 }
@@ -220,7 +221,7 @@ fn still(size: Size) -> Vec<u8> {
 fn play(
     mut frames: Frames,
     o: &Options,
-    sizes: &std::sync::mpsc::Receiver<Size>,
+    sizes: &mpsc::Receiver<Size>,
     say: impl Fn(String),
 ) -> Log {
     let mut log = Log::default();
@@ -233,8 +234,11 @@ fn play(
         if o.secs.is_some_and(|secs| (now - start).as_secs_f64() >= secs) {
             return log;
         }
-        if let Some(size) = sizes.try_iter().last() {
-            frames.resize(size);
+        match sizes.try_recv() {
+            Ok(size) => frames.resize(size),
+            Err(TryRecvError::Empty) => {}
+            // the app has gone; at a rate of its own nothing else tells
+            Err(TryRecvError::Disconnected) => return log,
         }
         log.look(&frames);
         if now - told >= Duration::from_secs(1) {
@@ -281,7 +285,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     ui.root(Screen);
     ui.allow_pictures(o.ways);
     let (picture, frames) = ui.video(o.size, Format::Bgrx);
-    let (resize, sizes) = std::sync::mpsc::channel();
+    let (resize, sizes) = mpsc::channel();
     let mut app = Player { picture, small: false, resize, size: o.size, status: String::new() };
     ui.connect(PosixTerminal::new()?)?;
     let sender = ui.sender();

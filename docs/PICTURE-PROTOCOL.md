@@ -104,10 +104,15 @@ process never needs this.
   each other's messages.
 - **T6.** A terminal that will only take pictures after a `Move` sets `ELSEWHERE` in its first
   `Hello`. It then MUST send `Move`, or `Hidden` for picture 0 while nobody looks, or `End`. The
-  limits in that `Hello` are 0 and say nothing: the one behind the `Move` has them.
+  limits in that `Hello` are 0 and say nothing: the one behind the `Move` has them. While it can't
+  tell yet, because the part that draws is still starting, it says nothing. `End` is for a part that
+  *said* it draws no pictures, never for one that is slow: it would cost the program its shared
+  pictures for good.
 - When a moved connection hangs up and the first is still open, the part that drew is gone, not the
   screen. The program waits for the next word on the first one (`Move`, `Hidden` or `End`), and uses
   another way if none has come within a second.
+- **P24.** A program that went another way after such a second keeps the first connection open and
+  MUST follow a `Move` that comes later. On a busy machine a window can take many seconds.
 
 Several windows on one screen are the terminal's own affair. The program sees one: a buffer is free
 when the last window is done with it, and the next frame is wanted when any window wants it.
@@ -230,7 +235,7 @@ closes them. Those that arrive for a picture it has dropped it closes at once.
 |---|---|---|
 | 8 | 4 | picture |
 | 12 | 4 | generation, as in `Picture` |
-| 16 | 2 | how many buffers, 1 to 8 |
+| 16 | 2 | how many buffers, 1 to 8, whatever was asked for; for kind 2 never 1 |
 | 18 | 2 | flags: 1 these are dma-bufs, see §5.1 |
 | 20 | 4 | kind, as in `Picture`; 4 cells |
 | 24 | 4 | width |
@@ -379,12 +384,19 @@ The numbers that name a card: kind 1, Linux: the device number (`st_rdev`) of it
   everything the terminal shows. No check finds every such buffer beforehand.
 - **T19.** When the program's card is the terminal's own, the terminal picks a modifier from the
   program's list. When it is another card, or the terminal can't tell, the buffers MUST be plain
-  rows (`DRM_FORMAT_MOD_LINEAR`) in main memory, never in a card's own.
+  rows (`DRM_FORMAT_MOD_LINEAR`) in main memory, never in a card's own. A program whose list lacks
+  plain rows gets `Refused` with 6 then.
+- Plain rows are a multiple of 256 bytes apart, the coarsest rule of the cards in use: one that
+  wants 64 takes them too, one that wants 256 refuses anything else.
 - **T20.** Only modifiers with one plane and without compression, for a program could garble the
   extra data of the others.
 - **P13.** The program SHOULD try a ring from a pair of cards it hasn't used before on a graphics
   device made for the purpose, for T18 holds the other way round as well. If that fails, it asks for
   kind 1.
+- The two graphics libraries hand a buffer over in one agreed state, for neither can ask the other.
+  In Vulkan's words: the image is in the layout `GENERAL`, and whoever is done with it releases it
+  to `VK_QUEUE_FAMILY_FOREIGN_EXT`; whoever takes it acquires it from there. The first time the
+  program draws into a buffer it holds nothing, and may start from `UNDEFINED`.
 - **T21.** Before it reads a buffer, a terminal on Linux SHOULD ask its descriptor with `poll`
   (`POLLIN`, no waiting) whether the card has finished writing, and pass over a frame that isn't
   done until it is. It costs microseconds and catches a `Ready` sent too early where the driver
@@ -394,10 +406,18 @@ The numbers that name a card: kind 1, Linux: the device number (`st_rdev`) of it
 
 Without this the program waits until its card is done and then says `Ready`. With it, `Ready` may
 carry a descriptor that becomes readable (`poll`, `POLLIN`) when the frame is done: on Linux a sync
-file.
+file, or an `eventfd` for what isn't drawn by a card. A terminal MAY answer any other descriptor
+with `End`, why 4: with some files even asking blocks.
 
 - **T22.** The terminal waits with `poll`, off its main threads, and MUST NOT hand the descriptor to
   its graphics driver. One that never becomes readable costs the program its frame, nothing else.
+- A frame counts as newer (T11) only once it is done. The terminal shows the newest *done* one;
+  those begun before it are passed over even if they are still being drawn, and their buffers go
+  back at once: a program that reuses such a buffer orders its own work on its card.
+- Frames of an old generation that aren't done when a new one becomes current go with their ring.
+  The frame that stands meanwhile (T15) is the last one that was done.
+- **P25.** A program that ends and wants its last frame to stay waits until that frame is done
+  before it hangs up.
 
 ### 5.4 Pace (`PACE`)
 

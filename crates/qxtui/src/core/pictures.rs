@@ -208,11 +208,16 @@ impl<A: App> Ui<A> {
         self.gallery.pictures.as_ref().expect("made above")
     }
 
-    /// Before a frame: marks the widgets whose pictures look different now.
-    pub(super) fn follow_pictures(&mut self) {
+    /// Once the widgets have run: asks the terminal what it can if one of them wants to know.
+    /// Its answer brings the next frame, which nothing else may.
+    pub(super) fn ask_for_pictures(&mut self) {
         if self.store.looks.asked.take() {
             self.pictures();
         }
+    }
+
+    /// Before a frame: marks the widgets whose pictures look different now.
+    pub(super) fn follow_pictures(&mut self) {
         if self.gallery.pictures.is_none() {
             return;
         }

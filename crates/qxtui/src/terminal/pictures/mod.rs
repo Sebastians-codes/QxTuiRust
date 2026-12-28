@@ -15,6 +15,7 @@ use crate::terminal::{Waker, caps};
 use crate::{Color, Rect, Size};
 
 mod blocks;
+mod card;
 mod deflate;
 mod frames;
 mod kitty;
@@ -27,7 +28,9 @@ mod png;
 mod state;
 mod work;
 
+pub use card::{Card, CardFrame, CardFrames, CardRing, Target};
 pub use frames::{Frame, Frames, Rows, Shown, Wait};
+use memory::Files;
 use state::State;
 
 /// The protocol's name, as programs ask for it and terminals answer.
@@ -119,11 +122,20 @@ impl Still {
     }
 }
 
-#[derive(Default)]
 struct Shared {
     state: Mutex<State>,
+    /// The state's too: files are filled without its lock.
+    files: Files,
     /// Who waits for a buffer, or for a frame to be wanted, sleeps on this.
     changed: Condvar,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        let state = State::default();
+        let files = state.files.clone();
+        Self { state: Mutex::new(state), files, changed: Condvar::new() }
+    }
 }
 
 impl Shared {

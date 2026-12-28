@@ -128,7 +128,7 @@ impl Frames {
     fn wait(&mut self, limit: Duration) -> Wait;               // Draw | Hidden | Late | Over
     fn shown(&self) -> Option<Shown>;     // which frame was last on screen, when, and the refresh
     fn resize(&mut self, size: Size);     // same picture, same cells; the old frame stays meanwhile
-    fn with_card(self, card: Card) -> CardFrames;              // for a program that draws with one
+    fn on_card(self, card: Card) -> CardFrames;                // for a program that draws with one
 }
 impl Frame<'_> {
     fn rows(&mut self) -> Rows<'_>;       // the shared buffer itself, with its stride
@@ -149,33 +149,37 @@ dropped the picture itself; a terminal that goes away is not the app's concern.
 struct Card { device: u64, modifiers: Vec<u64> }           // which card draws, and what it can write
 impl CardFrames {                         // size, wait, shown and resize as above
     fn begin(&mut self) -> Option<Target<'_>>;
+    fn lost(&self) -> bool;               // the terminal hasn't the last frame any more: draw it again
 }
 enum Target<'a> {
     Memory(Frame<'a>),                    // read back and write the rows, as without a card
     Card(CardFrame<'a>),
 }
 impl CardFrame<'_> {
-    fn ring(&self) -> &CardRing;          // another `id` than last time: take its buffers in anew
-    fn buffer(&self) -> usize;            // draw into ring().buffers[this]
-    fn show(self);                        // the card is done
-    fn show_when(self, done: OwnedFd);    // or it is still drawing, and this sync file says when
+    fn ring(&self) -> &Arc<CardRing>;     // another `id` than last time: take its buffers in anew
+    fn buffer(&self) -> usize;            // draw into ring().buffers[this], all of it
+    fn show(self, changed: &[Rect]) -> u64;                    // the card is done
+    fn show_when(self, done: OwnedFd, changed: &[Rect]) -> u64; // it still draws: this says when
+    fn unusable(self);                    // the card can't draw into these: memory from here on
 }
 struct CardRing {
-    id: u64, buffers: Vec<OwnedFd>,
+    id: u32, buffers: Vec<OwnedFd>,
     size: Size, format: Format, stride: u32, offset: u64, modifier: u64,
+    window: Option<u64>,                  // the card that shows them, where the terminal says it
 }
 ```
 
 There is no way to have only `Card`: the compiler asks for the other arm, which is the one every
 other terminal needs. Pixels can't be written to a `CardFrame`, for it may be memory the CPU can't
-reach.
+reach. A frame a card drew can't be sent again from memory either: after another window has taken the
+session over, `lost` is true and `wait` says `Draw`.
 
 | App | Today | With this |
 |---|---|---|
 | Xidian, QxSpot, QxFiles (previews, thumbnails, PDF) | `Kitty.cs`: PNG once, place, place again on a new size, send again after a reset | `picture` + `canvas.picture`; fitting to cells is one function here |
 | QxCord, QxFiles video | decode off thread, compress, base64, a new id on each resize | `video`, `begin`/`show` on the decoder's thread, `resize` |
 | QxCord animated pictures | one kitty image per GIF frame | one `video` that only runs while `wait` says `Draw` |
-| QxEngine | own ring of files, tiles, no word back from the terminal | `video`; `with_card` in stage two; `wait` paces the game |
+| QxEngine | own ring of files, tiles, no word back from the terminal | `video`; `on_card` in stage two; `wait` paces the game |
 
 Where it lives: the ways are in `terminal` (bytes, sockets, descriptors), the handles and their
 keeping in `core`. No new dependency: `rustix` has the calls (features `net` and `mm`), and only the
@@ -300,9 +304,9 @@ an error, and the first use loses the whole device, the window with it (**tried*
 comes in would never be complete, so nothing comes in (T18). The window picks memory, layout and
 modifier, and counts what it gives out: 256 MiB a pane (a 4K ring of three is 95 MiB).
 
-The danger moves to the program, which takes the window's buffer into *its* driver. There the
-library **tries a new kind of buffer on a throwaway device first** (P13): the trial lost that device
-and the real one went on working. That took a second; a good buffer passes in 1 to 2 ms.
+The danger moves to the program, which takes the window's buffer into *its* driver. So it **tries a
+new kind of buffer on a throwaway device first** (P13; `crates/zemes-card` shows how): the trial lost
+that device and the real one went on working. That took a second; a good buffer passes in 1 to 2 ms.
 
 What else could come in from outside, and what stops it:
 
@@ -311,7 +315,8 @@ What else could come in from outside, and what stops it:
 | A buffer number, generation or rectangle that isn't true | checked before use: ignored, or the connection ends (T10, T13, T14) |
 | Memory made shorter under the window's hands | sealed before it is handed out (T17) |
 | A PNG changed while it is decoded | copied first (T25) |
-| A sync file that never ends, or isn't one | `poll` on it, never the driver; costs the program its frame (T22) |
+| A sync file that never ends | `poll` on it, never the driver; costs the program its frame (T22) |
+| A descriptor that isn't one | only sync files and eventfds are taken, for with a file from some file systems `poll` itself waits; anything else ends the connection |
 | A program that is stopped, or never reads | the window never waits to send, and keeps only the latest (T8) |
 | `Ready` before the card is done, or drawing after `Ready` | tears this one picture (§6.3) |
 | Another program of the user | nothing has a name in the file system, unlike today's files in `/dev/shm`, and it doesn't know the token |
@@ -417,7 +422,8 @@ ms): its memory is the same.
   foreign use; it is recorded by hand, as the trial does. (Leaving it out gave right pixels too on
   all three pairs; the specification still asks for it.)
 - **QxTui**: nothing beyond the messages; it has no graphics code. `CardRing` only passes
-  descriptors and numbers on.
+  descriptors and numbers on. What a program has to do with them is in `crates/zemes-card`, about 800
+  lines with plain Vulkan: the example to copy from, and the program the tests and timings run.
 - **A program with wgpu 31 or Vulkan** can take those as they are. **QxEngine can't yet**: the wgpu
   library it uses (Silk.NET 2.23) has no way to a texture's Vulkan side (**read**). It needs a newer
   one or a small Rust helper; until then it uses stage one, where only the read-back stays.
@@ -749,10 +755,15 @@ Each step stands on its own and ends in a number.
    ```
 
    It ends with 0 when no rule is broken, 1 when one is, 2 where the terminal has no Zemes. "Not
-   seen" is what a program can't see from its side, or what this terminal doesn't offer.
+   seen" is what a program can't see from its side, or what this terminal doesn't offer. The rules
+   of buffers on the card (§6) are in it as far as that goes without a graphics library: it looks at
+   what the terminal says and gives, and uses fences of its own. What only a drawing card shows is
+   for `crates/zemes-card`, which draws a picture that wanders evenly, and with `early=60` says each
+   frame is done while the card is still at it.
 4. **Pacing**: `Next`, `Hidden`, times. Done when a hidden game draws nothing.
-5. **Shared buffers on the card** (§6): the ring in `gpui_wgpu`, the try on a throwaway device, a
-   QxEngine that can draw into it. Done at the targets on both cards and across.
+5. **Shared buffers on the card** (§6): the ring in `gpui_wgpu`, the try on a throwaway device,
+   `on_card` in QxTui and `crates/zemes-card` on it. Done at the targets on both cards and across.
+   A QxEngine that draws into it comes after (§6.2).
 6. **Sixel** (§8).
 7. **The screen as cells** (§7), in the order of §7.4. Done when one changed cell costs the same at
    every size, no scene is slower than as escape codes, and `every_way_shows_the_same_screen` passes.

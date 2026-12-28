@@ -7,7 +7,7 @@ use crate::core::canvas::Canvas;
 use crate::core::{AppHost, Id, View, ViewId, Widget};
 use crate::render::{CellBuffer, image};
 use crate::terminal::pictures::Wait;
-use crate::terminal::pictures::tests::far::{Far, Manner, Seen, Zemes};
+use crate::terminal::pictures::tests::far::{Cards, Far, Manner, Seen, Zemes};
 use crate::terminal::{HeadlessHandle, HeadlessTerminal};
 use crate::{Color, Rect};
 
@@ -69,8 +69,14 @@ struct Bench {
     handle: HeadlessHandle,
 }
 
-const PLAIN: Manner =
-    Manner { kitty: false, files: false, zemes: Zemes::No, silent: false, only_whole: false };
+const PLAIN: Manner = Manner {
+    kitty: false,
+    files: false,
+    zemes: Zemes::No,
+    cards: Cards::No,
+    silent: false,
+    only_whole: false,
+};
 
 impl Bench {
     fn new(manner: Manner, wall: Wall) -> Self {
@@ -216,6 +222,19 @@ fn an_app_without_pictures_asks_nothing() {
     let out = b.handle.take_output();
     let asks = |what: &[u8]| out.windows(what.len()).any(|part| part == what);
     assert!(!asks(b"\x1b_G") && !asks(b"\x1bP"));
+}
+
+#[test]
+fn a_widget_that_wants_to_know_is_enough_to_have_the_terminal_asked() {
+    let kitty = Manner { kitty: true, ..PLAIN };
+    let mut b = Bench::new(kitty, Wall { asks: true, ..Wall::default() });
+    // one frame, for an app at rest draws no second one
+    b.turn();
+    assert!(b.ui.sleep_limit().is_some_and(|limit| limit <= GRACE));
+    let colors = |b: &Bench| b.ui.get(b.wall).unwrap().can.map(|can| can.colors);
+    assert_eq!(colors(&b), Some(Colors::Blocks));
+    b.turn();
+    assert_eq!(colors(&b), Some(Colors::Full));
 }
 
 #[test]

@@ -4,12 +4,19 @@
 use std::os::fd::OwnedFd;
 
 pub const CARD: u32 = 1;
+pub const FENCE: u32 = 1 << 1;
 pub const PACE: u32 = 1 << 2;
 pub const ENCODED: u32 = 1 << 3;
 pub const ELSEWHERE: u32 = 1 << 5;
 
 pub const XR24: u32 = 0x3432_5258;
 pub const AR24: u32 = 0x3432_5241;
+
+/// The modifier of plain rows.
+pub const LINEAR: u64 = 0;
+
+/// A card, by what kind of number and the number. Kind 0 is a card nobody named.
+pub type Card = (u32, u64);
 
 pub const HELLO: u16 = 1;
 pub const PICTURE: u16 = 2;
@@ -44,19 +51,26 @@ pub struct Picture {
     pub color: u32,
     pub alpha: u32,
     pub buffers: u32,
+    /// For kind 2: the card that will draw, and what it can draw into.
+    pub card: Card,
+    pub modifiers: &'static [u64],
 }
 
 impl Picture {
     pub fn new(id: u32, generation: u32, width: u32, height: u32) -> Self {
-        let (kind, format) = (1, XR24);
-        Self { id, generation, kind, width, height, format, color: 0, alpha: 0, buffers: 3 }
+        let (kind, format, card) = (1, XR24, (0, 0));
+        let (color, alpha, buffers, modifiers) = (0, 0, 3, &[]);
+        Self { id, generation, kind, width, height, format, color, alpha, buffers, card, modifiers }
     }
 
     pub fn message(&self) -> Vec<u8> {
-        let mut body = [0; 16];
+        let mut body = vec![0; 16];
         body[..4].copy_from_slice(&[self.id, self.generation, self.kind, self.width]);
         body[4..8].copy_from_slice(&[self.height, self.format, self.color, self.alpha]);
-        body[13] = self.buffers;
+        let halves = |n: u64| [n as u32, (n >> 32) as u32];
+        body[10..12].copy_from_slice(&halves(self.card.1));
+        body[12..15].copy_from_slice(&[self.card.0, self.buffers, self.modifiers.len() as u32]);
+        body.extend(self.modifiers.iter().flat_map(|modifier| halves(*modifier)));
         message(PICTURE, 0, &body)
     }
 }
@@ -67,6 +81,12 @@ pub fn ready(id: u32, generation: u32, buffer: u32, frame: u64, parts: &[[u32; 4
     let mut body = vec![id, generation, buffer, 0, low, high, 0, 0, n, 0];
     body.extend(parts.iter().flatten());
     message(READY, 0, &body)
+}
+
+/// The same `Ready` with a descriptor attached that says when the frame is done.
+pub fn fenced(mut ready: Vec<u8>) -> Vec<u8> {
+    (ready[6], ready[20]) = (1, 1);
+    ready
 }
 
 pub fn drop(id: u32) -> Vec<u8> {
@@ -82,6 +102,8 @@ pub struct Hello {
     pub width: u32,
     pub height: u32,
     pub pictures: u32,
+    /// The one that shows the pictures.
+    pub card: Card,
 }
 
 #[derive(Debug)]
@@ -95,6 +117,7 @@ pub struct Buffers {
     pub format: u32,
     pub stride: u32,
     pub offset: u64,
+    pub modifier: u64,
     pub size: u64,
     pub memory: Vec<OwnedFd>,
 }
@@ -156,6 +179,7 @@ pub fn read(m: &[u8], mut attached: Vec<OwnedFd>) -> Result<Said, String> {
                 width: u32_at(24),
                 height: u32_at(28),
                 pictures: u32_at(32),
+                card: (u32_at(36), u64_at(40)),
             })
         }
         0x8002 => {
@@ -172,6 +196,7 @@ pub fn read(m: &[u8], mut attached: Vec<OwnedFd>) -> Result<Said, String> {
                 format: u32_at(32),
                 stride: u32_at(36),
                 offset: u64_at(40),
+                modifier: u64_at(48),
                 size: u64_at(56),
                 memory: attached,
             })
