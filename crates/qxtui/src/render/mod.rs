@@ -22,6 +22,7 @@ pub mod ring_history;
 mod scan;
 pub mod shared;
 pub mod sparkline;
+pub(crate) mod split;
 pub mod status_line;
 pub mod text;
 pub mod width;

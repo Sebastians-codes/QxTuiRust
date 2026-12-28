@@ -44,7 +44,12 @@ pub struct TerminalScreen {
     bottom: i32,
     pen: ScreenCell,
     pending_wrap: bool,
+    /// Set by a resize: a frame made for the other size may still arrive.
     resized: bool,
+    /// Frames for several sizes are on their way at once: no frame ends a resize's excuse.
+    pub mixed_sizes: bool,
+    /// This frame erased the screen and has stayed on it, so it was made for this size.
+    fresh: bool,
     last_glyph: Option<char>,
     caret_shows: bool,
     /// What DECSCUSR said last.
@@ -66,6 +71,8 @@ impl TerminalScreen {
             pen: BLANK,
             pending_wrap: false,
             resized: false,
+            mixed_sizes: false,
+            fresh: false,
             last_glyph: None,
             caret_shows: true,
             caret_shape: 0,
@@ -143,6 +150,7 @@ impl TerminalScreen {
         // a frame for a wider screen may still arrive after a resize: a wide character that
         // meets the edge goes to the next line
         assert!(fits || self.resized, "glyph past the right edge at ({},{})", self.x, self.y);
+        self.fresh &= fits;
         if self.pending_wrap || !fits {
             self.pending_wrap = false;
             self.x = 0;
@@ -204,6 +212,8 @@ impl TerminalScreen {
             assert!("hlupcq".contains(f), "unknown private CSI {f}");
             match (p[0], f) {
                 (25, 'h' | 'l') => self.caret_shows = f == 'h',
+                (2026, 'h') => self.fresh = false,
+                (2026, 'l') => self.resized &= self.mixed_sizes || !self.fresh,
                 (1049, 'h' | 'l') => {
                     self.alternate = f == 'h';
                     self.cells.fill(BLANK);
@@ -240,6 +250,7 @@ impl TerminalScreen {
             }
             'J' => {
                 assert!(arg(0, 0) == 2, "only ED 2 expected");
+                self.fresh = true;
                 self.cells.fill(ScreenCell { bg: self.pen.bg, ..BLANK });
             }
             'r' => {

@@ -5,7 +5,7 @@
 
 use super::buffer::is_wide;
 use super::damage::{DamageRect, coalesce};
-use super::pool::Pool;
+use super::pool;
 use super::shared::Moved;
 use super::writer::{self, BLOCK, Block, Sink};
 use super::{Caret, Cell, CellBuffer, Style, image, lines, scan, width};
@@ -682,8 +682,8 @@ impl Compared<'_> {
     ) {
         let height = self.new.len() / self.width;
         let bands = band_count(threads, height);
-        let (pool, slots) = kept.first(bands);
-        pool.run(bands, &|b| {
+        let slots = kept.first(bands);
+        pool::run(bands, &|b| {
             let mut band = slots[b].lock().unwrap_or_else(PoisonError::into_inner);
             let Band { runs, passed_over, .. } = &mut *band;
             runs.clear();
@@ -756,7 +756,6 @@ fn move_rows(out: &mut Sink<'_>, dy: i32) {
 /// What writing a big frame on several threads keeps from one to the next.
 #[derive(Default)]
 struct Bands {
-    pool: Pool,
     out: Vec<Mutex<Band>>,
 }
 
@@ -769,8 +768,8 @@ struct Band {
 }
 
 impl Bands {
-    /// The threads, and what so many bands keep.
-    fn first(&mut self, bands: usize) -> (&mut Pool, &mut [Mutex<Band>]) {
+    /// What so many bands keep.
+    fn first(&mut self, bands: usize) -> &mut [Mutex<Band>] {
         if self.out.len() < bands {
             self.out.resize_with(bands, || {
                 Mutex::new(Band {
@@ -781,7 +780,7 @@ impl Bands {
                 })
             });
         }
-        (&mut self.pool, &mut self.out[..bands])
+        &mut self.out[..bands]
     }
 }
 
@@ -795,7 +794,7 @@ fn band_rows(rows: usize, band: usize, bands: usize) -> Range<usize> {
 
 /// Appends what the bands wrote, in their order. A moving picture is megabytes: each thread
 /// copies what it wrote, which is still in its own cache.
-fn join(out: &mut Vec<u8>, pool: &mut Pool, bands: &mut [Mutex<Band>]) {
+fn join(out: &mut Vec<u8>, bands: &mut [Mutex<Band>]) {
     let mut lengths = [0; MAX_BANDS];
     for (len, band) in lengths.iter_mut().zip(&mut *bands) {
         *len = band.get_mut().unwrap_or_else(PoisonError::into_inner).out.len();
@@ -815,7 +814,7 @@ fn join(out: &mut Vec<u8>, pool: &mut Pool, bands: &mut [Mutex<Band>]) {
         Mutex::new(own)
     });
     let bands = &*bands;
-    pool.run(bands.len(), &|b| {
+    pool::run(bands.len(), &|b| {
         let band = bands[b].lock().unwrap_or_else(PoisonError::into_inner);
         let mut place = places[b].lock().unwrap_or_else(PoisonError::into_inner);
         place.write_copy_of_slice(&band.out);
@@ -890,7 +889,7 @@ impl Frame<'_> {
         }
         let height = rect.h as usize;
         let bands = band_count(threads, height);
-        let (pool, slots) = kept.first(bands);
+        let slots = kept.first(bands);
         let mut rest = prev;
         let prev: [_; MAX_BANDS] = std::array::from_fn(|b| {
             let rows = if b < bands { band_rows(height, b, bands).len() } else { 0 };
@@ -898,7 +897,7 @@ impl Frame<'_> {
             rest = below;
             Mutex::new(own)
         });
-        pool.run(bands, &|b| {
+        pool::run(bands, &|b| {
             // nothing else locks what is a band's own while it is written
             let mut prev = prev[b].lock().unwrap_or_else(PoisonError::into_inner);
             let mut slot = slots[b].lock().unwrap_or_else(PoisonError::into_inner);
@@ -912,7 +911,7 @@ impl Frame<'_> {
             out.flush();
         });
         let before = out.len();
-        join(out.whole(), pool, slots);
+        join(out.whole(), slots);
         // The terminal's pen is whatever the last band left. Its cursor is low if any band
         // wrote, which the frame must still know to park it.
         let low = out.len() > before || pen.y.is_some_and(|y| y > 0);
