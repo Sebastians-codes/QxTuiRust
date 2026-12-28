@@ -390,9 +390,10 @@ The numbers that name a card: kind 1, Linux: the device number (`st_rdev`) of it
   wants 64 takes them too, one that wants 256 refuses anything else.
 - **T20.** Only modifiers with one plane and without compression, for a program could garble the
   extra data of the others.
-- **P13.** The program SHOULD try a ring from a pair of cards it hasn't used before on a graphics
-  device made for the purpose, for T18 holds the other way round as well. If that fails, it asks for
-  kind 1.
+- **P13.** When the terminal's card is another than the program's, or the terminal doesn't say which
+  it has, the program SHOULD try the first ring on a graphics device made for the purpose, for T18
+  holds the other way round as well. Between two programs on one card there is no need to. If a ring
+  can't be used, it asks for kind 1.
 - The two graphics libraries hand a buffer over in one agreed state, for neither can ask the other.
   In Vulkan's words: the image is in the layout `GENERAL`, and whoever is done with it releases it
   to `VK_QUEUE_FAMILY_FOREIGN_EXT`; whoever takes it acquires it from there. The first time the

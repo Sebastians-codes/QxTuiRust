@@ -304,9 +304,13 @@ an error, and the first use loses the whole device, the window with it (**tried*
 comes in would never be complete, so nothing comes in (T18). The window picks memory, layout and
 modifier, and counts what it gives out: 256 MiB a pane (a 4K ring of three is 95 MiB).
 
-The danger moves to the program, which takes the window's buffer into *its* driver. So it **tries a
-new kind of buffer on a throwaway device first** (P13; `crates/zemes-card` shows how): the trial lost
-that device and the real one went on working. That took a second; a good buffer passes in 1 to 2 ms.
+The danger moves to the program, which takes the window's buffer into *its* driver. So where the
+window is on another card, or doesn't say on which, the program **tries the first ring on a throwaway
+device** (P13; `crates/zemes-card` shows how): the trial lost that device and the real one went on
+working. That took a second; a good buffer passes in 1 to 2 ms, but NVIDIA's driver takes 0.2 to
+0.3 s to make and end the device, and the whole program stands still meanwhile. On the window's own
+card there is nothing to guard against, for the driver made these buffers itself: they are taken in
+at once, and an error there ends in memory all the same.
 
 What else could come in from outside, and what stops it:
 
@@ -761,8 +765,9 @@ Each step stands on its own and ends in a number.
    for `crates/zemes-card`, which draws a picture that wanders evenly, and with `early=60` says each
    frame is done while the card is still at it.
 4. **Pacing**: `Next`, `Hidden`, times. Done when a hidden game draws nothing.
-5. **Shared buffers on the card** (§6): the ring in `gpui_wgpu`, the try on a throwaway device,
-   `on_card` in QxTui and `crates/zemes-card` on it. Done at the targets on both cards and across.
+5. **Shared buffers on the card** (§6): the ring in `gpui_wgpu`, the try on a throwaway device where
+   the cards differ, `on_card` in QxTui and `crates/zemes-card` on it. Done at the targets on both
+   cards and across.
    A QxEngine that draws into it comes after (§6.2).
 6. **Sixel** (§8).
 7. **The screen as cells** (§7), in the order of §7.4. Done when one changed cell costs the same at

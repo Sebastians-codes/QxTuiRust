@@ -65,7 +65,8 @@ impl Drop for Loaded {
 #[derive(Clone)]
 pub struct Found {
     pub name: String,
-    node: u64,
+    /// Its render node, by which a terminal names its own card too.
+    pub(crate) node: u64,
     modifiers: Vec<u64>,
     /// The queues that draw.
     family: u32,
