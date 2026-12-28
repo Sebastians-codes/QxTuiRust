@@ -110,6 +110,7 @@ impl TextField {
         mut suggest: impl FnMut(&A, &str) -> Vec<Suggestion> + 'static,
     ) -> Self {
         self.suggest.ask = Some(Box::new(move |app: &dyn Any, text: &str| {
+            debug_assert!(app.is::<A>(), "suggest was given a closure for another app");
             app.downcast_ref::<A>().map_or_else(Vec::new, |app| suggest(app, text))
         }));
         self
@@ -408,9 +409,18 @@ impl<A: App> Widget<A> for TextField {
     fn mounted(&mut self, cx: &mut Cx<'_, A, TextEvent>) {
         // the list closed when the field left the screen, and what it offered still stands:
         // Enter would submit a row nobody sees
-        if !self.suggest.items.is_empty() {
+        let open = self.popup.is_some_and(|popup| cx.ui.is_open(popup));
+        if !open && !self.suggest.items.is_empty() {
             let me = cx.ui.me();
             self.popup = Some(cx.ui.open(SuggestionPopup::new(me)));
+        }
+    }
+
+    // a field moved several times between two frames hears of each leaving and return only
+    // afterwards, in turn: one that ends up gone must not keep the list a return opened
+    fn detached(&mut self, cx: &mut Cx<'_, A, TextEvent>) {
+        if let Some(popup) = self.popup.take() {
+            cx.ui.close(popup);
         }
     }
 

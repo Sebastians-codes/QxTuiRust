@@ -99,12 +99,18 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   back with something to offer: that one comes in again, lies on top of the other overlays and
   takes the hover anew. The text field scripts let the list settle before they move such a field
   (`crates/parity/tests/screen.rs`).
-  Test: `a_field_that_returns_has_its_list_with_it`.
+  Test: `a_field_that_returns_has_its_list_with_it`. Agreed by the overseer.
 - **No press past the screen** (`Widgets/TextField.cs`, `SuggestionPopup.HitTest`). The original
   takes a press on the part of a list that hangs past the screen's edge; the port only answers
   for what is on screen. The scripts keep the pointer on screen where a field suggests
   (`crates/parity/tests/screen.rs`).
-  Test: `a_press_on_the_part_of_the_list_past_the_screen_is_not_the_list_s`.
+  Test: `a_press_on_the_part_of_the_list_past_the_screen_is_not_the_list_s`. Agreed by the overseer.
+
+- **The edit menu closes with its field** (`Widgets/TextField.cs`, a C# bug). A field removed
+  with its right-click menu up leaves the menu in the original, and Paste then writes into the
+  field that is gone, which tells of the change. The port closes the menu with the field.
+  Test: `a_removed_field_takes_its_edit_menu_along_where_the_csharp_one_pastes_into_it`.
+  Agreed by the overseer.
 
 ## Keys and terminal
 

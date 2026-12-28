@@ -607,3 +607,24 @@ fn a_press_on_the_part_of_the_list_past_the_screen_is_not_the_list_s() {
     desk.click(0, 2, 2);
     assert_eq!(desk.submitted(), Vec::<&str>::new());
 }
+
+#[test]
+fn a_field_moved_about_between_two_frames_has_one_list_or_none() {
+    let offer = |_: &Mine, _: &str| vec![Suggestion::from("apple")];
+    let mut desk = Desk::in_a_column(TextField::new().suggest(offer));
+    desk.types("a");
+    let parent = desk.ui.parent(desk.field).unwrap();
+    for _ in 0..3 {
+        desk.ui.detach(desk.field);
+        desk.ui.attach(parent, desk.field);
+    }
+    desk.ui.focus(desk.field);
+    desk.frame();
+    assert_eq!(desk.ui.overlay_count(), 1);
+    assert_eq!(desk.offered(), ["apple"]);
+    desk.ui.detach(desk.field);
+    desk.ui.attach(parent, desk.field);
+    desk.ui.detach(desk.field);
+    desk.frame();
+    assert_eq!(desk.ui.overlay_count(), 0);
+}

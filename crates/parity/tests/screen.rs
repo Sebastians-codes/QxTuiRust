@@ -2534,7 +2534,8 @@ fn fields_and_trees_take_keys_and_mouse_as_the_csharp_ones_do() {
         // the port closes a list with the field that leaves, and a field that returns with
         // suggestions opens another, which comes in again; the original keeps its one for
         // good, even coming in with nothing to show
-        let moves = |line: &str| line.starts_with("remove ") || line.starts_with("attach ");
+        let moves =
+            |line: &str| ["remove ", "attach ", "detach "].iter().any(|how| line.starts_with(how));
         if suggests && steps.iter().flat_map(|step| step.split('\n')).any(moves) {
             script.push("overlays 0 1 0");
         }
@@ -3663,4 +3664,60 @@ fn menu_bars_look_and_answer_as_the_csharp_ones_do() {
         }
         assert_replies(&script, &want, &got);
     }
+}
+
+#[test]
+fn removing_a_field_with_its_list_up_leaves_what_the_pointer_is_over() {
+    let mut oracle = Oracle::start();
+    let mut script = Script::new("screen");
+    for line in [
+        r#"new 9 3"#,
+        r#"field 1 0 -1 -1 0 0 "" "" "aaaaaaaaaaaa" """#,
+        r#"tree 2 0 -1 -1 1 1 0 1 1 0 "nothing" 6 0 621 1 -1 "" 1 " \u{4f60}" "" 1 622 1 -1 "\u{597d}" -1 "a" "" 2 623 1 -1 "" -1 "" "a" 2 624 1 5 "" 4 "a-a\u{4f60}a\u{4f60} \u{e9}" "" 3 625 0 -1 "" -1 "a -" "" 4 626 0 -1 "" -1 "c \u{e9}" """#,
+        r#"add 3 0 4 -1 -1 1 0 0 0 -1 0 """#,
+        r#"frame"#,
+        r#"focus 2"#,
+        r#"input "\u{1b}[Z\u{1b}[B\u{1}""#,
+        r#"input "b\u{19}\u{1b}[H\u{1b}[1;2B""#,
+        r#"input "\u{1b}[3~\u{1b}[C""#,
+        r#"input "\u{1b}[<35;9;3M""#,
+        r#"frame"#,
+        r#"remove 1"#,
+        r#"frame"#,
+    ] {
+        script.push(line);
+    }
+    let mut want: Reply = oracle.ask(&script);
+    for bytes in want.iter_mut().skip(1).step_by(3) {
+        *bytes = unparked(std::mem::take(bytes));
+    }
+    assert_replies(&script, &want, &port(&script));
+}
+
+#[test]
+fn a_removed_field_takes_its_edit_menu_along_where_the_csharp_one_pastes_into_it() {
+    let mut oracle = Oracle::start();
+    let mut script = Script::new("screen");
+    for line in [
+        r#"new 20 6"#,
+        r#"field 1 0 -1 -1 0 0 "" "" "" """#,
+        r#"frame"#,
+        r#"clipboard "b""#,
+        r#"input "\u{1b}[<2;3;1M""#,
+        r#"input "\u{1b}[<2;3;1m""#,
+        r#"frame"#,
+        r#"tick 600"#,
+        r#"frame"#,
+        r#"remove 1"#,
+        r#"input "\u{1b}[B\u{d}""#,
+        r#"frame"#,
+    ] {
+        script.push(line);
+    }
+    // Down and Enter on the menu: Paste
+    let pasted = |reply: &Reply| {
+        reply.iter().any(|part| String::from_utf8_lossy(part).contains("changed 1 62"))
+    };
+    assert!(pasted(&oracle.ask(&script)), "the original pastes into the field that is gone");
+    assert!(!pasted(&port(&script)));
 }
