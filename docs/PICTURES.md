@@ -487,7 +487,15 @@ What the numbers say:
   keeps the pane's picture on the card and draws only the changed cells into it helps **every**
   program, and needs no protocol. Shared cells then take away the way there, through pty and server:
   23 ms of that page of code, 121 of the 150 of a picture in half blocks.
-- One changed cell costs the same at every size. Today it costs more the larger the pane is.
+- One changed cell costs 0.23 to 0.38 ms in the trial, whatever the size. Today it costs more the
+  larger the pane is. What hyq's window adds was measured once, with an almost empty pane of 40x10 cells
+  in a small window, and is the same number in every column: that it doesn't grow with the window is
+  **not measured**.
+- **The card itself gains everywhere only on NVIDIA.** On AMD it needs more in 20 of 39 rows: up to a
+  fifth more at 1920x540 (Chinese 10.1 → 12.4 ms), and much more at the small sizes (320x90: a scrolled
+  page 0.13 → 0.25, Chinese 0.27 → 0.48, particles 0.06 → 0.15; 600x180: 0.50 → 0.81 for the page, 1.04
+  → 1.60 for Chinese). The letters are drawn into the kept picture, and that is then drawn to the
+  window. With the card's time added on both sides, cells stay ahead in every scene, size and card.
 - The program's own part gets cheaper wherever much changes (that page of code: 12 ms to 1.6). For one
   changed cell it costs 10 to 20 µs more.
 
@@ -507,9 +515,18 @@ What the numbers say:
 - The server's loop reads the ring only when somebody asks: attach, `read_pane`, search, copy,
   screenshots. Whether the screen changed at all, for the sidebar and for agents that wait on a pane,
   it sees by the frame's number.
-- Before the loop parses more text of a pane that has cells, it looks at the program's first
-  connection. **Measured:** a program's end, by a signal, by its own fault or with eight threads, and a
-  message sent before the text, were all there in time, 1000 of 1000 each.
+- A copy that a new frame got into is taken again. The window sends `Free`, not the server, so after
+  three times in vain the server asks the window to hold: the window keeps back its next `Free` for this
+  pane and answers with that buffer's number, the server copies and tells it to go on. The window frees
+  the buffer by itself after 50 ms, so a server that is stuck doesn't hold up the program. This is a
+  last resort: a buffer is written again only after a whole further frame went into the other.
+  **Not tried.**
+- For a pane that has cells the loop reads the pty, then looks at the program's first connection, then
+  parses (T34). **Measured** in this order: a program's end, by a signal, by its own fault or with eight
+  threads, and a message sent before the text, were all there once the text after it had been read,
+  1000 of 1000 each. The same for a program stopped by `SIGSTOP` (T37): when the prompt of bash or zsh
+  had been read, the shell was the pty's foreground again, 100 of 100 each, and after `fg` the program
+  was before it ran on.
 
 What stage two leaves to build for this: the door takes `Cells`, `Frame` and `Drop` on the first
 connection and makes that ring itself; the loop holds a copy of that connection; the picture thread
@@ -531,7 +548,8 @@ grid (`shaders_grid.wgsl`) is the start of.
 | a program that also writes escape codes | they go to the terminal's own alternate screen, unseen; title, clipboard, modes and questions work as always |
 | a program that dies, also in the middle of a frame | the last whole frame is copied into the emulator's grid; the shell goes on from there |
 | two sides at one buffer | a buffer belongs to one side at a time; a program that breaks the rule garbles its own screen |
-| a new size | the last frame stays until the first of the new size |
+| a program stopped from outside | when the shell is in front again, the last whole frame goes into the emulator's grid and its prompt below; the program's next frame shows the cells again (T37). **Not tried** |
+| a new size | new memory each time; the last frame stays, with its buffers, until the first of the new size |
 | recorders, `script`, tmux, ssh in between | no cells: the text must pass through |
 | every other terminal | escape codes, the same screen |
 

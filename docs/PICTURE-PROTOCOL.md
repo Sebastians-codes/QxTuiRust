@@ -529,7 +529,8 @@ the size changes.
 | 24 | 8 | zero |
 
 The answer is `Buffers` or `Refused`. In `Buffers`, kind is 4, width and height are columns and
-rows, format is 1 (the cell of A.4), stride is at least 12 bytes a column. There are 1 to 7 buffers,
+rows, format is 1 (the cell of A.4), stride is at least 12 bytes a column. There are 2 to 7 buffers
+(with one there would be no whole frame while the program writes the next, and none to free),
 and one more descriptor than buffers is attached: the last is the store of texts (A.4), and its size
 follows at offset 64, 8 bytes. All of it is memory as in §5.1.
 
@@ -573,7 +574,9 @@ cells that didn't change.
 - **T31.** A frame passed over still counts: its moves and runs are taken before its buffer is free,
   or the next one is drawn whole.
 - **T32.** Runs and moves are copied, then cut to the screen's size; no value in a cell may lead out
-  of a table. A program that breaks P10 garbles its own screen and nothing else.
+  of a table. The same for a text in the store, whose length and bytes may change while they are read:
+  the length is copied once and cut to the store's end, the bytes are copied, and only the copy is
+  looked at for being UTF-8. A program that breaks P10 garbles its own screen and nothing else.
 - **T33.** Frames MUST NOT pass through the part of the terminal that reads other screens' text.
   What they cost there would hold those up.
 
@@ -626,10 +629,17 @@ Both ways are open at once, and neither waits for the other. This is what makes 
   it says `Drop`, and asks anew when it is back. A frame from before then never shows.
 - **T34.** On `Drop`, or when the program hangs up, the terminal copies the last whole frame into
   its own alternate screen, with the cursor, and shows that. While a program has cells, the terminal
-  looks at the *first* connection, for a `Drop` or a hang-up, each time **before** it takes more of
-  this screen's text in. So what a program prints after its `Drop`, or a shell after a crash, lands
-  on the screen the program left: on Linux a program's connections are closed before its parent
-  hears that it ended.
+  takes text in like this, each time: it reads the pty, **then** looks at the *first* connection for
+  a `Drop` or a hang-up, and only then parses what it read. The other way round, a `Drop` and the text
+  after it could both come between the look and the reading. So what a program prints after its `Drop`,
+  or a shell after a crash, lands on the screen the program left: on Linux a program's connections are
+  closed before its parent hears that it ended. Text from before the `Drop` that was read along with it
+  lands there too.
+- **T37.** A program stopped from outside (`SIGSTOP`) can't say `Drop`. So when the terminal has read
+  text and the pty's foreground process group is no longer the one the program is in, it copies the last
+  whole frame as in T34 and shows its own screen, but the program keeps its buffers: its next `Frame`
+  shows the cells again. A terminal that can't tell the group shows no prompt until the program ends or
+  goes on.
 - **P21.** To go on with escape codes, after `Gone` or by its own choice, the program writes its
   whole screen, then a question every terminal answers (`ESC [ c`), and after that answer says
   `Drop` with 1 at offset 12: the terminal's own screen is up to date, nothing is copied. Nothing
@@ -638,9 +648,15 @@ Both ways are open at once, and neither waits for the other. This is what makes 
 ### A.6 A new size
 
 The program hears of it as always, and sends `Cells`. Until the first frame of the new generation
-the terminal shows the last one unscaled, cut off or with room left. It MAY make buffers larger than
-asked for and hand the same ones out again, so that dragging a window's edge makes no memory anew;
-what is in them is not said, as always.
+the terminal shows the last one unscaled, cut off or with room left.
+
+- **T36.** Each generation gets memory of its own, never used before, so every frame number in it is 0
+  until the program writes one. The terminal keeps the old buffers until it has taken in the first
+  frame of the new generation: until then the last whole frame, for T34 and for whoever reads the
+  screen, is in them, and the program may still be painting there.
+- **P24.** While it waits for an answer to `Cells`, a program asks for no further size. When the answer
+  is there and the size has changed again, it asks for the newest one. So dragging a window's edge
+  makes no more buffers than the program can follow.
 
 ### A.7 A frame, start to end
 
