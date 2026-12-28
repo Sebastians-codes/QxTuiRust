@@ -42,6 +42,10 @@ struct Pane {
     far: Far,
     /// From one refresh of its screen to the next; it says nothing of them for `None`.
     refresh: Option<u32>,
+    /// How long before each it takes what is shown then; 0: it doesn't say.
+    lead: u32,
+    /// How many frames before the last one it shows then.
+    behind: u64,
     frames: usize,
     /// When frames came over shared memory.
     came: Vec<Duration>,
@@ -85,7 +89,7 @@ impl Pane {
     }
 
     fn say(&self, ui: &Ui<Moving>, at: u64, refresh: u32) {
-        self.far.shows(at, refresh);
+        self.far.shows(self.far.counts().last - self.behind, at, refresh, self.lead);
         self.hears(ui, |link| {
             let (beat, hidden) = link.heard();
             !hidden && beat.is_some_and(|beat| beat.at == at)
@@ -173,7 +177,16 @@ impl Stage {
         let app = Moving { label: Some(label), steps: Vec::new() };
         let id = self.host.add(ui, app, terminal_of_app).unwrap();
         let far = terminal(zemes);
-        self.panes.push(Pane { id, handle, far, refresh, frames: 0, came: Vec::new() });
+        self.panes.push(Pane {
+            id,
+            handle,
+            far,
+            refresh,
+            lead: 0,
+            behind: 0,
+            frames: 0,
+            came: Vec::new(),
+        });
         self.shares();
     }
 
@@ -308,6 +321,43 @@ fn the_screens_rate_goes_before_the_apps_own_unless_the_app_says_no() {
 }
 
 #[test]
+fn frames_begin_just_before_the_terminal_takes_them_where_it_says_when() {
+    const LEAD: u32 = 700_000;
+    let mut stage = Stage::new(Zemes::Elsewhere, Some(HZ60));
+    stage.forever(0);
+    stage.keeps(0, HZ60, true);
+    stage.panes[0].lead = LEAD;
+    // by this clock a frame takes no time, so what lies between is the margin
+    let margin = |stage: &mut Stage, refresh: u32| {
+        stage.panes[0].refresh = Some(refresh);
+        stage.on(Duration::from_millis(100));
+        let (last, _) = *stage.steps(0).last().unwrap();
+        let refresh = u64::from(refresh);
+        refresh - (nanos_of(last) + refresh - FIRST % refresh) % refresh - u64::from(LEAD)
+    };
+    let first = margin(&mut stage, HZ144);
+    assert!((1_900_000..2_000_000).contains(&first), "{first}");
+    stage.on(Duration::from_secs(4));
+    for refresh in [HZ60, HZ144] {
+        assert_eq!(margin(&mut stage, refresh), 1_000_000);
+        stage.keeps(0, refresh, false);
+    }
+    // a frame that it doesn't show when it was to be makes those after it begin earlier
+    stage.panes[0].behind = 1;
+    stage.on(Duration::from_nanos(HZ144.into()));
+    stage.panes[0].behind = 0;
+    let missed = margin(&mut stage, HZ144);
+    assert!((1_900_000..=2_000_000).contains(&missed), "{missed}");
+    // the app's own rate has nothing to do with it
+    stage.ui(0).follow_screen(false);
+    stage.keeps(0, OWN, false);
+    stage.ui(0).follow_screen(true);
+    // a terminal that says no more of it, as another window may
+    stage.panes[0].lead = 0;
+    stage.keeps(0, HZ144, true);
+}
+
+#[test]
 fn both_settings_can_change_while_something_moves() {
     let mut stage = Stage::new(Zemes::Here, Some(HZ144));
     stage.forever(0);
@@ -402,7 +452,7 @@ fn a_refresh_that_is_not_known_ends_the_one_before() {
     let mut stage = Stage::new(Zemes::Here, None);
     stage.shared_without_a_word();
     let says = |stage: &Stage, at: u64, refresh: u32| {
-        stage.panes[0].far.shows(at, refresh);
+        stage.panes[0].far.shows(0, at, refresh, 0);
         stage.panes[0].catches_up(&stage.host.views[0].ui);
     };
     stage.forever(0);
@@ -532,11 +582,12 @@ fn an_app_that_runs_alone_keeps_to_the_screen_too() {
         thread::sleep(MS);
     }
     let said = monotonic();
-    far.shows(0, 5_000_000);
+    far.shows(0, 0, 5_000_000, 700_000);
     wait(|| ui.gallery.link().heard().0.is_some());
     // when it was shown is not known: the word itself tells
     let beat = ui.gallery.link().heard().0.unwrap();
     assert!((said..=monotonic()).contains(&beat.at), "{beat:?}, said at {said}");
+    assert_eq!(beat.lead, 0);
     // one frame a second would take it to the second one at the least
     ui.set_frame_rate(Some(1.0));
     let transition = Transition { duration: 200 * MS, ..Transition::default() };

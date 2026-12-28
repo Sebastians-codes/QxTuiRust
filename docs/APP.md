@@ -401,10 +401,13 @@ presenting, and the frame-rate backpressure.
 
 - The loop sleeps in `poll` on the terminal and a wake pipe until the next timer.
 - While something moves, frames follow one another **at the rate of the screen** the terminal's
-  window is on, each begun at a refresh. That takes a terminal that shares the screen's cells and
-  says when it shows them (Zemes' `Next`); elsewhere it is the app's own rate. When the window moves
-  to another screen the frames follow it. Animations go by the clock, so they last as long at 60 as
-  at 240. Two settings, which may change at any time:
+  window is on. That takes a terminal that shares the screen's cells and says when it shows them
+  (Zemes' `Next`); elsewhere it is the app's own rate. Where the terminal also says by when it
+  takes a frame, each begins just in time for that, reckoned from the longest of late and with a
+  margin that grows when one is missed, so that a key pressed meanwhile is seen soon; elsewhere
+  each begins at a refresh. When the window moves to another screen the frames follow it.
+  Animations go by the clock, so they last as long at 60 as at 240. Two settings, which may change
+  at any time:
 
   | | the terminal says when | it doesn't |
   | --- | --- | --- |

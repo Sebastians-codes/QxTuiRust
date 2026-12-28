@@ -248,9 +248,10 @@ impl Far {
         }
     }
 
-    /// Says that it showed the screen `at`, and that it does so every `refresh` nanoseconds.
-    pub fn shows(&self, at: u64, refresh: u32) {
-        self.say(false, shown(0, self.counts().whole as u64, at, refresh));
+    /// Says that it showed the frame of that number `at`, and that it shows one every `refresh`
+    /// nanoseconds.
+    pub fn shows(&self, frame: u64, at: u64, refresh: u32, lead: u32) {
+        self.say(false, shown(0, frame, at, [refresh, lead]));
     }
 
     /// Says that nobody sees the screen.
@@ -1132,12 +1133,12 @@ impl Serving {
 }
 
 fn next(id: u32, frame: u64) -> Vec<u8> {
-    shown(id, frame, crate::terminal::pictures::monotonic(), 16_666_667)
+    shown(id, frame, crate::terminal::pictures::monotonic(), [16_666_667, 0])
 }
 
-fn shown(id: u32, frame: u64, at: u64, refresh: u32) -> Vec<u8> {
+fn shown(id: u32, frame: u64, at: u64, [refresh, lead]: [u32; 2]) -> Vec<u8> {
     let words = [frame as u32, (frame >> 32) as u32, at as u32, (at >> 32) as u32];
-    message(0x8006, 0, &[id, 0, words[0], words[1], words[2], words[3], refresh, 0])
+    message(0x8006, 0, &[id, 0, words[0], words[1], words[2], words[3], refresh, lead])
 }
 
 pub fn memory(len: u64) -> OwnedFd {
