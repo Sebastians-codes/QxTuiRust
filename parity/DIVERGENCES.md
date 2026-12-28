@@ -75,6 +75,13 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   a list the inner one has shortened (`RemoveAt`, `:207`), and throws. The port ends the outer
   tick there. Parity makes none.
   Test: `a_tick_from_a_write_that_takes_entries_out_ends_the_outer_one`.
+- **The wait between two frames** (`Render/FramePacer.cs:95`). The C# spins the last 2 ms before
+  a frame, and all of a budget of 8 ms or less, because a sleep ends late and each frame's
+  budget begins where the last wait ended. The port sleeps all of it, and a budget begins where
+  the last one was due, so a late sleep makes one frame late and doesn't lower the rate. After a
+  frame that overran, a wake, or a sleep late by a whole budget it begins at once, as in C#.
+  Tests: `high_target_holds_rate_within_tolerance`, `low_target_sleeps_and_still_holds_rate`,
+  `after_a_stall_a_frame_has_its_whole_budget_again`. Agreed by the overseer.
 
 ## Signals
 
