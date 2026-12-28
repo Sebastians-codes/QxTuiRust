@@ -77,6 +77,15 @@ fn a_colour_set_by_name_is_found_by_name_and_by_its_kind() {
 }
 
 #[test]
+fn a_colour_taken_away_by_name_is_gone() {
+    let kind = TokenKind::ALL[1];
+    let mut t = Theme::NIGHT_RGB.with(kind.role(), p(1)).with("gutter", p(2));
+    t.custom.remove(kind.role());
+    t.custom.remove("gutter");
+    assert_eq!(t, Theme::NIGHT_RGB);
+}
+
+#[test]
 fn mistakes_are_reported_and_skipped() {
     let r = read(
         r##"{ "base": "nope", "colors": { "acent": "#ffffff", "text": "blue", "title": "@nothing" }, "extra": 1 }"##,
