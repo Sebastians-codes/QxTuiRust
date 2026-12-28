@@ -5,6 +5,7 @@ use crate::anim::Clock;
 use crate::core::canvas::Canvas;
 use crate::core::{App, Id, Place, Styled, Ui, View, Widget, WidgetId};
 use crate::terminal::{MouseEvent, MouseKind};
+use crate::testing::TerminalScreen;
 use crate::widgets::{Container, Label};
 use crate::{Color, Rect};
 
@@ -318,4 +319,30 @@ fn a_lost_release_is_no_click() {
     // and the click before it is half of no double click
     desk.click(at, 3);
     assert_eq!(desk.ui.get(desk.split).unwrap().ratio(), ratio);
+}
+
+#[test]
+fn a_pane_shown_again_after_both_were_hidden_has_its_line_beside_it() {
+    // what the terminal shows after these panes were folded or opened, a frame after each
+    let shows = |steps: &[(bool, bool)]| {
+        let mut desk = Desk::new(Split::new(0.5), 21, 4);
+        let mut screen = TerminalScreen::new(21, 4);
+        desk.ui.resize(21, 4);
+        for step in std::iter::once(None).chain(steps.iter().map(Some)) {
+            if let Some(&(first, collapsed)) = step {
+                let pane = if first { desk.first } else { desk.second };
+                desk.ui.set_collapsed(pane, collapsed);
+            }
+            for _ in 0..2 {
+                let mut out = Vec::new();
+                desk.ui.frame(&mut Mine, &mut out);
+                screen.feed(&out);
+            }
+        }
+        (0..21).map(|x| screen.get(x, 1).ch).collect::<String>()
+    };
+    let (hide_first, hide_second, show_first) = ((true, true), (false, true), (true, false));
+    let never_hid_the_first = shows(&[hide_second]);
+    assert_eq!(shows(&[hide_first, hide_second, show_first]), never_hid_the_first);
+    assert_eq!(shows(&[hide_second, hide_first, show_first]), never_hid_the_first);
 }
