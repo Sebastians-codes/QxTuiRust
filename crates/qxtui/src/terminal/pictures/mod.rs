@@ -34,6 +34,8 @@ pub use frames::{Frame, Frames, Rows, Shown, Wait};
 use memory::Files;
 pub use state::Ask;
 use state::State;
+#[cfg(test)]
+pub use state::cells::Step;
 
 /// The protocol's name, as programs ask for it and terminals answer.
 pub const NAME: &str = "zemes";
@@ -196,6 +198,18 @@ impl Pictures {
                 state.choose_all();
             }
         });
+    }
+
+    /// Where the exchange about the screen's cells stands.
+    #[cfg(test)]
+    pub fn step(&self) -> Step {
+        self.0.state().step()
+    }
+
+    /// How often the connection's thread has looked for something to do.
+    #[cfg(test)]
+    pub fn looks(&self) -> u32 {
+        self.0.state().looks
     }
 
     /// Whether the screen itself may go over memory the terminal shares, where it does.

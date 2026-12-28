@@ -75,6 +75,31 @@ struct InUse {
     last: Option<usize>,
 }
 
+/// How far the exchange has come, for tests that strike at each step of it.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// The terminal has yet to say what it takes.
+    Unsaid,
+    /// It refused, or took its buffers back, or the app wants its screen printed.
+    Printed,
+    Asked,
+    /// The buffers are there, and the loop doesn't know.
+    Came,
+    /// It has them, and no frame went that way.
+    Unused,
+    Shown,
+    /// All of them are with the terminal.
+    Full,
+    /// The screen was printed in full, and the terminal has yet to say that it read that.
+    Leaving,
+}
+
+#[cfg(test)]
+impl Step {
+    pub const COUNT: usize = 8;
+}
+
 #[derive(Default)]
 pub struct Cells {
     /// The app wants its screen printed.
@@ -100,6 +125,9 @@ pub struct Cells {
     leaving: Option<(u32, Instant)>,
     /// The terminal put the last cells it had on its own screen.
     copied: bool,
+    /// It was told that all is printed there. One that hangs up may have done so before it read
+    /// that, and have put its last cells over what was printed.
+    told: bool,
     /// The loop has a frame it can't send yet.
     waits: bool,
     /// Something changed that the loop has to look at.
@@ -110,7 +138,7 @@ impl Cells {
     /// What was known of the terminal goes; what the app wants, which numbers are used up and
     /// what is on the terminal's own screen stay.
     fn forget(&mut self) {
-        let copied = self.copied || self.shown;
+        let copied = self.copied || self.shown || self.told;
         *self = Self { off: self.off, generation: self.generation, copied, ..Self::default() };
     }
 
@@ -123,6 +151,21 @@ impl Cells {
 }
 
 impl State {
+    #[cfg(test)]
+    pub fn step(&self) -> Step {
+        let cells = &self.cells;
+        match cells.ring {
+            _ if matches!(cells.over, Over::Nowhere) => Step::Unsaid,
+            _ if cells.leaving.is_some() => Step::Leaving,
+            _ if cells.asked.is_some() => Step::Asked,
+            _ if cells.came.is_some() => Step::Came,
+            None => Step::Printed,
+            Some(ring) if Cells::free(ring).is_none() => Step::Full,
+            Some(_) if cells.shown => Step::Shown,
+            Some(_) => Step::Unused,
+        }
+    }
+
     pub fn allow_cells(&mut self, allowed: bool) {
         if std::mem::replace(&mut self.cells.off, !allowed) == allowed {
             if !allowed && !self.cells.shown {
@@ -292,7 +335,9 @@ impl State {
     /// Goes on without answers that don't come. Answers when to look again.
     pub(super) fn cells_overdue(&mut self, now: Instant, limit: Duration) -> Option<Instant> {
         if let Some((question, _)) = self.cells.leaving.filter(|&(_, at)| at + limit <= now) {
-            // somebody else read it: better a screen that catches up than one that stands still
+            // somebody else read it: better a screen that catches up than one that stands still.
+            // The question stays owed, or an answer that is only late would count for the next
+            // one; where none comes, each later way back takes this long
             self.cells_caught_up(question);
         }
         if let Some((_, size)) = self.cells.asked.take_if(|&mut (at, _)| at + limit <= now) {
@@ -349,6 +394,7 @@ impl State {
     pub(super) fn cells_caught_up(&mut self, question: u32) {
         if self.cells.leaving.is_some_and(|(newest, _)| newest == question) {
             self.say_of_cells(&message::drop_cells(true));
+            self.cells.told = true;
             let waits = self.cells.waits;
             self.leave_cells();
             if waits {

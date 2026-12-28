@@ -97,7 +97,7 @@ pub enum Fault {
     Vanish,
     HangUp,
     /// The next messages are not read for a while.
-    Stall,
+    Stall(u64),
     /// Every picture is out of sight for a while.
     Hide,
     /// The next images sent as text or files are refused.
@@ -576,6 +576,7 @@ impl Server {
                 zemes: manner.zemes,
                 cards: manner.cards,
                 store: store.clone(),
+                knocking: Vec::new(),
                 first: None,
                 moved: None,
                 pictures: HashMap::new(),
@@ -614,6 +615,8 @@ struct Serving {
     zemes: Zemes,
     cards: Cards,
     store: Arc<Mutex<Store>>,
+    /// Connections nobody has said hello on.
+    knocking: Vec<Packets>,
     first: Option<Packets>,
     moved: Option<Packets>,
     pictures: HashMap<u32, Shared>,
@@ -687,7 +690,7 @@ impl Serving {
             self.tell();
             let mut fds = vec![PollFd::new(listener, PollFlags::IN)];
             fds.push(PollFd::from_borrowed_fd(self.wake.fd(), PollFlags::IN));
-            for one in [&self.first, &self.moved].into_iter().flatten() {
+            for one in self.knocking.iter().chain(&self.first).chain(&self.moved) {
                 fds.push(PollFd::new(one, PollFlags::IN));
             }
             let _ = poll(&mut fds, Some(&Timespec { tv_sec: 0, tv_nsec: 2_000_000 }));
@@ -699,12 +702,26 @@ impl Serving {
 
     /// Takes in all that has come.
     fn look(&mut self, listener: &OwnedFd) {
-        if let Ok(fd) = rustix::net::accept(listener) {
-            self.hang_up();
-            self.first = Some(Packets::from_descriptor(fd).unwrap());
+        while let Ok(fd) = rustix::net::accept(listener) {
+            self.knocking.push(Packets::from_descriptor(fd).unwrap());
         }
         if self.zemes == Zemes::Mute {
             return;
+        }
+        for one in std::mem::take(&mut self.knocking) {
+            let (mut read, mut attached) = ([0; 4096], Vec::new());
+            match one.receive(&mut read, &mut attached) {
+                Got::Nothing => self.knocking.push(one),
+                // only now does it take the place of the one before
+                Got::Message(n) => {
+                    self.hang_up();
+                    self.first = Some(one);
+                    if !self.take(true, &read[..n], &mut attached) {
+                        self.hang_up();
+                    }
+                }
+                Got::Over | Got::Cut => {}
+            }
         }
         if !self.listen(true) || !self.listen(false) {
             self.hang_up();
@@ -818,8 +835,11 @@ impl Serving {
                 self.move_on();
             }
             Fault::Vanish => self.moved = None,
-            Fault::HangUp => self.hang_up(),
-            Fault::Stall => std::thread::sleep(std::time::Duration::from_millis(150)),
+            Fault::HangUp => {
+                self.knocking.clear();
+                self.hang_up();
+            }
+            Fault::Stall(ms) => std::thread::sleep(std::time::Duration::from_millis(ms)),
             Fault::Hide => {
                 self.say(&message(0x8007, 0, &[0, 0]), &[]);
                 std::thread::sleep(std::time::Duration::from_millis(5));

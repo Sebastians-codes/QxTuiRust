@@ -306,6 +306,8 @@ pub struct State {
     /// `GIVEN_UP` on images are always sent whole.
     not_replaced: u8,
     pub owed: VecDeque<Question>,
+    #[cfg(test)]
+    pub looks: u32,
     cells: Cells,
 
     pictures: HashMap<u32, Picture>,
@@ -341,6 +343,8 @@ impl Default for State {
             link_broken: false,
             not_replaced: 0,
             owed: VecDeque::new(),
+            #[cfg(test)]
+            looks: 0,
             cells: Cells::default(),
             pictures: HashMap::new(),
             // apps that share a screen, one started from the other, share its ids too

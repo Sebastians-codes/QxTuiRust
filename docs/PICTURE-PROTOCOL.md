@@ -552,10 +552,11 @@ the size changes.
 | 24 | 8 | zero |
 
 The answer is `Buffers` or `Refused`. In `Buffers`, kind is 4, width and height are columns and
-rows, format is 1 (the cell of A.4), stride is at least 12 bytes a column, offset at least 16 (A.3).
-There are 2 to 7 buffers (with one there would be no whole frame while the program writes the next,
-and none to free), and one more descriptor than buffers is attached: the last is the store of texts
-(A.4), and its size follows at offset 64, 8 bytes. All of it is memory as in §5.1.
+rows, format is 1 (the cell of A.4), stride is at least 12 bytes a column, offset at least 16 (A.3),
+and both are a multiple of 4. There are 2 to 7 buffers (with one there would be no whole frame while
+the program writes the next, and none to free), and one more descriptor than buffers is attached:
+the last is the store of texts (A.4), and its size follows at offset 64, 8 bytes. All of it is
+memory as in §5.1.
 
 **`Frame`, 0x0006**, 64 bytes and 16 for each move. It takes the place of `Ready`.
 
@@ -682,6 +683,9 @@ Both ways are open at once, and neither waits for the other. This is what makes 
   whole screen, then a question every terminal answers (`ESC [ c`), and after that answer says
   `Drop` with 1 at offset 12: the terminal's own screen is up to date, nothing is copied. Nothing
   flickers.
+- **P29.** When the terminal hangs up while it shows cells, or at any time after a `Drop` with 1,
+  the program prints its whole screen once more. The terminal may have gone before it read that
+  `Drop`, and have copied the last frame over what was printed (T34).
 
 ### A.6 A new size
 

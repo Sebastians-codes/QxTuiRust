@@ -18,6 +18,8 @@ use crate::terminal::{HeadlessHandle, HeadlessTerminal};
 use crate::testing::ScreenCell;
 use crate::{Color, Point};
 
+mod steps;
+
 const SCREEN: Size = Size::new(40, 12);
 const LABELS: usize = 3;
 /// Longer than a machine with much else to do takes for an answer.
@@ -257,6 +259,12 @@ impl Play {
     }
 
     fn turn(&mut self) -> Result<(), String> {
+        self.draw();
+        self.arrive()
+    }
+
+    /// A turn whose output is still on its way to the terminal.
+    fn draw(&mut self) {
         self.ui.look_at_terminal();
         self.ui.turn(&mut Plain);
         self.ui.drain();
@@ -264,7 +272,6 @@ impl Play {
         if self.drawn.last() != Some(&drawn) {
             self.drawn.push(drawn);
         }
-        self.arrive()
     }
 
     /// The terminal takes what was sent, and what it shows is looked at.
@@ -281,6 +288,8 @@ impl Play {
         let counts = self.far.counts();
         let frames = counts.whole + counts.parts;
         let told = std::mem::replace(&mut self.frames, frames) != frames;
+        // one that came may be gone again
+        let told = told && self.far.shows_cells();
         let Some(newest) = self.drawn.last() else { return Ok(()) };
         if told && shown != *newest {
             return Err(format!("the frame that came is another one: {}", shown.unlike(newest)));
@@ -398,6 +407,11 @@ impl Play {
         Ok(None)
     }
 
+    fn allow(&mut self, allowed: bool) {
+        self.allowed = allowed;
+        self.ui.allow_shared_cells(allowed);
+    }
+
     /// Something goes wrong, or another way is wanted.
     fn trouble(&mut self, rng: &mut Rng) {
         let fault = match rng.below(15) {
@@ -409,11 +423,7 @@ impl Play {
             7 => Fault::HangUp,
             8 | 9 => Fault::Keep,
             10 => Fault::Hide,
-            _ => {
-                self.allowed = !self.allowed;
-                self.ui.allow_shared_cells(self.allowed);
-                return;
-            }
+            _ => return self.allow(!self.allowed),
         };
         if fault == Fault::HangUp && self.far.shows_cells() {
             // on its way back to escape codes the app may have printed a later frame than the

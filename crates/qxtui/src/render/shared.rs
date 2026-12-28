@@ -76,6 +76,10 @@ impl Sheet {
         self.runs() + self.height * MOST_RUNS * 2
     }
 
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
     fn row(&self, y: usize) -> Range<usize> {
         let at = self.cells + y * self.stride;
         at..at + self.width * 3

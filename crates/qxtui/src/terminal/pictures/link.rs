@@ -103,6 +103,10 @@ impl Talk<'_> {
             }
             let now = Instant::now();
             let limit = self.shared.clone().with(|state| {
+                #[cfg(test)]
+                {
+                    state.looks += 1;
+                }
                 if !state.is_link(self.session) {
                     return Err(());
                 }

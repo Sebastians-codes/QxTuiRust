@@ -191,8 +191,12 @@ start) and the cell's size in pixels. A widget that lays itself out by those ret
 
 Where the terminal reads cells from shared memory (docs/PICTURE-PROTOCOL.md, annex A) the screen
 goes there that way instead of as escape codes, and back to them when that ends. The app sees
-nothing of it. `allow_shared_cells(false)` keeps to escape codes, for an app whose output somebody
-records.
+nothing of it. For that every app, with pictures or without, has a connection to a terminal that
+offers Zemes, and one more thread, `qxtui-pictures`, which sleeps until the terminal says something.
+No frame waits for either: until the terminal has said what it takes, the screen is printed.
+`allow_shared_cells(false)` keeps to escape codes, for an app whose output somebody records. Called
+before the app has its terminal, it also leaves the connection and the thread away, unless there
+are pictures.
 
 ### Settings on a widget, and widgets of unknown type
 

@@ -98,6 +98,11 @@ impl Gallery {
         }
     }
 
+    #[cfg(test)]
+    pub fn link(&self) -> &Pictures {
+        &self.pictures
+    }
+
     /// What the screen goes over.
     pub fn screen(&self) -> Screen {
         Screen::new(self.pictures.clone())

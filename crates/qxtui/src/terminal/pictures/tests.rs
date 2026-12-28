@@ -549,7 +549,7 @@ fn a_video_back_at_its_old_size_stays_there() {
         if refused {
             screen.far.fail(Fault::Refuse);
         }
-        screen.far.fail(Fault::Stall);
+        screen.far.fail(Fault::Stall(150));
         std::thread::sleep(Duration::from_millis(if refused { 80 } else { 10 }));
         video.frames.wait(Duration::ZERO); // asks for the other size
         video.frames.resize(one);
@@ -872,7 +872,7 @@ fn scenario(seed: u64) {
             },
             _ => {
                 use Fault::*;
-                let faults = [Refuse, TakeBack, Move, Unwatched, HangUp, Stall, Hide, Lose];
+                let faults = [Refuse, TakeBack, Move, Unwatched, HangUp, Stall(150), Hide, Lose];
                 let on_card = [RefuseCard(1), RefuseCard(6), Misfit];
                 let faults = if rng.next(4) == 0 { &on_card[..] } else { &faults };
                 screen.far.fail(rng.of(faults));

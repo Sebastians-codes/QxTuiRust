@@ -67,6 +67,16 @@ impl Bench {
         }
     }
 
+    /// Until the terminal's answer to the last question is there, or is given up on.
+    fn answered(&mut self) {
+        let end = Instant::now() + LONG;
+        while !self.screen.due() {
+            assert!(Instant::now() < end, "no answer");
+            self.far.pump(&self.link);
+            std::thread::yield_now();
+        }
+    }
+
     fn place(&mut self) -> Place {
         self.try_place().expect("a buffer")
     }
@@ -148,6 +158,25 @@ fn whoever_hangs_up_at_any_moment_has_a_whole_frame() {
 }
 
 #[test]
+fn a_terminal_that_hangs_up_before_it_hears_that_all_is_printed_gets_all_of_it_again() {
+    let mut b = Bench::new();
+    let place = b.place();
+    assert!(b.draw(place));
+    b.link.allow_cells(false);
+    assert_eq!(b.screen.way(LARGE), Way::Print { anew: true });
+    b.link.0.with(|state| state.cells_printed());
+    {
+        // nobody hears yet that the terminal is gone
+        let mut state = b.link.0.state();
+        b.far.fail(Fault::HangUp);
+        b.far.looked();
+        state.answers_are_in();
+    }
+    b.answered();
+    assert_eq!(b.screen.way(LARGE), Way::Print { anew: true });
+}
+
+#[test]
 fn new_buffers_may_be_fewer_than_the_ones_before() {
     let mut b = Bench::new();
     let place = b.place();
@@ -159,6 +188,25 @@ fn new_buffers_may_be_fewer_than_the_ones_before() {
     let place = b.place();
     assert!(b.screen.ring.as_ref().unwrap().generation > generation);
     assert!(place.whole && b.draw(place));
+}
+
+#[test]
+fn buffers_that_came_as_the_size_changed_are_whole_when_it_changes_back() {
+    for (fault, rows) in [(Fault::Refuse, 70), (Fault::Refuse, 20), (Fault::Ignore, 70)] {
+        let mut b = Bench::new();
+        let generation = b.screen.ring.as_ref().unwrap().generation;
+        b.link.0.with(|state| state.cells_gone(generation));
+        assert_ne!(b.screen.way(LARGE), Way::Wait);
+        b.answered();
+        b.far.fail(fault);
+        b.screen.way(Size::new(LARGE.w, rows));
+        b.answered();
+        let place = b.place();
+        assert_eq!(b.screen.ring.as_ref().unwrap().generation, generation + 1);
+        assert!(place.whole && b.draw(place));
+        b.link.close();
+        assert_eq!(b.copied(), 1);
+    }
 }
 
 #[test]

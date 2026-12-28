@@ -107,8 +107,9 @@ impl Screen {
             (next, state.take_cells())
         });
         if let Some(ring) = came {
+            // the size may have changed since they were asked for, and may change back
             self.stale.clear();
-            self.stale.resize(ring.buffers.len(), vec![true; size.h as usize]);
+            self.stale.resize(ring.buffers.len(), vec![true; ring.sheet.height()]);
             (self.ring, self.last) = (Some(ring), None);
         }
         match next {
