@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use parity::{Line, Oracle, Reply, Rng, Script, assert_replies};
+use qxtui::core::theme::Theme;
 use qxtui::core::theme::ThemeRole;
 use qxtui::core::{App, Node, Styled, Ui, WidgetId};
 use qxtui::layout::Style;
@@ -84,6 +85,7 @@ fn unparked(mut bytes: Vec<u8>) -> Vec<u8> {
 fn port(script: &Script) -> Reply {
     let mut app = Texts::default();
     let mut ui: Ui<Texts> = Ui::new(1, 1);
+    ui.set_theme(Theme::NIGHT);
     let mut ids: Vec<WidgetId> = Vec::new();
     let mut reply = Reply::new();
     for line in script.lines() {
@@ -92,6 +94,7 @@ fn port(script: &Script) -> Reply {
         match verb.as_str() {
             "new" => {
                 ui = Ui::new(l.int(), l.int());
+                ui.set_theme(Theme::NIGHT);
                 ui.set_clock(qxtui::anim::Clock::Virtual(Duration::ZERO));
                 ids.push(ui.root(Container::column()).raw());
                 app.0.push(String::new());

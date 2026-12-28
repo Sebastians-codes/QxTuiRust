@@ -33,6 +33,7 @@ pub(super) fn wide(size: (i32, i32)) -> (State, Ui<State>) {
 /// The wide tree and the column it stands in.
 pub(super) fn rooted((width, height): (i32, i32)) -> (State, Ui<State>, Id<Container>) {
     let mut ui: Ui<State> = Ui::new(width, height);
+    ui.set_theme(Theme::NIGHT);
     let root = ui.root(Container::column());
     let tree = ui.add(root, Container::column().grow(1.0));
     rows(&mut ui, tree, height);
@@ -89,6 +90,7 @@ fn flex(direction: Direction) -> Node<Container> {
 fn build(deep: bool, (width, height): (i32, i32), change: Change) -> Box<dyn Scene> {
     let scale = height / 60;
     let mut ui: Ui<State> = Ui::new(width, height);
+    ui.set_theme(Theme::NIGHT);
     let root = ui.root(Container::column());
     let tree = ui.add(root, Container::column().grow(1.0));
     let (count, one) = if deep { (60, 5) } else { (1000, 137) };
@@ -203,6 +205,7 @@ impl Scene for Parted {
 /// Two panes of labels in rows, the line between them still or moving every frame.
 fn split((width, height): (i32, i32), drag: bool) -> Box<dyn Scene> {
     let mut ui: Ui<State> = Ui::new(width, height);
+    ui.set_theme(Theme::NIGHT);
     let root = ui.root(Container::column());
     let split = ui.add(root, Split::new(0.5).grow(1.0));
     let (first, second) = Split::panes(&mut ui, split, Container::column(), Container::column());

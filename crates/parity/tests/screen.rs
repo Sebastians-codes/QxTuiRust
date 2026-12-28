@@ -1614,6 +1614,7 @@ fn plain(ui: &mut Ui<Texts>) {
 fn port(script: &Script) -> Reply {
     let mut app = Texts::default();
     let mut ui: Ui<Texts> = Ui::new(1, 1);
+    ui.set_theme(Theme::NIGHT);
     plain(&mut ui);
     let mut terminal: Option<HeadlessHandle> = None;
     let mut reply = Reply::new();
@@ -1624,10 +1625,9 @@ fn port(script: &Script) -> Reply {
                 l.verb();
                 let size = Size { w: l.int(), h: l.int() };
                 ui = Ui::new(size.w, size.h);
+                ui.set_theme(Theme::NIGHT);
                 ui.set_clock(qxtui::anim::Clock::Virtual(Duration::ZERO));
                 plain(&mut ui);
-                // the original's default, whatever the port's becomes
-                ui.set_theme(Theme::NIGHT);
                 app = Texts { log: app.log.clone(), ..Texts::default() };
                 let (events, clipboard) = (app.events.clone(), app.clipboard.clone());
                 ui.set_clipboard(
@@ -1893,6 +1893,8 @@ impl Gen {
             let hint = if self.rng.one_in(2) { self.text() } else { String::new() };
             let words = if self.said.one_in(2) { self.offered() } else { String::new() };
             made.suggests = !words.is_empty();
+            // the port takes no press on the part of a list that hangs past the screen
+            self.held_in |= made.suggests;
             let mark = *self.said.pick(&["", "", "", "→ ", "好"]);
             format!(
                 "field {id} {parent} {width} {height} {grow} {multiline} {} {} {} {}",
@@ -2499,6 +2501,8 @@ fn keys_mouse_and_paste_reach_the_widgets_the_csharp_one_gives_them_to() {
     let mut g = generator(0x0a2);
     for _ in 0..2500 {
         g.made = vec![Made::new(None, 1)];
+        // until a field that suggests is added
+        g.held_in = false;
         (g.keys, g.jobs) = (0, Vec::new());
         g.size = (g.rng.range(4, 40), g.rng.range(2, 12));
         g.ctrl_wheel = g.rng.one_in(2);
@@ -2805,10 +2809,10 @@ fn fields_and_trees_take_keys_and_mouse_as_the_csharp_ones_do() {
         // a list or a menu takes no press until it is drawn (DIVERGENCES, "Not there until it
         // is drawn"): one opens at the right button's release, and under a field that
         // suggests at any edit or click
-        let suggests = g.made.iter().any(|m| m.suggests);
-        // nor does a list hanging past the screen take a press out there
-        g.held_in = suggests;
+        g.held_in = g.made.iter().any(|m| m.suggests);
         let steps: Vec<String> = (0..24).filter_map(|_| g.editing_step()).collect();
+        // a step may have added a field that suggests
+        let suggests = g.made.iter().any(|m| m.suggests);
         // the port closes a list with the field that leaves, and a field that returns with
         // suggestions opens another, which comes in again; the original keeps its one for
         // good, even coming in with nothing to show
@@ -2817,8 +2821,17 @@ fn fields_and_trees_take_keys_and_mouse_as_the_csharp_ones_do() {
         if suggests && steps.iter().flat_map(|step| step.split('\n')).any(moves) {
             script.push("overlays 0 1 0");
         }
+        // an edit menu closes with the field that leaves, where the original's stays and
+        // pastes into it (DIVERGENCES, "The edit menu closes with its field")
+        let mut menu = false;
         for lines in &steps {
             for line in lines.split('\n') {
+                menu |= opens_menu(line);
+                if menu && moves(line) {
+                    script.push(r#"input "\u{1b}[27u""#);
+                    script.push("frame");
+                    menu = false;
+                }
                 // and whatever fades on its list, once clicked, ends first: the port's list
                 // goes with the field, the original's fade runs on
                 if suggests && moves(line) {

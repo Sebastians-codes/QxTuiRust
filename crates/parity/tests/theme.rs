@@ -207,6 +207,8 @@ fn port(script: &Script) -> Reply {
                     "bare" => Some(Theme { syntax: None, dim: Color::DEFAULT, ..Theme::NIGHT }),
                     _ => None,
                 };
+                // the script's files start where the original's do
+                let fallback = fallback.or(Some(Theme::NIGHT_RGB));
                 let r = file::parse(&json, resolve, fallback);
                 let problems: Vec<&str> = r
                     .problems
