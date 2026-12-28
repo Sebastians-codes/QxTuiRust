@@ -68,6 +68,32 @@ struct SubmenuShown<M> {
     items: Vec<MenuItem<M>>,
 }
 
+/// What a menu a menu bar dropped asks of the bar.
+pub(crate) enum BarAsk {
+    /// The app opens a menu of the bar, or closes the open one.
+    Open(Option<usize>),
+    /// Left (-1) or Right (1): the menu beside this one.
+    Sideways(i32),
+    /// The pointer moved outside the menu; `close` comes back.
+    Away { at: Point, close: bool },
+    /// Whether a press there is the menu's own too: on the title it dropped from. Answered
+    /// for yes.
+    OnTitle(Point),
+    /// A key, before anything else hears it. Answered when the bar used it.
+    Key(KeyEvent),
+}
+
+/// What the [`Ui`] asks of an open menu about a pointer it may not have inside its box.
+pub(super) enum MenuAsk {
+    /// The pointer moved to a cell outside its box.
+    Elsewhere(Point),
+    /// Whether a press there is its own too, for all that it is outside the box. Answered for
+    /// yes.
+    Owns(Point),
+    /// Whether it or a submenu of it has the cell. Answered for yes.
+    Covers(Point),
+}
+
 /// Where a submenu came from.
 struct Parent {
     /// The menus it opened from and the row in each, the first one first.
@@ -99,6 +125,8 @@ pub struct ContextMenu<A: App> {
     parent: Option<Parent>,
     /// The submenu open beside it, and its row.
     child: Option<(WidgetId, usize)>,
+    /// The menu bar it dropped from.
+    bar: Option<WidgetId>,
 }
 
 impl<A: App> ContextMenu<A> {
@@ -116,7 +144,15 @@ impl<A: App> ContextMenu<A> {
             scroll: 0,
             parent: None,
             child: None,
+            bar: None,
         }
+    }
+
+    /// For the menu a bar drops: Left and Right walk the bar, and `bar` hears of the pointer
+    /// leaving.
+    pub(crate) fn of_bar(mut self, bar: WidgetId) -> Self {
+        self.bar = Some(bar);
+        self
     }
 
     pub fn items(&self) -> &[MenuItem<A::Msg>] {
@@ -229,6 +265,37 @@ impl<A: App> ContextMenu<A> {
         }
     }
 
+    fn asked_about(&mut self, cx: &mut Cx<'_, A, ()>, ask: &MenuAsk) -> bool {
+        match *ask {
+            MenuAsk::Covers(at) => {
+                self.boxed(cx).contains(at.x, at.y)
+                    || self.child.is_some_and(|(child, _)| {
+                        cx.ui.ask(cx.app, child, &mut MenuAsk::Covers(at))
+                    })
+            }
+            MenuAsk::Owns(at) => {
+                self.bar.is_some_and(|bar| cx.ui.ask(cx.app, bar, &mut BarAsk::OnTitle(at)))
+            }
+            MenuAsk::Elsewhere(at) => {
+                // the first menu of a chain decides for all; over a submenu is not away
+                let Some(bar) = self.bar else { return false };
+                if let Some((child, _)) = self.child
+                    && cx.ui.ask(cx.app, child, &mut MenuAsk::Covers(at))
+                {
+                    return false;
+                }
+                let mut away = BarAsk::Away { at, close: false };
+                cx.ui.ask(cx.app, bar, &mut away);
+                // the bar may have closed this menu already, for the next one
+                if matches!(away, BarAsk::Away { close: true, .. }) {
+                    let me = cx.ui.me();
+                    cx.ui.close(me);
+                }
+                true
+            }
+        }
+    }
+
     /// Closes this menu and those it opened from.
     fn close_chain(&self, cx: &mut Cx<'_, A, ()>) {
         // not by who owns it: a widget, even an overlay, may have opened the first menu
@@ -290,7 +357,7 @@ impl<A: App> Widget<A> for ContextMenu<A> {
                 }
             }
         }
-        canvas.frame(b, &BoxStyle::ROUNDED, None, Some(&self.title), None);
+        canvas.frame_clipped(b, &BoxStyle::ROUNDED, None, Some(&self.title), None);
         let rows = (b.h - 2).max(0) as usize;
         let mark = TextStyle { fg: dim, bg: panel, bold: false };
         if self.scroll > 0 {
@@ -368,6 +435,11 @@ impl<A: App> Widget<A> for ContextMenu<A> {
             Key::Right if self.items.get(self.cursor).is_some_and(|i| i.submenu.is_some()) => {
                 self.open_child(cx, self.cursor);
             }
+            Key::Left | Key::Right if self.bar.is_some() => {
+                let bar = self.bar.expect("just seen");
+                let mut ask = BarAsk::Sideways(if key.key == Key::Left { -1 } else { 1 });
+                cx.ui.ask(cx.app, bar, &mut ask);
+            }
             Key::Escape => {
                 let me = cx.ui.me();
                 cx.ui.close(me);
@@ -440,6 +512,9 @@ impl<A: App> Widget<A> for ContextMenu<A> {
     }
 
     fn asked(&mut self, cx: &mut Cx<'_, A, ()>, question: &mut dyn Any) -> bool {
+        if let Some(ask) = question.downcast_ref::<MenuAsk>() {
+            return self.asked_about(cx, ask);
+        }
         if let Some(closed) = question.downcast_mut::<SubmenuClosed<A::Msg>>() {
             let Some((&last, above)) = closed.path.split_last() else { return false };
             let mut items = Some(&mut self.items);
