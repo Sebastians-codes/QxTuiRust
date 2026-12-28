@@ -161,3 +161,41 @@ fn a_size_set_on_the_pane_by_another_hand_stays_until_the_line_has_a_new_one() {
     t.desk.frame();
     assert_eq!(t.desk.ui.rect(t.left).w, 20);
 }
+
+#[test]
+fn a_drag_past_a_limit_leaves_a_pane_sized_by_another_hand() {
+    let mut t = three();
+    t.desk.drag((10, 2), (30, 2));
+    assert_eq!(t.desk.ui.rect(t.left).w, 20);
+    t.desk.ui.style_mut(t.left).unwrap().width = Some(12);
+    t.desk.ui.request_layout();
+    t.desk.frame();
+    let x = t.desk.ui.rect(t.near).x;
+    t.desk.drag((x, 2), (x + 1, 2));
+    assert_eq!(t.desk.ui.rect(t.left).w, 12);
+}
+
+#[test]
+fn a_first_size_outside_the_limits_stays_until_another_is_asked_for() {
+    let mut ui = Ui::new(30, 3);
+    ui.set_clock(Clock::Virtual(Duration::ZERO));
+    let root = ui.root(Container::row());
+    let pane = ui.add(root, Label::new("L"));
+    let line = ui.add(root, Divider::new(2));
+    let mut desk = Desk { ui, app: Mine::default() };
+    desk.frame();
+    assert_eq!((desk.ui.rect(pane).w, desk.ui.get(line).unwrap().size()), (2, 2));
+    Divider::set_size(&mut desk.ui, line, 3);
+    desk.frame();
+    assert_eq!((desk.ui.rect(pane).w, desk.ui.get(line).unwrap().size()), (4, 4));
+}
+
+#[test]
+fn a_width_set_on_the_pane_right_after_a_size_is_the_one_shown() {
+    let mut t = three();
+    Divider::set_size(&mut t.desk.ui, t.near, 15);
+    t.desk.ui.style_mut(t.left).unwrap().width = Some(30);
+    t.desk.ui.request_layout();
+    t.desk.frame();
+    assert_eq!(t.desk.ui.rect(t.left).w, 30);
+}

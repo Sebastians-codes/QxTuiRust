@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use super::{CollapseDirection, Panel, PanelEvent, PanelFrame};
 use crate::anim::Clock;
-use crate::core::{App, Id, Node, Styled, Ui, WidgetId};
+use crate::core::{App, Id, Node, Resizable, Styled, Ui, WidgetId};
 use crate::terminal::{MouseEvent, MouseKind};
 use crate::widgets::{Container, Label};
 use crate::{Color, Rect};
@@ -287,4 +287,24 @@ fn the_frame_lights_up_while_the_focus_is_inside() {
     desk.ui.blur();
     desk.frame();
     assert_eq!(edge(&desk), border);
+}
+
+#[test]
+fn a_folded_panel_is_not_taken_hold_of_to_resize_it() {
+    let mut ui: Ui<Mine> = Ui::new(30, 8);
+    ui.set_clock(Clock::Virtual(Duration::ZERO));
+    let root = ui.root(Container::row());
+    let panel = ui.add(root, Panel::collapsible(Panel::new("pane")).width(12));
+    ui.set_resizable(panel, Resizable::Both);
+    Panel::fold(&mut ui, panel, true);
+    let mut app = Mine::default();
+    ui.frame(&mut app, &mut Vec::new());
+    assert_eq!(ui.rect(panel).w, 1);
+    for (kind, x) in [(MouseKind::Press, 0), (MouseKind::Motion, 9), (MouseKind::Release, 9)] {
+        let (px, py, shift, ctrl, alt) = (-1, -1, false, false, false);
+        let event = MouseEvent { x, y: 0, button: 2, kind, px, py, shift, ctrl, alt };
+        ui.dispatch_mouse(&mut app, &event);
+        ui.frame(&mut app, &mut Vec::new());
+    }
+    assert_eq!(ui.rect(panel).w, 1);
 }

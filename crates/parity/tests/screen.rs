@@ -4430,8 +4430,10 @@ impl Folds {
                 let text = self.title(self.boxed.contains(&at));
                 script.push(format!("text {at} {}", Script::quote(&text)));
             }
-            (8, Some(at), _) => {
+            (8, Some(at), divider) => {
                 // a panel or a pane made resizable, and dragged by its edge with the right button
+                let pane = divider.filter(|_| self.g.rng.one_in(2)).map(|line| line + 1);
+                let at = pane.unwrap_or(at);
                 let axes = self.g.rng.below(4);
                 script.push(format!("resizable {at} {axes}"));
                 let (dx, dy) = self.chip();

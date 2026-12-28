@@ -44,7 +44,8 @@ pub struct Divider {
 }
 
 impl Divider {
-    /// A vertical line that sizes the width of the pane, `size` cells to begin with.
+    /// A vertical line that sizes the width of the pane, `size` cells to begin with. That first
+    /// size is taken as given: the limits hold for every size asked for later.
     pub fn new(size: i32) -> Node<Self> {
         Self::laid(size, false)
     }
@@ -99,9 +100,12 @@ impl Divider {
         let Some(widget) = ui.get_mut(divider) else { return };
         widget.size = widget.clamped(size);
         let (size, after, stacked) = (widget.size, widget.after, widget.stacked);
-        if let Some(pane) = beside(ui, divider.into(), after) {
-            give(ui, pane, size, stacked);
+        let Some(pane) = beside(ui, divider.into(), after) else { return };
+        // noted, or the next frame gives it again over what the app sets on the pane meanwhile
+        if let Some(widget) = ui.get_mut(divider) {
+            widget.applied = Some((pane, size));
         }
+        give(ui, pane, size, stacked);
     }
 
     fn clamped(&self, size: i32) -> i32 {
@@ -127,7 +131,6 @@ impl Divider {
     /// Hands the pane its size, when it or the size is new to it: a size set on the pane by
     /// another hand stays until then.
     fn hand_over<A: App>(&mut self, cx: &mut Cx<'_, A, DividerEvent>) {
-        self.size = self.clamped(self.size);
         let me = cx.ui.me();
         let Some(pane) = beside(&cx.ui, me, self.after) else { return };
         if self.applied != Some((pane, self.size)) {
@@ -224,7 +227,10 @@ impl<A: App> Widget<A> for Divider {
                 let moved = at.saturating_sub(from);
                 self.moved |= moved != 0;
                 let moved = if self.after { moved.saturating_neg() } else { moved };
-                self.resize(cx, start.saturating_add(moved));
+                // clamped first: a line held at its limit asks for nothing new, so a size
+                // set on the pane by another hand stays
+                let size = self.clamped(start.saturating_add(moved));
+                self.resize(cx, size);
                 true
             }
             MouseKind::Release if self.drag.is_some() => {
