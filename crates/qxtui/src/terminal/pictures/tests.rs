@@ -420,6 +420,28 @@ fn a_connection_that_leads_nowhere_costs_only_a_moment() {
 }
 
 #[test]
+fn a_window_that_comes_late_still_gets_its_buffers() {
+    // within the second the terminal has for its answer, and long after
+    for late in [0, 1100] {
+        let mut screen = Screen::new(manner(Zemes::Slow), ALL);
+        let mut video = Video::new(&mut screen, Size::new(8, 8), Format::Bgrx);
+        let mut rng = Rng(5);
+        assert!(screen.until(|s| s.way(video.id) == Way::Files));
+        std::thread::sleep(Duration::from_millis(late));
+        assert!(video.finish(&mut screen, &mut rng), "{late}");
+        assert_eq!(screen.way(video.id), Way::Files);
+
+        screen.far.fail(Fault::Move);
+        assert!(screen.until(|s| s.way(video.id) == Way::Shared), "{late}");
+        // the frame that is there goes over by itself, and its image goes
+        let last = video.last().unwrap();
+        assert!(screen.until(|s| s.shows(video.id, &last) && s.far.keeps() == 1), "{late}");
+        assert!(video.finish(&mut screen, &mut rng), "{late}");
+        assert_eq!(screen.far.broken(), [""; 0]);
+    }
+}
+
+#[test]
 fn a_terminal_that_takes_only_whole_images_gets_them() {
     let mut screen = Screen::new(Manner { only_whole: true, ..manner(Zemes::No) }, ALL);
     let mut video = Video::new(&mut screen, Size::new(8, 8), Format::Bgrx);

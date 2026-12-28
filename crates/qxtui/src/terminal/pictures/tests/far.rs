@@ -40,6 +40,14 @@ pub enum Zemes {
     Here,
     /// Over a connection of its own.
     Elsewhere,
+    /// The same, and that connection comes only with a `Fault::Move`.
+    Slow,
+}
+
+impl Zemes {
+    fn elsewhere(self) -> bool {
+        matches!(self, Self::Elsewhere | Self::Slow)
+    }
 }
 
 /// Whether its Zemes has buffers on a card, for which plain memory stands in here.
@@ -636,8 +644,8 @@ impl Serving {
                     }
                 }
             }
-            Fault::Move if self.zemes == Zemes::Elsewhere => self.move_on(),
-            Fault::Unwatched if self.zemes == Zemes::Elsewhere => {
+            Fault::Move if self.zemes.elsewhere() => self.move_on(),
+            Fault::Unwatched if self.zemes.elsewhere() => {
                 self.moved = None;
                 self.forget();
                 if let Some(first) = &self.first {
@@ -694,15 +702,17 @@ impl Serving {
                 if m.len() != 48 || m[16..48] != token {
                     return self.broken("a wrong hello".into());
                 }
-                if on_first && self.zemes == Zemes::Elsewhere {
+                if on_first && self.zemes.elsewhere() {
                     self.say(&self.hello(true), &[]);
-                    self.move_on();
+                    if self.zemes == Zemes::Elsewhere {
+                        self.move_on();
+                    }
                 } else if on_first {
                     self.say(&self.hello(false), &[]);
                 }
                 true
             }
-            _ if self.zemes == Zemes::Elsewhere && !over_moved => {
+            _ if self.zemes.elsewhere() && !over_moved => {
                 self.broken("a picture over the first connection".into())
             }
             0x0002 => self.picture(m),
