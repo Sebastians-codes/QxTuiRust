@@ -17,6 +17,7 @@ use parity::dump;
 use parity::{Line, Oracle, Reply, Rng, Script, assert_replies};
 use qxtui::anim::{AnimId, Easing, Repeat, Transition};
 use qxtui::core::canvas::Canvas;
+use qxtui::core::theme::Theme;
 use qxtui::core::theme::{ShadowStyle, ThemeRole};
 use qxtui::core::{
     App, ContextMenu, Cx, Drag, DropEffect, Flags, Id, MenuItem, Node, OverlaySettings, Resizable,
@@ -1467,6 +1468,7 @@ fn plain(ui: &mut Ui<Texts>) {
 fn port(script: &Script) -> Reply {
     let mut app = Texts::default();
     let mut ui: Ui<Texts> = Ui::new(1, 1);
+    ui.set_theme(Theme::NIGHT);
     plain(&mut ui);
     let mut terminal: Option<HeadlessHandle> = None;
     let mut reply = Reply::new();
@@ -1477,6 +1479,7 @@ fn port(script: &Script) -> Reply {
                 l.verb();
                 let size = Size { w: l.int(), h: l.int() };
                 ui = Ui::new(size.w, size.h);
+                ui.set_theme(Theme::NIGHT);
                 ui.set_clock(qxtui::anim::Clock::Virtual(Duration::ZERO));
                 plain(&mut ui);
                 app = Texts { log: app.log.clone(), ..Texts::default() };

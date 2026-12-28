@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use qxtui::anim::Clock;
+use qxtui::core::theme::Theme;
 use qxtui::core::{App, Sender, Styled, Ui};
 use qxtui::widgets::{Container, LabelText, LiveLabel};
 
@@ -59,6 +60,7 @@ impl Scene for Loop {
 
 fn build((width, height): (i32, i32), timers: usize, posted: usize) -> Box<dyn Scene> {
     let mut ui: Ui<State> = Ui::new(width, height);
+    ui.set_theme(Theme::NIGHT);
     ui.set_clock(Clock::Virtual(Duration::ZERO));
     let root = ui.root(Container::column());
     for r in 0..50 {

@@ -23,7 +23,10 @@ use qxtui::{Color, Point, Size};
 
 const ROOT: u32 = 0;
 const DELAYS: [u64; 3] = [700, 200, 1500];
-const THEMES: [(&str, &str); 9] = [
+/// Where Paper stands in [`THEMES`]: the light one F4 turns to.
+const PAPER: usize = 4;
+const THEMES: [(&str, &str); 10] = [
+    ("VeryVague", "dark"),
     ("Night", "dark"),
     ("Night RGB", "dark"),
     ("Mono", "dark"),
@@ -62,14 +65,15 @@ fn theme(at: usize) -> Theme {
         ])
     };
     match at {
-        0 => Theme::NIGHT,
-        1 => Theme::NIGHT_RGB,
-        2 => Theme::MONO,
-        3 => light(0x0b63ce, 0xfbfbfc),
-        4 => dark(0x5cc8c2, 0x0f1b24),
-        5 => dark(0x9ccc65, 0x141b14),
-        6 => dark(0xff9e64, 0x1c1512),
-        7 => light(0x6a3fb5, 0xf4f5f7),
+        0 => Theme::very_vague(),
+        1 => Theme::NIGHT,
+        2 => Theme::NIGHT_RGB,
+        3 => Theme::MONO,
+        PAPER => light(0x0b63ce, 0xfbfbfc),
+        5 => dark(0x5cc8c2, 0x0f1b24),
+        6 => dark(0x9ccc65, 0x141b14),
+        7 => dark(0xff9e64, 0x1c1512),
+        8 => light(0x6a3fb5, 0xf4f5f7),
         _ => light(0xa04a00, 0xf6f0e4),
     }
 }
@@ -584,7 +588,7 @@ impl App for Demo {
                 });
             }
             Key::F4 => {
-                self.prefs.theme = if self.prefs.theme == 3 { 0 } else { 3 };
+                self.prefs.theme = if self.prefs.theme == PAPER { 0 } else { PAPER };
                 self.apply_settings(ui);
             }
             Key::F5 => {
