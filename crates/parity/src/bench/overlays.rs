@@ -8,7 +8,7 @@
 use qxtui::Point;
 use qxtui::core::{ContextMenu, Id, MenuItem, OverlaySettings, Ui};
 use qxtui::terminal::KeyParser;
-use qxtui::widgets::{Backdrop, Modal, Picker, Prompt};
+use qxtui::widgets::{Backdrop, Finder, FinderItem, Modal, Picker, Prompt};
 
 use super::widgets::{State, wide};
 use super::{Build, Scene};
@@ -166,6 +166,18 @@ pub fn scenes() -> Vec<(String, Build)> {
                 typing()
             })
         });
+        add("finder-still", |size| {
+            scene(size, |ui| {
+                ui.open(long_finder());
+                |_: &mut State, _: &mut Ui<State>, _| {}
+            })
+        });
+        add("finder-type", |size| {
+            scene(size, |ui| {
+                ui.open(long_finder());
+                typing()
+            })
+        });
         add("prompt-type", |size| {
             scene(size, |ui| {
                 ui.open(Prompt::new("commit message", "message"));
@@ -182,6 +194,15 @@ fn long_list() -> Picker {
         let held = items.iter().enumerate().filter(|(_, item)| item.contains(query));
         out.extend(held.map(|(i, _)| i as u32));
     })
+}
+
+/// Ranked on the frame thread, so that each frame does its own ranking and both sides draw
+/// the same.
+fn long_finder() -> Finder {
+    let mut finder = Finder::new("Files");
+    finder.rank_in_place_limit = usize::MAX;
+    finder.set_items((0..100_000).map(|i| FinderItem::new(format!("item {i}"))).collect());
+    finder
 }
 
 /// A letter typed, and in the next frame taken back.

@@ -74,6 +74,16 @@ internal static class BenchOverlays
                 s.App.PushOverlay(LongList());
                 return frame => Type(s, frame);
             });
+            Add("finder-still", s =>
+            {
+                s.App.PushOverlay(LongFinder());
+                return _ => { };
+            });
+            Add("finder-type", s =>
+            {
+                s.App.PushOverlay(LongFinder());
+                return frame => Type(s, frame);
+            });
             Add("prompt-type", s =>
             {
                 s.App.PushOverlay(new Prompt("commit message", "message", _ => { }));
@@ -88,6 +98,15 @@ internal static class BenchOverlays
         string[] items = [.. Enumerable.Range(0, 100_000).Select(i => $"item {i}")];
         return new Picker("pick", () => items, (_, _) => { },
             search: query => [.. items.Where(item => item.Contains(query, StringComparison.Ordinal))]);
+    }
+
+    /// <summary>Ranked on the frame thread, so that each frame does its own ranking and both sides draw
+    /// the same.</summary>
+    private static Finder LongFinder()
+    {
+        var finder = new Finder("Files") { RankInPlaceLimit = int.MaxValue };
+        finder.SetItems([.. Enumerable.Range(0, 100_000).Select(i => new FinderItem($"item {i}"))]);
+        return finder;
     }
 
     /// <summary>A letter typed, and in the next frame taken back.</summary>

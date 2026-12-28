@@ -140,6 +140,7 @@ internal static class Screens
         private readonly Dictionary<int, string> _labels = [];
         private readonly Dictionary<TreeNode, string> _details = [];
         private readonly HashSet<Widget> _hidden = [];
+        private readonly ManualResetEventSlim _work = new(false);
         private int _attaches;
 
         public World(int width, int height)
@@ -542,6 +543,34 @@ internal static class Screens
                 case "modal": OpenModal(l); break;
                 case "picker": OpenPicker(l); break;
                 case "prompt": OpenPrompt(l); break;
+                case "finder": OpenFinder(l); break;
+                // the original ranks and spins for a finder that is no longer on screen
+                // (parity/DIVERGENCES.md), so those are told nothing
+                case "fitems" or "fadd" or "floading":
+                {
+                    var finder = (Finder)_widgets[l.Int()];
+                    bool open = Overlays(App).Contains(finder);
+                    if (l.Verb == "floading")
+                    {
+                        bool loading = l.Bool();
+                        if (open) finder.Loading = loading;
+                        break;
+                    }
+                    var rows = Rows(l.Text());
+                    if (!open) break;
+                    if (l.Verb == "fitems") finder.SetItems(rows);
+                    else finder.AddItems(rows);
+                    break;
+                }
+                // previews and searches wait for this, as the port's held jobs do; then whatever
+                // runs off the frame thread has ended and posted what it found
+                case "work":
+                {
+                    _work.Set();
+                    SpinWait.SpinUntil(Idle);
+                    _work.Reset();
+                    break;
+                }
                 case "items": _texts[l.Int()] = l.Text(); break;
                 case "menu":
                 {
@@ -691,6 +720,102 @@ internal static class Screens
             _widgets[id] = prompt;
             _texts[id] = "";
             App.PushOverlay(prompt);
+        }
+
+        private static bool Idle()
+        {
+            ThreadPool.GetAvailableThreads(out int free, out _);
+            ThreadPool.GetMaxThreads(out int most, out _);
+            return free == most && ThreadPool.PendingWorkItemCount == 0;
+        }
+
+        private static List<FinderItem> Rows(string spec) =>
+            [.. (spec.Length == 0 ? [] : spec.Split('|')).Select(Row)];
+
+        /// <summary>A row with the trimmings its text asks for.</summary>
+        private static FinderItem Row(string text)
+        {
+            int hash = text.IndexOf('#'), mark = text.IndexOf('^');
+            return new FinderItem(text)
+            {
+                Detail = hash < 0 ? null : text[(hash + 1)..],
+                Icon = text.StartsWith('*') ? "◆" : null,
+                IconColor = text.StartsWith("**", StringComparison.Ordinal) ? 9 : -1,
+                EmphasisFrom = text.LastIndexOf('/') + 1,
+                Completion = text.EndsWith('/') ? text : null,
+                Marks = mark < 0 ? null : [(mark, Math.Min(2, text.Length - mark))],
+            };
+        }
+
+        private static FinderPreview? PreviewOf(FinderItem item)
+        {
+            string text = item.Text;
+            if (text.StartsWith('z')) return null;
+            if (text.StartsWith('y')) throw new InvalidOperationException($"no preview of {text}");
+            int lines = 3 + text.Length * 3;
+            var code = string.Join('\n', Enumerable.Range(0, lines).Select(i =>
+                i % 5 == 4 ? $"\t/* {text} */\r" : $"var s{i} = \"{text}\" + {i}; // {text}"));
+            return new FinderPreview(code)
+            {
+                Language = text.Contains('c') ? "x.cs" : text.Contains('a') ? "markdown" : null,
+                Line = text.Length % 4 == 0 ? -1 : text.Length * 2 % lines,
+                Column = text.Length % 3 * 2,
+                Length = text.Length % 5,
+                FirstLineNumber = text.Length % 2 == 0 ? 1 : 97,
+                Title = text.Contains('#') ? $"of {text}" : null,
+            };
+        }
+
+        private static async Task Search(string query, FinderSink sink, CancellationToken cancel)
+        {
+            await Task.CompletedTask;
+            if (query.StartsWith('x')) throw new InvalidOperationException($"cannot search {query}");
+            for (int i = 0; i <= query.Length % 5; i++)
+            {
+                string prefix = i % 2 == 0 ? $"src/a{i}.cs:{i + 1}: " : $"tests/Edq.Tests/EditorBatteriesTests.cs:{i}: ";
+                string text = prefix + (i % 3 == 0 ? "" : "// some words that run on before ") + query + " and after it";
+                sink.Add(new FinderItem(text)
+                {
+                    EmphasisFrom = prefix.Length,
+                    Marks = [(text.IndexOf(query, prefix.Length, StringComparison.Ordinal), query.Length)],
+                });
+            }
+        }
+
+        private void OpenFinder(Line l)
+        {
+            int id = l.Int();
+            bool search = l.Bool(), when = l.Bool(), preview = l.Bool();
+            int limit = l.Int(), most = l.Int(), least = l.Int();
+            string title = l.Text(), items = l.Text();
+            var finder = new Finder(title)
+            {
+                RankInPlaceLimit = limit,
+                MaxResults = most,
+                MinSearchLength = least,
+                SearchDelay = TimeSpan.Zero,
+                Search = !search ? null : (query, sink, cancel) =>
+                {
+                    _work.Wait();
+                    return Search(query, sink, cancel);
+                },
+                SearchWhen = when ? q => q.StartsWith('a') : null,
+                // one that was overtaken gives up, as one that looks at its token does: what
+                // it would have answered is not kept
+                Preview = !preview ? null : (item, cancel) =>
+                {
+                    _work.Wait();
+                    cancel.ThrowIfCancellationRequested();
+                    return PreviewOf(item);
+                },
+                Picked = (item, query) => Say($"picked {id} {item.Text} {query}"),
+                Cancelled = () => _owed.Add($"cancel {id}"),
+                SelectionChanged = item => _events.Add($"selected {id} {item?.Text ?? "-"}"),
+            };
+            finder.SetItems(Rows(items));
+            _widgets[id] = finder;
+            _texts[id] = "";
+            App.PushOverlay(finder);
         }
 
         private void OpenModal(Line l)
@@ -957,7 +1082,7 @@ internal static class Screens
         {
             if (_removed.Contains(widget)) return true;
             while (widget.Parent is { } parent) widget = parent;
-            return widget is Modal or ContextMenuPopup or Prompt or Picker
+            return widget is Modal or ContextMenuPopup or Prompt or Picker or Finder
                 && !Overlays(App).Contains(widget) && !_hidden.Contains(widget);
         }
 
@@ -980,7 +1105,13 @@ internal static class Screens
             _desk.Terminal.Written.ResetWrittenCount();
         }
 
-        public void Dispose() => _desk.Dispose();
+        public void Dispose()
+        {
+            // nothing left waiting for a script that is over
+            _work.Set();
+            SpinWait.SpinUntil(Idle);
+            _desk.Dispose();
+        }
     }
 
     public static void Run(Script script, Reply reply)

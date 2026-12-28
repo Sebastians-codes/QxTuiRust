@@ -56,6 +56,7 @@ First those xidian and Edi use, then the rest.
 | Widgets/{VScroll, TreeView} | widgets/{vscroll,tree_view} | screen | wip: opening a folder under a resting drag, click flash, pixel thumb, hardware scroll on by terminal name |
 | Widgets/Split | widgets/split | screen | done |
 | Widgets/{Prompt, Picker} | widgets/{prompt,picker} | screen | done but for the field's right-click menu |
+| Widgets/Finder | widgets/finder | screen | done |
 
 Plasma brings its allocation case with it: a steady frame makes none (`PlasmaTests.cs:175`), in
 `crates/qxtui/tests/alloc.rs`.

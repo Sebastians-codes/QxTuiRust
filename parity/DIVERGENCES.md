@@ -542,6 +542,19 @@ look byte for byte; each difference is pinned by a test in `core/ui/overlay/test
   of the prompt; the oracle keeps them from it. What is left of a closed list's size glide, or
   of a closed prompt's click flash, is not counted as animating.
 
+`Finder` closes before it is heard, as the lists above do, and has no `stays_open`: the C#'s
+closes on every pick too. Its scripts set `original_look`.
+
+- **A finder off screen runs no spinner.** The C# spins a closed or hidden finder that is
+  still loading. Here nothing wakes the app for a finder nobody sees; the scripts tell the
+  oracle's finder nothing once it is closed. Test: `a_finder_off_screen_runs_no_spinner`.
+- **A preview overtaken is dropped.** The C# keeps what a preview function that ignores its
+  token answers late; the port caches no answer of a cancelled job. The oracle's preview
+  honours the token.
+- **What the finder scripts keep apart.** Ranking and a preview, or a search and a preview,
+  finish in either order in the C#: scripts with previews rank on the frame thread, and those
+  with a search and a preview take one key at a time.
+
 ## Tree view
 
 The C# holds the cursor, the anchor and a multiple selection as row numbers (`Widgets/TreeView.cs`,

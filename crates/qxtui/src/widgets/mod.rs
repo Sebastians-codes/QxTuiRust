@@ -6,6 +6,7 @@ use crate::render::{Cell, width};
 use crate::{Color, Rect};
 
 mod container;
+mod finder;
 mod label;
 pub mod line_edit;
 mod modal;
@@ -17,6 +18,7 @@ pub mod tree_view;
 pub mod vscroll;
 
 pub use container::Container;
+pub use finder::{Finder, FinderEvent, FinderFeed, FinderItem, FinderPreview, FinderSink};
 pub use label::{Label, LabelLook, LabelText, LiveLabel};
 pub use modal::{Backdrop, Modal, ModalEvent};
 pub use picker::{Picker, PickerEvent};

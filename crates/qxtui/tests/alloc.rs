@@ -8,9 +8,12 @@ use qxtui::core::{App, Styled, Ui};
 use qxtui::geom::Size;
 use qxtui::render::CellBuffer;
 use qxtui::render::status_line::{StatusItem, StatusLine};
-use qxtui::terminal::HeadlessTerminal;
+use qxtui::terminal::{HeadlessTerminal, KeyEvent};
 use qxtui::text::syntax::{SyntaxLines, for_name};
-use qxtui::widgets::{Container, Label, Modal, Picker, Prompt, TextField, TreeItem, TreeView};
+use qxtui::widgets::{
+    Container, Finder, FinderItem, FinderPreview, Label, Modal, Picker, Prompt, TextField,
+    TreeItem, TreeView,
+};
 
 struct Counting;
 
@@ -179,6 +182,44 @@ fn whole_frames_of_a_long_list_and_a_prompt_are_drawn_without_allocating() {
             out.clear();
             ui.invalidate(list);
             ui.invalidate(prompt);
+            ui.frame(&mut app, &mut out);
+        }
+    });
+    assert_eq!((steady, painted), (0, 0));
+}
+
+#[test]
+fn whole_frames_of_a_finder_with_a_long_list_and_a_preview_are_drawn_without_allocating() {
+    let (mut ui, mut app) = (Ui::new(120, 30), Game::default());
+    ui.root(Label::new("x"));
+    ui.hold_jobs();
+    let mut finder = Finder::new("Files").preview(|item, _| {
+        let language = Some("x.cs".to_owned());
+        let text = format!("var found = \"{}\"; // here", item.text);
+        Some(FinderPreview { language, line: Some(0), ..FinderPreview::new(text) })
+    });
+    finder.set_items((0..100_000).map(|i| FinderItem::new(format!("src/item{i}.cs"))).collect());
+    let finder = ui.open(finder);
+    let mut out = Vec::with_capacity(1 << 20);
+    ui.frame(&mut app, &mut out);
+    // a query, so that the matched letters are lit
+    ui.dispatch_key(&mut app, &KeyEvent::of_char('7'));
+    for _ in 0..4 {
+        ui.frame(&mut app, &mut out);
+        ui.run_held_jobs();
+    }
+    ui.invalidate_all();
+    ui.frame(&mut app, &mut out);
+    let steady = allocations(|| {
+        for _ in 0..100 {
+            out.clear();
+            ui.frame(&mut app, &mut out);
+        }
+    });
+    let painted = allocations(|| {
+        for _ in 0..100 {
+            out.clear();
+            ui.invalidate(finder);
             ui.frame(&mut app, &mut out);
         }
     });
