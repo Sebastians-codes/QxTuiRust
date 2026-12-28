@@ -340,7 +340,7 @@ impl<A: App> Widget<A> for Modal<A> {
                 }
             }
         }
-        canvas.frame(b, &BoxStyle::ROUNDED, Some(border), Some(&self.title), Some(title));
+        canvas.frame_clipped(b, &BoxStyle::ROUNDED, Some(border), Some(&self.title), Some(title));
         let ink = Color::palette(232);
         let original = cx.original_look();
         let hover_chip = self.hover_chip.filter(|_| original || cx.hovered());

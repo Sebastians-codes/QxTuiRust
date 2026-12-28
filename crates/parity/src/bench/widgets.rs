@@ -22,12 +22,18 @@ impl State {
 }
 
 /// The wide tree, not yet framed.
-pub(super) fn wide((width, height): (i32, i32)) -> (State, Ui<State>) {
+pub(super) fn wide(size: (i32, i32)) -> (State, Ui<State>) {
+    let (state, ui, _) = rooted(size);
+    (state, ui)
+}
+
+/// The wide tree and the column it stands in.
+pub(super) fn rooted((width, height): (i32, i32)) -> (State, Ui<State>, Id<Container>) {
     let mut ui: Ui<State> = Ui::new(width, height);
     let root = ui.root(Container::column());
     let tree = ui.add(root, Container::column().grow(1.0));
     rows(&mut ui, tree, height);
-    (State { texts: (0..1000).map(|i| WORDS[i % WORDS.len()]).collect() }, ui)
+    (State { texts: (0..1000).map(|i| WORDS[i % WORDS.len()]).collect() }, ui, root)
 }
 
 /// 50 rows of 20 labels, growing in height with the screen to cover it.
