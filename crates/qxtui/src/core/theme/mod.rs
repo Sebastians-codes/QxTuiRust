@@ -171,7 +171,7 @@ const fn rgb(hex: u32) -> Color {
 
 impl Theme {
     /// Greys and a few stable accents: terminal themes remap the colour cube at will but leave
-    /// greys alone. The default.
+    /// greys alone.
     pub const NIGHT: Theme = {
         // purple keywords, blue calls, green strings, orange numbers, teal types
         let mut code =
@@ -242,6 +242,81 @@ impl Theme {
         theme.field = Some(rgb(0x202020));
         theme
     };
+
+    /// The colorscheme Edi starts in, and the default. Surfaces are the terminal's own, so
+    /// overlays have a ground of their own.
+    pub fn very_vague() -> Theme {
+        let mut code = SyntaxColors::new(
+            [
+                rgb(0x7c90a0),
+                rgb(0xb18d8d),
+                rgb(0xcdb097),
+                rgb(0xbf9e7c),
+                rgb(0x686875),
+                rgb(0x9dabaf),
+                rgb(0xbdbdc8),
+                rgb(0xaeaec2),
+            ],
+            const {
+                &[
+                    rgb(0xba7b89),
+                    rgb(0xb18d8d),
+                    rgb(0xd3b48f),
+                    rgb(0x819572),
+                    rgb(0x8f9ecb),
+                    rgb(0xaf9fb0),
+                    rgb(0x7c90a0),
+                ]
+            },
+        );
+        code.constant = Some(rgb(0xaeaec2));
+        code.directive = Some(rgb(0x7c90a0));
+        code.escape = Some(rgb(0xb2c5c2));
+        code.operator = Some(rgb(0x949da8));
+        code.punctuation = Some(rgb(0x949da8));
+        code.doc_comment = Some(rgb(0x7c90a0));
+        code.marker = Some(rgb(0xb18d8d));
+        code.link = Some(rgb(0x8f9ecb));
+        code.tag = Some(rgb(0xb2c5c2));
+        code.attribute = Some(rgb(0xbdbdc8));
+        code.heading = Some(rgb(0x8f9ecb));
+        code.inserted = Some(rgb(0x819572));
+        code.deleted = Some(rgb(0xba7b89));
+        code.control = Some(rgb(0xbb9dbd));
+        code.jump = Some(rgb(0xba7b89));
+        code.italic_comments = true;
+        let mut theme = Theme::new(
+            [
+                rgb(0x27272e),
+                rgb(0xbdbdc8),
+                rgb(0xc8c8c8),
+                rgb(0x686875),
+                rgb(0x27272e),
+                rgb(0xb18d8d),
+                rgb(0x819572),
+                rgb(0xd3b48f),
+                rgb(0xba7b89),
+                Color::DEFAULT,
+            ],
+            Some(code),
+        );
+        theme.field = Some(Color::DEFAULT);
+        theme.overlay = Some(rgb(0x19191e));
+        theme.shadow_style = ShadowStyle::Soft;
+        theme.current_row = RowMark::Bar;
+        for (name, hex) in [
+            ("Line", 0x27272e),
+            ("Visual", 0x343637),
+            ("Inactive", 0x1e1e22),
+            ("Search", 0x47515e),
+            ("FloatBorder", 0x868686),
+            ("Backdrop", 0x0b0b0d),
+            ("PopupBg", 0x19191e),
+        ] {
+            theme = theme.with(name, rgb(hex));
+        }
+        theme
+    }
 
     /// The glyph a [`RowMark::Bar`] row starts with.
     pub const ROW_BAR_GLYPH: &'static str = "▌";
@@ -411,6 +486,6 @@ impl Theme {
 
 impl Default for Theme {
     fn default() -> Self {
-        Theme::NIGHT
+        Theme::very_vague()
     }
 }

@@ -313,6 +313,17 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
 
 ## Theme files
 
+- **VeryVague is the default** (`Core/Theme.cs`, `Theme.Default` is `Night`; `Core/ThemeFile.cs`
+  starts a file without a base from `NightRgb`). The user's decision: the port's default, and
+  what such a file starts from, is VeryVague, as in Edi. `"base": "night-rgb"` asks for the old
+  start. Where a file on VeryVague sets its panel, the overlay's and the named grounds follow it.
+  The parity scripts and benchmarks name the C#'s themes themselves. Tests:
+  `very_vague_is_the_colours_written_here`,
+  `a_light_file_without_a_base_gets_no_dark_ground`.
+- **A theme file may set `overlay`, and the general names without a dot** (`Line`, `Visual`,
+  `Inactive`, `Search`, `FloatBorder`, `Backdrop`, `PopupBg`), so VeryVague written out reads
+  back. Test: `very_vague_written_out_reads_back`.
+
 - **A comment before a colon** (`Core/ThemeFile.cs:64`). The files allow comments, but .NET's
   reader refuses one between a name and its colon and the whole theme is lost. The port reads it.
   Pinned by `a_comment_may_stand_before_a_colon`.
