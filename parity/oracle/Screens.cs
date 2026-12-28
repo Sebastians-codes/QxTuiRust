@@ -68,6 +68,12 @@ internal static class Screens
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_overlays")]
     private static extern ref List<Widget> Overlays(App app);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "CycleFocus")]
+    private static extern void CycleFocus(App app, int dir);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "HandleSelectionKey")]
+    private static extern bool SelectionKey(App app, KeyEvent key, Widget focused);
+
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_entering")]
     private static extern ref Dictionary<Widget, float> Entering(App app);
 
@@ -157,7 +163,7 @@ internal static class Screens
             App.KeyPreview = k =>
             {
                 Say($"preview {Control.Told(k)} {Held()}");
-                return k.Char == 'q';
+                return k.Char == 'q' || FocusedFirst(k);
             };
             App.OnKey = k =>
             {
@@ -182,6 +188,52 @@ internal static class Screens
         }
 
         private App App => _desk.App;
+
+        /// <summary>The port lets a focused widget inside an overlay hear a key before that
+        /// overlay does (parity/DIVERGENCES.md). The original cannot be told to, so this does
+        /// the rest of its key routing in that order.</summary>
+        private bool FocusedFirst(KeyEvent key)
+        {
+            if (App.Focused is not { } focused) return false;
+            var stack = Overlays(App);
+            Widget? around = focused.Parent;
+            while (around is not null && !stack.Contains(around)) around = around.Parent;
+            if (around is null) return false;
+            var offered = false;
+            for (int i = stack.Count - 1; i >= 0; i--)
+            {
+                if (i >= stack.Count) continue;
+                var overlay = stack[i];
+                if (overlay == around)
+                {
+                    if (To(focused, key) || SelectionKey(App, key, focused)) return true;
+                    offered = true;
+                    if (i >= stack.Count || stack[i] != overlay) continue;
+                }
+                if (To(overlay, key)) return true;
+            }
+            if (key.Key is Key.Tab or Key.BackTab && App.TabCyclesFocus)
+            {
+                CycleFocus(App, key.Key == Key.Tab ? 1 : -1);
+                return true;
+            }
+            if (App.Focused is { } now && !(offered && now == focused) && To(now, key)) return true;
+            if (App.Focused is { } selectable && !(offered && selectable == focused)
+                && SelectionKey(App, key, selectable)) return true;
+            App.OnKey!(key);
+            return true;
+        }
+
+        private bool To(Widget widget, KeyEvent key)
+        {
+            if (!widget.IsEnabled) return false;
+            try { return widget.HandleKey(key); }
+            catch (Exception e)
+            {
+                App.WidgetError!(widget, e);
+                return true;
+            }
+        }
 
         private string Held()
         {

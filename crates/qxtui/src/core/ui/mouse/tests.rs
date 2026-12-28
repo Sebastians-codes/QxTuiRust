@@ -388,6 +388,36 @@ fn the_resize_is_the_nearest_resizable_widgets_and_a_fixed_neighbour_gives_way()
 }
 
 #[test]
+fn a_resize_depends_on_where_the_pointer_is_not_on_how_it_got_there() {
+    let sizes = |path: &[i32], frames: bool| {
+        let (mut rig, a, b) = Rig::two(Flags::default());
+        for (id, width) in [(a, 10), (b, 10)] {
+            let style = rig.ui.style_mut(id).unwrap();
+            (style.grow, style.width) = (0.0, Some(width));
+        }
+        rig.frame();
+        rig.ui.set_resizable(a, Resizable::Width);
+        rig.press(2, 8, 1);
+        for &x in path {
+            rig.motion(2, x, 1);
+            if frames {
+                rig.frame();
+            }
+        }
+        rig.release(2, path[path.len() - 1], 1);
+        rig.frame();
+        (rig.ui.rect(a).w, rig.ui.rect(b).w)
+    };
+    let steps = [9, 10, 11, 12, 13];
+    assert_eq!(sizes(&[13], false), (15, 5));
+    assert_eq!(sizes(&steps, false), (15, 5));
+    assert_eq!(sizes(&steps, true), (15, 5));
+    // the neighbour crushed to a column gets its size again on the way back
+    assert_eq!(sizes(&[19, 25, 8], false), (10, 10));
+    assert_eq!(sizes(&[19, 25, 11], true), (13, 7));
+}
+
+#[test]
 fn a_resize_cut_off_by_a_lost_release_ends_where_it_stands() {
     let (mut rig, a, _) = Rig::two(Flags::default());
     rig.ui.set_resizable(a, Resizable::Width);

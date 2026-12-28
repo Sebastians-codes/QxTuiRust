@@ -1006,9 +1006,15 @@ fn unparked(mut bytes: Vec<u8>) -> Vec<u8> {
     bytes
 }
 
+/// Overlays as the original draws them (parity/DIVERGENCES.md).
+fn plain(ui: &mut Ui<Texts>) {
+    ui.set_overlay_settings(OverlaySettings { original_look: true, ..ui.overlay_settings() });
+}
+
 fn port(script: &Script) -> Reply {
     let mut app = Texts::default();
     let mut ui: Ui<Texts> = Ui::new(1, 1);
+    plain(&mut ui);
     let mut terminal: Option<HeadlessHandle> = None;
     let mut reply = Reply::new();
     for line in script.lines() {
@@ -1019,6 +1025,7 @@ fn port(script: &Script) -> Reply {
                 let size = Size { w: l.int(), h: l.int() };
                 ui = Ui::new(size.w, size.h);
                 ui.set_clock(qxtui::anim::Clock::Virtual(Duration::ZERO));
+                plain(&mut ui);
                 app = Texts { log: app.log.clone(), ..Texts::default() };
                 let (events, clipboard) = (app.events.clone(), app.clipboard.clone());
                 ui.set_clipboard(

@@ -35,15 +35,21 @@ pub enum ModalEvent {
 type Fit<A> = Box<dyn Fn(&View<'_, A>) -> Size>;
 
 /// A window opened with [`Ui::open`](crate::core::Ui::open). With a backdrop it is modal: it
-/// takes every key and press. Without one it floats, and only its own keys are its.
+/// takes every press, and every key the focused widget inside it leaves. Without one it
+/// floats, and only its own keys are its.
 ///
 /// Its first child is its body, placed between the lines and the buttons once
 /// [`Modal::body_rows`] or [`Modal::fit_body`] asks for room.
+///
+/// Enter presses [`Modal::main`], the first button unless set: a dialog that destroys
+/// something sets it to the safe one.
 pub struct Modal<A: App> {
     pub title: String,
     pub lines: Vec<String>,
     /// Buttons, each with the digit that presses it: 1 to 9.
     pub chips: Vec<String>,
+    /// The button that is filled and Enter presses; Left and Right move it.
+    pub main: usize,
     pub backdrop: Backdrop,
     /// The rows the body gets.
     pub body_rows: i32,
@@ -67,6 +73,7 @@ pub struct Modal<A: App> {
     /// one was centred, so the corner stays put as it grows.
     first_fit: (Kept<Option<i32>>, Kept<Option<i32>>),
     hover_chip: Option<usize>,
+    hover_close: bool,
     pressed_chip: Option<usize>,
     pressed_close: bool,
     /// While dragged by the title: where in the box it is held.
@@ -85,6 +92,7 @@ impl<A: App> Modal<A> {
             title: title.into(),
             lines: Vec::new(),
             chips: Vec::new(),
+            main: 0,
             backdrop: Backdrop::Dim,
             body_rows: 0,
             fit_body: None,
@@ -97,6 +105,7 @@ impl<A: App> Modal<A> {
             outside_closes: false,
             first_fit: Default::default(),
             hover_chip: None,
+            hover_close: false,
             pressed_chip: None,
             pressed_close: false,
             grab: None,
@@ -143,23 +152,27 @@ impl<A: App> Modal<A> {
         self.chip_places(inner).last().map_or(0, |(_, row, _)| row + 1)
     }
 
-    fn chip_rect(boxed: Rect, (x, row, width): (i32, i32, i32)) -> Rect {
-        Rect::new(boxed.x + 2 + x, boxed.bottom() - 2 - row, width, 1)
+    /// The buttons stand a blank row above the bottom edge, where that is the look.
+    fn chip_rect(boxed: Rect, (x, row, width): (i32, i32, i32), original: bool) -> Rect {
+        let under = if original { 2 } else { 3 };
+        Rect::new(boxed.x + 2 + x, boxed.bottom() - under - row, width, 1)
     }
 
-    fn chip_at(&self, boxed: Rect, x: i32, y: i32) -> Option<usize> {
-        self.chip_places(boxed.w - 4).position(|place| Self::chip_rect(boxed, place).contains(x, y))
+    fn chip_at(&self, boxed: Rect, x: i32, y: i32, original: bool) -> Option<usize> {
+        self.chip_places(boxed.w - 4)
+            .position(|place| Self::chip_rect(boxed, place, original).contains(x, y))
     }
 
     fn on_close(boxed: Rect, x: i32, y: i32) -> bool {
         y == boxed.y && x >= boxed.right() - 4 && x < boxed.right() - 1
     }
 
-    /// The rows between the lines and the buttons, above and below.
-    fn around_body(&self, chip_rows: i32) -> (i32, i32) {
+    /// The rows of the box above the body and below it.
+    fn around_body(&self, chip_rows: i32, original: bool) -> (i32, i32) {
         let lines = self.lines.len() as i32;
-        let top = if lines > 0 { 2 + lines + 1 } else { 1 };
-        let gap = if lines > 0 || chip_rows > 0 { 2 } else { 1 };
+        let bare = if original { 1 } else { 2 };
+        let top = if lines > 0 { 2 + lines + 1 } else { bare };
+        let gap = if lines > 0 || chip_rows > 0 { 2 } else { bare };
         (top, gap + if chip_rows > 0 { chip_rows + 1 } else { 0 })
     }
 
@@ -189,6 +202,8 @@ impl<A: App> Modal<A> {
         let chips = if chip_rows > 0 { chip_rows + 1 } else { 0 };
         let chrome = match () {
             _ if lines > 0 => lines + 4,
+            // a blank row above a body and below it
+            _ if self.body_rows > 0 && !cx.original_look() => 4,
             _ if chip_rows > 0 => 3,
             _ => 2,
         };
@@ -200,7 +215,7 @@ impl<A: App> Modal<A> {
         if let Some(fit) = fit
             && self.force_height.is_none()
         {
-            let (top, bottom) = self.around_body(chip_rows);
+            let (top, bottom) = self.around_body(chip_rows, cx.original_look());
             h = fit.h.max(1).saturating_add(top + bottom);
         }
         h = cap.min(self.force_height.unwrap_or(h));
@@ -224,9 +239,9 @@ impl<A: App> Modal<A> {
         Rect::new(x, y.clamp(0, (screen.h - h).max(0)), w, h)
     }
 
-    fn body_in(&self, boxed: Rect) -> Rect {
+    fn body_in(&self, boxed: Rect, original: bool) -> Rect {
         let chip_rows = if self.chips.is_empty() { 0 } else { self.chip_rows(boxed.w - 4) };
-        let (top, bottom) = self.around_body(chip_rows);
+        let (top, bottom) = self.around_body(chip_rows, original);
         let y = boxed.y + top;
         let h = (boxed.bottom() - bottom - y).max(0);
         if h > 0 { Rect::new(boxed.x + 2, y, boxed.w - 4, h) } else { Rect::default() }
@@ -256,7 +271,8 @@ impl<A: App> Widget<A> for Modal<A> {
 
     fn overlay(&self) -> Overlay {
         Overlay {
-            blocks_base: self.blocks(),
+            blocks_base: self.backdrop == Backdrop::Clear,
+            dims: self.backdrop == Backdrop::Dim,
             outside_closes: self.outside_closes,
             ..Overlay::default()
         }
@@ -270,7 +286,7 @@ impl<A: App> Widget<A> for Modal<A> {
         if self.body_rows <= 0 && self.fit_body.is_none() {
             return Some(Rect::default());
         }
-        Some(self.body_in(self.box_in(cx, screen)))
+        Some(self.body_in(self.box_in(cx, screen), cx.original_look()))
     }
 
     fn hit_test(&self, cx: &View<'_, A>, x: i32, y: i32) -> bool {
@@ -305,11 +321,14 @@ impl<A: App> Widget<A> for Modal<A> {
         let theme = canvas.theme();
         let (text, panel, title) = (theme.text, theme.panel_bg, theme.title);
         let (dim, accent, danger) = (theme.dim, theme.accent, theme.danger);
+        let faint = theme.faint;
         let border =
             if self.highlight_focus && cx.has_focus_within() { accent } else { theme.border };
         let screen = cx.rect();
         match self.backdrop {
-            Backdrop::Dim => canvas.fill(Color::palette(236)),
+            // the screen below is faded as the overlays are laid over it
+            Backdrop::Dim if cx.original_look() => canvas.fill(Color::palette(236)),
+            Backdrop::Dim => {}
             Backdrop::Clear => canvas.fill_rect(screen, Color::DEFAULT),
             Backdrop::None => {}
         }
@@ -323,7 +342,15 @@ impl<A: App> Widget<A> for Modal<A> {
         }
         canvas.frame_clipped(b, &BoxStyle::ROUNDED, Some(border), Some(&self.title), Some(title));
         let ink = Color::palette(232);
-        canvas.text(b.right() - 4, b.y, " x ", TextStyle { fg: ink, bg: danger, bold: true });
+        let original = cx.original_look();
+        let hover_chip = self.hover_chip.filter(|_| original || cx.hovered());
+        // a backdrop of none hears nothing of a pointer that has left the box
+        let close = if original || (self.hover_close && cx.hovered()) {
+            TextStyle { fg: ink, bg: danger, bold: true }
+        } else {
+            TextStyle { fg: dim, ..TextStyle::default() }
+        };
+        canvas.text(b.right() - 4, b.y, " x ", close);
         let look = TextStyle { fg: text, bg: panel, bold: false };
         for (i, line) in self.lines.iter().enumerate() {
             let y = b.y + 2 + i as i32;
@@ -333,16 +360,23 @@ impl<A: App> Widget<A> for Modal<A> {
             canvas.text(b.x + 2, y, &ellipsize(line, b.w - 4), look);
         }
         let places = self.chip_places(b.w - 4);
+        let main = self.main.min(self.chips.len().saturating_sub(1));
         for (i, (place, label)) in places.zip(&self.chips).enumerate() {
-            let r = Self::chip_rect(b, place);
-            let bg = if self.hover_chip == Some(i) { title } else { accent };
+            let r = Self::chip_rect(b, place, original);
+            // one button stands out, the others wait quietly
+            let filled = original || i == main;
+            let (fg, bg) = match () {
+                _ if hover_chip == Some(i) => (ink, title),
+                _ if filled => (ink, accent),
+                _ => (text, faint),
+            };
             let mut digits = [0; 20];
             let digit = TextStyle { fg: dim, ..TextStyle::default() };
             canvas.text(r.x - 2, r.y, number(i + 1, &mut digits), digit);
             for x in r.x..r.right() {
-                canvas.text(x, r.y, " ", TextStyle { fg: ink, bg, bold: false });
+                canvas.text(x, r.y, " ", TextStyle { fg, bg, bold: false });
             }
-            canvas.text(r.x + 1, r.y, label, TextStyle { fg: ink, bg, bold: true });
+            canvas.text(r.x + 1, r.y, label, TextStyle { fg, bg, bold: filled });
         }
     }
 
@@ -362,6 +396,30 @@ impl<A: App> Widget<A> for Modal<A> {
             }
             return true;
         }
+        // a floating one that has not the keyboard leaves these to what has it
+        let ours = modal || cx.ui.focused() == Some(cx.ui.me());
+        let plain = !key.ctrl && !key.alt && !key.shift;
+        let original = cx.ui.overlay_settings().original_look;
+        if ours && plain && !original && !self.chips.is_empty() {
+            let last = self.chips.len() - 1;
+            match key.key {
+                Key::Left | Key::Right => {
+                    let main = self.main.min(last);
+                    self.main = if key.key == Key::Left {
+                        main.saturating_sub(1)
+                    } else {
+                        (main + 1).min(last)
+                    };
+                    cx.ui.repaint();
+                    return true;
+                }
+                Key::Enter => {
+                    cx.ui.emit(ModalEvent::Chip(self.main.min(last)));
+                    return true;
+                }
+                _ => {}
+            }
+        }
         // a floating one takes only its own: typing goes on in what has the focus
         modal
     }
@@ -370,9 +428,10 @@ impl<A: App> Widget<A> for Modal<A> {
         let b = self.boxed(cx);
         let (x, y) = (event.x, event.y);
         let on_close = Self::on_close(b, x, y);
+        let original = cx.ui.overlay_settings().original_look;
         if event.kind == MouseKind::Press {
             self.pressed_close = on_close;
-            self.pressed_chip = self.chip_at(b, x, y);
+            self.pressed_chip = self.chip_at(b, x, y, original);
             if y == b.y && x >= b.x && x < b.right() && !on_close {
                 self.grab = Some(Point::new(x - b.x, y - b.y));
                 return true;
@@ -407,9 +466,10 @@ impl<A: App> Widget<A> for Modal<A> {
                 _ => {}
             }
         }
-        let hover = self.chip_at(b, x, y);
-        if hover != self.hover_chip {
-            self.hover_chip = hover;
+        let hover = self.chip_at(b, x, y, original);
+        let over_close = on_close && !original;
+        if hover != self.hover_chip || over_close != self.hover_close {
+            (self.hover_chip, self.hover_close) = (hover, over_close);
             cx.ui.repaint();
         }
         false
@@ -418,7 +478,8 @@ impl<A: App> Widget<A> for Modal<A> {
     fn click(&mut self, cx: &mut Cx<'_, A, ModalEvent>, at: Point) {
         // its rect is the screen, so `at` is in the screen's cells
         let b = self.boxed(cx);
-        if let Some(chip) = self.chip_at(b, at.x, at.y)
+        let original = cx.ui.overlay_settings().original_look;
+        if let Some(chip) = self.chip_at(b, at.x, at.y, original)
             && self.pressed_chip == Some(chip)
         {
             cx.ui.emit(ModalEvent::Chip(chip));

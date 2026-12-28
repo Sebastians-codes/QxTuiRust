@@ -6,7 +6,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
-use super::{App, Ui};
+use super::{App, Ui, next_bit};
 use crate::geom::Size;
 use crate::render::{FramePacer, Renderer};
 use crate::terminal::{KeyParser, Presenter, Terminal};
@@ -260,7 +260,8 @@ impl<A: App> Ui<A> {
 
     /// Whether the next frame has something to do without anything coming in.
     pub(super) fn frames_follow(&self) -> bool {
-        let marked = self.dirty.iter().any(|&w| w != 0);
+        // marks under an overlay that hides them wait for it to close, and are no work until then
+        let marked = next_bit(&self.dirty, self.first_painted()).is_some();
         let changed = self.needs_layout || self.tree_changed || self.resized;
         marked || changed || self.overlays.changed || self.unsent || self.animating()
     }

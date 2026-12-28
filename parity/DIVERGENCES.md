@@ -468,6 +468,60 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   scrolls what is no longer shown. The port passes such a widget over. The input scripts draw
   a frame after each collapse. Test:
   `one_collapsed_under_a_resting_drag_is_not_scrolled_before_the_next_frame`.
+- **A focused widget inside an overlay comes first** (`Core/App.cs`, the key loop;
+  `Widgets/Modal.cs`, `HandleKey`, a C# bug). The overlays hear a key before the focused widget,
+  and a dimming or clearing modal swallows all of them, so its own text field cannot be typed
+  into. In the port the focused widget is offered the key just before the overlay it is inside,
+  which gets only what it leaves: digits go into a field instead of pressing a chip, and Ctrl+C
+  and Ctrl+A copy from and select in the widget. Nothing
+  behind a modal hears a key, as before. The scripts give the original the same order
+  (`parity/oracle/Screens.cs`, `FocusedFirst`).
+  Tests: `a_field_in_a_modal_is_typed_into`, `a_field_in_a_modal_is_copied_from`. Asked for by
+  the overseer.
+
+## Overlays, as they look
+
+Asked for by the user, after menus and modals looked patchy on a see-through terminal. The screen
+scripts and the overlay benchmarks set `OverlaySettings::original_look`, so they compare the C#'s
+look byte for byte; each difference is pinned by a test in `core/ui/overlay/tests.rs`.
+
+- **One solid ground** (`Core/Canvas.cs`, `Widgets/Modal.cs`). The C# leaves a frame, a title and
+  a chip's digit on the terminal's own background, which shows through in patches. In the port a
+  default background inside an overlay's box is the overlay's ground: the theme's `overlay`, else
+  its panel, else (a panel of "none") a solid grey. A theme whose `overlay` is "none" keeps them
+  see-through. Tests: `a_box_stands_on_one_solid_ground_whatever_the_panel`,
+  `a_theme_may_leave_its_overlays_see_through`.
+- **Dimming dims** (`Widgets/Modal.cs`, `Backdrop.Dim`). The C# covers the screen in flat grey.
+  The port leaves the page there, faint: text and coloured grounds fade, a default ground stays
+  the terminal's own, pictures are blanked, and the page goes on painting. Tests:
+  `the_screen_behind_a_dimming_modal_goes_on_painting_and_stays_faint`,
+  `coloured_grounds_fade_behind_a_dimming_modal`.
+- **Shadows spoil no text** (`Core/App.cs`, the shadow). On a default ground the C# can only
+  darken the characters there; the port casts none on such a cell unless the theme names a
+  shadow (a soft one still only shades blank cells there), and halves a palette colour without
+  turning it black. Tests:
+  `no_shadow_spoils_a_character_on_the_terminals_own_background`,
+  `a_shadow_leaves_what_is_on_a_coloured_ground_legible`.
+- **Buttons by the arrows** (`Widgets/Modal.cs`, `HandleKey`). The C# presses a button by its
+  digit or a click only. In the port Left and Right also move which one is filled, and Enter
+  presses it. A field in the body keeps its own arrows. Tests:
+  `left_and_right_move_the_main_button_and_enter_presses_it`,
+  `a_field_in_a_modal_keeps_its_arrows`.
+- **A submenu stands beside its menu** (`Core/ContextMenu.cs`). The C# lays its border over
+  the menu's, cutting the ends of the separators. Test:
+  `resting_the_pointer_on_a_row_opens_its_submenu_beside_the_menu`.
+- **A tooltip casts no shadow** (`Core/App.cs`, `ShowTooltip`): the C#'s darkens half of the
+  buttons under it. Test: `a_tooltip_casts_no_shadow`.
+- **A resize counts from where it started** (`Core/Widget.cs`, `ApplyResizeSize`): a C# bug,
+  asked for by the user. The C# takes each step's difference from the last layout's rect off
+  the neighbour again, so motions that come before a layout can crush it to one column, and
+  dragging back does not give it its size again. Test:
+  `a_resize_depends_on_where_the_pointer_is_not_on_how_it_got_there`. Parity scripts keep the
+  C# counting through `OverlaySettings::original_look`.
+- **A modal's inside** (`Widgets/Modal.cs`). Blank rows between title, body and buttons; the main
+  button filled and the others quiet; the x quiet until the pointer is on it. Tests:
+  `one_button_is_filled_and_the_x_waits_for_the_pointer`,
+  `a_body_has_a_blank_row_above_and_below`.
 
 ## Tree view
 
