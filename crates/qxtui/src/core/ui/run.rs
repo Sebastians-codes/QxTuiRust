@@ -237,6 +237,11 @@ impl<A: App> Ui<A> {
         self.host.as_ref().map_or([None; 3], |host| host.terminal.fds())
     }
 
+    /// Its terminal does not tell what to sleep on.
+    pub(super) fn terminal_blind(&self) -> bool {
+        self.terminal_fds().iter().all(Option::is_none)
+    }
+
     /// Lets the terminal take note of what woke it, without waiting.
     pub(super) fn look_at_terminal(&mut self) {
         if let Some(host) = &mut self.host {

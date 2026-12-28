@@ -9,7 +9,9 @@ use std::time::Instant;
 use super::*;
 use crate::anim::Transition;
 use crate::geom::Size;
-use crate::terminal::{HeadlessHandle, HeadlessTerminal, KeyEvent, StreamTerminal};
+use crate::terminal::{
+    HeadlessHandle, HeadlessTerminal, KeyEvent, StreamTerminal, Terminal, Waker,
+};
 use crate::widgets::{Label, LiveLabel};
 
 const MS: Duration = Duration::from_millis(1);
@@ -29,9 +31,12 @@ impl App for Plain {
         self.got.push(msg);
     }
 
-    fn on_key(&mut self, _: &mut Ui<Self>, key: &KeyEvent) {
+    fn on_key(&mut self, ui: &mut Ui<Self>, key: &KeyEvent) {
         assert!(!self.fails, "bad key handler");
         self.keys.push(key.ch);
+        if key.ch == 'q' {
+            ui.quit();
+        }
         if let Some(shared) = &mut self.shared {
             shared.push(key.ch);
         }
@@ -92,6 +97,104 @@ fn until<A: App, S: 'static>(
         assert!(Instant::now() < limit, "it did not happen");
         thread::yield_now();
     }
+}
+
+/// A terminal that does not tell what to sleep on.
+struct Blind(HeadlessTerminal);
+
+impl Terminal for Blind {
+    fn size(&self) -> Size {
+        self.0.size()
+    }
+
+    fn enter(&mut self) -> io::Result<()> {
+        self.0.enter()
+    }
+
+    fn exit(&mut self, keep_screen: bool) -> io::Result<()> {
+        self.0.exit(keep_screen)
+    }
+
+    fn writer(&self) -> Box<dyn Write + Send> {
+        self.0.writer()
+    }
+
+    fn read(&mut self, into: &mut [u8]) -> usize {
+        self.0.read(into)
+    }
+
+    fn wait(&mut self, limit: Option<Duration>) {
+        self.0.wait(limit);
+    }
+
+    fn waker(&self) -> Waker {
+        self.0.waker()
+    }
+
+    fn take_resize(&mut self) -> bool {
+        self.0.take_resize()
+    }
+
+    fn resize_pending(&self) -> bool {
+        self.0.resize_pending()
+    }
+}
+
+#[test]
+fn a_terminal_without_fds_is_looked_at_every_few_milliseconds() {
+    let (mut host, _ends) = host();
+    let terminal = HeadlessTerminal::new(Size { w: 20, h: 2 }).unwrap();
+    let handle = terminal.handle();
+    let id = host.add(label("v"), Plain::default(), Blind(terminal)).unwrap();
+    host.run_once();
+    handle.input(b"a");
+    host.clock_mut().advance(BLIND);
+    assert!(host.run_once());
+    assert_eq!(keys(&mut host, id), "a");
+}
+
+#[test]
+fn a_running_host_wakes_by_itself_for_a_terminal_without_fds() {
+    let mut host: AppHost<Plain> = AppHost::new().unwrap();
+    let terminal = HeadlessTerminal::new(Size { w: 20, h: 2 }).unwrap();
+    let handle = terminal.handle();
+    host.add(label("v"), Plain::default(), Blind(terminal)).unwrap();
+    let ends = Ends::default();
+    let theirs = ends.clone();
+    host.on_end(move |host, id, _, why| {
+        theirs.borrow_mut().push((id, why));
+        host.stop();
+    });
+    // the end of the wait, should the key go unread: a timer's pass would read it
+    let begun = Instant::now();
+    host.after(Duration::from_secs(5), AppHost::stop);
+    let typing = thread::spawn(move || {
+        thread::sleep(100 * MS);
+        handle.input(b"q");
+    });
+    host.run();
+    typing.join().unwrap();
+    assert!(begun.elapsed() < Duration::from_secs(4), "it slept through the key");
+    assert_eq!(ends.borrow()[0].1, Ended::Quit);
+}
+
+#[test]
+fn a_view_ended_by_the_end_handler_is_heard_of_too() {
+    let (mut host, _ends) = host();
+    let (one, _first) = headless(&mut host, "one");
+    let (two, _second) = headless(&mut host, "two");
+    let ends = Ends::default();
+    let theirs = ends.clone();
+    host.on_end(move |host, id, _, why| {
+        theirs.borrow_mut().push((id, why));
+        if id == one {
+            assert!(host.remove(two));
+        }
+    });
+    host.run_once();
+    assert!(host.remove(one));
+    assert_eq!(*ends.borrow(), [(one, Ended::Removed), (two, Ended::Removed)]);
+    assert!(host.is_empty());
 }
 
 #[test]

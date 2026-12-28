@@ -1,6 +1,7 @@
 //! Several apps on one thread, each on a terminal of its own (a view per client), and beside
 //! them the work that belongs to none of them: what other threads post, timers and jobs.
 
+use std::collections::VecDeque;
 use std::io;
 use std::os::fd::BorrowedFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -100,6 +101,9 @@ pub struct AppHost<A: App, S = ()> {
     wake: Wake,
     clock: Clock,
     on_end: Option<OnEnd<A, S>>,
+    /// Ends `on_end` has yet to hear of.
+    ended: VecDeque<(ViewId, A, Ended)>,
+    telling: bool,
     on_fault: Option<OnFault>,
     /// Ids given out.
     started: u64,
@@ -137,6 +141,8 @@ impl<A: App + 'static, S: 'static> AppHost<A, S> {
             wake,
             clock: Clock::default(),
             on_end: None,
+            ended: VecDeque::new(),
+            telling: false,
             on_fault: None,
             started: 0,
             passes: 0,
@@ -234,13 +240,26 @@ impl<A: App + 'static, S: 'static> AppHost<A, S> {
         if let Err(what) = contained(|| drop(ui)) {
             self.fault(&what);
         }
-        if let Some(mut call) = self.on_end.take() {
+        self.ended.push_back((id, app, why));
+        self.tell();
+    }
+
+    /// Tells `on_end` of the ends, one after the other: a view it ends itself is heard of
+    /// when it returns.
+    fn tell(&mut self) {
+        if self.telling {
+            return;
+        }
+        self.telling = true;
+        while let Some((id, app, why)) = self.ended.pop_front() {
+            let Some(mut call) = self.on_end.take() else { continue };
             if let Err(what) = contained(|| call(self, id, app, why)) {
                 self.fault(&what);
             }
             // unless it set another
             self.on_end.get_or_insert(call);
         }
+        self.telling = false;
     }
 
     // ---- timers and jobs ---------------------------------------------------------------
@@ -471,6 +490,10 @@ impl<A: App + 'static, S: 'static> AppHost<A, S> {
 
     fn frame(&mut self, at: usize, started: Duration) {
         let view = &mut self.views[at];
+        if view.ui.terminal_blind() {
+            // nothing says when it has input, so it is asked before each frame
+            view.ui.look_at_terminal();
+        }
         let (ui, app, lend) = (&mut view.ui, &mut view.app, self.lend);
         if let Some(lend) = lend {
             std::mem::swap(lend(app), &mut self.state);
@@ -489,7 +512,11 @@ impl<A: App + 'static, S: 'static> AppHost<A, S> {
         }
         let now = self.clock.now();
         let view = &mut self.views[at];
-        let limit = view.ui.sleep_limit();
+        let mut limit = view.ui.sleep_limit();
+        if view.ui.terminal_blind() {
+            // only a frame finds its input, so another is soon due
+            limit = Some(limit.map_or(BLIND, |limit| limit.min(BLIND)));
+        }
         view.paced = view.ui.frames_follow();
         view.due = if view.paced {
             Some(started.saturating_add(FRAME).max(now))
@@ -504,19 +531,14 @@ impl<A: App + 'static, S: 'static> AppHost<A, S> {
         let mut due = self.next_due();
         let mut fds = Vec::new();
         for view in &self.views {
-            let mut at = view.due;
             // a paced view's next frame is due soon, and hears what came in then
             if !view.paced {
                 if view.ui.quitting() || view.ui.terminal_gone() {
                     return;
                 }
-                let before = fds.len();
                 fds.extend(view.ui.terminal_fds().into_iter().flatten());
-                if fds.len() == before {
-                    at = Some(at.map_or(now + BLIND, |at| at.min(now + BLIND)));
-                }
             }
-            due = [due, at].into_iter().flatten().min();
+            due = [due, view.due].into_iter().flatten().min();
         }
         let limit = due.map(|at| at.saturating_sub(now));
         if limit != Some(Duration::ZERO) {
