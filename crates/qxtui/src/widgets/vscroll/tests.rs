@@ -78,7 +78,7 @@ fn drawn(total: i32, style: ScrollbarStyle) -> CellBuffer {
 #[test]
 fn a_solid_scrollbar_is_a_filled_thumb_in_a_gutter_a_braille_one_is_not() {
     let solid = drawn(32, ScrollbarStyle::Solid);
-    let cell = |buffer: &CellBuffer, y| *buffer.get(1, y).unwrap();
+    let cell = |buffer: &CellBuffer, y| buffer.get(1, y).unwrap();
     // the gutter runs the whole track, the thumb fills its cells
     assert_eq!(cell(&solid, 7).bg, Color::palette(8));
     assert_eq!(cell(&solid, 0).bg, Color::palette(4));

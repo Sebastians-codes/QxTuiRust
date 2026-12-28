@@ -974,10 +974,11 @@ fn fade(dst: &mut CellBuffer, band: Rect, theme: &Theme) {
             } else {
                 cell.set_style(cell.style().with(CellStyle::FAINT));
             }
-            if !cell.underline.is_default() {
-                cell.underline = cell.underline.faded(into, 0.5);
-            }
             cell.set_style(cell.style().without(CellStyle::BOLD));
+            let line = dst.underline(x, y);
+            if !line.is_default() {
+                dst.set_underline(Rect::new(x, y, 1, 1), line.faded(into, 0.5));
+            }
         }
         dst.mark_row(y);
     }
