@@ -84,6 +84,15 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   `a_larger_value_holding_a_nan_is_told_again_when_set_to_itself`. Parity's signals hold plain
   floats.
 
+## Widget tree
+
+- **No move makes a loop** (a C# bug, from reading it: `Core/Widget.cs`, `AddChild`, takes any
+  widget without a parent, one above the new parent too, and then recurses for ever). Above a
+  widget is its parent, or for an overlay whoever opened it (the C# has no openers): `attach`
+  and `reparent` that would make `id` lie above itself do nothing. An overlay given a parent is
+  an overlay no longer, where the C# would hold it as both. Tests: `core/ui/tests/moves.rs`.
+  Asked for by the overseer.
+
 ## Keys and terminal
 
 - **A character past U+FFFF is one `KeyEvent`.** C# holds a UTF-16 unit per key, so an emoji,
@@ -123,6 +132,14 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   nothing, so the frame loop spins on a full core. The port marks the terminal closed and polls
   it no more. Test: `a_terminal_that_hangs_up_is_closed_and_waited_on_no_more`
   (`tests/posix_terminal.rs`). Asked for in review.
+- **A signal from outside gives the terminal back** (a C# bug). The C# registers only
+  `SIGWINCH` (`Terminal/PosixTerminal.cs`), so `SIGHUP`, `SIGINT`, `SIGQUIT` or `SIGTERM`
+  ends an app with the alternate screen, hidden cursor, mouse reports and raw mode on. The
+  port puts the terminal back as leaving does and then ends by that signal. It leaves alone
+  one that was ignored at start or has a handler of the app's, a second signal ends at once,
+  and a terminal handed to another program is not touched, except that a screen kept up for
+  it is left (its mode stays the program's). Tests: `tests/fatal_signals.rs`.
+  Decided by the overseer.
 - **Writing nothing to a gone output** (`Terminal/StreamTerminal.cs:220`). The C# hands an
   empty span to the stream, and one that throws marks the output closed. `write_all` of no
   bytes never calls the output, so the port finds it gone at the next real write. An empty
@@ -462,6 +479,66 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   cancels only from outside a pass, or a timer itself (`crates/parity/tests/scheduler.rs`).
   Test: `a_timer_cancelled_by_an_earlier_one_of_the_same_pass_does_not_run`. Agreed by the
   overseer.
+- **A widget collapsed under a resting drag is not scrolled** (`Core/App.cs`,
+  `DragAutoScrollTick`, a C# bug). The beat picks its widget by the rects of the last layout,
+  so one that comes between the collapse (of the widget or one around it) and the next frame
+  scrolls what is no longer shown. The port passes such a widget over. The input scripts draw
+  a frame after each collapse. Test:
+  `one_collapsed_under_a_resting_drag_is_not_scrolled_before_the_next_frame`.
+- **A focused widget inside an overlay comes first** (`Core/App.cs`, the key loop;
+  `Widgets/Modal.cs`, `HandleKey`, a C# bug). The overlays hear a key before the focused widget,
+  and a dimming or clearing modal swallows all of them, so its own text field cannot be typed
+  into. In the port the focused widget is offered the key just before the overlay it is inside,
+  which gets only what it leaves: digits go into a field instead of pressing a chip, and Ctrl+C
+  and Ctrl+A copy from and select in the widget. Nothing
+  behind a modal hears a key, as before. The scripts give the original the same order
+  (`parity/oracle/Screens.cs`, `FocusedFirst`).
+  Tests: `a_field_in_a_modal_is_typed_into`, `a_field_in_a_modal_is_copied_from`. Asked for by
+  the overseer.
+
+## Overlays, as they look
+
+Asked for by the user, after menus and modals looked patchy on a see-through terminal. The screen
+scripts and the overlay benchmarks set `OverlaySettings::original_look`, so they compare the C#'s
+look byte for byte; each difference is pinned by a test in `core/ui/overlay/tests.rs`.
+
+- **One solid ground** (`Core/Canvas.cs`, `Widgets/Modal.cs`). The C# leaves a frame, a title and
+  a chip's digit on the terminal's own background, which shows through in patches. In the port a
+  default background inside an overlay's box is the overlay's ground: the theme's `overlay`, else
+  its panel, else (a panel of "none") a solid grey. A theme whose `overlay` is "none" keeps them
+  see-through. Tests: `a_box_stands_on_one_solid_ground_whatever_the_panel`,
+  `a_theme_may_leave_its_overlays_see_through`.
+- **Dimming dims** (`Widgets/Modal.cs`, `Backdrop.Dim`). The C# covers the screen in flat grey.
+  The port leaves the page there, faint: text and coloured grounds fade, a default ground stays
+  the terminal's own, pictures are blanked, and the page goes on painting. Tests:
+  `the_screen_behind_a_dimming_modal_goes_on_painting_and_stays_faint`,
+  `coloured_grounds_fade_behind_a_dimming_modal`.
+- **Shadows spoil no text** (`Core/App.cs`, the shadow). On a default ground the C# can only
+  darken the characters there; the port casts none on such a cell unless the theme names a
+  shadow (a soft one still only shades blank cells there), and halves a palette colour without
+  turning it black. Tests:
+  `no_shadow_spoils_a_character_on_the_terminals_own_background`,
+  `a_shadow_leaves_what_is_on_a_coloured_ground_legible`.
+- **Buttons by the arrows** (`Widgets/Modal.cs`, `HandleKey`). The C# presses a button by its
+  digit or a click only. In the port Left and Right also move which one is filled, and Enter
+  presses it. A field in the body keeps its own arrows. Tests:
+  `left_and_right_move_the_main_button_and_enter_presses_it`,
+  `a_field_in_a_modal_keeps_its_arrows`.
+- **A submenu stands beside its menu** (`Core/ContextMenu.cs`). The C# lays its border over
+  the menu's, cutting the ends of the separators. Test:
+  `resting_the_pointer_on_a_row_opens_its_submenu_beside_the_menu`.
+- **A tooltip casts no shadow** (`Core/App.cs`, `ShowTooltip`): the C#'s darkens half of the
+  buttons under it. Test: `a_tooltip_casts_no_shadow`.
+- **A resize counts from where it started** (`Core/Widget.cs`, `ApplyResizeSize`): a C# bug,
+  asked for by the user. The C# takes each step's difference from the last layout's rect off
+  the neighbour again, so motions that come before a layout can crush it to one column, and
+  dragging back does not give it its size again. Test:
+  `a_resize_depends_on_where_the_pointer_is_not_on_how_it_got_there`. Parity scripts keep the
+  C# counting through `OverlaySettings::original_look`.
+- **A modal's inside** (`Widgets/Modal.cs`). Blank rows between title, body and buttons; the main
+  button filled and the others quiet; the x quiet until the pointer is on it. Tests:
+  `one_button_is_filled_and_the_x_waits_for_the_pointer`,
+  `a_body_has_a_blank_row_above_and_below`.
 
 ## Tree view
 
@@ -489,12 +566,27 @@ selected throughout, wider than the fault needs; flat trees cover several.
   only when the pointer's row number changes (`Core/Widget.cs:615`, a C# bug), so a pointer that
   comes onto a row from the scrollbar beside it, or moves along it after a resize, lights
   nothing. Tests: `a_row_lights_when_the_pointer_comes_onto_it_from_the_scrollbar`,
-  `a_row_lights_when_the_pointer_moves_along_it_after_a_resize`. Agreed by the overseer.
+  `a_row_lights_when_the_pointer_moves_along_it_after_a_resize`. The scripts that light rows
+  have the oracle forget the C#'s row number before each input (`parity/oracle/Screens.cs`).
+  Agreed by the overseer.
 - **A used key paints the tree again**, as a used key or mouse event does every widget here. The
   C# paints only what changed, so a row lit under a pointer that the wheel has since taken
-  elsewhere stays lit there longer. The input scripts light no row; the mouse script does. Test:
+  elsewhere stays lit there longer. The input scripts that send keys light no row; the mouse
+  scripts that send none do. Test:
   `a_key_the_tree_uses_takes_the_light_off_a_row_the_pointer_has_left`. Agreed by the overseer.
+- **A new root ends what a press or a drag had begun** (`Widgets/TreeView.cs:25`, a C# bug).
+  Setting the root leaves `_collapseTo`, `_dragArmed` and `_dragThumb` as they were, so the
+  release leaves alone selected a node of the tree that is gone, the next motion drags from it,
+  or the thumb goes on scrolling the new tree. The port forgets all of them, and the drop mark.
+  Test: `what_a_press_began_ends_with_the_tree_it_was_in`. Agreed by the overseer.
 - **A pointer that never moved** (`Core/App.cs:1152`, a C# bug). It starts at (0, 0), so a tree
   in the top left corner lights its first row before any mouse is there. In the port the pointer
   is nowhere until it moves; the scripts put the C# one off screen. Test:
   `a_tree_shows_its_hierarchy_with_glyphs`. Agreed by the overseer.
+- **A double click resets a split** (`Widgets/Split.cs`, a C# bug, asked for by the user). The
+  C#'s drag uses the release on the line, so no click is ever made of it, and its double click
+  resets only when called by hand. The port pairs two clicks on the line that did not move; a
+  drag between them, or one of them ending a drag, parts them. The scripts press the line no
+  faster than a double click. Tests: `keeps_both_panes_their_minimum_and_a_double_click_resets`,
+  `only_two_clicks_close_together_reset`, `a_drag_and_a_click_after_it_do_not_reset`,
+  `a_drag_that_comes_back_is_not_a_click`, `a_release_off_the_cell_taken_is_not_a_click`.

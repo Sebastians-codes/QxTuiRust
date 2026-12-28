@@ -17,6 +17,8 @@ pub struct Canvas<'a> {
     hint: &'a mut Option<(Rect, i32)>,
     /// `None` where there are no pictures.
     brush: Option<Brush<'a>>,
+    /// In an overlay, whose ground a field has to stand out from.
+    pub(crate) overlaid: bool,
 }
 
 impl<'a> Canvas<'a> {
@@ -31,7 +33,7 @@ impl<'a> Canvas<'a> {
         theme: &'a Theme,
         hint: &'a mut Option<(Rect, i32)>,
     ) -> Self {
-        Self { buf, rect, clip, theme, hint, brush: None }
+        Self { buf, rect, clip, theme, hint, brush: None, overlaid: false }
     }
 
     pub(super) fn with_pictures(mut self, brush: Option<Brush<'a>>) -> Self {
@@ -46,7 +48,8 @@ impl<'a> Canvas<'a> {
         let clip = self.clip.intersect(at);
         let (buf, hint) = (&mut *self.buf, &mut *self.hint);
         let brush = self.brush.as_mut().map(Brush::again);
-        Canvas { buf, rect: self.rect, clip, theme: self.theme, hint, brush }
+        let (rect, theme, overlaid) = (self.rect, self.theme, self.overlaid);
+        Canvas { buf, rect, clip, theme, hint, brush, overlaid }
     }
 
     /// Says that the widget holds what it held at its last paint, moved `delta` rows
@@ -79,7 +82,10 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn color(&self, role: ThemeRole) -> Color {
-        self.theme.get(role)
+        match role {
+            ThemeRole::Field if self.overlaid => self.theme.overlay_field(),
+            _ => self.theme.get(role),
+        }
     }
 
     /// Blanks the whole widget on `bg`; what most painting starts with.

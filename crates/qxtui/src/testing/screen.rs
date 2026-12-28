@@ -31,6 +31,7 @@ pub struct TerminalScreen {
     bottom: i32,
     pen: ScreenCell,
     pending_wrap: bool,
+    resized: bool,
     last_glyph: Option<char>,
 }
 
@@ -46,6 +47,7 @@ impl TerminalScreen {
             bottom: height,
             pen: BLANK,
             pending_wrap: false,
+            resized: false,
             last_glyph: None,
         }
     }
@@ -95,12 +97,18 @@ impl TerminalScreen {
             // combining marks and kitty's diacritics attach
             return;
         }
-        if self.pending_wrap {
+        let fits = self.x + w <= self.width;
+        // a frame for a wider screen may still arrive after a resize: a wide character that
+        // meets the edge goes to the next line
+        assert!(fits || self.resized, "glyph past the right edge at ({},{})", self.x, self.y);
+        if self.pending_wrap || !fits {
             self.pending_wrap = false;
             self.x = 0;
             self.y = (self.y + 1).min(self.height - 1);
         }
-        assert!(self.x + w <= self.width, "glyph past the right edge at ({},{})", self.x, self.y);
+        if w > self.width {
+            return;
+        }
         self.last_glyph = Some(c);
         let at = (self.y * self.width + self.x) as usize;
         self.cut(at);
@@ -181,12 +189,13 @@ impl TerminalScreen {
                 self.cells.fill(ScreenCell { bg: self.pen.bg, ..BLANK });
             }
             'r' => {
-                if p == [-1] {
-                    (self.top, self.bottom) = (0, self.height);
-                } else {
-                    (self.top, self.bottom) = (arg(0, 1) - 1, arg(1, self.height));
+                let (top, bottom) = (arg(0, 1) - 1, arg(1, self.height).min(self.height));
+                // from a frame for a taller screen there may be nothing left of it: as
+                // terminals do, it goes unheard
+                if top < bottom {
+                    (self.top, self.bottom) = (top, bottom);
+                    (self.x, self.y) = (0, 0);
                 }
-                (self.x, self.y) = (0, 0);
             }
             'S' | 'T' => {
                 let w = self.width as usize;
@@ -265,6 +274,7 @@ impl TerminalScreen {
         self.cells = cells;
         (self.width, self.height) = (width, height);
         (self.top, self.bottom) = (0, height);
+        self.resized = true;
         self.y -= shift;
         if self.y < 0 {
             (self.x, self.y) = (0, 0);

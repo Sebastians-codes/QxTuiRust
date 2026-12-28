@@ -714,4 +714,22 @@ mod host;
 #[cfg(test)]
 mod loop_edges;
 mod loop_work;
+mod moves;
+#[cfg(test)]
+mod orders;
 mod remove_all;
+
+#[test]
+fn what_surrounds_a_widget_with_no_cells_is_painted_again_as_it_goes() {
+    let mut b = Bench::new(6, 4);
+    let root = b.ui.root(Container::column());
+    let around = b.ui.add(root, b.probe('a').height(3));
+    b.ui.add(around, b.probe('b').height(1));
+    let none = b.ui.add(around, b.probe('n').height(0));
+    b.frame();
+    b.log();
+
+    b.ui.remove(none);
+    b.frame();
+    assert!(b.log().contains(&"paint a".to_owned()));
+}

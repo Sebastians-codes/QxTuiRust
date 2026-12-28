@@ -1,14 +1,16 @@
-use std::cell::Cell as Kept;
+use std::cell::{Cell as Kept, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
 use super::*;
 use crate::anim::Clock;
 use crate::core::canvas::Canvas;
+use crate::core::theme::{ShadowStyle, Theme};
 use crate::core::{ContextMenu, Cx, Flags, MenuItem, Styled, View, Widget};
 use crate::render::TextStyle;
 use crate::terminal::{Key, KeyEvent, KeyParser, MouseEvent, MouseKind};
 use crate::testing::TerminalScreen;
+use crate::widgets::TextField;
 use crate::widgets::{Backdrop, Container, Modal, ModalEvent};
 use crate::{Color, Point, Rect};
 
@@ -169,6 +171,10 @@ impl Rig {
         self.ui.screen().get(x, y).expect("on screen").ch()
     }
 
+    fn fg(&self, x: i32, y: i32) -> Color {
+        self.ui.screen().get(x, y).expect("on screen").fg
+    }
+
     fn bg(&self, x: i32, y: i32) -> Color {
         self.ui.screen().get(x, y).expect("on screen").bg
     }
@@ -260,12 +266,13 @@ fn a_dimming_modal_dims_the_screen_and_closing_gives_it_back() {
     let (mut rig, _) = Rig::new(30, 12);
     let modal = rig.open(Modal::new("title").line("hello modal"));
     rig.frame();
-    assert_eq!(rig.bg(15, 0), Color::palette(236));
+    // the screen stays, faint, and its own background stays the terminal's
+    let dim = rig.ui.theme().dim;
+    assert_eq!((rig.ch(0, 0), rig.fg(0, 0), rig.bg(0, 0)), ('T', dim, Color::DEFAULT));
     assert!(rig.anywhere("hello modal"));
     rig.ui.close(modal);
     rig.frame();
-    assert_eq!(rig.bg(15, 0), Color::DEFAULT);
-    assert_eq!(rig.ch(15, 0), 'T');
+    assert_eq!((rig.ch(0, 0), rig.fg(0, 0)), ('T', Color::DEFAULT));
 }
 
 #[test]
@@ -279,7 +286,7 @@ fn closing_the_last_overlay_sends_what_the_writer_had_not_taken() {
     let row = (0..8).rev().find(|&y| rig.row(y).starts_with("TTTT")).expect("a free row");
     // a frame put together that the writer never got
     rig.ui.base.write_text(0, row, "late", TextStyle::default());
-    rig.ui.compose_layers(false);
+    rig.ui.compose_layers();
     rig.ui.close(modal);
     rig.frame();
     terminal.feed(&rig.out);
@@ -289,7 +296,7 @@ fn closing_the_last_overlay_sends_what_the_writer_had_not_taken() {
 #[test]
 fn the_screen_under_a_backdrop_is_not_painted() {
     let (mut rig, base) = Rig::new(30, 12);
-    let modal = rig.open(Modal::new("t").line("x"));
+    let modal = rig.open(Modal::new("t").line("x").backdrop(Backdrop::Clear));
     rig.frame();
     let before = base.paints.get();
     let under = rig.under;
@@ -299,6 +306,21 @@ fn the_screen_under_a_backdrop_is_not_painted() {
     rig.ui.close(modal);
     rig.frame();
     assert_eq!(base.paints.get(), before + 1);
+}
+
+#[test]
+fn the_screen_behind_a_dimming_modal_goes_on_painting_and_stays_faint() {
+    let (mut rig, base) = Rig::new(30, 12);
+    rig.open(Modal::new("t").line("x"));
+    let under = rig.under;
+    let before = base.paints.get();
+    for _ in 0..3 {
+        rig.ui.invalidate(under);
+        rig.frame();
+    }
+    assert_eq!(base.paints.get(), before + 3);
+    let dim = rig.ui.theme().dim;
+    assert_eq!((rig.ch(0, 0), rig.fg(0, 0)), ('T', dim));
 }
 
 #[test]
@@ -319,15 +341,18 @@ fn the_screen_beside_a_floating_box_goes_on_painting_and_stays_under_it() {
 
 #[test]
 fn a_floating_box_may_clear_or_dim_what_is_around_it() {
-    for (backdrop, ch, bg) in [
+    for (backdrop, ch, fg) in [
         (Backdrop::None, 'T', Color::DEFAULT),
         (Backdrop::Clear, ' ', Color::DEFAULT),
-        (Backdrop::Dim, ' ', Color::palette(236)),
+        (Backdrop::Dim, 'T', Color::palette(244)),
     ] {
         let (mut rig, _) = Rig::new(40, 12);
         let modal = rig.open(floating("box", "hello").backdrop(backdrop));
         rig.frame();
-        assert_eq!((rig.ch(0, 0), rig.bg(0, 0)), (ch, bg), "{backdrop:?}");
+        assert_eq!((rig.ch(0, 0), rig.bg(0, 0)), (ch, Color::DEFAULT), "{backdrop:?}");
+        if ch != ' ' {
+            assert_eq!(rig.fg(0, 0), fg, "{backdrop:?}");
+        }
         rig.ui.close(modal);
         rig.frame();
         assert_eq!((rig.ch(0, 0), rig.bg(0, 0)), ('T', Color::DEFAULT), "{backdrop:?}");
@@ -354,13 +379,13 @@ fn a_digit_or_a_click_presses_a_button_and_leaves_the_modal_open() {
     // no second button: taken all the same
     rig.key(&typed('2'));
     assert!(rig.said().is_empty());
-    // the box is (8,2,24,7), the buttons' row is 7
-    rig.click(13, 7);
+    // the box is (8,2,24,7), the buttons' row is 6
+    rig.click(13, 6);
     assert_eq!(rig.said(), ["t Chip(0)"]);
     assert_eq!(rig.ui.overlay_count(), 1);
     // pressed beside it and let go over it
     rig.mouse(MouseKind::Press, 0, 9, 4);
-    rig.mouse(MouseKind::Release, 0, 13, 7);
+    rig.mouse(MouseKind::Release, 0, 13, 6);
     assert!(rig.said().is_empty());
 }
 
@@ -392,6 +417,110 @@ fn a_floating_modal_leaves_typing_to_the_app_and_one_that_passes_keys_takes_none
     rig.ui.get_mut(modal).unwrap().pass_keys = true;
     rig.key(&esc());
     assert_eq!(rig.ui.overlay_count(), 1);
+}
+
+/// Takes what is typed, and Esc too while it has a use for it.
+#[derive(Default)]
+struct Typed {
+    text: String,
+    keeps_esc: bool,
+}
+
+impl Styled for Typed {}
+
+impl Widget<Shell> for Typed {
+    type Event = ();
+
+    fn flags(&self) -> Flags {
+        Flags { focusable: true, ..Flags::default() }
+    }
+
+    fn key(&mut self, _cx: &mut Cx<'_, Shell, ()>, key: &KeyEvent) -> bool {
+        if key.key == Key::Char && !key.ctrl {
+            self.text.push(key.ch);
+            return true;
+        }
+        key.key == Key::Escape && std::mem::take(&mut self.keeps_esc)
+    }
+
+    fn selected_text<'a>(&'a self, _view: &View<'a, Shell>) -> Option<std::borrow::Cow<'a, str>> {
+        Some(self.text.as_str().into())
+    }
+
+    fn paint(&mut self, _cx: &View<'_, Shell>, _canvas: &mut Canvas<'_>) {}
+}
+
+fn with_field(rig: &mut Rig) -> Id<Typed> {
+    let mut modal = Modal::new("t").chip("ok");
+    modal.body_rows = 1;
+    let modal = rig.open(modal);
+    let field = rig.ui.add(modal, Typed::default());
+    rig.ui.focus(field);
+    rig.frame();
+    field
+}
+
+#[test]
+fn a_field_in_a_modal_is_typed_into() {
+    let (mut rig, _) = Rig::new(30, 12);
+    let field = with_field(&mut rig);
+    rig.key(&typed('a'));
+    rig.key(&typed('1'));
+    assert_eq!(rig.ui.get(field).unwrap().text, "a1");
+    // neither the chip nor anything behind the modal heard them
+    assert!(rig.said().is_empty());
+    rig.ui.get_mut(field).unwrap().keeps_esc = true;
+    rig.key(&esc());
+    assert_eq!(rig.ui.overlay_count(), 1);
+    rig.key(&esc());
+    assert_eq!(rig.ui.overlay_count(), 0);
+    assert_eq!(rig.said(), ["t Dismissed"]);
+}
+
+#[test]
+fn a_field_in_a_modal_is_copied_from() {
+    let (mut rig, _) = Rig::new(30, 12);
+    let field = with_field(&mut rig);
+    let taken = Rc::new(RefCell::new(String::new()));
+    let write = taken.clone();
+    rig.ui.set_clipboard(move |text| *write.borrow_mut() = text.to_owned(), || None);
+    rig.ui.get_mut(field).unwrap().text = "word".into();
+    let copy = KeyEvent { ctrl: true, ..typed('c') };
+    rig.key(&copy);
+    assert_eq!(*taken.borrow(), "word");
+}
+
+#[test]
+fn a_chip_is_pressed_by_what_the_focused_widget_leaves() {
+    let (mut rig, _) = Rig::new(30, 12);
+    let modal = rig.open(Modal::new("t").chip("ok"));
+    rig.ui.focus(modal);
+    rig.key(&typed('1'));
+    rig.key(&typed('x'));
+    assert_eq!(rig.said(), ["t Chip(0)"]);
+}
+
+#[test]
+fn a_card_over_a_modal_does_not_keep_its_field_from_typing() {
+    let (mut rig, _) = Rig::new(30, 12);
+    let field = with_field(&mut rig);
+    rig.open(floating("card", "c"));
+    rig.ui.focus(field);
+    rig.key(&typed('a'));
+    assert_eq!(rig.ui.get(field).unwrap().text, "a");
+    assert!(rig.said().is_empty());
+}
+
+#[test]
+fn a_modal_in_front_keeps_a_field_behind_it_from_hearing() {
+    let (mut rig, _) = Rig::new(30, 12);
+    let field = with_field(&mut rig);
+    rig.open(Modal::new("front"));
+    rig.ui.focus(field);
+    rig.key(&typed('a'));
+    rig.key(&typed('1'));
+    assert_eq!(rig.ui.get(field).unwrap().text, "");
+    assert!(rig.said().is_empty());
 }
 
 #[test]
@@ -843,6 +972,8 @@ fn resting_the_pointer_on_a_row_opens_its_submenu_beside_the_menu() {
     let (cx, cy) = rig.find("Comment").unwrap();
     let (kx, ky) = rig.find("Code").unwrap();
     assert!(cy == ky && cx > kx + 4, "{cx},{cy} {kx},{ky}");
+    // the two frames stand side by side
+    assert!(rig.row(ky).contains("││"), "{}", rig.row(ky));
     rig.mouse(MouseKind::Motion, 3, 3, 1);
     assert_eq!(rig.ui.get_mut(outer).unwrap().submenu(), None);
     rig.mouse(MouseKind::Motion, 3, 3, 2);
@@ -938,6 +1069,16 @@ impl Rig {
 }
 
 #[test]
+fn the_longest_tooltip_delay_never_comes_due() {
+    let (mut rig, log) = resting();
+    rig.ui.set_default_tooltip_delay(Duration::MAX);
+    rig.move_to(3, 2);
+    rig.rest();
+    assert_eq!(rig.ui.rest_deadline(), Some(Duration::MAX));
+    assert!(log.borrow().is_empty());
+}
+
+#[test]
 fn a_resting_pointer_is_told_once_for_each_item_and_when_it_moves_on() {
     let (mut rig, log) = resting();
     let told = || std::mem::take(&mut *log.borrow_mut());
@@ -1004,6 +1145,19 @@ fn the_loop_wakes_when_a_resting_pointer_is_due_its_tooltip() {
     rig.frame();
     let limit = rig.ui.sleep_limit().expect("the rest is due");
     assert!(limit > Duration::from_millis(200) && limit <= Duration::from_millis(300), "{limit:?}");
+}
+
+#[test]
+fn a_tooltip_casts_no_shadow() {
+    let (mut rig, _) = resting();
+    let tint = Color::palette(52);
+    rig.ui.set_overlay_settings(OverlaySettings { shadows: true, ..rig.ui.overlay_settings() });
+    themed(&mut rig, |theme| theme.shadow = Some(tint));
+    rig.ui.set_tooltip(rig.under, "tip");
+    rig.move_to(30, 3);
+    rig.rest();
+    assert!(rig.anywhere("tip"));
+    assert!((0..10).all(|y| (0..40).all(|x| rig.bg(x, y) != tint)));
 }
 
 #[test]
@@ -1243,7 +1397,8 @@ fn what_covers_the_whole_screen_casts_no_shadow() {
     rig.ui.open(Fill::new('#'));
     rig.frame();
     assert_eq!(rig.count('#'), 200);
-    assert!((0..20).all(|x| rig.bg(x, 9) == Color::DEFAULT));
+    let ground = rig.ui.theme().overlay_ground();
+    assert!((0..20).all(|x| rig.bg(x, 9) == ground));
 }
 
 #[test]
@@ -1488,4 +1643,450 @@ fn a_resize_ends_the_fold_along_with_its_frame() {
     rig.ui.resize(21, 6);
     rig.frame();
     assert!(!rig.ui.animating());
+}
+
+// ---- the look ---------------------------------------------------------------------------
+
+/// The cells of `area` that still show the terminal's own background.
+fn holes(rig: &Rig, area: Rect) -> Vec<Point> {
+    let cells = (area.y..area.bottom()).flat_map(|y| (area.x..area.right()).map(move |x| (x, y)));
+    cells.filter(|&(x, y)| rig.bg(x, y).is_default()).map(|(x, y)| Point::new(x, y)).collect()
+}
+
+/// The box whose top left and bottom right corners are on screen.
+fn framed(rig: &Rig) -> Rect {
+    let find = |ch: char| {
+        let rows = (0..rig.ui.size().h).find_map(|y| {
+            (0..rig.ui.size().w).find(|&x| rig.ch(x, y) == ch).map(|x| Point::new(x, y))
+        });
+        rows.expect("a corner")
+    };
+    let (from, to) = (find('╭'), find('╯'));
+    Rect::new(from.x, from.y, to.x - from.x + 1, to.y - from.y + 1)
+}
+
+fn themed(rig: &mut Rig, change: impl FnOnce(&mut Theme)) {
+    let mut theme = rig.ui.theme().clone();
+    change(&mut theme);
+    rig.ui.set_theme(theme);
+    rig.frame();
+}
+
+#[test]
+fn a_box_stands_on_one_solid_ground_whatever_the_panel() {
+    for panel in [Color::palette(233), Color::DEFAULT] {
+        let (mut rig, _) = Rig::new(40, 14);
+        themed(&mut rig, |theme| theme.panel_bg = panel);
+        rig.open(Modal::new("title").line("text").chip("one").chip("two"));
+        rig.frame();
+        assert_eq!(holes(&rig, framed(&rig)), [], "{panel:?}");
+        // beside the box nothing is filled
+        assert_eq!(rig.bg(0, 0), Color::DEFAULT);
+    }
+    let (mut rig, _) = Rig::new(40, 14);
+    let rows = vec![MenuItem::new("a", String::new()), MenuItem::separator()];
+    let mut menu = ContextMenu::new(rows, Point::new(3, 2));
+    menu.title = "menu".into();
+    themed(&mut rig, |theme| theme.panel_bg = Color::DEFAULT);
+    rig.ui.open(menu);
+    rig.frame();
+    assert_eq!(holes(&rig, framed(&rig)), []);
+}
+
+#[test]
+fn a_theme_may_leave_its_overlays_see_through() {
+    let (mut rig, _) = Rig::new(40, 14);
+    themed(&mut rig, |theme| {
+        theme.panel_bg = Color::DEFAULT;
+        theme.overlay = Some(Color::DEFAULT);
+    });
+    rig.open(Modal::new("title").line("text"));
+    rig.frame();
+    let boxed = framed(&rig);
+    assert_eq!(rig.bg(boxed.x, boxed.y), Color::DEFAULT);
+    assert_eq!(holes(&rig, boxed).len() as i32, boxed.w * boxed.h);
+}
+
+#[test]
+fn coloured_grounds_fade_behind_a_dimming_modal() {
+    let (mut rig, _) = Rig::new(30, 12);
+    let root = rig.ui.root(Container::column());
+    let under = rig.ui.add(root, Tinted(Color::rgb(200, 100, 0)));
+    rig.ui.style_mut(under).unwrap().grow = 1.0;
+    themed(&mut rig, |theme| theme.panel_bg = Color::rgb(0, 0, 0));
+    rig.open(Modal::new("t").line("x"));
+    rig.frame();
+    let faded = Color::rgb(100, 50, 0);
+    assert_eq!(rig.bg(29, 11), faded);
+    // once, however often the screen is put together again
+    rig.ui.invalidate(under);
+    rig.frame();
+    assert_eq!(rig.bg(29, 11), faded);
+}
+
+#[test]
+fn no_shadow_spoils_a_character_on_the_terminals_own_background() {
+    let (mut rig, _) = Rig::new(20, 10);
+    rig.ui.set_overlay_settings(OverlaySettings { shadows: true, ..rig.ui.overlay_settings() });
+    rig.ui.open(Floater { area: Rect::new(5, 3, 8, 4), taken: false, presses: Rc::default() });
+    for style in [ShadowStyle::Block, ShadowStyle::Soft] {
+        themed(&mut rig, |theme| (theme.shadow_style, theme.text) = (style, Color::rgb(9, 9, 9)));
+        assert_eq!(
+            (rig.ch(13, 4), rig.fg(13, 4), rig.bg(13, 4)),
+            ('T', Color::DEFAULT, Color::DEFAULT)
+        );
+    }
+    // one the theme names shows there
+    let tint = Color::palette(52);
+    themed(&mut rig, |theme| (theme.shadow_style, theme.shadow) = (ShadowStyle::Block, Some(tint)));
+    assert_eq!(rig.bg(13, 4), tint);
+}
+
+#[test]
+fn one_button_is_filled_and_the_x_waits_for_the_pointer() {
+    let (mut rig, _) = Rig::new(40, 14);
+    rig.open(Modal::new("t").line("x").chip("yes").chip("no"));
+    rig.frame();
+    let theme = rig.ui.theme().clone();
+    let boxed = framed(&rig);
+    let buttons = boxed.bottom() - 3;
+    // a blank row above the buttons and one below
+    assert!(
+        [buttons - 1, buttons + 1]
+            .iter()
+            .all(|&y| { (boxed.x + 1..boxed.right() - 1).all(|x| rig.ch(x, y) == ' ') })
+    );
+    let at = |word: &str| {
+        let byte = rig.row(buttons).find(word).expect("a button");
+        rig.row(buttons)[..byte].chars().count() as i32
+    };
+    let (yes, no) = (at("yes"), at("no"));
+    assert_eq!((rig.bg(yes, buttons), rig.bg(no, buttons)), (theme.accent, theme.faint));
+    let cross = (boxed.right() - 3, boxed.y);
+    assert_eq!((rig.ch(cross.0, cross.1), rig.fg(cross.0, cross.1)), ('x', theme.dim));
+    rig.mouse(MouseKind::Motion, -1, cross.0, cross.1);
+    assert_eq!(rig.bg(cross.0, cross.1), theme.danger);
+    rig.mouse(MouseKind::Motion, -1, 0, 0);
+    assert_eq!(rig.fg(cross.0, cross.1), theme.dim);
+}
+
+#[test]
+fn a_body_has_a_blank_row_above_and_below() {
+    let (mut rig, _) = Rig::new(40, 14);
+    let mut modal = Modal::new("t").chip("ok");
+    modal.body_rows = 1;
+    let id = rig.open(modal);
+    let body = rig.ui.add(id, Fill::new('#'));
+    rig.ui.style_mut(body).unwrap().grow = 1.0;
+    rig.frame();
+    let boxed = framed(&rig);
+    let rows: Vec<bool> =
+        (boxed.y + 1..boxed.bottom() - 1).map(|y| rig.row(y).contains('#')).collect();
+    assert_eq!(rows, [false, true, false, false, false]);
+    assert!(rig.row(boxed.bottom() - 3).contains("ok"));
+}
+
+#[test]
+fn a_shadow_leaves_what_is_on_a_coloured_ground_legible() {
+    let rig = card_over(Color::palette(252));
+    let dark = Color::palette(252).faded(Color::rgb(0, 0, 0), 0.5);
+    assert_eq!(rig.bg(13, 4), dark);
+    assert!(dark.to_rgb().luma() > 100);
+}
+
+#[test]
+fn what_changes_under_a_modal_asks_for_one_frame_and_no_more() {
+    for (backdrop, original_look) in
+        [(Backdrop::Dim, false), (Backdrop::Dim, true), (Backdrop::Clear, false)]
+    {
+        let (mut rig, _) = Rig::new(30, 12);
+        let settings = OverlaySettings { original_look, ..rig.ui.overlay_settings() };
+        rig.ui.set_overlay_settings(settings);
+        rig.open(Modal::new("t").backdrop(backdrop));
+        rig.frame();
+        rig.frame();
+        rig.ui.invalidate(rig.under);
+        rig.frame();
+        assert!(!rig.ui.frames_follow(), "{backdrop:?} {original_look}");
+    }
+}
+
+#[test]
+fn left_and_right_move_the_main_button_and_enter_presses_it() {
+    let (mut rig, _) = Rig::new(40, 14);
+    let modal = rig.open(Modal::new("t").chip("yes").chip("no"));
+    rig.ui.focus(modal);
+    rig.frame();
+    let filled = |rig: &Rig| {
+        let accent = rig.ui.theme().accent;
+        let of = |label: &str| {
+            let (x, y) = rig.find(label).unwrap();
+            rig.bg(x, y) == accent
+        };
+        (of("yes"), of("no"))
+    };
+    let arrow = |key| KeyEvent::of(key);
+    assert_eq!(filled(&rig), (true, false));
+    rig.key(&arrow(Key::Right));
+    rig.key(&arrow(Key::Right));
+    rig.frame();
+    assert_eq!(filled(&rig), (false, true));
+    rig.key(&arrow(Key::Enter));
+    assert_eq!(rig.said(), ["t Chip(1)"]);
+    rig.key(&arrow(Key::Left));
+    rig.key(&arrow(Key::Enter));
+    rig.key(&typed('2'));
+    assert_eq!(rig.said(), ["t Chip(0)", "t Chip(1)"]);
+}
+
+#[test]
+fn a_field_in_a_modal_keeps_its_arrows() {
+    let (mut rig, _) = Rig::new(40, 14);
+    let mut modal = Modal::new("t").chip("yes").chip("no");
+    modal.body_rows = 1;
+    let modal = rig.open(modal);
+    let field = rig.ui.add(modal, TextField::new());
+    rig.ui.focus(field);
+    rig.frame();
+    rig.key(&typed('a'));
+    rig.key(&typed('b'));
+    rig.key(&KeyEvent::of(Key::Left));
+    rig.key(&typed('c'));
+    rig.key(&KeyEvent::of(Key::Right));
+    assert_eq!(rig.ui.get(field).unwrap().text(), "acb");
+    assert_eq!(rig.ui.get(modal).unwrap().main, 0);
+}
+
+#[test]
+fn the_x_of_a_modal_without_a_backdrop_is_quiet_once_the_pointer_has_left() {
+    let (mut rig, _) = Rig::new(40, 14);
+    rig.open(Modal::new("t").line("x").backdrop(Backdrop::None));
+    rig.frame();
+    let (x, y) = rig.find(" x ").unwrap();
+    let quiet = rig.bg(x + 1, y);
+    rig.mouse(MouseKind::Motion, 3, x + 1, y);
+    rig.frame();
+    assert_ne!(rig.bg(x + 1, y), quiet);
+    rig.mouse(MouseKind::Motion, 3, x + 1, y - 1);
+    rig.frame();
+    assert_eq!(rig.bg(x + 1, y), quiet);
+}
+
+#[test]
+fn a_button_of_a_modal_without_a_backdrop_is_quiet_once_the_pointer_has_left() {
+    let (mut rig, _) = Rig::new(40, 14);
+    rig.open(Modal::new("t").line("x").chip("1 no").chip("2 yes").backdrop(Backdrop::None));
+    rig.frame();
+    let (x, y) = rig.find("2 yes").unwrap();
+    let quiet = rig.bg(x, y);
+    rig.mouse(MouseKind::Motion, 3, x, y);
+    rig.frame();
+    assert_ne!(rig.bg(x, y), quiet);
+    rig.mouse(MouseKind::Motion, 3, 0, 0);
+    rig.frame();
+    assert_eq!(rig.bg(x, y), quiet);
+}
+
+#[test]
+fn a_field_in_an_overlay_stands_out_from_its_ground() {
+    for panel in [Color::DEFAULT, Color::palette(235), Color::rgb(240, 240, 240)] {
+        let (mut rig, _) = Rig::new(40, 14);
+        let mut theme = rig.ui.theme().clone();
+        theme.panel_bg = panel;
+        theme.field = None;
+        rig.ui.set_theme(theme);
+        let mut modal = Modal::new("t").chip("ok");
+        modal.body_rows = 1;
+        let modal = rig.open(modal);
+        let field = rig.ui.add(modal, TextField::new().placeholder("name"));
+        rig.frame();
+        let (x, y) = rig.find("name").unwrap();
+        let (_, chip) = rig.find("ok").unwrap();
+        assert_ne!(rig.bg(x, y), rig.bg(x, chip - 1), "{panel:?}");
+        assert!(rig.ui.get(field).is_some());
+    }
+}
+
+/// Rows of text on a mix of grounds, for the screen under the overlays.
+struct Noise {
+    rows: Vec<(char, Color, Color)>,
+}
+
+impl Styled for Noise {}
+
+impl Widget<Shell> for Noise {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, Shell>, canvas: &mut Canvas<'_>) {
+        let size = canvas.size();
+        for y in 0..size.h {
+            let (ch, fg, bg) = self.rows[y as usize % self.rows.len()];
+            for x in 0..size.w {
+                if let Some(at) = canvas.cell(x, y) {
+                    *at = Cell::new(if x % 3 == 0 { ch } else { '.' }, fg, bg);
+                }
+            }
+        }
+    }
+}
+
+fn below(seed: &mut u64, n: i32) -> i32 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    (*seed % n as u64) as i32
+}
+
+#[test]
+fn composing_the_written_rows_gives_the_cells_of_composing_the_whole_screen() {
+    let colours = [Color::DEFAULT, Color::palette(1), Color::palette(236), Color::rgb(90, 60, 30)];
+    for scenario in 0..300 {
+        let mut seed = 0x9e37_79b9_u64 + scenario * 7919;
+        let seed = &mut seed;
+        let (mut rig, _) = Rig::new(30, 12);
+        let root = rig.ui.root(Container::column());
+        let noise = rig.ui.add(root, Noise { rows: vec![('a', colours[1], colours[0]); 12] });
+        rig.ui.style_mut(noise).unwrap().grow = 1.0;
+        let animate = below(seed, 3) == 0;
+        rig.ui.set_overlay_settings(OverlaySettings { animate, ..rig.ui.overlay_settings() });
+        if animate {
+            rig.step = Duration::from_millis(30);
+        }
+        let mut modals: Vec<Id<Modal<Shell>>> = Vec::new();
+        let mut done = Vec::new();
+        for _ in 0..30 {
+            modals.retain(|&id| rig.ui.get(id).is_some());
+            let which = below(seed, modals.len().max(1) as i32) as usize;
+            let act = below(seed, 14);
+            done.push(act);
+            match act {
+                0..=2 => {
+                    let row = below(seed, 12) as usize;
+                    let (fg, bg) = (below(seed, 4) as usize, below(seed, 4) as usize);
+                    let ch = char::from(b'a' + below(seed, 26) as u8);
+                    rig.ui.get_mut(noise).unwrap().rows[row] = (ch, colours[fg], colours[bg]);
+                    rig.ui.invalidate(noise);
+                }
+                3 if modals.len() < 3 => {
+                    let backdrop = [Backdrop::Dim, Backdrop::None][below(seed, 2) as usize];
+                    let mut modal = Modal::new("m").line("one").chip("yes").chip("no");
+                    modal.backdrop = backdrop;
+                    modal.body_rows = below(seed, 2);
+                    let body = modal.body_rows > 0;
+                    let modal = rig.open(modal);
+                    if body {
+                        let field = rig.ui.add(modal, TextField::new());
+                        rig.ui.focus(field);
+                    }
+                    modals.push(modal);
+                }
+                4 if !modals.is_empty() => rig.ui.close(modals.remove(which)),
+                5 if !modals.is_empty() => {
+                    let modal = modals[which];
+                    let offset = Point::new(below(seed, 30) - 15, below(seed, 10) - 5);
+                    rig.ui.get_mut(modal).unwrap().offset = offset;
+                    rig.ui.invalidate(modal);
+                }
+                6 if !modals.is_empty() => {
+                    let modal = modals[which];
+                    let line = "x".repeat(below(seed, 12) as usize);
+                    rig.ui.get_mut(modal).unwrap().lines = vec![line];
+                    rig.ui.invalidate(modal);
+                }
+                7 => rig.key(&typed('q')),
+                8 => rig.ui.resize(20 + below(seed, 20), 6 + below(seed, 8)),
+                9 => rig.mouse(MouseKind::Motion, 3, below(seed, 30), below(seed, 12)),
+                10 => {
+                    let mut settings = rig.ui.overlay_settings();
+                    settings.shadows = !settings.shadows;
+                    rig.ui.set_overlay_settings(settings);
+                }
+                11 => {
+                    let mut theme = rig.ui.theme().clone();
+                    theme.shadow_style =
+                        [ShadowStyle::Block, ShadowStyle::Soft][below(seed, 2) as usize];
+                    theme.panel_bg = colours[below(seed, 4) as usize];
+                    rig.ui.set_theme(theme);
+                }
+                12 => {
+                    let at = Point::new(below(seed, 25), below(seed, 8));
+                    let items = (0..3).map(|i| item(&format!("item {i}"))).collect();
+                    rig.ui.open(menu(items, at.x, at.y));
+                }
+                _ => rig.key(&KeyEvent::of(Key::Escape)),
+            }
+            rig.frame();
+            if rig.ui.overlays.shown().is_none() {
+                continue;
+            }
+            let written = rig.ui.screen().cells().to_vec();
+            rig.ui.overlays.live = false;
+            rig.ui.compose_layers();
+            let whole = rig.ui.screen().cells();
+            let width = rig.ui.size().w as usize;
+            if let Some(at) = written.iter().zip(whole).position(|(a, b)| a != b) {
+                panic!(
+                    "scenario {scenario}, cell {},{}: {:?} for {:?}, after {done:?}",
+                    at % width,
+                    at / width,
+                    written[at],
+                    whole[at]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_new_theme_shows_in_a_shadow_over_rows_nothing_paints() {
+    let mut ui: Ui<Shell> = Ui::new(30, 12);
+    ui.set_clock(Clock::Virtual(Duration::ZERO));
+    ui.set_overlay_settings(OverlaySettings {
+        animate: false,
+        shadows: true,
+        ..ui.overlay_settings()
+    });
+    ui.root(Container::column());
+    ui.open(Modal::new("t").line("x").backdrop(Backdrop::None));
+    let (mut app, mut out) = (Shell::default(), Vec::new());
+    let mut theme = ui.theme().clone();
+    theme.shadow = Some(Color::palette(17));
+    ui.set_theme(theme.clone());
+    ui.frame(&mut app, &mut out);
+    let shaded = |ui: &Ui<Shell>, color| ui.screen().cells().iter().any(|c| c.bg == color);
+    assert!(shaded(&ui, Color::palette(17)));
+    theme.shadow = Some(Color::palette(52));
+    ui.set_theme(theme);
+    ui.frame(&mut app, &mut out);
+    assert!(!shaded(&ui, Color::palette(17)));
+}
+
+/// Numbered rows that say they moved.
+struct Scrolled(i32);
+
+impl Styled for Scrolled {}
+
+impl Widget<Shell> for Scrolled {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, Shell>, canvas: &mut Canvas<'_>) {
+        for y in 0..canvas.height() {
+            let row = format!("row {}", y + self.0);
+            canvas.text(0, y, &row, TextStyle::default());
+        }
+        canvas.scroll_hint(self.0);
+    }
+}
+
+#[test]
+fn an_overlay_that_says_it_scrolled_does_not_scroll_the_terminal() {
+    let (mut rig, _) = Rig::new(20, 10);
+    rig.ui.set_hardware_scroll(true);
+    let open = rig.ui.open(Scrolled(0));
+    rig.frame();
+    rig.ui.get_mut(open).unwrap().0 = 1;
+    rig.frame();
+    // a scroll of rows, up
+    assert!(!rig.out.windows(3).any(|bytes| bytes == b"\x1b[r"));
+    assert!(!rig.out.is_empty());
 }

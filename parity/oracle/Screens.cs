@@ -67,6 +67,12 @@ internal static class Screens
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_overlays")]
     private static extern ref List<Widget> Overlays(App app);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "CycleFocus")]
+    private static extern void CycleFocus(App app, int dir);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "HandleSelectionKey")]
+    private static extern bool SelectionKey(App app, KeyEvent key, Widget focused);
+
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_entering")]
     private static extern ref Dictionary<Widget, float> Entering(App app);
 
@@ -127,6 +133,8 @@ internal static class Screens
         // what fields and trees said, apart from the rest: the port's are delivered later
         private readonly List<string> _events = [];
         private bool _unlit;
+        private static readonly FieldInfo HoverRow =
+            typeof(Widget).GetField("_hoverRowY", BindingFlags.Instance | BindingFlags.NonPublic)!;
         private readonly Dictionary<TreeNode, int> _keys = [];
         private readonly Dictionary<int, TreeNode> _nodes = [];
         private readonly Dictionary<int, string> _labels = [];
@@ -154,7 +162,7 @@ internal static class Screens
             App.KeyPreview = k =>
             {
                 Say($"preview {Control.Told(k)} {Held()}");
-                return k.Char == 'q';
+                return k.Char == 'q' || FocusedFirst(k);
             };
             App.OnKey = k =>
             {
@@ -179,6 +187,52 @@ internal static class Screens
         }
 
         private App App => _desk.App;
+
+        /// <summary>The port lets a focused widget inside an overlay hear a key before that
+        /// overlay does (parity/DIVERGENCES.md). The original cannot be told to, so this does
+        /// the rest of its key routing in that order.</summary>
+        private bool FocusedFirst(KeyEvent key)
+        {
+            if (App.Focused is not { } focused) return false;
+            var stack = Overlays(App);
+            Widget? around = focused.Parent;
+            while (around is not null && !stack.Contains(around)) around = around.Parent;
+            if (around is null) return false;
+            var offered = false;
+            for (int i = stack.Count - 1; i >= 0; i--)
+            {
+                if (i >= stack.Count) continue;
+                var overlay = stack[i];
+                if (overlay == around)
+                {
+                    if (To(focused, key) || SelectionKey(App, key, focused)) return true;
+                    offered = true;
+                    if (i >= stack.Count || stack[i] != overlay) continue;
+                }
+                if (To(overlay, key)) return true;
+            }
+            if (key.Key is Key.Tab or Key.BackTab && App.TabCyclesFocus)
+            {
+                CycleFocus(App, key.Key == Key.Tab ? 1 : -1);
+                return true;
+            }
+            if (App.Focused is { } now && !(offered && now == focused) && To(now, key)) return true;
+            if (App.Focused is { } selectable && !(offered && selectable == focused)
+                && SelectionKey(App, key, selectable)) return true;
+            App.OnKey!(key);
+            return true;
+        }
+
+        private bool To(Widget widget, KeyEvent key)
+        {
+            if (!widget.IsEnabled) return false;
+            try { return widget.HandleKey(key); }
+            catch (Exception e)
+            {
+                App.WidgetError!(widget, e);
+                return true;
+            }
+        }
 
         private string Held()
         {
@@ -357,7 +411,14 @@ internal static class Screens
                 case "focus": App.Focus(_widgets[l.Int()]); break;
                 case "blur": App.Focus(null); break;
                 case "tabs": App.TabCyclesFocus = l.Bool(); break;
-                case "input": _desk.Terminal.Input(Encoding.UTF8.GetBytes(l.Text())); break;
+                case "input":
+                    // the original paints a tree for the pointer only when its row number
+                    // changes (parity/DIVERGENCES.md, "Tree view")
+                    if (!_unlit)
+                        foreach (var tree in _widgets.Values.OfType<TreeView>())
+                            HoverRow.SetValue(tree, int.MinValue);
+                    _desk.Terminal.Input(Encoding.UTF8.GetBytes(l.Text()));
+                    break;
                 case "break":
                 {
                     var probe = (Probe)_widgets[l.Int()];
@@ -368,6 +429,33 @@ internal static class Screens
                 case "unlit": _unlit = true; break;
                 case "clipboard": _desk.Clipboard = l.Text(); break;
                 case "field": Field(l); break;
+                case "split": Split(l); break;
+                case "ratio": ((Split)_widgets[l.Int()]).Ratio.Value = l.Int() / 100f; break;
+                case "mins":
+                {
+                    var split = (Split)_widgets[l.Int()];
+                    (split.MinFirst, split.MinSecond) = (l.Int(), l.Int());
+                    split.Invalidate();
+                    break;
+                }
+                case "dirty": _widgets[l.Int()].Invalidate(); break;
+                case "share":
+                {
+                    int at = l.Int();
+                    Say($"share {at} {BitConverter.SingleToInt32Bits(((Split)_widgets[at]).Ratio.Value)}");
+                    break;
+                }
+                case "at":
+                {
+                    // the mouse on a split's line, or `off` cells from it
+                    var split = (Split)_widgets[l.Int()];
+                    int along = l.Int(), off = l.Int(), code = l.Int();
+                    var first = split.Children[0].Rect;
+                    int x = split.Stacked ? split.Rect.X + along : first.Right + off;
+                    int y = split.Stacked ? first.Bottom + off : split.Rect.Y + along;
+                    _desk.Terminal.Input(Encoding.ASCII.GetBytes($"\e[<{code};{Math.Max(x, 0) + 1};{Math.Max(y, 0) + 1}M"));
+                    break;
+                }
                 case "value": ((TextField)_widgets[l.Int()]).SetText(l.Text()); break;
                 case "range":
                 {
@@ -606,6 +694,37 @@ internal static class Screens
             _widgets[id] = w;
             if (_widgets[parent] is Modal modal) modal.Body = w;
             else _widgets[parent].AddChild(w);
+        }
+
+        private void Split(Line l)
+        {
+            int id = l.Int(), parent = l.Int();
+            int width = l.Int(), height = l.Int(), grow = l.Int();
+            bool stacked = l.Bool();
+            float ratio = l.Int() / 100f;
+            int minFirst = l.Int(), minSecond = l.Int();
+            bool focusable = l.Bool();
+            Widget Pane()
+            {
+                int pane = l.Int();
+                var box = new Container();
+                box.Node.Direction = l.Bool() ? FlexDirection.Column : FlexDirection.Row;
+                _texts[pane] = "";
+                _widgets[pane] = box;
+                return box;
+            }
+            var first = Pane();
+            var second = Pane();
+            var split = new Split(first, second, ratio, stacked)
+            {
+                MinFirst = minFirst,
+                MinSecond = minSecond,
+                Focusable = focusable,
+            };
+            Size(split, width, height, grow, 1);
+            _texts[id] = "";
+            _widgets[id] = split;
+            _widgets[parent].AddChild(split);
         }
 
         private void Field(Line l)

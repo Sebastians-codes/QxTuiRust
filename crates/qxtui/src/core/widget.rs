@@ -623,6 +623,10 @@ impl<'a, A: App> View<'a, A> {
         self.store.overlays_at_top
     }
 
+    pub(crate) fn original_look(&self) -> bool {
+        self.store.original_look
+    }
+
     /// Whether the widget or one under it has the keyboard: frames light up around the
     /// focused part.
     pub fn has_focus_within(&self) -> bool {

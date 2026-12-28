@@ -28,8 +28,8 @@ use qxtui::terminal::{
     HeadlessHandle, HeadlessTerminal, Key, KeyEvent, MouseEvent, Terminal, Waker,
 };
 use qxtui::widgets::{
-    Backdrop, Container, LiveLabel, Modal, ModalEvent, TextEvent, TextField, TreeEvent, TreeItem,
-    TreeView,
+    Backdrop, Container, LiveLabel, Modal, ModalEvent, Split, TextEvent, TextField, TreeEvent,
+    TreeItem, TreeView,
 };
 
 use controls::{Control, told_key, told_mouse};
@@ -75,6 +75,7 @@ struct Texts {
     ids: Vec<WidgetId>,
     numbers: HashMap<WidgetId, usize>,
     controls: HashMap<usize, Id<Control>>,
+    splits: HashMap<usize, Id<Split>>,
     timers: HashMap<i32, AnimId>,
 }
 
@@ -502,6 +503,58 @@ fn add_typed(ui: &mut Ui<Texts>, app: &mut Texts, verb: &str, l: &mut Line) {
     app.numbers.insert(added.raw(), new);
 }
 
+fn add_split(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
+    let (new, parent) = (id(l), id(l));
+    let mut style = Style::default();
+    let given = |v: i32| (v >= 0).then_some(v);
+    style.width = given(l.int());
+    style.height = given(l.int());
+    style.grow = l.int() as f32;
+    let (stacked, ratio) = (l.bool(), l.int() as f32 / 100.0);
+    let (min_first, min_second, focusable) = (l.int(), l.int(), l.bool());
+    let mut pane = |app: &mut Texts| {
+        let number = id(l);
+        let column = l.bool();
+        app.texts.push(String::new());
+        (number, if column { Container::column() } else { Container::row() })
+    };
+    assert_eq!(new, app.texts.len());
+    app.texts.push(String::new());
+    let (first, first_box) = pane(app);
+    let (second, second_box) = pane(app);
+    let mut split = if stacked { Split::stacked(ratio) } else { Split::new(ratio) };
+    split.widget.min_first = min_first;
+    split.widget.min_second = min_second;
+    split.widget.focusable = focusable;
+    let parent = app.ids[parent];
+    let added = ui.add(
+        parent,
+        split.styled(|s| {
+            (s.width, s.height, s.grow) = (style.width, style.height, style.grow);
+        }),
+    );
+    app.splits.insert(new, added);
+    app.ids.push(added.raw());
+    app.numbers.insert(added.raw(), new);
+    let (a, b) = Split::panes(ui, added, first_box, second_box);
+    for (number, pane) in [(first, a.raw()), (second, b.raw())] {
+        app.ids.push(pane);
+        app.numbers.insert(pane, number);
+    }
+}
+
+/// An `at` line as the bytes the terminal would send.
+fn at_line(ui: &Ui<Texts>, app: &Texts, l: &mut Line) -> String {
+    let split = app.splits[&id(l)];
+    let (along, off, code) = (l.int(), l.int(), l.int());
+    let first = ui.children(split).next().expect("a first pane");
+    let (rect, first) = (ui.rect(split), ui.rect(first));
+    let stacked = ui.style(split).is_some_and(|s| s.direction == Direction::Column);
+    let x = if stacked { rect.x + along } else { first.right() + off };
+    let y = if stacked { first.bottom() + off } else { rect.y + along };
+    format!("\x1b[<{code};{};{}M", x.max(0) + 1, y.max(0) + 1)
+}
+
 /// What a script does to a tree or a field.
 fn drive(ui: &mut Ui<Texts>, app: &mut Texts, verb: &str, l: &mut Line) {
     let at = id(l);
@@ -833,6 +886,21 @@ fn run(app: &mut Texts, ui: &mut Ui<Texts>, l: &mut Line) {
         "unlit" => app.typed.unlit = true,
         "clipboard" => l.text().clone_into(&mut app.clipboard.borrow_mut()),
         "field" | "tree" => add_typed(ui, app, &verb, l),
+        "split" => add_split(ui, app, l),
+        "ratio" => {
+            let at = app.splits[&id(l)];
+            Split::set_ratio(ui, at, l.int() as f32 / 100.0);
+        }
+        "mins" => {
+            let split = ui.get_mut(app.splits[&id(l)]).expect("a live split");
+            (split.min_first, split.min_second) = (l.int(), l.int());
+        }
+        "dirty" => ui.invalidate(app.splits[&id(l)]),
+        "share" => {
+            let at = id(l);
+            let ratio = ui.get(app.splits[&at]).expect("a live split").ratio();
+            app.say(format_args!("share {at} {}", ratio.to_bits() as i32));
+        }
         verb => drive(ui, app, verb, l),
     }
 }
@@ -847,9 +915,15 @@ fn unparked(mut bytes: Vec<u8>) -> Vec<u8> {
     bytes
 }
 
+/// Overlays as the original draws them (parity/DIVERGENCES.md).
+fn plain(ui: &mut Ui<Texts>) {
+    ui.set_overlay_settings(OverlaySettings { original_look: true, ..ui.overlay_settings() });
+}
+
 fn port(script: &Script) -> Reply {
     let mut app = Texts::default();
     let mut ui: Ui<Texts> = Ui::new(1, 1);
+    plain(&mut ui);
     let mut terminal: Option<HeadlessHandle> = None;
     let mut reply = Reply::new();
     for line in script.lines() {
@@ -860,6 +934,7 @@ fn port(script: &Script) -> Reply {
                 let size = Size { w: l.int(), h: l.int() };
                 ui = Ui::new(size.w, size.h);
                 ui.set_clock(qxtui::anim::Clock::Virtual(Duration::ZERO));
+                plain(&mut ui);
                 app = Texts { log: app.log.clone(), ..Texts::default() };
                 let (events, clipboard) = (app.events.clone(), app.clipboard.clone());
                 ui.set_clipboard(
@@ -891,6 +966,11 @@ fn port(script: &Script) -> Reply {
             "input" => {
                 l.verb();
                 terminal.as_ref().expect("new comes first").input(l.text().as_bytes());
+            }
+            "at" => {
+                l.verb();
+                let bytes = at_line(&ui, &app, &mut l);
+                terminal.as_ref().expect("new comes first").input(bytes.as_bytes());
             }
             "frame" => {
                 ui.turn(&mut app);
@@ -981,6 +1061,8 @@ struct Gen {
     /// folder closed over all of a selection is itself selected in the port
     /// (parity/DIVERGENCES.md). Flat trees are where several are.
     homing: bool,
+    /// The input script sends the mouse and no key.
+    keyless: bool,
     /// Overlays fold in and out in this script.
     animate: bool,
     /// Timers and jobs made, so that no key is used twice.
@@ -1343,7 +1425,9 @@ impl Gen {
             }
             15 => {
                 let at = self.pick(|_| true)?;
-                format!("collapse {at} {}", u8::from(self.rng.one_in(2)))
+                // until the next frame the original scrolls what was just collapsed, should a beat
+                // come first (parity/DIVERGENCES.md)
+                format!("collapse {at} {}\nframe", u8::from(self.rng.one_in(2)))
             }
             16 | 17 => {
                 let at = self.pick(|_| true)?;
@@ -1377,6 +1461,7 @@ fn generator(seed: u64) -> Gen {
         node_keys: 0,
         ctrl_wheel: false,
         flat: false,
+        keyless: false,
         homing: false,
         keys: 0,
         jobs: Vec::new(),
@@ -1480,7 +1565,7 @@ impl Gen {
                     lines.push(format!("tick {ms}\nframe"));
                 }
             }
-            if self.rng.one_in(12) {
+            if self.rng.one_in(12) && !self.keyless {
                 lines.push(Self::said(self.rng.pick(&["\x1b[27u", "\t", "a"])));
             }
         }
@@ -1593,6 +1678,10 @@ impl Gen {
 
     fn input_step(&mut self) -> Option<String> {
         Some(match self.rng.below(34) {
+            7..=10 | 24..=30 if self.keyless => {
+                let at = self.cell();
+                Self::said(&Self::report(at, 35, false)) + "\nframe"
+            }
             24..=29 => self.held_keys(),
             30 => self.releases(),
             31 => format!("kitty {}", u8::from(self.rng.one_in(2))),
@@ -1624,8 +1713,7 @@ impl Gen {
                 let at = self.pick_shown(|_| true)?;
                 format!("resizable {at} {}", self.rng.below(4))
             }
-            // without the timers: the original has its own for dragging and tooltips among
-            // them, which the port does not yet
+            // timers and jobs are for the scripts of whole screens
             _ => self.untimed_step()?,
         })
     }
@@ -1668,6 +1756,7 @@ fn keys_mouse_and_paste_reach_the_widgets_the_csharp_one_gives_them_to() {
         (g.keys, g.jobs) = (0, Vec::new());
         g.size = (g.rng.range(4, 40), g.rng.range(2, 12));
         g.ctrl_wheel = g.rng.one_in(2);
+        g.keyless = g.rng.one_in(3);
         // no folders: a mouse here goes anywhere, and would close one over the selection
         // (parity/DIVERGENCES.md, "Tree view")
         g.flat = true;
@@ -1678,14 +1767,17 @@ fn keys_mouse_and_paste_reach_the_widgets_the_csharp_one_gives_them_to() {
             }
         };
         script.push(format!("new {} {}", g.size.0, g.size.1));
-        // a row lit under the pointer differs on purpose (parity/DIVERGENCES.md, "Tree view")
-        script.push("unlit");
+        // the port paints a tree again for a key it used, so with keys a row lit under the
+        // pointer can differ on purpose (parity/DIVERGENCES.md, "Tree view")
+        if !g.keyless {
+            script.push("unlit");
+        }
         for _ in 0..g.rng.range(1, 7) {
             let lines = g.control();
             push(&mut script, lines);
         }
         script.push("frame");
-        if g.rng.one_in(2) {
+        if g.rng.one_in(2) && !g.keyless {
             let lines = g.releases();
             push(&mut script, lines);
         }
@@ -1940,7 +2032,7 @@ fn fields_and_trees_take_keys_and_mouse_as_the_csharp_ones_do() {
     for _ in 0..2500 {
         g.made = vec![Made::new(None, 1)];
         g.size = (g.rng.range(4, 40), g.rng.range(2, 12));
-        // something to drag onto the trees, which then have no folders
+        // flat trees are where a gesture may come up anywhere, a drop on them too
         g.flat = g.rng.one_in(3);
         g.homing = !g.flat;
         let mut script = Script::new("screen");
@@ -1951,19 +2043,18 @@ fn fields_and_trees_take_keys_and_mouse_as_the_csharp_ones_do() {
         };
         script.push(format!("new {} {}", g.size.0, g.size.1));
         // the port paints a tree again for any key it used, the original only when it changed:
-        // a band left behind by the pointer goes sooner (the mouse test lights the rows)
+        // a band left behind by the pointer goes sooner (the mouse test's scripts without keys
+        // light the rows)
         script.push("unlit");
         for _ in 0..g.rng.range(1, 4) {
             let kind = if g.rng.one_in(2) { FIELD } else { TREE };
             let lines = g.add_typed(kind);
             push(&mut script, lines);
         }
-        if g.flat {
-            let lines = g.control();
-            push(&mut script, lines);
-            // a source of drags that keeps the pointer
-            script.push(format!("flags {} {}", g.made.len() - 1, 64 + 4 + 2));
-        }
+        // a source of drags that keeps the pointer, to drag over the trees
+        let lines = g.control();
+        push(&mut script, lines);
+        script.push(format!("flags {} {}", g.made.len() - 1, 64 + 4 + 2));
         script.push("frame");
         for _ in 0..24 {
             if let Some(lines) = g.editing_step() {
@@ -2046,6 +2137,247 @@ fn modals_menus_and_tooltips_look_and_answer_as_the_csharp_ones_do() {
                     script.push("frame");
                 }
             }
+        }
+        script.push("frame");
+        let mut want: Reply = oracle.ask(&script);
+        for bytes in want.iter_mut().skip(1).step_by(3) {
+            *bytes = unparked(std::mem::take(bytes));
+        }
+        let (script, want) = without_refused(&script, want);
+        assert_replies(&script, &want, &port(&script));
+    }
+}
+
+/// A split of a script being made.
+struct Cut {
+    id: usize,
+    /// The splits it lies in, and itself: removing any takes it along.
+    under: Vec<usize>,
+}
+
+struct Cuts {
+    g: Gen,
+    /// Widgets so far.
+    count: usize,
+    splits: Vec<Cut>,
+    /// Panes and labels, each with the splits it lies in.
+    panes: Vec<(usize, Vec<usize>)>,
+    labels: Vec<(usize, Vec<usize>)>,
+}
+
+impl Cuts {
+    fn label(&mut self, script: &mut Script, parent: usize, under: Vec<usize>) {
+        let id = self.count;
+        self.count += 1;
+        let (width, grow) =
+            (if self.g.rng.one_in(3) { self.g.rng.below(12) } else { -1 }, self.g.rng.below(2));
+        let height = if self.g.rng.one_in(4) { self.g.rng.below(4) } else { -1 };
+        let fg = self.g.rng.below(ROLES.len() as i32);
+        let bg = if self.g.rng.one_in(2) { self.g.rng.below(ROLES.len() as i32) } else { -1 };
+        let text = self.g.text();
+        script.push(format!(
+            "add {id} {parent} {LABEL} {width} {height} {grow} 0 0 {fg} {bg} 0 {}",
+            Script::quote(&text)
+        ));
+        self.labels.push((id, under));
+    }
+
+    fn split(&mut self, script: &mut Script, parent: usize, mut under: Vec<usize>) {
+        let id = self.count;
+        self.count += 3;
+        under.push(id);
+        let width = if self.g.rng.one_in(4) { self.g.rng.below(30) } else { -1 };
+        let height = if self.g.rng.one_in(4) { self.g.rng.below(9) } else { -1 };
+        let grow = self.g.rng.pick(&[0, 1, 1, 1]);
+        let grow = *grow;
+        let stacked = u8::from(self.g.rng.one_in(2));
+        let ratio = self.ratio();
+        let (min_first, min_second) = (self.least(), self.least());
+        let focusable = u8::from(!self.g.rng.one_in(4));
+        let (a, b) = (u8::from(self.g.rng.one_in(2)), u8::from(self.g.rng.one_in(2)));
+        script.push(format!(
+            "split {id} {parent} {width} {height} {grow} {stacked} {ratio} {min_first} \
+             {min_second} {focusable} {} {a} {} {b}",
+            id + 1,
+            id + 2
+        ));
+        self.splits.push(Cut { id, under: under.clone() });
+        for pane in [id + 1, id + 2] {
+            self.panes.push((pane, under.clone()));
+            if under.len() < 3 && self.g.rng.one_in(4) {
+                self.split(script, pane, under.clone());
+            } else {
+                for _ in 0..self.g.rng.below(3) {
+                    self.label(script, pane, under.clone());
+                }
+            }
+        }
+    }
+
+    fn ratio(&mut self) -> i32 {
+        let any = self.g.rng.below(101);
+        *self.g.rng.pick(&[0, 25, 50, 50, 100, any, any])
+    }
+
+    fn least(&mut self) -> i32 {
+        let any = self.g.rng.below(8);
+        *self.g.rng.pick(&[0, 1, 4, 4, any, 40])
+    }
+
+    fn anywhere(&mut self, code: i32, end: char) -> String {
+        let x = self.g.rng.below(self.g.size.0 + 2) + 1;
+        let y = self.g.rng.below(self.g.size.1 + 2) + 1;
+        format!("input {}", Script::quote(&format!("\x1b[<{code};{x};{y}{end}")))
+    }
+
+    fn dirty(&self, script: &mut Script) {
+        for split in &self.splits {
+            script.push(format!("dirty {}", split.id));
+        }
+    }
+
+    /// A release a split uses paints it again in the port, as a used key does.
+    fn release(&mut self, script: &mut Script) {
+        self.dirty(script);
+        let line = self.anywhere(0, 'm');
+        script.push(line);
+    }
+
+    fn step(&mut self, script: &mut Script) {
+        let Some(at) =
+            (!self.splits.is_empty()).then(|| self.g.rng.below(self.splits.len() as i32))
+        else {
+            self.split(script, 0, Vec::new());
+            return;
+        };
+        let at = self.splits[at as usize].id;
+        let along = self.g.rng.below(8);
+        let off = *self.g.rng.pick(&[0, 0, 0, 0, -1, 1]);
+        match self.g.rng.below(22) {
+            // taking the line, and dragging it
+            0..=3 => {
+                press(script, format!("at {at} {along} {off} 0"));
+                script.push("frame");
+                for _ in 0..self.g.rng.below(4) {
+                    let line = self.anywhere(32, 'M');
+                    script.push(line);
+                    if !self.g.rng.one_in(3) {
+                        script.push("frame");
+                    }
+                }
+                if !self.g.rng.one_in(4) {
+                    self.release(script);
+                }
+            }
+            // two clicks on or beside it
+            4 => {
+                for _ in 0..2 {
+                    press(script, format!("at {at} {along} {off} 0"));
+                    self.release(script);
+                }
+            }
+            5 | 6 => script.push(format!("at {at} {along} {off} 35")),
+            7 => {
+                let line = self.anywhere(35, 'M');
+                script.push(line);
+            }
+            8..=11 => {
+                if !self.g.rng.one_in(3) {
+                    script.push(format!("focus {at}"));
+                }
+                for _ in 0..self.g.rng.range(1, 5) {
+                    // the port paints a split again for any key it used, the C# only when the
+                    // line moved (DIVERGENCES, "A used key paints the tree again"): a line that
+                    // was painted over comes back on both
+                    self.dirty(script);
+                    let key = self.g.rng.pick(&["\x1b[D", "\x1b[C", "\x1b[A", "\x1b[B", "\x1b[H"]);
+                    let key = *key;
+                    script.push(format!("input {}", Script::quote(key)));
+                    if self.g.rng.one_in(2) {
+                        script.push("frame");
+                    }
+                }
+            }
+            12 => script.push("blur"),
+            13 => {
+                let ratio = self.ratio();
+                script.push(format!("ratio {at} {ratio}"));
+            }
+            14 => {
+                let (first, second) = (self.least(), self.least());
+                script.push(format!("mins {at} {first} {second}"));
+            }
+            15 => {
+                self.g.size = (self.g.rng.range(1, 34), self.g.rng.range(1, 12));
+                script.push(format!("resize {} {}", self.g.size.0, self.g.size.1));
+            }
+            16 => {
+                let size = self.g.size();
+                script.push(format!("style {at} {size}"));
+            }
+            17 => {
+                // the second pane or the whole split: a collapsed first pane leaves the line
+                // under the second, where the port's used keys bring it out and the C# does
+                // not paint (DIVERGENCES, "A used key paints the tree again")
+                let fold = u8::from(self.g.rng.one_in(2));
+                let which = *self.g.rng.pick(&[at, at + 2]);
+                script.push(format!("collapse {which} {fold}"));
+            }
+            18 if !self.labels.is_empty() => {
+                let label = self.g.rng.pick(&self.labels);
+                let label = label.0;
+                let text = self.g.text();
+                script.push(format!("text {label} {}", Script::quote(&text)));
+            }
+            19 if self.g.rng.one_in(3) => {
+                script.push(format!("remove {at}"));
+                self.splits.retain(|s| !s.under.contains(&at));
+                self.panes.retain(|p| !p.1.contains(&at));
+                self.labels.retain(|l| !l.1.contains(&at));
+            }
+            19 | 20 if !self.labels.is_empty() => {
+                let index = self.g.rng.below(self.labels.len() as i32) as usize;
+                let (label, _) = self.labels.swap_remove(index);
+                script.push(format!("remove {label}"));
+            }
+            _ => script.push(format!("share {at}")),
+        }
+    }
+}
+
+/// A press longer after the one before than a double click takes: two on the line reset the
+/// port's split, and nothing in the C#'s (DIVERGENCES, "A double click resets a split").
+fn press(script: &mut Script, line: String) {
+    script.push("tick 500");
+    script.push(line);
+}
+
+#[test]
+fn splits_size_their_panes_and_are_dragged_as_the_csharp_ones_are() {
+    let mut oracle = Oracle::start();
+    let mut cuts = Cuts {
+        g: generator(0x5b1),
+        count: 1,
+        splits: Vec::new(),
+        panes: Vec::new(),
+        labels: Vec::new(),
+    };
+    for _ in 0..2500 {
+        cuts.count = 1;
+        cuts.splits.clear();
+        cuts.panes.clear();
+        cuts.labels.clear();
+        cuts.g.size = (cuts.g.rng.range(4, 34), cuts.g.rng.range(2, 12));
+        let mut script = Script::new("screen");
+        script.push(format!("new {} {}", cuts.g.size.0, cuts.g.size.1));
+        if cuts.g.rng.one_in(4) {
+            cuts.label(&mut script, 0, Vec::new());
+        }
+        cuts.split(&mut script, 0, Vec::new());
+        script.push("frame");
+        for _ in 0..16 {
+            cuts.step(&mut script);
+            script.push("frame");
         }
         script.push("frame");
         let mut want: Reply = oracle.ask(&script);

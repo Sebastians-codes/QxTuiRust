@@ -202,7 +202,8 @@ impl<A: App> Ui<A> {
         }
         let delay = self.rest.extras.get(&target).and_then(|e| e.delay);
         let delay = delay.unwrap_or(self.rest.delay).max(Duration::from_millis(1));
-        self.rest.due = Some((self.timers.clock.now() + delay, target, item, text));
+        let due = self.timers.clock.now().saturating_add(delay);
+        self.rest.due = Some((due, target, item, text));
     }
 
     /// Takes the hint away, shown or not yet.
@@ -237,7 +238,7 @@ impl<A: App> Ui<A> {
         {
             let index = self.insert(Node {
                 style: Default::default(),
-                widget: TipBox::new(text, self.rest.anchor),
+                widget: TipBox::new(text, self.rest.anchor, self.overlays.settings.original_look),
             });
             self.rest.tip = Some(self.store.id(index));
             self.push_layer(index, None);

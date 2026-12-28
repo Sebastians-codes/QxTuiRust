@@ -318,6 +318,11 @@ impl Layout {
         }
     }
 
+    /// Whether the node is still there.
+    pub(crate) fn has(&self, id: NodeId) -> bool {
+        self.nodes[id.index as usize].generation == id.generation
+    }
+
     pub fn style(&self, id: NodeId) -> &Style {
         &self.node(id).style
     }
