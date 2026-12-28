@@ -110,9 +110,7 @@ impl<T: Time> FramePacer<T> {
     /// that overran is not made up for. `wake` ends the wait early: after a resize the
     /// repaint should not sit out the budget.
     pub fn pace(&mut self, work_ms: f64, mut wake: impl FnMut() -> bool) {
-        self.work_ms[(self.frames % HISTORY as u64) as usize] = work_ms;
-        self.frames += 1;
-
+        self.record(work_ms);
         let now = self.time.now();
         let budget_ms = millis(self.budget);
         let remaining_ms = budget_ms - millis(now.saturating_sub(self.last_frame));
@@ -135,6 +133,25 @@ impl<T: Time> FramePacer<T> {
             self.time.spin();
         }
         self.last_frame = self.time.now();
+    }
+
+    /// [`pace`](Self::pace) for a frame whose time is known: waits for `time`, whatever the
+    /// rate is, and never spins. That is for a screen's own beat: a frame begun a little after
+    /// it still has nearly all of the refresh.
+    pub fn rest(&mut self, work_ms: f64, time: Duration, mut wake: impl FnMut() -> bool) {
+        self.record(work_ms);
+        let mut now = self.time.now();
+        let until = now.saturating_add(time);
+        while now < until && !wake() {
+            self.time.sleep(SLICE.min(until - now));
+            now = self.time.now();
+        }
+        self.last_frame = now;
+    }
+
+    fn record(&mut self, work_ms: f64) {
+        self.work_ms[(self.frames % HISTORY as u64) as usize] = work_ms;
+        self.frames += 1;
     }
 
     /// Called as each frame starts, for [`fps`](Self::fps).
@@ -235,6 +252,35 @@ mod tests {
         assert!((elapsed - 1000.0).abs() < 2.0, "{elapsed}");
         assert!(fake.slept > Duration::from_millis(600), "{:?}", fake.slept);
         assert!(fake.spun < Duration::from_millis(200), "{:?}", fake.spun);
+    }
+
+    #[test]
+    fn a_time_that_is_known_is_waited_for_whatever_the_rate_and_without_spinning() {
+        let overshoot = Duration::from_micros(80);
+        let mut fake = Fake { overshoot, ..Fake::default() };
+        let mut pacer = FramePacer::with_time(1.0, &mut fake).unwrap();
+        for time in [4_166_667, 1, 0, 16_666_667].map(Duration::from_nanos) {
+            let began = pacer.time.now;
+            pacer.rest(0.1, time, || false);
+            let late = pacer.time.now - began - time;
+            assert!(late <= overshoot, "{time:?}: {late:?}");
+        }
+        assert_eq!((pacer.frames(), pacer.time.spun), (4, Duration::ZERO));
+        // a resize ends it
+        let began = pacer.time.now;
+        let mut looks = 0;
+        pacer.rest(0.1, Duration::from_secs(1), || {
+            looks += 1;
+            looks == 5
+        });
+        assert!(pacer.time.now - began < Duration::from_millis(5));
+        // and the budget of the next at the app's own rate starts there
+        let began = pacer.time.now;
+        assert!(pacer.set_target(100.0));
+        pacer.rest(0.1, Duration::from_millis(3), || false);
+        pacer.pace(0.1, || false);
+        let both = millis(pacer.time.now - began);
+        assert!((both - 13.0).abs() < 0.5, "{both}");
     }
 
     #[test]

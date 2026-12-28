@@ -4,6 +4,7 @@
 
 use std::io::Write;
 
+pub use super::state::cells::{Beat, Pace};
 use super::state::cells::{Next, Ring};
 use super::{Pictures, message, monotonic};
 use crate::Size;
@@ -69,6 +70,22 @@ impl Screen {
     /// Whether the loop has to run a frame though nothing on the screen changed.
     pub fn due(&self) -> bool {
         self.link.0.state().cells_due()
+    }
+
+    /// What the loop times its next frame by; `waits` says that it has one to make.
+    pub fn pace(&self, waits: bool) -> Pace {
+        // on the way back to escape codes the terminal's word is of cells nobody writes any more
+        if self.leaving() { Pace::Own } else { self.link.0.state().pace_of_cells(waits) }
+    }
+
+    /// Whether nobody sees what goes this way.
+    pub fn unseen(&self) -> bool {
+        self.link.0.state().cells_unseen()
+    }
+
+    /// The number of the last frame that went this way.
+    pub fn frame(&self) -> u64 {
+        self.frame
     }
 
     /// Whether frames have to follow until something printed has reached the terminal.

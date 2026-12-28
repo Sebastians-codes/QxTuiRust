@@ -284,6 +284,15 @@ impl Overlays {
             || self.drag.as_ref().is_some_and(|d| d.opened.is_some())
     }
 
+    /// When the first of them is over.
+    pub(super) fn next_end(&self) -> Option<Duration> {
+        let (entrance, exit) = (self.settings.entrance, self.settings.exit);
+        let layers = self.layers.iter().map(|l| l.opened);
+        let opened = layers.chain(self.drag.iter().map(|d| d.opened)).flatten();
+        let ghosts = self.ghosts.iter().map(|g| g.closed.saturating_add(exit));
+        opened.map(|since| since.saturating_add(entrance)).chain(ghosts).min()
+    }
+
     /// Moves entrances and exits on to `now`.
     pub(super) fn tick(&mut self, now: Duration) {
         let progress = |since: Duration, over: Duration| {

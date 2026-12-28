@@ -182,6 +182,11 @@ enum Order {
     Fail(Fault),
     /// To take in all that has come, and say so.
     Look(Sender<()>),
+    /// To say this, over the first connection or the one frames come over.
+    Say {
+        on_first: bool,
+        message: Vec<u8>,
+    },
 }
 
 struct Server {
@@ -241,6 +246,20 @@ impl Far {
             }
             _ => {}
         }
+    }
+
+    /// Says that it showed the screen `at`, and that it does so every `refresh` nanoseconds.
+    pub fn shows(&self, at: u64, refresh: u32) {
+        self.say(false, shown(0, self.counts().whole as u64, at, refresh));
+    }
+
+    /// Says that nobody sees the screen.
+    pub fn hides(&self, on_first: bool) {
+        self.say(on_first, message(0x8007, 0, &[0, 0]));
+    }
+
+    fn say(&self, on_first: bool, message: Vec<u8>) {
+        self.server.as_ref().unwrap().order(Order::Say { on_first, message });
     }
 
     /// As long as this is held the terminal takes nothing of what is written.
@@ -693,6 +712,11 @@ impl Serving {
                     let _ = done.send(());
                     continue;
                 }
+                Ok(Order::Say { on_first, message }) => {
+                    let to = self.moved.as_ref().filter(|_| !on_first).or(self.first.as_ref());
+                    assert_eq!(to.unwrap().send(&message, &[]), Sent::Yes);
+                    continue;
+                }
                 Err(TryRecvError::Disconnected) => return,
                 Err(TryRecvError::Empty) => {}
             }
@@ -858,6 +882,7 @@ impl Serving {
             Fault::Hide => {
                 self.say(&message(0x8007, 0, &[0, 0]), &[]);
                 std::thread::sleep(std::time::Duration::from_millis(5));
+                self.say(&next(0, 0), &[]);
                 for (&id, p) in &self.pictures {
                     self.say(&next(id, p.frame), &[]);
                 }
@@ -1099,9 +1124,12 @@ impl Serving {
 }
 
 fn next(id: u32, frame: u64) -> Vec<u8> {
-    let at = crate::terminal::pictures::monotonic();
+    shown(id, frame, crate::terminal::pictures::monotonic(), 16_666_667)
+}
+
+fn shown(id: u32, frame: u64, at: u64, refresh: u32) -> Vec<u8> {
     let words = [frame as u32, (frame >> 32) as u32, at as u32, (at >> 32) as u32];
-    message(0x8006, 0, &[id, 0, words[0], words[1], words[2], words[3], 16_666_667, 0])
+    message(0x8006, 0, &[id, 0, words[0], words[1], words[2], words[3], refresh, 0])
 }
 
 pub fn memory(len: u64) -> OwnedFd {

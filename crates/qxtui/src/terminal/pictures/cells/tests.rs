@@ -258,3 +258,36 @@ fn the_cells_stay_until_what_was_printed_is_out() {
         std::thread::yield_now();
     }
 }
+
+#[test]
+fn a_frame_begins_at_the_first_refresh_that_leaves_half_of_one_between() {
+    let check = |at: u64, refresh: u64, began: u64| {
+        let next = Beat { at, refresh }.after(began);
+        let said = format!("{at} every {refresh}, begun at {began}: {next}");
+        assert_eq!(next.abs_diff(at) % refresh, 0, "{said}");
+        let earliest = began + refresh / 2;
+        assert!((earliest..earliest + refresh).contains(&next), "{said}");
+    };
+    let mut seed = 7_u64;
+    let mut below = |n: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 20) % n
+    };
+    for refresh in [1_000_000, 4_166_667, 6_944_444, 16_666_667, 1_000_000_000] {
+        for _ in 0..2_000 {
+            // shown before the frame was begun, or by a clock that is a little ahead
+            let began = 40_000_000_000 + below(1 << 40);
+            check(began + below(refresh) - below(40_000_000_000), refresh, began);
+        }
+        for near in 0..4 {
+            check(5 * refresh, refresh, 7 * refresh + near - 2);
+            check(5 * refresh, refresh, 7 * refresh + refresh / 2 + near - 2);
+        }
+    }
+    // what a terminal may say, whatever it means by it
+    for at in [0, 1, u64::MAX] {
+        for began in [0, 1, u64::MAX] {
+            assert!(Beat { at, refresh: 1_000_000 }.after(began) >= began);
+        }
+    }
+}

@@ -533,8 +533,20 @@ the part that draws (§3.1).
 - **T39.** So a frame that still comes over the connection before holds no buffer: the terminal may
   show it if its number stands there after the copy too (A.3), and MUST NOT count its buffer as in
   use.
-- `Hidden` for picture 0 speaks of pictures only. A screen nobody looks at may still be read, by a
-  search or another program, so frames go on.
+- **T40.** With `PACE` the terminal says of the screen what it says of a picture (§5.4), as picture
+  0 and over the connection frames take: `Next` after a frame was shown, with the refresh of the
+  screen its window is on by then, and when the screen comes back into view; `Hidden` when nobody
+  sees it, also when it starts out that way. It goes on taking frames of a hidden screen and giving
+  buffers back. A `Move` counts as coming into view: a new window that doesn't show the screen says
+  so itself.
+- **P30.** After `Hidden` for picture 0 a program SHOULD NOT draw what only moves. What changed it
+  writes at most four times a second, for a screen nobody looks at may still be read, by a search or
+  another program. The last change MUST get out, also when nothing follows it, and at the next `Next`
+  the screen as it is by then MUST come at once.
+- **P31.** A program that keeps to the screen's rate works out the refreshes from the last `Next`
+  and doesn't wait for another: one slower than the screen would halve its own rate, and a word that
+  doesn't come would stop it. A refresh of 0 keeps the last one known. `Next` alone is no reason to
+  draw (but for P30), nor to wake.
 - **P23.** A program MUST NOT leave its connections open to the programs it starts (close-on-exec):
   the terminal would not see it end.
 
