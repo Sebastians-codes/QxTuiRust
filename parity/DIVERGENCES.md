@@ -462,6 +462,12 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   cancels only from outside a pass, or a timer itself (`crates/parity/tests/scheduler.rs`).
   Test: `a_timer_cancelled_by_an_earlier_one_of_the_same_pass_does_not_run`. Agreed by the
   overseer.
+- **A widget collapsed under a resting drag is not scrolled** (`Core/App.cs`,
+  `DragAutoScrollTick`, a C# bug). The beat picks its widget by the rects of the last layout,
+  so one that comes between the collapse (of the widget or one around it) and the next frame
+  scrolls what is no longer shown. The port passes such a widget over. The input scripts draw
+  a frame after each collapse. Test:
+  `one_collapsed_under_a_resting_drag_is_not_scrolled_before_the_next_frame`.
 
 ## Tree view
 
