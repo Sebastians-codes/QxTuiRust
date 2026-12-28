@@ -1,0 +1,582 @@
+//! A row of tabs, as a desktop app has them.
+
+use std::any::Any;
+
+use crate::core::canvas::Canvas;
+use crate::core::theme::ThemeRole;
+use crate::core::{
+    App, Cx, Drag, DragData, DropEffect, Flags, Lift, Styled, View, Widget, WidgetId,
+};
+use crate::render::{Style, TextStyle, width};
+use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
+use crate::{Point, Rect, Size};
+
+/// What a strip says: what the user did, for the app to answer with [`TabStrip::set_titles`]
+/// and [`TabStrip::set_selected`] where the tabs change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabsEvent {
+    /// The user picked another tab.
+    Selected(usize),
+    /// A close mark, Delete or the middle button asked for this tab to go.
+    Closed(usize),
+    /// The "+" was clicked.
+    Added,
+    /// A tab was dragged along the strip: it should be at `to` now.
+    Moved { from: usize, to: usize },
+}
+
+/// A tab being dragged: its strip and its index there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TabDrag {
+    pub strip: WidgetId,
+    pub index: usize,
+}
+
+type Over = Box<dyn Fn(&dyn Any, &Drag, usize) -> DropEffect>;
+type Take = Box<dyn Fn(&mut dyn Any, &Drag, usize, DropEffect)>;
+
+/// What is at a column.
+#[derive(Clone, Copy)]
+enum Spot {
+    Tab { index: usize, close: bool },
+    Add,
+    Back,
+    Forth,
+    Empty,
+}
+
+/// The columns the tabs have, from the strip's left edge.
+#[derive(Clone, Copy)]
+struct Area {
+    x: i32,
+    w: i32,
+    overflow: bool,
+}
+
+/// One row of tabs. The selected one stands out; when they do not all fit, the strip scrolls
+/// (the wheel, or the arrows at its ends) and keeps the selected tab in sight. Focused,
+/// Left, Right, Home and End walk the tabs and Delete closes one.
+///
+/// It only tracks which tab is selected: the app shows that tab's content on
+/// [`TabsEvent::Selected`].
+pub struct TabStrip {
+    titles: Vec<String>,
+    selected: usize,
+    /// The first tab shown when they overflow.
+    first: usize,
+    /// The strip's width as last laid out.
+    width: i32,
+    /// Tabs carry a close mark.
+    pub closable: bool,
+    /// A "+" follows the last tab.
+    pub addable: bool,
+    /// Tabs can be dragged to another place along the strip.
+    pub movable: bool,
+    /// Tabs can be dragged out of the strip, carrying a [`TabDrag`]; so can `movable` ones.
+    pub drag_out: bool,
+    /// Takes the keyboard.
+    pub focusable: bool,
+    /// A hint for each tab, by its index; an empty one, or none, shows nothing.
+    pub tooltips: Vec<String>,
+    accepts: Option<Over>,
+    take: Option<Take>,
+    /// The tab under the pointer, and whether the pointer is on its close mark.
+    hover: Option<(usize, bool)>,
+    /// The tab pressed and where, until the pointer moves (a drag) or lets go.
+    armed: Option<(usize, i32)>,
+    /// Where a dragged tab would land.
+    drop_slot: Option<usize>,
+}
+
+impl TabStrip {
+    pub fn new<S: Into<String>>(titles: impl IntoIterator<Item = S>) -> Self {
+        Self {
+            titles: titles.into_iter().map(Into::into).collect(),
+            selected: 0,
+            first: 0,
+            width: 0,
+            closable: false,
+            addable: false,
+            movable: false,
+            drag_out: false,
+            focusable: false,
+            tooltips: Vec::new(),
+            accepts: None,
+            take: None,
+            hover: None,
+            armed: None,
+            drop_slot: None,
+        }
+    }
+
+    /// What else may be dropped on the strip (a file, a tab of another strip): the effect a
+    /// drop at a slot would have, slot 0 being before the first tab.
+    pub fn accepts<A: 'static>(
+        mut self,
+        over: impl Fn(&A, &Drag, usize) -> DropEffect + 'static,
+    ) -> Self {
+        self.accepts = Some(Box::new(move |app: &dyn Any, drag: &Drag, slot| {
+            app.downcast_ref::<A>().map_or(DropEffect::None, |app| over(app, drag, slot))
+        }));
+        self
+    }
+
+    /// Takes a drop [`TabStrip::accepts`] said yes to.
+    pub fn on_drop<A: 'static>(
+        mut self,
+        take: impl Fn(&mut A, &Drag, usize, DropEffect) + 'static,
+    ) -> Self {
+        self.take = Some(Box::new(move |app: &mut dyn Any, drag: &Drag, slot, effect| {
+            if let Some(app) = app.downcast_mut::<A>() {
+                take(app, drag, slot, effect);
+            }
+        }));
+        self
+    }
+
+    pub fn titles(&self) -> &[String] {
+        &self.titles
+    }
+
+    pub fn set_titles<S: Into<String>>(&mut self, titles: impl IntoIterator<Item = S>) {
+        self.titles.clear();
+        self.titles.extend(titles.into_iter().map(Into::into));
+    }
+
+    pub fn selected(&self) -> usize {
+        self.selected
+    }
+
+    pub fn set_selected(&mut self, index: usize) {
+        if self.selected != index {
+            self.selected = index;
+            self.keep_in_sight();
+        }
+    }
+
+    /// The tab at a column counted from the strip's left edge, for a menu of that tab.
+    pub fn tab_at(&self, x: i32) -> Option<usize> {
+        match self.at(x) {
+            Spot::Tab { index, .. } => Some(index),
+            _ => None,
+        }
+    }
+
+    /// Columns a tab takes: a blank either side of the title, and the close mark's two.
+    fn tab_width(&self, title: &str) -> i32 {
+        width::of_text(title).saturating_add(if self.closable { 4 } else { 2 })
+    }
+
+    fn all_width(&self) -> i32 {
+        self.titles.iter().fold(0, |sum, title| sum.saturating_add(self.tab_width(title)))
+    }
+
+    fn area(&self) -> Area {
+        let room = self.width.saturating_sub(if self.addable { 3 } else { 0 });
+        if self.all_width() > room {
+            Area { x: 2, w: room.saturating_sub(4).max(0), overflow: true }
+        } else {
+            Area { x: 0, w: room, overflow: false }
+        }
+    }
+
+    /// The tabs shown, each with its index, left column and width: only those that fit whole.
+    fn shown(&self) -> impl Iterator<Item = (usize, i32, i32)> + '_ {
+        let area = self.area();
+        let first = if area.overflow { self.first } else { 0 };
+        let end = area.x.saturating_add(area.w);
+        self.titles.iter().enumerate().skip(first).scan(area.x, move |x, (index, title)| {
+            let (left, w) = (*x, self.tab_width(title));
+            *x = left.saturating_add(w);
+            (*x <= end).then_some((index, left, w))
+        })
+    }
+
+    fn keep_in_sight(&mut self) {
+        let selected = self.selected;
+        if selected >= self.titles.len() || self.width <= 0 {
+            return;
+        }
+        let area = self.area();
+        if !area.overflow {
+            self.first = 0;
+            return;
+        }
+        self.first = self.first.min(selected);
+        // on until the selected tab's end fits
+        let mut end = self.titles[self.first..=selected]
+            .iter()
+            .fold(0i32, |sum, title| sum.saturating_add(self.tab_width(title)));
+        while self.first < selected && end > area.w {
+            end = end.saturating_sub(self.tab_width(&self.titles[self.first]));
+            self.first += 1;
+        }
+    }
+
+    fn at(&self, x: i32) -> Spot {
+        let area = self.area();
+        let end = area.x.saturating_add(area.w);
+        if area.overflow && x < 2 {
+            return Spot::Back;
+        }
+        if area.overflow && x >= end && x < end.saturating_add(2) {
+            return Spot::Forth;
+        }
+        for (index, left, w) in self.shown() {
+            if x >= left && x < left + w {
+                return Spot::Tab { index, close: self.closable && x >= left + w - 2 };
+            }
+        }
+        if self.addable && x >= self.width.saturating_sub(3) { Spot::Add } else { Spot::Empty }
+    }
+
+    /// The furthest the strip scrolls: the first tab from which all the rest fit.
+    fn last_first(&self) -> usize {
+        let area = self.area();
+        if !area.overflow {
+            return 0;
+        }
+        let (mut first, mut used) = (self.titles.len(), 0i32);
+        while first > 0 {
+            used = used.saturating_add(self.tab_width(&self.titles[first - 1]));
+            if used > area.w {
+                break;
+            }
+            first -= 1;
+        }
+        first.min(self.titles.len().saturating_sub(1))
+    }
+
+    fn scroll(&mut self, back: bool) {
+        let next = if back { self.first.saturating_sub(1) } else { self.first + 1 };
+        self.first = next.min(self.last_first());
+    }
+
+    /// The slot a drop at a column lands in: before the tab whose middle is right of it, or
+    /// after the last one shown.
+    fn slot_at(&self, x: i32) -> usize {
+        let mut slot = if self.area().overflow { self.first } else { 0 };
+        for (index, left, w) in self.shown() {
+            if x < left + w / 2 {
+                return index;
+            }
+            slot = index + 1;
+        }
+        slot
+    }
+
+    /// The column of a slot's left edge, when it is in sight.
+    fn slot_x(&self, slot: usize) -> Option<i32> {
+        let area = self.area();
+        let first = if area.overflow { self.first } else { 0 };
+        let end = area.x.saturating_add(area.w);
+        let mut x = area.x;
+        for (index, title) in self.titles.iter().enumerate().skip(first) {
+            if index == slot {
+                return Some(x);
+            }
+            x = x.saturating_add(self.tab_width(title));
+            if x > end {
+                return None;
+            }
+        }
+        (slot == self.titles.len()).then_some(x)
+    }
+
+    fn select<A: App>(&mut self, cx: &mut Cx<'_, A, TabsEvent>, index: usize) {
+        if index != self.selected && index < self.titles.len() {
+            self.set_selected(index);
+            cx.ui.emit(TabsEvent::Selected(index));
+            cx.ui.repaint();
+        }
+    }
+
+    /// One tab to the left or right of the selected one.
+    fn step<A: App>(&mut self, cx: &mut Cx<'_, A, TabsEvent>, back: bool) {
+        let last = self.titles.len().saturating_sub(1);
+        let next = if back { self.selected.saturating_sub(1) } else { self.selected + 1 };
+        self.select(cx, next.min(last));
+    }
+}
+
+impl Styled for TabStrip {}
+
+impl<A: App> Widget<A> for TabStrip {
+    type Event = TabsEvent;
+
+    fn flags(&self) -> Flags {
+        Flags {
+            focusable: self.focusable,
+            clickable: true,
+            // a fast pull out of the strip still starts the drag
+            captures_mouse: true,
+            ..Flags::default()
+        }
+    }
+
+    fn measure(&mut self, _cx: &View<'_, A>, room: Size) -> Size {
+        let all = self.all_width().saturating_add(if self.addable { 3 } else { 0 });
+        Size::new(all.min(room.w), 1)
+    }
+
+    fn resized(&mut self, _cx: &mut Cx<'_, A, TabsEvent>, _from: Rect, to: Rect) {
+        self.width = to.w;
+    }
+
+    fn prepare(&mut self, cx: &mut Cx<'_, A, TabsEvent>) {
+        self.width = cx.ui.rect().w;
+        if self.area().overflow {
+            self.first = self.first.min(self.last_first());
+        }
+    }
+
+    fn paint(&mut self, cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
+        let theme = canvas.theme();
+        let strip = theme.get(ThemeRole::Faint);
+        canvas.fill(strip);
+        let (columns, rows) = (canvas.width(), canvas.height());
+        if columns <= 0 || rows <= 0 {
+            return;
+        }
+        if !cx.hovered() {
+            self.hover = None;
+        }
+        let style = |fg, bg, bold| TextStyle { fg, bg, bold };
+        let dim = theme.get(ThemeRole::Dim);
+        let title_fg = theme.get(ThemeRole::Title);
+        let area = self.area();
+        if area.overflow {
+            let fg = if self.first > 0 { title_fg } else { dim };
+            canvas.text(0, 0, "‹ ", style(fg, strip, false));
+        }
+        let mut next = if area.overflow { self.first } else { 0 };
+        for (index, x, w) in self.shown() {
+            next = index + 1;
+            let on = index == self.selected;
+            let hot = self.hover.filter(|hover| hover.0 == index);
+            // the selected tab stands out of the strip: the page's own background
+            let bg = if on { theme.get(ThemeRole::PanelBg) } else { strip };
+            let fg = match (on, cx.focused()) {
+                (true, true) => theme.get(ThemeRole::Accent),
+                (true, false) => title_fg,
+                _ if hot.is_some() => title_fg,
+                _ => dim,
+            };
+            let text = style(fg, bg, on);
+            let mut at = x + canvas.text(x, 0, " ", text);
+            at += canvas.text(at, 0, &self.titles[index], text);
+            canvas.text(at, 0, " ", text);
+            if self.closable {
+                let close_hot = hot.is_some_and(|hover| hover.1);
+                let fg = if close_hot {
+                    theme.get(ThemeRole::Danger)
+                } else if on || hot.is_some() {
+                    dim
+                } else {
+                    theme.get(ThemeRole::Faint)
+                };
+                canvas.text(x + w - 2, 0, "× ", style(fg, bg, close_hot));
+            }
+            if on {
+                canvas.style(x, 0, w, Style::UNDERLINE);
+            }
+        }
+        // where a dragged tab would land
+        if let Some(slot) = self.drop_slot
+            && let Some(x) = self.slot_x(slot)
+        {
+            let bar = if x == area.x { x } else { x - 1 };
+            if let Some(cell) = canvas.cell(bar.clamp(0, columns - 1), 0) {
+                cell.set_ch('▎');
+                cell.fg = theme.get(ThemeRole::Accent);
+            }
+        }
+        if area.overflow {
+            let fg = if next < self.titles.len() { title_fg } else { dim };
+            canvas.text(area.x.saturating_add(area.w), 0, " ›", style(fg, strip, false));
+        }
+        if self.addable {
+            canvas.text(columns - 3, 0, " + ", style(dim, strip, false));
+        }
+    }
+
+    fn mouse(&mut self, cx: &mut Cx<'_, A, TabsEvent>, event: &MouseEvent) -> bool {
+        let rect = cx.ui.rect();
+        let x = event.x.saturating_sub(rect.x);
+        match event.kind {
+            MouseKind::Press if event.button == 0 => {
+                self.armed = match self.at(x) {
+                    Spot::Tab { index, close: false } if self.movable || self.drag_out => {
+                        Some((index, x))
+                    }
+                    _ => None,
+                };
+                // still a click, until it moves
+                false
+            }
+            MouseKind::Release => {
+                self.armed = None;
+                false
+            }
+            MouseKind::Motion
+                if event.button == 0 && self.armed.is_some_and(|armed| armed.1 != x) =>
+            {
+                let Some((index, pressed)) = self.armed.take() else { return true };
+                if index >= self.titles.len() {
+                    return true;
+                }
+                // the tab carried is the one shown, as in browsers
+                self.select(cx, index);
+                let area = match self.slot_x(index) {
+                    Some(left) => {
+                        let w = self.tab_width(&self.titles[index]);
+                        Rect::new(rect.x.saturating_add(left), rect.y, w, 1)
+                    }
+                    None => Rect::new(rect.x, rect.y, 1, 1),
+                };
+                let me = cx.ui.me();
+                let data = DragData {
+                    payload: Box::new(TabDrag { strip: me, index }),
+                    label: self.titles[index].clone(),
+                    count: 1,
+                    lift: Some(Lift {
+                        area,
+                        grab: Point::new(rect.x.saturating_add(pressed), rect.y),
+                    }),
+                };
+                cx.ui.begin_drag(me, data, Point::new(event.x, event.y));
+                true
+            }
+            MouseKind::Motion => {
+                let hover = match self.at(x) {
+                    Spot::Tab { index, close } => Some((index, close)),
+                    _ => None,
+                };
+                if hover != self.hover {
+                    self.hover = hover;
+                    cx.ui.repaint();
+                }
+                false
+            }
+            MouseKind::Press if event.button == 1 && self.closable => {
+                // the middle button closes the tab under it, as in browsers and editors
+                if let Spot::Tab { index, .. } = self.at(x) {
+                    cx.ui.emit(TabsEvent::Closed(index));
+                }
+                true
+            }
+            MouseKind::WheelUp | MouseKind::WheelLeft => {
+                if self.area().overflow {
+                    self.scroll(true);
+                } else {
+                    self.step(cx, true);
+                }
+                true
+            }
+            MouseKind::WheelDown | MouseKind::WheelRight => {
+                if self.area().overflow {
+                    self.scroll(false);
+                } else {
+                    self.step(cx, false);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn click(&mut self, cx: &mut Cx<'_, A, TabsEvent>, at: Point) {
+        match self.at(at.x) {
+            Spot::Back => self.scroll(true),
+            Spot::Forth => self.scroll(false),
+            Spot::Add => cx.ui.emit(TabsEvent::Added),
+            Spot::Tab { index, close: true } => cx.ui.emit(TabsEvent::Closed(index)),
+            Spot::Tab { index, close: false } => self.select(cx, index),
+            Spot::Empty => {}
+        }
+        cx.ui.repaint();
+    }
+
+    fn key(&mut self, cx: &mut Cx<'_, A, TabsEvent>, key: &KeyEvent) -> bool {
+        if cx.ui.focused() != Some(cx.ui.me()) || self.titles.is_empty() {
+            return false;
+        }
+        match key.key {
+            Key::Left => self.step(cx, true),
+            Key::Right => self.step(cx, false),
+            Key::Home => self.select(cx, 0),
+            Key::End => self.select(cx, self.titles.len() - 1),
+            Key::Delete if self.closable => {
+                if self.selected < self.titles.len() {
+                    cx.ui.emit(TabsEvent::Closed(self.selected));
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn hover_item(&self, cx: &View<'_, A>, x: i32, _y: i32) -> Option<u64> {
+        self.tab_at(x.saturating_sub(cx.rect().x)).map(|index| index as u64)
+    }
+
+    fn tooltip(&self, _cx: &View<'_, A>, item: u64) -> Option<String> {
+        let tip = usize::try_from(item).ok().and_then(|index| self.tooltips.get(index));
+        tip.filter(|tip| !tip.is_empty()).cloned()
+    }
+
+    fn drag_over(
+        &mut self,
+        cx: &mut Cx<'_, A, TabsEvent>,
+        drag: &mut Drag,
+        at: Point,
+    ) -> DropEffect {
+        let slot = self.slot_at(at.x);
+        let own = drag.payload().downcast_ref::<TabDrag>().is_some_and(|t| t.strip == cx.ui.me());
+        let effect = if own {
+            if self.movable { DropEffect::Move } else { DropEffect::None }
+        } else {
+            self.accepts.as_ref().map_or(DropEffect::None, |over| over(&*cx.app, drag, slot))
+        };
+        let shown = (effect != DropEffect::None).then_some(slot);
+        if shown != self.drop_slot {
+            self.drop_slot = shown;
+            cx.ui.repaint();
+        }
+        effect
+    }
+
+    fn drag_leave(&mut self, cx: &mut Cx<'_, A, TabsEvent>, _drag: &Drag) {
+        if self.drop_slot.take().is_some() {
+            cx.ui.repaint();
+        }
+    }
+
+    fn dropped(
+        &mut self,
+        cx: &mut Cx<'_, A, TabsEvent>,
+        drag: &Drag,
+        at: Point,
+        effect: DropEffect,
+    ) {
+        let slot = self.slot_at(at.x);
+        self.drop_slot = None;
+        cx.ui.repaint();
+        match drag.payload().downcast_ref::<TabDrag>() {
+            Some(&TabDrag { strip, index }) if strip == cx.ui.me() => {
+                let to = if slot > index { slot - 1 } else { slot };
+                if to != index && index < self.titles.len() {
+                    cx.ui.emit(TabsEvent::Moved { from: index, to });
+                }
+            }
+            _ => {
+                if let Some(take) = &self.take {
+                    take(&mut *cx.app, drag, slot, effect);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
