@@ -102,6 +102,19 @@ impl Pane {
         wait(|| link.looks() != looks);
     }
 
+    /// Waits until the connection's thread has taken in all that was sent so far, whatever comes
+    /// of it. Three times: the look it is at may have missed that, and the next may only tell it
+    /// of the connection where the rest is.
+    fn catches_up(&self, ui: &Ui<Moving>) {
+        self.far.looked();
+        let link = ui.gallery.link();
+        for _ in 0..3 {
+            let looks = link.looks();
+            self.far.nudges();
+            wait(|| link.looks() != looks);
+        }
+    }
+
     fn hide(&self, ui: &Ui<Moving>) {
         self.far.hides(false);
         self.hears(ui, |link| link.heard().1);
@@ -390,9 +403,7 @@ fn a_refresh_that_is_not_known_keeps_the_last_one() {
     stage.shared_without_a_word();
     let says = |stage: &Stage, at: u64, refresh: u32| {
         stage.panes[0].far.shows(at, refresh);
-        // it is read, whatever comes of it
-        stage.panes[0].far.looked();
-        thread::sleep(20 * MS);
+        stage.panes[0].catches_up(&stage.host.views[0].ui);
     };
     stage.forever(0);
     says(&stage, 5, 0);
@@ -459,8 +470,7 @@ fn a_beat_ends_with_what_it_was_of_and_outlasts_a_move() {
         stage.panes[0].refresh = None;
         if zemes == Zemes::Elsewhere {
             stage.panes[0].far.fail(Fault::Move);
-            stage.panes[0].far.looked();
-            thread::sleep(20 * MS);
+            stage.panes[0].catches_up(&stage.host.views[0].ui);
             stage.keeps(0, HZ240, true);
         }
         stage.ui(0).allow_shared_cells(false);
@@ -528,16 +538,17 @@ fn an_app_that_runs_alone_keeps_to_the_screen_too() {
     assert!((said..=monotonic()).contains(&beat.at), "{beat:?}, said at {said}");
     // one frame a second would take it to the second one at the least
     ui.set_frame_rate(Some(1.0));
-    let transition = Transition { duration: 100 * MS, ..Transition::default() };
-    ui.animate(0.0, 1.0, transition, |at| at);
-    let begun = Instant::now();
+    let transition = Transition { duration: 200 * MS, ..Transition::default() };
     let frames = far.counts().parts;
+    // before the transition takes its own time
+    let begun = Instant::now();
+    ui.animate(0.0, 1.0, transition, |at| at);
     ui.run(&mut app);
     let took = begun.elapsed();
-    assert!(took >= 100 * MS && took < 900 * MS, "{took:?}");
+    assert!(took >= 200 * MS && took < 900 * MS, "{took:?}");
     far.looked();
-    // twenty refreshes, and a machine with much else to do
-    assert!((3..=22).contains(&(far.counts().parts - frames)), "{:?}", far.counts());
+    // forty refreshes, and a machine with much else to do
+    assert!((3..=42).contains(&(far.counts().parts - frames)), "{:?}", far.counts());
 }
 
 /// Ends with the animation.
@@ -707,8 +718,7 @@ fn what_is_said_of_being_seen_outlasts_the_windows_connection() {
     stage.panes[0].far.hides(true);
     wait(|| stage.host.views[0].ui.gallery.link().heard().1);
     stage.panes[0].far.fail(Fault::Vanish);
-    stage.panes[0].far.looked();
-    thread::sleep(20 * MS);
+    stage.panes[0].catches_up(&stage.host.views[0].ui);
     stage.on(MS);
     stage.panes[0].came.clear();
     for n in 0..60 {
