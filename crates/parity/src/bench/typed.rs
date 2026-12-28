@@ -2,6 +2,7 @@
 
 use std::fmt::Write;
 
+use qxtui::core::theme::Theme;
 use qxtui::core::{App, Id, Ui};
 use qxtui::terminal::KeyEvent;
 use qxtui::widgets::{TextField, TreeItem, TreeView};
@@ -64,6 +65,7 @@ fn typed(s: &mut Frames<TextField>, frame: i32) {
 
 fn field(width: i32, height: i32, multiline: bool) -> Box<dyn Scene> {
     let mut ui: Ui<Nothing> = Ui::new(width, height);
+    ui.set_theme(Theme::NIGHT);
     let (field, base) = if multiline {
         let lines: Vec<String> =
             (0..height / 2).map(|i| words(i as usize, width * 3 / 4)).collect();
@@ -113,6 +115,7 @@ fn toggle(s: &mut Frames<TreeView<i32>>, frame: i32) {
 
 fn tree(width: i32, height: i32, change: fn(&mut Frames<TreeView<i32>>, i32)) -> Box<dyn Scene> {
     let mut ui: Ui<Nothing> = Ui::new(width, height);
+    ui.set_theme(Theme::NIGHT);
     let widget = ui.root(TreeView::new(long_tree()).without_root());
     let out = Vec::with_capacity(1 << 20);
     let mut frames = Frames { app: Nothing, ui, out, widget, base: String::new(), change };

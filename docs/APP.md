@@ -364,6 +364,11 @@ doesn't end the app.
 all. Widgets ask `cx.theme()` and never keep it. An app cross-fading between two themes (Edi)
 uses `after_frame` and reads cells back, as now.
 
+The default is VeryVague (`Theme::very_vague`, Edi's). Its panel and field are the terminal's
+own and overlays stand on `#19191e`. A theme file that names no base starts from it too;
+`"base": "night-rgb"` starts from night in 24-bit hues, as files did before. A file on VeryVague
+that sets `"panel"` gets pop-ups that follow that panel.
+
 `ui.set_ground(Some(ThemeRole::PanelBg))` stands the page on the theme's background, so a light
 theme can be read on a dark terminal. Off by default: most widgets leave the terminal's.
 

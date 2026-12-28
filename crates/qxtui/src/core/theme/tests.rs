@@ -62,7 +62,7 @@ fn mistakes_are_reported_and_skipped() {
     for part in ["did you mean \"accent\"", "\"text\"", "@nothing", "nope", "\"extra\""] {
         assert!(r.problems.iter().any(|p| p.contains(part)), "{part}: {:?}", r.problems);
     }
-    assert_eq!(r.theme.unwrap().text, Theme::NIGHT_RGB.text);
+    assert_eq!(r.theme.unwrap().text, Theme::very_vague().text);
 }
 
 #[test]
@@ -199,7 +199,7 @@ fn the_control_colour_is_the_keywords_until_a_theme_sets_it() {
         Theme::NIGHT.syntax_color(TokenKind::Control)
     );
     let red = hex(0xff0000);
-    let file = read(r##"{ "colors": { "syntax.control": "#ff0000" } }"##);
+    let file = read(r##"{ "base": "night-rgb", "colors": { "syntax.control": "#ff0000" } }"##);
     assert_eq!(file.problems, [""; 0]);
     let file = file.theme.unwrap();
     assert_eq!(file.syntax_color(TokenKind::Control), red);
@@ -209,7 +209,9 @@ fn the_control_colour_is_the_keywords_until_a_theme_sets_it() {
     assert_eq!(control.of(TokenKind::Jump), p(9));
     assert_eq!(SyntaxColors { jump: p(5), ..control }.of(TokenKind::Jump), p(5));
     assert_eq!(file.syntax_color(TokenKind::Jump), red);
-    let both = read(r##"{ "colors": { "syntax.control": "#ff0000", "syntax.jump": "#00ff00" } }"##);
+    let both = read(
+        r##"{ "base": "night-rgb", "colors": { "syntax.control": "#ff0000", "syntax.jump": "#00ff00" } }"##,
+    );
     assert_eq!(both.problems, [""; 0]);
     assert_eq!(both.theme.unwrap().syntax_color(TokenKind::Jump), hex(0x00ff00));
 }
@@ -275,4 +277,112 @@ fn a_capital_past_ascii_is_lowered_in_a_name() {
     assert_eq!(t.custom.get("syntax.é"), Some(&hex(0x010203)));
     assert!(!t.custom.contains_key("syntax.É"));
     assert_eq!(t.text, hex(0x010203));
+}
+
+#[test]
+fn very_vague_is_the_colours_written_here() {
+    let t = Theme::default();
+    assert_eq!(t, Theme::very_vague());
+    assert_eq!(file::built_in("VeryVague"), Some(t.clone()));
+    let roles = [
+        ("border", t.border, 0x27272e),
+        ("title", t.title, 0xbdbdc8),
+        ("text", t.text, 0xc8c8c8),
+        ("dim", t.dim, 0x686875),
+        ("faint", t.faint, 0x27272e),
+        ("accent", t.accent, 0xb18d8d),
+        ("success", t.success, 0x819572),
+        ("warning", t.warning, 0xd3b48f),
+        ("danger", t.danger, 0xba7b89),
+    ];
+    for (name, color, want) in roles {
+        assert_eq!(color, hex(want), "{name}");
+    }
+    assert_eq!(t.panel_bg, Color::DEFAULT);
+    assert_eq!(t.field, Some(Color::DEFAULT));
+    assert_eq!(t.overlay_ground(), hex(0x19191e));
+    assert_eq!((t.shadow, t.shadow_style), (None, ShadowStyle::Soft));
+    assert_eq!(t.current_row, RowMark::Bar);
+
+    use TokenKind as K;
+    let code = [
+        (K::Keyword, 0x7c90a0),
+        (K::Function, 0xb18d8d),
+        (K::String, 0xcdb097),
+        (K::Number, 0xbf9e7c),
+        (K::Comment, 0x686875),
+        (K::Type, 0x9dabaf),
+        (K::Property, 0xbdbdc8),
+        (K::Variable, 0xaeaec2),
+        (K::Constant, 0xaeaec2),
+        (K::Directive, 0x7c90a0),
+        (K::Escape, 0xb2c5c2),
+        (K::Operator, 0x949da8),
+        (K::Punctuation, 0x949da8),
+        (K::DocComment, 0x7c90a0),
+        (K::Marker, 0xb18d8d),
+        (K::Link, 0x8f9ecb),
+        (K::Tag, 0xb2c5c2),
+        (K::Attribute, 0xbdbdc8),
+        (K::Heading, 0x8f9ecb),
+        (K::Inserted, 0x819572),
+        (K::Deleted, 0xba7b89),
+        (K::Control, 0xbb9dbd),
+        (K::Jump, 0xba7b89),
+    ];
+    for (kind, want) in code {
+        assert_eq!(t.syntax_color(kind), hex(want), "{}", kind.role());
+    }
+    let brackets = [0xba7b89, 0xb18d8d, 0xd3b48f, 0x819572, 0x8f9ecb, 0xaf9fb0, 0x7c90a0];
+    for (depth, want) in (0..).zip(brackets) {
+        assert_eq!(t.bracket_color(depth), hex(want), "bracket {depth}");
+    }
+    assert!(t.syntax.as_ref().is_some_and(|s| s.italic_comments));
+    let named = [
+        ("Backdrop", 0x0b0b0d),
+        ("FloatBorder", 0x868686),
+        ("Inactive", 0x1e1e22),
+        ("Line", 0x27272e),
+        ("PopupBg", 0x19191e),
+        ("Search", 0x47515e),
+        ("Visual", 0x343637),
+    ];
+    let has: Vec<_> = t.custom.iter().map(|(name, &color)| (name.as_str(), color)).collect();
+    assert_eq!(has, named.map(|(name, value)| (name, hex(value))));
+}
+
+#[test]
+fn a_light_file_without_a_base_gets_no_dark_ground() {
+    let light = r##"{ "colors": { "text": "#202124", "panel": "#fbfbfc" } }"##;
+    for json in
+        [light.to_owned(), light.replace("{ \"colors", "{ \"base\": \"veryvague\", \"colors")]
+    {
+        let r = read(&json);
+        assert_eq!(r.problems, [""; 0]);
+        let t = r.theme.unwrap();
+        assert_eq!(t.overlay_ground(), hex(0xfbfbfc));
+        assert_eq!(t.named("PopupBg", ThemeRole::PanelBg), hex(0xfbfbfc));
+        assert_eq!(t.named("FloatBorder", ThemeRole::Border), hex(0x868686));
+    }
+    let own = read(
+        r##"{ "colors": { "panel": "#fbfbfc", "overlay": "#eeeeee", "Visual": "#dddddd" } }"##,
+    );
+    let t = own.theme.unwrap();
+    assert_eq!(t.overlay_ground(), hex(0xeeeeee));
+    assert_eq!(t.named("Visual", ThemeRole::Faint), hex(0xdddddd));
+    for colors in [r##""text": "#ffffff""##, r#""panel": "none""#, r#""panel": "nonsense""#] {
+        let other = read(&format!("{{ \"colors\": {{ {colors} }} }}")).theme.unwrap();
+        assert_eq!(other.overlay_ground(), hex(0x19191e), "no panel of its own: {colors}");
+    }
+}
+
+#[test]
+fn very_vague_written_out_reads_back() {
+    let theme = Theme::very_vague();
+    let r = read(&file::write(&theme, None));
+    assert_eq!(r.problems, [""; 0]);
+    let again = r.theme.unwrap();
+    assert_paints_alike(&again, &theme);
+    assert_eq!(again.overlay_ground(), theme.overlay_ground());
+    assert_eq!(again.custom.get("PopupBg"), theme.custom.get("PopupBg"));
 }

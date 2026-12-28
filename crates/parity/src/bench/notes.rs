@@ -3,6 +3,7 @@
 
 use std::fmt::Write;
 
+use qxtui::core::theme::Theme;
 use qxtui::core::{App, Id, OverlaySettings, Styled, Ui};
 use qxtui::terminal::{Key, KeyEvent};
 use qxtui::widgets::{Backdrop, Container, Label, Modal, TextField, TreeItem, TreeView};
@@ -97,6 +98,7 @@ fn build(
     typing: bool,
 ) -> Box<dyn Scene> {
     let mut ui: Ui<Nothing> = Ui::new(width, height);
+    ui.set_theme(Theme::NIGHT);
     // the original's look, whose bytes these scenes are compared by
     let settings = OverlaySettings { original_look: true, ..ui.overlay_settings() };
     ui.set_overlay_settings(settings);
