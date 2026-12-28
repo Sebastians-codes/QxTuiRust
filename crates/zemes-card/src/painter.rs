@@ -48,7 +48,8 @@ impl Painter {
 
     /// Has the card draw a frame and shows it: in the terminal's own buffer, or by way of
     /// memory. `draw` records what fills the picture it is given, which is in the layout
-    /// `TRANSFER_DST_OPTIMAL` and has to be left in it.
+    /// `TRANSFER_DST_OPTIMAL` and has to be left in it. The card may still be at it when this
+    /// returns: what `draw` reads from has to outlive the painter, whose drop waits for the card.
     ///
     /// Answers the frame's number, or `None` where the terminal's buffers were none for this
     /// card: the next frame goes through memory then.

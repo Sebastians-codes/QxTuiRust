@@ -725,7 +725,6 @@ fn a_frame_on_the_card_that_is_gone_is_asked_for_again() {
     assert_eq!(screen.far.broken(), [""; 0]);
 }
 
-/// The picture stays with what was shown last, and no buffer gets lost.
 #[test]
 fn a_thread_still_at_work_at_the_end_leaves_no_file() {
     let pictures = Pictures::default();
@@ -734,6 +733,7 @@ fn a_thread_still_at_work_at_the_end_leaves_no_file() {
     assert!(!held.path().exists());
 }
 
+/// The picture stays with what was shown last, and no buffer gets lost.
 #[test]
 fn a_frame_of_the_card_that_is_dropped_is_never_seen() {
     let mut rng = Rng(6);

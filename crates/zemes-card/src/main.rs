@@ -167,10 +167,12 @@ fn play(
     say: impl Fn(String),
 ) -> Result<Log, Fault> {
     let mut log = Log::default();
+    // before the painter, so that it goes after it: the painter waits until the card is done
+    // with what it drew, and that copies out of the scene
+    let mut scene = Scene::new(gpu, frames.size())?;
     let mut painter = Painter::new(gpu);
     painter.early = o.early.is_some();
     let over = o.early.unwrap_or(0);
-    let mut scene = Scene::new(gpu, frames.size())?;
     let start = Instant::now();
     let (mut n, mut next, mut told) = (0, start, start);
     loop {
@@ -206,6 +208,7 @@ fn play(
         };
         let (size, on_card) = (target.size(), matches!(target, Target::Card(_)));
         if scene.size != size {
+            // making one waits for all that the card was given, so none still needs the old one
             scene = Scene::new(gpu, size)?;
         }
         let begun = Instant::now();
