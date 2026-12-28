@@ -189,6 +189,15 @@ them; a widget that shows a picture is painted anew by itself when that needs ot
 start) and the cell's size in pixels. A widget that lays itself out by those returns them from
 `watch`. `crates/qxtui/examples/video.rs` is a whole player.
 
+Where the terminal reads cells from shared memory (docs/PICTURE-PROTOCOL.md, annex A) the screen
+goes there that way instead of as escape codes, and back to them when that ends. The app sees
+nothing of it. For that every app, with pictures or without, has a connection to a terminal that
+offers Zemes, and one more thread, `qxtui-pictures`, which sleeps until the terminal says something.
+No frame waits for either: until the terminal has said what it takes, the screen is printed.
+`allow_shared_cells(false)` keeps to escape codes, for an app whose output somebody records. Called
+before the app has its terminal, it also leaves the connection and the thread away, unless there
+are pictures.
+
 ### Settings on a widget, and widgets of unknown type
 
 What the C# sets on any widget from outside is kept in its slot and set through the `Ui`:
@@ -476,6 +485,15 @@ ui.on(field, |e| match e {
 The editing itself is a plain struct, `LineEdit` (text, cursor, selection, undo): `TextField`
 wraps it, and a widget that draws its own field (prompt, picker, finder, xidian's and Edi's
 filter boxes) holds one and hands it keys.
+
+A field completes with `.suggest(|app: &A, text: &str| …)`, which is asked with the app and
+answers `Suggestion`s (a text, and a label where the two differ). The list is an overlay the
+field opens: Down and Up move in it, Tab accepts, a click or Enter submits one, Escape closes it.
+
+A row of a right-click menu can act inside the widget whose `menu` offered it, where an
+ordinary `MenuItem` only sends the app a message: `MenuItem::own("copy", n)`, and picking it
+asks that widget `MenuPicked(n)` through `asked`. The field's cut, copy, paste and select all
+are such rows.
 
 A composite hears its children:
 

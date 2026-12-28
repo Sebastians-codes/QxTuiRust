@@ -38,7 +38,7 @@ mod work;
 pub use drag::{Drag, DragData, DropEffect, Lift};
 pub use hosted::{AppHost, Ended, HostSender, TimerId, ViewId};
 pub(crate) use menu::BarAsk;
-pub use menu::{ContextMenu, MenuItem};
+pub use menu::{ContextMenu, MenuItem, MenuPicked};
 pub use overlay::{Overlay, OverlaySettings};
 pub use resize::Resizable;
 use time::{Due, Timer};
@@ -1324,6 +1324,11 @@ impl<A: App> Ui<A> {
         let laid_out = self.needs_layout || relayout.is_some();
         if self.needs_layout {
             self.lay_out(app);
+            // an overlay may stand by a widget of the page, which has only now moved
+            self.arrange_overlays(app);
+            if let Some(first) = self.overlays.take_relayout() {
+                self.take_rects(first);
+            }
         } else if let Some(first) = relayout {
             // the base is where it was: a window dragged over it costs it nothing
             self.take_rects(first);
@@ -1338,12 +1343,15 @@ impl<A: App> Ui<A> {
         if painted || laid_out || settled || changed {
             self.compose_layers();
         }
-        if painted || laid_out || settled || changed || self.unsent {
-            self.unsent = !self.host.as_ref().is_none_or(|host| host.make_way(&mut self.renderer));
-            if !self.unsent {
-                let cells = self.overlays.composed().unwrap_or(&mut self.base);
-                result = self.renderer.render(cells, out, false);
-            }
+        let due = self.host.as_ref().is_some_and(|host| host.due());
+        if painted || laid_out || settled || changed || self.unsent || due {
+            let cells = self.overlays.composed().unwrap_or(&mut self.base);
+            let sent = match &mut self.host {
+                Some(host) => host.show(&mut self.renderer, cells, out),
+                None => Some(self.renderer.render(cells, out, false)),
+            };
+            self.unsent = sent.is_none();
+            result = sent.unwrap_or_default();
         }
         let updates = self.updates;
         self.settle(app);

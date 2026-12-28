@@ -2,6 +2,11 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::io::{IoSlice, IoSliceMut};
+use std::mem::MaybeUninit;
+use std::os::fd::{AsFd, OwnedFd};
+use std::sync::mpsc::{Sender, channel};
+use std::time::{Duration, Instant};
 
 use qxtui::Rect;
 use qxtui::core::{App, Styled, Ui};
@@ -12,7 +17,13 @@ use qxtui::terminal::{HeadlessTerminal, KeyEvent};
 use qxtui::text::syntax::{SyntaxLines, for_name};
 use qxtui::widgets::{
     BarButton, Container, Finder, FinderItem, FinderPreview, Label, Menu, MenuBar, Modal, Picker,
-    Prompt, Setting, SettingsSection, SettingsView, TabStrip, TextField, TreeItem, TreeView,
+    Prompt, Setting, SettingsSection, SettingsView, Suggestion, TabStrip, TextField, TreeItem,
+    TreeView,
+};
+use rustix::fs::{MemfdFlags, SealFlags};
+use rustix::net::{
+    AddressFamily, RecvAncillaryBuffer, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage,
+    SendFlags, SocketAddrUnix, SocketType,
 };
 
 struct Counting;
@@ -286,6 +297,126 @@ fn a_menu_bar_and_a_tab_strip_are_drawn_without_allocating() {
             out.clear();
             ui.invalidate(bar);
             ui.get_mut(strip).expect("a live strip").set_selected(i % 20);
+            ui.frame(&mut app, &mut out);
+        }
+    });
+    assert_eq!(painted, 0);
+}
+
+/// Talks with an app as a terminal does that takes the screen from shared memory
+/// (docs/PICTURE-PROTOCOL.md, annex A), and tells of every frame once its buffer is free again.
+fn take_cells(listener: &OwnedFd, frames: &Sender<()>) {
+    let app = rustix::net::accept(listener).unwrap();
+    let say = |kind: u32, body: &[u32], attached: &[OwnedFd]| {
+        let head = [8 + body.len() as u32 * 4, kind | (attached.len() as u32) << 16];
+        let bytes: Vec<u8> = head.iter().chain(body).flat_map(|n| n.to_le_bytes()).collect();
+        let attached: Vec<_> = attached.iter().map(AsFd::as_fd).collect();
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
+        let mut control = SendAncillaryBuffer::new(&mut space);
+        assert!(control.push(SendAncillaryMessage::ScmRights(&attached)));
+        let sent =
+            rustix::net::sendmsg(&app, &[IoSlice::new(&bytes)], &mut control, SendFlags::NOSIGNAL);
+        // the app may just have gone
+        let _ = sent;
+    };
+    let mut read = [0; 4096];
+    loop {
+        let into = &mut [IoSliceMut::new(&mut read)];
+        let mut none = RecvAncillaryBuffer::default();
+        let got = rustix::net::recvmsg(&app, into, &mut none, RecvFlags::empty()).unwrap();
+        let words = read[..got.bytes].as_chunks::<4>().0.iter().map(|n| u32::from_le_bytes(*n));
+        match words.collect::<Vec<_>>()[..] {
+            [] => return,
+            [_, 0x0001, ..] => {
+                say(0x8001, &[1, 4 | 16, 1 << 28, 0, 4096, 4096, 64, 0, 0, 0, 0, 0], &[])
+            }
+            [_, 0x0005, generation, w, h, ..] => {
+                let (offset, stride) = (16, w * 12);
+                let len = offset + stride * h + w * h * 8 + h * 32;
+                let memory = |len: u32| {
+                    let flags = MemfdFlags::ALLOW_SEALING | MemfdFlags::CLOEXEC;
+                    let fd = rustix::fs::memfd_create("qxtui-test", flags).unwrap();
+                    rustix::fs::ftruncate(&fd, len.into()).unwrap();
+                    rustix::fs::fcntl_add_seals(&fd, SealFlags::SHRINK | SealFlags::GROW).unwrap();
+                    fd
+                };
+                let made = [memory(len), memory(len), memory(4096)];
+                let body = [0, generation, 2, 4, w, h, 1, stride, offset, 0, 0, 0, len, 0, 4096, 0];
+                say(0x8002, &body, &made);
+            }
+            [_, 0x0006, generation, buffer, low, high, ..] => {
+                say(0x8005, &[0, generation, buffer, 0, low, high], &[]);
+                let _ = frames.send(());
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn frames_in_shared_memory_are_written_and_told_of_without_allocating() {
+    let path = std::env::temp_dir().join(format!("qxtui-alloc-{}", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let listener = rustix::net::socket(AddressFamily::UNIX, SocketType::SEQPACKET, None).unwrap();
+    rustix::net::bind(&listener, &SocketAddrUnix::new(&path).unwrap()).unwrap();
+    rustix::net::listen(&listener, 1).unwrap();
+    let (frame, frames) = channel();
+    let terminal = std::thread::spawn(move || take_cells(&listener, &frame));
+
+    let (mut ui, mut app) = (Ui::new(60, 10), Game::default());
+    let root = ui.root(Container::column());
+    let strip = ui.add(root, TabStrip::new((0..20).map(|i| format!("file{i}.rs"))));
+    let screen = HeadlessTerminal::new(Size { w: 60, h: 10 }).unwrap();
+    let term = screen.handle();
+    ui.connect(screen).unwrap();
+    ui.turn(&mut app);
+    let address = format!("1;{};unix:{}", "0".repeat(32), path.display());
+    let address: String = address.bytes().map(|b| format!("{b:02x}")).collect();
+    term.input(format!("\x1bP>|foot(1.2)\x1b\\\x1bP1+r7a656d6573={address}\x1b\\").as_bytes());
+
+    let mut made = 0;
+    let end = Instant::now() + Duration::from_secs(10);
+    for i in 0..120 {
+        ui.get_mut(strip).unwrap().set_selected(i % 20);
+        // the first ones make what the later ones use
+        made *= u64::from(i > 20);
+        while frames.try_recv().is_err() {
+            assert!(Instant::now() < end, "frame {i} never came");
+            made += allocations(|| ui.turn(&mut app));
+            std::thread::sleep(Duration::from_micros(100));
+        }
+    }
+    drop(ui);
+    terminal.join().unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(made, 0);
+}
+
+#[test]
+fn a_field_s_suggestions_are_drawn_without_allocating() {
+    let (mut ui, mut app) = (Ui::new(40, 12), Game::default());
+    let root = ui.root(Container::column());
+    let words = |_: &Game, text: &str| {
+        let longer = ["apple", "apricot and a label far wider than the field is"];
+        longer.iter().map(|word| Suggestion::from(format!("{text}{word}"))).collect()
+    };
+    let field = ui.add(root, TextField::new().suggest(words));
+    ui.focus(field);
+    let terminal = HeadlessTerminal::new(Size { w: 40, h: 12 }).unwrap();
+    let term = terminal.handle();
+    ui.connect(terminal).unwrap();
+    term.input(b"a");
+    ui.turn(&mut app);
+    let mut out = Vec::with_capacity(1 << 20);
+    for _ in 0..3 {
+        ui.invalidate_all();
+        ui.frame(&mut app, &mut out);
+    }
+    assert_eq!(ui.get(field).map(|f| f.suggestions().len()), Some(2), "no list to draw");
+    let painted = allocations(|| {
+        for _ in 0..100 {
+            out.clear();
+            ui.invalidate_all();
             ui.frame(&mut app, &mut out);
         }
     });

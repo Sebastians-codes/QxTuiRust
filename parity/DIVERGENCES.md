@@ -93,6 +93,25 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   an overlay no longer, where the C# would hold it as both. Tests: `core/ui/tests/moves.rs`.
   Asked for by the overseer.
 
+- **A list closes with the field that leaves** (`Widgets/TextField.cs`, `SuggestionPopup`). The
+  original keeps one list for as long as the field lives, so a field moved or removed and put
+  back still has it. The port closes it with the field and opens another when the field comes
+  back with something to offer: that one comes in again, lies on top of the other overlays and
+  takes the hover anew. The text field scripts let the list settle before they move such a field
+  (`crates/parity/tests/screen.rs`).
+  Test: `a_field_that_returns_has_its_list_with_it`. Agreed by the overseer.
+- **No press past the screen** (`Widgets/TextField.cs`, `SuggestionPopup.HitTest`). The original
+  takes a press on the part of a list that hangs past the screen's edge; the port only answers
+  for what is on screen. The scripts keep the pointer on screen where a field suggests
+  (`crates/parity/tests/screen.rs`).
+  Test: `a_press_on_the_part_of_the_list_past_the_screen_is_not_the_list_s`. Agreed by the overseer.
+
+- **The edit menu closes with its field** (`Widgets/TextField.cs`, a C# bug). A field removed
+  with its right-click menu up leaves the menu in the original, and Paste then writes into the
+  field that is gone, which tells of the change. The port closes the menu with the field.
+  Test: `a_removed_field_takes_its_edit_menu_along_where_the_csharp_one_pastes_into_it`.
+  Agreed by the overseer.
+
 ## Keys and terminal
 
 - **A character past U+FFFF is one `KeyEvent`.** C# holds a UTF-16 unit per key, so an emoji,
@@ -464,11 +483,14 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
 - **Not there until it is drawn** (`Core/App.cs`, `TopMostAt`, a C# bug). An overlay gets its
   rect in the first frame after it is pushed. A mouse event read before that frame passes it by,
   so a press reaches whatever lies under a modal that has just opened. The port's overlays have
-  the screen's size from the moment they open. The overlay scripts draw a frame after every
-  input (`crates/parity/tests/screen.rs`). Nor has a menu rows to show before then: a key read
-  before its first frame scrolls it to the cursor as though one row fitted.
+  the screen's size from the moment they open, and one shown again after it was hidden is as
+  new. The overlay scripts draw a frame after every input, and before an input or a timer
+  reaches an overlay just put up (`crates/parity/tests/screen.rs`). Nor has a menu rows to show
+  before then: a key read before its first frame scrolls it to the cursor as though one row
+  fitted.
   Tests: `a_modal_blocks_the_mouse_before_it_is_first_drawn`,
-  `a_key_before_the_menu_is_drawn_does_not_scroll_it`. Agreed by the overseer.
+  `a_key_before_the_menu_is_drawn_does_not_scroll_it`,
+  `a_press_beside_a_modal_shown_again_closes_it_before_a_frame_too`. Agreed by the overseer.
 - **Hidden while opening** (`Core/App.cs`, `PushOverlay`, a C# bug). An overlay taken away
   with its entrance under way and pushed again is still driven by the first entrance, which
   writes after the new one: it comes back part open and is whole early. The port opens it

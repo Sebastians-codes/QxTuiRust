@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use super::{App, Ui, next_bit};
 use crate::geom::Size;
-use crate::render::{FramePacer, Renderer};
-use crate::terminal::pictures::Pictures;
+use crate::render::{CellBuffer, FramePacer, RenderResult, Renderer};
+use crate::terminal::pictures::cells::{Screen, Way};
 use crate::terminal::{KeyParser, Presenter, Terminal};
 
 /// How long a frame of the old screen may take before the terminal is handed on or entered
@@ -29,7 +29,8 @@ pub(super) struct Host {
     pacer: Option<FramePacer>,
     out: Vec<u8>,
     frames: u64,
-    pictures: Option<Pictures>,
+    /// The screen where the terminal takes it without escape codes.
+    screen: Screen,
     /// The keyboard protocol flags pushed on the terminal; 0 for none.
     pub(super) flags: u8,
     /// Set by the first frame: the protocol keeps its flags per screen, so none are pushed
@@ -38,9 +39,42 @@ pub(super) struct Host {
 }
 
 impl Host {
+    /// Gets `cells` to the terminal, over memory it shares or with what is appended to `out`;
+    /// `None` when that has to be tried again.
+    pub(super) fn show(
+        &mut self,
+        renderer: &mut Renderer,
+        cells: &mut CellBuffer,
+        out: &mut Vec<u8>,
+    ) -> Option<RenderResult> {
+        match self.screen.way(Size::new(cells.width(), cells.height())) {
+            Way::Wait => Some(RenderResult::default()),
+            Way::Share(place) => {
+                let moved = renderer.take_moved();
+                self.screen.share(place, cells, renderer.caret, moved, &self.presenter)
+            }
+            Way::Print { anew } => {
+                if anew {
+                    renderer.forget();
+                }
+                if !self.make_way(renderer) {
+                    return None;
+                }
+                let result = renderer.render(cells, out, false);
+                self.screen.printed(self.frames + 1);
+                Some(result)
+            }
+        }
+    }
+
+    /// Whether [`Host::show`] has something to do though nothing changed.
+    pub(super) fn due(&self) -> bool {
+        self.screen.due()
+    }
+
     /// Before a frame is made: false when it has to wait, for the writer holds one that
     /// cannot be taken back.
-    pub(super) fn make_way(&self, renderer: &mut Renderer) -> bool {
+    fn make_way(&self, renderer: &mut Renderer) -> bool {
         if self.presenter.waiting() {
             if !renderer.can_undo() {
                 return false;
@@ -58,9 +92,7 @@ impl Host {
 
     /// Gives the terminal back, after all that was made for it.
     fn leave(&mut self) {
-        if let Some(pictures) = &self.pictures {
-            pictures.close();
-        }
+        self.screen.close();
         self.presenter.stop();
         _ = self.terminal.exit(false);
     }
@@ -102,7 +134,7 @@ impl<A: App> Ui<A> {
             pacer: FramePacer::new(60.0),
             out: Vec::new(),
             frames: 0,
-            pictures: None,
+            screen: self.gallery.screen(),
             flags: 0,
             framed: false,
         }));
@@ -115,7 +147,7 @@ impl<A: App> Ui<A> {
     pub(in crate::core) fn connect_pictures(&mut self) {
         if let Some(host) = &mut self.host {
             let now = self.timers.clock.now();
-            host.pictures = self.gallery.connect(&host.presenter, host.terminal.waker(), now);
+            self.gallery.connect(&host.presenter, &*host.terminal, now);
         }
     }
 
@@ -179,6 +211,7 @@ impl<A: App> Ui<A> {
         self.gallery.hear(&mut host.parser, &*host.terminal);
         if host.terminal.take_resize() {
             host.presenter.abort_in_flight();
+            host.screen.cut();
             let Size { w, h } = host.terminal.size();
             self.resize(w, h);
         }
@@ -187,6 +220,7 @@ impl<A: App> Ui<A> {
         self.hand_out_input(app, now);
 
         let Some(host) = &mut self.host else { return };
+        host.screen.go_on_leaving(&host.presenter);
         let mut out = std::mem::take(&mut host.out);
         self.compose(app, &mut out);
         let Some(host) = &mut self.host else { return };
@@ -287,7 +321,8 @@ impl<A: App> Ui<A> {
         // marks under an overlay that hides them wait for it to close, and are no work until then
         let marked = next_bit(&self.dirty, self.first_painted()).is_some();
         let changed = self.needs_layout || self.tree_changed || self.resized;
-        marked || changed || self.overlays.changed || self.unsent || self.animating()
+        let leaving = self.host.as_ref().is_some_and(|host| host.screen.leaving());
+        marked || changed || self.overlays.changed || self.unsent || leaving || self.animating()
     }
 
     /// Waits until all that was sent is on the terminal, at most a second.
@@ -367,7 +402,8 @@ impl<A: App> Ui<A> {
             host.presenter.pause_graphics(false);
         }
         self.submit_modes();
-        self.gallery.entered(same, self.timers.clock.now());
+        let terminal = self.host.as_ref().map(|host| &*host.terminal);
+        self.gallery.entered(same, terminal, self.timers.clock.now());
         self.ask_keyboard(true);
         // keys went up while the terminal was away
         self.release_keys();

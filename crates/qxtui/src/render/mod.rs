@@ -20,6 +20,7 @@ mod pool;
 pub mod renderer;
 pub mod ring_history;
 mod scan;
+pub mod shared;
 pub mod sparkline;
 pub mod status_line;
 pub mod text;

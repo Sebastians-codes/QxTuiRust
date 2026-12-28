@@ -30,7 +30,7 @@ pub use prompt::{Prompt, PromptEvent};
 pub use settings::{Setting, SettingsEvent, SettingsSection, SettingsView};
 pub use split::{Split, SplitEvent};
 pub use tab_strip::{TabDrag, TabStrip, TabsEvent};
-pub use text_field::{TextEvent, TextField};
+pub use text_field::{Suggestion, TextEvent, TextField};
 pub use tree_view::{TreeEvent, TreeItem, TreeView};
 
 /// What a title or a line counts for in the size of an overlay's box: its columns, or as the

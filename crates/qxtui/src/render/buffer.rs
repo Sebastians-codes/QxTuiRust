@@ -154,6 +154,11 @@ impl CellBuffer {
         }
     }
 
+    /// A row written again turned out to be as it was.
+    pub(crate) fn unmark_row(&mut self, y: usize) {
+        self.row_dirty[y] = false;
+    }
+
     /// The marks have been acted on.
     pub fn clear_dirty(&mut self) {
         self.row_dirty.fill(false);

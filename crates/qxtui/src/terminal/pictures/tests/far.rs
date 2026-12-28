@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{self, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
@@ -13,12 +13,14 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{MemfdFlags, SealFlags};
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 
+use super::glass::{Counts, Glass, Sight, Trouble};
 use crate::Size;
 use crate::terminal::pictures::memory::Mapped;
 use crate::terminal::pictures::packets::{Got, Packets, Sent};
-use crate::terminal::pictures::{Pictures, Still, png};
-use crate::terminal::wake::Wake;
+use crate::terminal::pictures::{Ask, Pictures, Still, png};
+use crate::terminal::wake::{Wake, Waker};
 use crate::terminal::{KeyParser, Presenter};
+use crate::testing::TerminalScreen;
 
 /// The card that draws its window, and the one the app draws with.
 pub const WINDOW: u64 = 226 << 8 | 128;
@@ -42,11 +44,17 @@ pub enum Zemes {
     Elsewhere,
     /// The same, and that connection comes only with a `Fault::Move`.
     Slow,
+    /// Over the first one, until a `Fault::Move`: its hello says nothing of it.
+    Moving,
 }
 
 impl Zemes {
     fn elsewhere(self) -> bool {
         matches!(self, Self::Elsewhere | Self::Slow)
+    }
+
+    fn moves(self) -> bool {
+        self.elsewhere() || self == Self::Moving
     }
 }
 
@@ -72,6 +80,8 @@ pub struct Manner {
     /// New pixels for an image that is there mean nothing to it: it neither takes nor answers
     /// them.
     pub only_whole: bool,
+    /// Its Zemes takes the screen's cells.
+    pub cells: bool,
 }
 
 /// Something that goes wrong.
@@ -89,9 +99,11 @@ pub enum Fault {
     Move,
     /// The window is closed, for a while.
     Unwatched,
+    /// The window is gone, and nobody has said so yet.
+    Vanish,
     HangUp,
     /// The next messages are not read for a while.
-    Stall,
+    Stall(u64),
     /// Every picture is out of sight for a while.
     Hide,
     /// The next images sent as text or files are refused.
@@ -102,6 +114,8 @@ pub enum Fault {
     Late,
     /// Whoever asks for buffers from here on hears nothing.
     Ignore,
+    /// Buffers of cells go back late, for a while.
+    Keep,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,6 +132,11 @@ struct Store {
     places: HashMap<u32, Size>,
     /// What came over Zemes.
     shared: HashMap<u32, (Size, Vec<u8>)>,
+    /// The cells it shows in place of its own screen.
+    glass: Option<Sight>,
+    /// Those that go onto its own screen before anything else is printed there.
+    handed: Option<Sight>,
+    counts: Counts,
     /// Rules the program broke.
     broken: Vec<String>,
 }
@@ -153,12 +172,22 @@ pub struct Far {
     late: Option<VecDeque<String>>,
     /// The images that came the kitty way, each by the letter of its command.
     pub images: String,
+    /// What is printed, for tests that look at it.
+    pub own: Option<TerminalScreen>,
     server: Option<Server>,
+}
+
+/// What the terminal's own thread is told.
+enum Order {
+    Fail(Fault),
+    /// To take in all that has come, and say so.
+    Look(Sender<()>),
 }
 
 struct Server {
     path: PathBuf,
-    orders: Sender<Fault>,
+    orders: Sender<Order>,
+    waker: Option<Waker>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -183,24 +212,33 @@ impl Far {
             swallow: false,
             late: None,
             images: String::new(),
+            own: None,
             server,
         }
     }
 
     pub fn connect(&self, pictures: &Pictures) {
-        pictures.connect(self.presenter.graphics(), self.wake.waker());
+        pictures.connect(self.presenter.graphics(), self.wake.waker(), Ask::All);
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
         self.store.lock().unwrap()
     }
 
+    /// A fault in the next answer is there before anything else the app says is heard.
     pub fn fail(&mut self, fault: Fault) {
+        use Fault::{Ignore, Misfit, Refuse, RefuseCard};
         match (fault, &self.server) {
             (Fault::Lose, _) => self.lose = 2,
             (Fault::Swallow, _) => self.swallow = true,
             (Fault::Late, _) => self.late = Some(VecDeque::new()),
-            (_, Some(server)) => server.orders.send(fault).unwrap(),
+            (_, Some(server)) => {
+                server.order(Order::Fail(fault));
+                // the others may strike at any moment
+                if matches!(fault, Refuse | RefuseCard(_) | Misfit | Ignore) {
+                    self.looked();
+                }
+            }
             _ => {}
         }
     }
@@ -260,14 +298,65 @@ impl Far {
         pictures.hear(&mut self.parser, None, Some("xterm-kitty"));
     }
 
-    /// Takes in what an app wrote, of which only pictures matter, and answers it.
+    /// What is in front of the user: cells from the program's memory, or what it printed.
+    pub fn visible(&self) -> TerminalScreen {
+        let own = self.own.as_ref().unwrap();
+        match &self.store().glass {
+            Some(sight) if own.alternate => {
+                let mut screen = own.clone();
+                screen.show(sight.size, &sight.cells, sight.cursor);
+                screen
+            }
+            _ => own.clone(),
+        }
+    }
+
+    pub fn shows_cells(&self) -> bool {
+        self.store().glass.is_some()
+    }
+
+    pub fn counts(&self) -> Counts {
+        self.store().counts
+    }
+
+    /// Waits until the terminal's own thread has done all it was told, and taken in what came.
+    pub fn looked(&self) {
+        let Some(server) = &self.server else { return };
+        let (done, is_done) = channel();
+        server.order(Order::Look(done));
+        // an error: there is nobody
+        let _ = is_done.recv();
+    }
+
+    /// Looks at what came over Zemes, which has to be after what was printed is read and before
+    /// it is acted on.
+    fn look(&mut self) {
+        if !self.manner.cells {
+            return;
+        }
+        self.looked();
+        let handed = self.store().handed.take();
+        if let (Some(sight), Some(own)) = (handed, &mut self.own) {
+            let size = Size::new(own.width(), own.height());
+            own.show(sight.size, &sight.cells, sight.cursor);
+            if size != sight.size {
+                own.resize(size.w, size.h);
+            }
+        }
+    }
+
+    /// Takes in what an app wrote, and answers it.
     pub fn take(&mut self, written: &[u8]) -> String {
         self.unread.extend_from_slice(written);
+        self.look();
         let bytes = std::mem::take(&mut self.unread);
         let mut rest = &bytes[..];
         while !rest.is_empty() {
             let text = rest.iter().take_while(|b| **b != 0x1b).count();
             if text > 0 {
+                if let Some(own) = &mut self.own {
+                    own.feed(&rest[..text]);
+                }
                 rest = &rest[text..];
                 continue;
             }
@@ -277,6 +366,13 @@ impl Far {
             };
             let (one, later) = rest.split_at(len);
             rest = later;
+            if let Some(own) = &mut self.own {
+                let was = own.alternate;
+                own.feed(one);
+                if was && !own.alternate && self.shows_cells() {
+                    self.store().broken.push("it leaves its screen and not its cells".into());
+                }
+            }
             let one = std::str::from_utf8(one).unwrap();
             if let Some(command) = one.strip_prefix("\x1b_G") {
                 self.graphics(command.strip_suffix("\x1b\\").unwrap());
@@ -470,7 +566,7 @@ impl Server {
         let path = std::env::temp_dir().join(name);
         let _ = std::fs::remove_file(&path);
         let (orders, taken) = channel();
-        let mut thread = None;
+        let (mut thread, mut waker) = (None, None);
         if manner.zemes != Zemes::Dead {
             let flags = SocketFlags::CLOEXEC | SocketFlags::NONBLOCK;
             let listener =
@@ -478,11 +574,17 @@ impl Server {
             let listener = listener.unwrap();
             rustix::net::bind(&listener, &SocketAddrUnix::new(&path).unwrap()).unwrap();
             rustix::net::listen(&listener, 8).unwrap();
+            let wake = Wake::new().unwrap();
+            waker = Some(wake.waker());
             let serving = Serving {
+                wake,
+                glass: manner.cells.then(Glass::default),
                 zemes: manner.zemes,
                 cards: manner.cards,
                 store: store.clone(),
+                knocking: Vec::new(),
                 first: None,
+                parted: false,
                 moved: None,
                 pictures: HashMap::new(),
                 refuse: 0,
@@ -492,7 +594,15 @@ impl Server {
             };
             thread = Some(std::thread::spawn(move || serving.run(&listener, &taken)));
         }
-        Self { path, orders, thread }
+        Self { path, orders, waker, thread }
+    }
+
+    fn order(&self, order: Order) {
+        // nobody is there to hear it at a dead one
+        let _ = self.orders.send(order);
+        if let Some(waker) = &self.waker {
+            waker.wake();
+        }
     }
 }
 
@@ -507,10 +617,16 @@ impl Drop for Server {
 }
 
 struct Serving {
+    wake: Wake,
+    glass: Option<Glass>,
     zemes: Zemes,
     cards: Cards,
     store: Arc<Mutex<Store>>,
+    /// Connections nobody has said hello on.
+    knocking: Vec<Packets>,
     first: Option<Packets>,
+    /// It has sent the program to another one since.
+    parted: bool,
     moved: Option<Packets>,
     pictures: HashMap<u32, Shared>,
     refuse: u32,
@@ -533,7 +649,7 @@ struct Shared {
     frame: u64,
 }
 
-fn message(kind: u16, attached: usize, body: &[u32]) -> Vec<u8> {
+pub fn message(kind: u16, attached: usize, body: &[u32]) -> Vec<u8> {
     let len = 8 + body.len() as u32 * 4;
     let mut m = len.to_le_bytes().to_vec();
     m.extend_from_slice(&kind.to_le_bytes());
@@ -542,13 +658,14 @@ fn message(kind: u16, attached: usize, body: &[u32]) -> Vec<u8> {
     m
 }
 
-fn word(m: &[u8], at: usize) -> u32 {
+pub fn word(m: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(m[at..at + 4].try_into().unwrap())
 }
 
 const CARD: u32 = 1;
 const FENCE: u32 = 2;
 const PACE: u32 = 4;
+const CELLS: u32 = 16;
 const ELSEWHERE: u32 = 32;
 
 impl Serving {
@@ -561,32 +678,85 @@ impl Serving {
         let (more, longest) = if elsewhere { (ELSEWHERE, 0) } else { (cards, 4096) };
         let window = [WINDOW as u32, (WINDOW >> 32) as u32];
         let [kind, low, high] = if more & CARD == 0 { [0; 3] } else { [1, window[0], window[1]] };
+        let more = if self.glass.is_some() { more | CELLS } else { more };
         let body = [1, PACE | more, 1 << 28, 0, longest, longest, 64, kind, low, high, 0, 0];
         message(0x8001, 0, &body)
     }
 
-    fn run(mut self, listener: &OwnedFd, orders: &Receiver<Fault>) {
+    fn run(mut self, listener: &OwnedFd, orders: &Receiver<Order>) {
         loop {
             match orders.try_recv() {
-                Ok(fault) => self.fail(fault),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
-                Err(_) => {}
+                Ok(Order::Fail(fault)) => self.fail(fault),
+                Ok(Order::Look(done)) => {
+                    self.look(listener);
+                    self.tell();
+                    let _ = done.send(());
+                    continue;
+                }
+                Err(TryRecvError::Disconnected) => return,
+                Err(TryRecvError::Empty) => {}
             }
+            self.tell();
             let mut fds = vec![PollFd::new(listener, PollFlags::IN)];
-            for one in [&self.first, &self.moved].into_iter().flatten() {
+            fds.push(PollFd::from_borrowed_fd(self.wake.fd(), PollFlags::IN));
+            for one in self.knocking.iter().chain(&self.first).chain(&self.moved) {
                 fds.push(PollFd::new(one, PollFlags::IN));
             }
             let _ = poll(&mut fds, Some(&Timespec { tv_sec: 0, tv_nsec: 2_000_000 }));
-            if let Ok(fd) = rustix::net::accept(listener) {
-                self.hang_up();
-                self.first = Some(Packets::from_descriptor(fd).unwrap());
+            // takes note of what woke it
+            self.wake.wait([None, None], Some(std::time::Duration::ZERO));
+            self.look(listener);
+        }
+    }
+
+    /// Takes in all that has come.
+    fn look(&mut self, listener: &OwnedFd) {
+        while let Ok(fd) = rustix::net::accept(listener) {
+            self.knocking.push(Packets::from_descriptor(fd).unwrap());
+        }
+        if self.zemes == Zemes::Mute {
+            return;
+        }
+        for one in std::mem::take(&mut self.knocking) {
+            let (mut read, mut attached) = ([0; 4096], Vec::new());
+            match one.receive(&mut read, &mut attached) {
+                Got::Nothing => self.knocking.push(one),
+                // only now does it take the place of the one before
+                Got::Message(n) => {
+                    self.hang_up();
+                    self.first = Some(one);
+                    if !self.take(true, &read[..n], &mut attached) {
+                        self.hang_up();
+                    }
+                }
+                Got::Over | Got::Cut => {}
             }
-            if self.zemes == Zemes::Mute {
-                continue;
-            }
-            if !self.listen(true) || !self.listen(false) {
-                self.hang_up();
-            }
+        }
+        if !self.listen(true) || !self.listen(false) {
+            self.hang_up();
+        }
+        for free in self.glass.as_mut().map(Glass::let_go).unwrap_or_default() {
+            self.say(&free, &[]);
+        }
+    }
+
+    /// Lets the tests see the cells it shows.
+    fn tell(&self) {
+        if let Some(glass) = &self.glass {
+            let mut store = self.store.lock().unwrap();
+            (store.glass, store.counts) = (glass.shows(), glass.counts);
+        }
+    }
+
+    /// The program's cells are over: the last ones go onto the terminal's own screen, unless it
+    /// has `printed` them there.
+    fn leave_cells(&mut self, printed: bool) {
+        let Some(glass) = &mut self.glass else { return };
+        let last = glass.leave();
+        let count = if printed { &mut glass.counts.printed } else { &mut glass.counts.copied };
+        *count += usize::from(last.is_some());
+        if let Some(sight) = last.filter(|_| !printed) {
+            self.store.lock().unwrap().handed = Some(sight);
         }
     }
 
@@ -596,7 +766,11 @@ impl Serving {
     }
 
     fn hang_up(&mut self) {
-        (self.first, self.moved) = (None, None);
+        (self.first, self.moved, self.parted) = (None, None, false);
+        self.leave_cells(false);
+        if let Some(glass) = &mut self.glass {
+            glass.forget();
+        }
         self.forget();
     }
 
@@ -622,7 +796,10 @@ impl Serving {
         let (ours, theirs) = Packets::pair().unwrap();
         ours.send(&self.hello(false), &[]);
         first.send(&message(0x8008, 1, &[0, 0]), &[theirs.as_fd()]);
-        self.moved = Some(ours);
+        (self.moved, self.parted) = (Some(ours), true);
+        if let Some(glass) = &mut self.glass {
+            glass.moved();
+        }
         self.forget();
     }
 
@@ -632,7 +809,16 @@ impl Serving {
             Fault::RefuseCard(why) => self.refuse_card = Some(why),
             Fault::Misfit => self.misfit = true,
             Fault::Ignore => self.ignore = true,
+            Fault::Keep => {
+                if let Some(glass) = &mut self.glass {
+                    glass.keep();
+                }
+            }
             Fault::TakeBack => {
+                let gone = self.glass.as_mut().and_then(Glass::take_back);
+                if let (Some(gone), Some(first)) = (gone, &self.first) {
+                    first.send(&gone, &[]);
+                }
                 for (&id, p) in &mut self.pictures {
                     if !p.buffers.is_empty() {
                         p.buffers.clear();
@@ -644,9 +830,12 @@ impl Serving {
                     }
                 }
             }
-            Fault::Move if self.zemes.elsewhere() => self.move_on(),
-            Fault::Unwatched if self.zemes.elsewhere() => {
+            Fault::Move if self.zemes.moves() => self.move_on(),
+            Fault::Unwatched if self.zemes.moves() => {
                 self.moved = None;
+                if let Some(glass) = &mut self.glass {
+                    glass.moved();
+                }
                 self.forget();
                 if let Some(first) = &self.first {
                     first.send(&message(0x8007, 0, &[0, 0]), &[]);
@@ -654,8 +843,18 @@ impl Serving {
                 std::thread::sleep(std::time::Duration::from_millis(20));
                 self.move_on();
             }
-            Fault::HangUp => self.hang_up(),
-            Fault::Stall => std::thread::sleep(std::time::Duration::from_millis(150)),
+            Fault::Vanish => {
+                self.moved = None;
+                if let Some(glass) = &mut self.glass {
+                    glass.moved();
+                }
+                self.forget();
+            }
+            Fault::HangUp => {
+                self.knocking.clear();
+                self.hang_up();
+            }
+            Fault::Stall(ms) => std::thread::sleep(std::time::Duration::from_millis(ms)),
             Fault::Hide => {
                 self.say(&message(0x8007, 0, &[0, 0]), &[]);
                 std::thread::sleep(std::time::Duration::from_millis(5));
@@ -712,6 +911,45 @@ impl Serving {
                 }
                 true
             }
+            0x0005 if self.glass.is_some() => {
+                let trouble = if self.ignore {
+                    Some(Trouble::Ignored)
+                } else if self.refuse > 0 {
+                    self.refuse -= 1;
+                    Some(Trouble::Refused)
+                } else {
+                    std::mem::take(&mut self.misfit).then_some(Trouble::Misfit)
+                };
+                match self.glass.as_mut().unwrap().ring(m, trouble) {
+                    _ if !on_first => self.broken("a question for cells to the window".into()),
+                    Ok(Some((answer, made))) => {
+                        let made: Vec<_> = made.iter().map(AsFd::as_fd).collect();
+                        self.first.as_ref().unwrap().send(&answer, &made);
+                        true
+                    }
+                    Ok(None) => true,
+                    Err(what) => self.broken(what),
+                }
+            }
+            0x0006 if self.glass.is_some() => {
+                let late = on_first && self.moved.is_some();
+                match self.glass.as_mut().unwrap().frame(m, late) {
+                    Ok(free) => {
+                        free.iter().for_each(|free| self.say(free, &[]));
+                        true
+                    }
+                    Err(what) => self.broken(what),
+                }
+            }
+            0x0004 if self.glass.is_some() && word(m, 8) == 0 => {
+                if !on_first {
+                    return self.broken("the end of the cells to the window".into());
+                }
+                self.leave_cells(word(m, 12) == 1);
+                true
+            }
+            // said before the program had read of the move
+            _ if self.zemes == Zemes::Moving && self.parted && on_first => true,
             _ if self.zemes.elsewhere() && !over_moved => {
                 self.broken("a picture over the first connection".into())
             }
@@ -866,7 +1104,7 @@ fn next(id: u32, frame: u64) -> Vec<u8> {
     message(0x8006, 0, &[id, 0, words[0], words[1], words[2], words[3], 16_666_667, 0])
 }
 
-fn memory(len: u64) -> OwnedFd {
+pub fn memory(len: u64) -> OwnedFd {
     let flags = MemfdFlags::ALLOW_SEALING | MemfdFlags::CLOEXEC;
     let fd = rustix::fs::memfd_create("qxtui-test", flags).unwrap();
     rustix::fs::ftruncate(&fd, len).unwrap();
