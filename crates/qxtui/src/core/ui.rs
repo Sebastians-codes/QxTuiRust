@@ -1316,12 +1316,15 @@ impl<A: App> Ui<A> {
         if painted || laid_out || settled || changed {
             self.compose_layers();
         }
-        if painted || laid_out || settled || changed || self.unsent {
-            self.unsent = !self.host.as_ref().is_none_or(|host| host.make_way(&mut self.renderer));
-            if !self.unsent {
-                let cells = self.overlays.composed().unwrap_or(&mut self.base);
-                result = self.renderer.render(cells, out, false);
-            }
+        let due = self.host.as_ref().is_some_and(|host| host.due());
+        if painted || laid_out || settled || changed || self.unsent || due {
+            let cells = self.overlays.composed().unwrap_or(&mut self.base);
+            let sent = match &mut self.host {
+                Some(host) => host.show(&mut self.renderer, cells, out),
+                None => Some(self.renderer.render(cells, out, false)),
+            };
+            self.unsent = sent.is_none();
+            result = sent.unwrap_or_default();
         }
         let updates = self.updates;
         self.settle(app);

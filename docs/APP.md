@@ -189,6 +189,11 @@ them; a widget that shows a picture is painted anew by itself when that needs ot
 start) and the cell's size in pixels. A widget that lays itself out by those returns them from
 `watch`. `crates/qxtui/examples/video.rs` is a whole player.
 
+Where the terminal reads cells from shared memory (docs/PICTURE-PROTOCOL.md, annex A) the screen
+goes there that way instead of as escape codes, and back to them when that ends. The app sees
+nothing of it. `allow_shared_cells(false)` keeps to escape codes, for an app whose output somebody
+records.
+
 ### Settings on a widget, and widgets of unknown type
 
 What the C# sets on any widget from outside is kept in its slot and set through the `Ui`:

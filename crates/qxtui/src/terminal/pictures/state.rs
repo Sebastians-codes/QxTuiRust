@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use super::card::CardRing;
 use super::kitty::{self, Body, Image};
+use super::link::Address;
 use super::memory::{Files, Mapped, NamedFile};
 use super::message::{self, AR24, Card, MEMORY, NEVER, ON_CARD, PLAIN, Told, Wanted, XR24};
 use super::packets::{Packets, Sent};
@@ -18,6 +19,10 @@ use crate::render::{Cell, CellBuffer, image};
 use crate::terminal::Waker;
 use crate::terminal::presenter::{GraphicsOut, Queued};
 use crate::{Color, Rect, Size};
+
+pub mod cells;
+
+use cells::Cells;
 
 /// A new size has to rest this long before buffers of it are made.
 const REST: Duration = Duration::from_millis(100);
@@ -250,8 +255,28 @@ enum Stage {
     Silent,
 }
 
+/// What a terminal is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    Nothing,
+    /// Whether it has Zemes, for the screen itself.
+    Link,
+    /// All that pictures can go by as well.
+    All,
+}
+
+/// What the terminal's next answer to the question every terminal knows is about: they come in
+/// the order the questions went.
+pub enum Question {
+    /// What it can.
+    Can,
+    /// Whether it has read the screen that was printed before this one.
+    Printed(u32),
+}
+
 struct Link {
     session: u32,
+    to: Address,
     first: Option<Arc<Packets>>,
     /// Wakes its thread, which sleeps for good while the terminal owes no answer.
     asked: Option<Waker>,
@@ -280,6 +305,8 @@ pub struct State {
     /// How often in a row the terminal did not take pixels for an image it has; from
     /// `GIVEN_UP` on images are always sent whole.
     not_replaced: u8,
+    pub owed: VecDeque<Question>,
+    cells: Cells,
 
     pictures: HashMap<u32, Picture>,
     last_id: u32,
@@ -313,6 +340,8 @@ impl Default for State {
             link: None,
             link_broken: false,
             not_replaced: 0,
+            owed: VecDeque::new(),
+            cells: Cells::default(),
             pictures: HashMap::new(),
             // apps that share a screen, one started from the other, share its ids too
             last_id: 0x100 + std::process::id().wrapping_mul(0x9E37_79B1) % 0xF0_0000,
@@ -330,21 +359,44 @@ impl Default for State {
 impl State {
     // ---- the terminal ------------------------------------------------------------------
 
+    /// Asks a terminal nothing is known of.
+    pub fn ask_for(&mut self, what: Ask) {
+        match what {
+            Ask::Nothing => {}
+            Ask::Link => self.ask_for_link(),
+            Ask::All => self.ask(),
+        }
+    }
+
+    /// Asks the terminal whether it has Zemes, by which more goes than pictures.
+    pub fn ask_for_link(&mut self) {
+        if let Some(output) = self.output.as_ref().filter(|_| self.link.is_none()) {
+            output.control(&kitty::ask_for_link());
+        }
+    }
+
     /// Asks the terminal what it can. Until it has said so no picture is sent.
     pub fn ask(&mut self) {
+        self.ask_for_link();
         let Some(output) = &self.output else { return };
         if self.probe.is_none() {
             self.probe = self.files.make(3).ok();
         }
         output.control(&kitty::questions(self.probe.as_ref().map(NamedFile::path)));
+        self.owed.push_back(Question::Can);
         (self.settled, self.answers_in) = (false, false);
         (self.said_kitty, self.said_files) = (false, false);
         self.not_replaced = 0;
         self.choose_all();
     }
 
-    /// Everything asked has its answer now, or never gets one.
+    /// What was asked before one of the questions that every terminal answers has its answer now,
+    /// or never gets one.
     pub fn answers_are_in(&mut self) {
+        if let Some(Question::Printed(question)) = self.owed.pop_front() {
+            self.cells_caught_up(question);
+            return;
+        }
         self.answers_in = true;
         self.probe = None;
         self.settle_if_known();
@@ -382,11 +434,16 @@ impl State {
 
     // ---- the link ----------------------------------------------------------------------
 
-    pub fn open_link(&mut self) -> u32 {
+    /// `None` when there is one to this address.
+    pub fn open_link(&mut self, to: &Address) -> Option<u32> {
+        if self.link.as_ref().is_some_and(|link| link.to == *to) {
+            return None;
+        }
         self.close_link();
         let session = next(&mut self.sessions);
-        self.link = Some(Link { session, first: None, asked: None, stage: Stage::Opening });
-        session
+        let (to, stage) = (to.clone(), Stage::Opening);
+        self.link = Some(Link { session, to, first: None, asked: None, stage });
+        Some(session)
     }
 
     pub fn close_link(&mut self) {
@@ -398,6 +455,7 @@ impl State {
             if let Stage::Ready(over, _) = &link.stage {
                 over.hang_up();
             }
+            self.cells_over();
         }
     }
 
@@ -491,14 +549,14 @@ impl State {
         }
     }
 
-    /// Sends over the link. Where that can't be done there is no link any more.
+    /// Sends over the link. Where the terminal doesn't read, there is no link any more.
     fn say(&mut self, message: &[u8]) {
         self.say_with(message, None);
     }
 
     fn say_with(&mut self, message: &[u8], attached: Option<BorrowedFd<'_>>) {
         let Some((over, _)) = self.ready_link() else { return };
-        self.link_broken |= over.send(message, attached.as_slice()) != Sent::Yes;
+        self.link_broken |= over.say(message, attached.as_slice()) == Sent::Full;
     }
 
     /// Called at the end of each turn under the lock.
@@ -664,7 +722,7 @@ impl State {
 
     /// Goes another way with pictures whose buffers don't come. Answers when to look again.
     pub fn overdue(&mut self, now: Instant, limit: Duration) -> Option<Instant> {
-        let mut first: Option<Instant> = None;
+        let mut first = self.cells_overdue(now, limit);
         let mut late = Vec::new();
         for (&id, p) in &mut self.pictures {
             let Some(at) = p.asked.map(|asked| asked.at + limit) else { continue };

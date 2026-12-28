@@ -6,8 +6,9 @@ use std::time::Duration;
 use crate::Size;
 use crate::core::ui::WidgetId;
 use crate::core::{App, Ui};
-use crate::terminal::pictures::{Can, Colors, Format, Frames, GRACE, Pictures, Still, Ways};
-use crate::terminal::{KeyParser, Presenter, Terminal, Waker};
+use crate::terminal::pictures::cells::Screen;
+use crate::terminal::pictures::{Ask, Can, Colors, Format, Frames, GRACE, Pictures, Still, Ways};
+use crate::terminal::{KeyParser, Presenter, Terminal, caps};
 
 /// Names a picture of one [`Ui`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -43,8 +44,11 @@ pub struct Graphics {
 /// A [`Ui`]'s pictures. The terminal is asked nothing about them before an app wants one.
 #[derive(Default)]
 pub(super) struct Gallery {
-    pictures: Option<Pictures>,
-    ways: Ways,
+    /// There from the start, for the screen itself may go the ways pictures do.
+    pictures: Pictures,
+    wanted: bool,
+    /// The app wants the screen itself printed.
+    printed: bool,
     /// When the terminal has had its time to answer.
     until: Option<Duration>,
     /// Which widgets have which pictures on the screen.
@@ -67,11 +71,19 @@ impl Brush<'_> {
     }
 }
 
+/// The terminal's program and kind, by the names it gave them.
+fn names(terminal: Option<&dyn Terminal>) -> (Option<String>, Option<String>) {
+    match terminal.and_then(Terminal::identity) {
+        Some(its) => (its.term_program, its.term),
+        None => (std::env::var("TERM_PROGRAM").ok(), std::env::var("TERM").ok()),
+    }
+}
+
 impl Gallery {
     pub fn brush(&mut self) -> Option<Brush<'_>> {
         let painted = &mut self.painted;
         painted.clear();
-        self.pictures.as_ref().map(|pictures| Brush { pictures, painted })
+        self.wanted.then_some(Brush { pictures: &self.pictures, painted })
     }
 
     /// The widget has painted: all of itself, or only what `changed`.
@@ -86,31 +98,38 @@ impl Gallery {
         }
     }
 
-    /// Asks the terminal behind `presenter`, if there are pictures to show in it.
-    pub fn connect(
-        &mut self,
-        presenter: &Presenter,
-        waker: Waker,
-        now: Duration,
-    ) -> Option<Pictures> {
-        let pictures = self.pictures.as_ref()?;
-        pictures.connect(presenter.graphics(), waker);
-        self.until = Some(now + GRACE);
-        Some(pictures.clone())
+    /// What the screen goes over.
+    pub fn screen(&self) -> Screen {
+        Screen::new(self.pictures.clone())
     }
 
-    pub fn suspend(&self) {
-        if let Some(pictures) = &self.pictures {
-            pictures.suspend();
+    /// Asks the terminal behind `presenter` what it can.
+    pub fn connect(&mut self, presenter: &Presenter, terminal: &dyn Terminal, now: Duration) {
+        let what = self.questions(Some(terminal));
+        self.pictures.connect(presenter.graphics(), terminal.waker(), what);
+        self.until = self.wanted.then(|| now + GRACE);
+    }
+
+    fn questions(&self, terminal: Option<&dyn Terminal>) -> Ask {
+        if self.wanted {
+            return Ask::All;
+        }
+        let (program, term) = names(terminal);
+        if self.printed || caps::prints_questions(program.as_deref(), term.as_deref()) {
+            Ask::Nothing
+        } else {
+            Ask::Link
         }
     }
 
-    pub fn entered(&mut self, same: bool, now: Duration) {
-        if let Some(pictures) = &self.pictures {
-            pictures.entered(same);
-            if !same {
-                self.until = Some(now + GRACE);
-            }
+    pub fn suspend(&self) {
+        self.pictures.suspend();
+    }
+
+    pub fn entered(&mut self, same: bool, terminal: Option<&dyn Terminal>, now: Duration) {
+        self.pictures.entered(same, self.questions(terminal));
+        if !same {
+            self.until = self.wanted.then(|| now + GRACE);
         }
     }
 
@@ -119,15 +138,8 @@ impl Gallery {
         if !parser.has_replies() {
             return;
         }
-        let Some(pictures) = &self.pictures else {
-            while parser.take_reply().is_some() {}
-            return;
-        };
-        let (program, term) = match terminal.identity() {
-            Some(its) => (its.term_program, its.term),
-            None => (std::env::var("TERM_PROGRAM").ok(), std::env::var("TERM").ok()),
-        };
-        pictures.hear(parser, program.as_deref(), term.as_deref());
+        let (program, term) = names(Some(terminal));
+        self.pictures.hear(parser, program.as_deref(), term.as_deref());
     }
 
     /// When to look at the terminal's answers again.
@@ -137,20 +149,18 @@ impl Gallery {
 
     /// Stops waiting for the terminal when its time is up.
     fn tick(&mut self, now: Duration) {
-        let Some(pictures) = self.pictures.as_ref().filter(|_| self.until.is_some()) else {
-            return;
-        };
-        let over = self.until.is_some_and(|until| until <= now);
+        let Some(until) = self.until else { return };
+        let over = until <= now;
         if over {
-            pictures.give_up_waiting();
+            self.pictures.give_up_waiting();
         }
-        if over || !pictures.waiting() {
+        if over || !self.pictures.waiting() {
             self.until = None;
         }
     }
 
     fn colors(&self) -> Colors {
-        self.pictures.as_ref().map_or(Colors::Blocks, |pictures| pictures.can().colors)
+        self.pictures.can().colors
     }
 }
 
@@ -192,20 +202,25 @@ impl<A: App> Ui<A> {
 
     /// Which ways pictures may go to the terminal, to rule one out.
     pub fn allow_pictures(&mut self, ways: Ways) {
-        self.gallery.ways = ways;
-        if let Some(pictures) = &self.gallery.pictures {
-            pictures.allow(ways);
+        self.gallery.pictures.allow(ways);
+    }
+
+    /// Whether the screen may go to the terminal as cells in memory both have, which it does
+    /// where the terminal knows how unless this says no. It looks the same either way; as
+    /// escape codes it can be recorded.
+    pub fn allow_shared_cells(&mut self, allowed: bool) {
+        self.gallery.pictures.allow_cells(allowed);
+        if std::mem::replace(&mut self.gallery.printed, !allowed) && allowed {
+            // it may not have been asked for them yet
+            self.connect_pictures();
         }
     }
 
     fn pictures(&mut self) -> &Pictures {
-        if self.gallery.pictures.is_none() {
-            let pictures = Pictures::default();
-            pictures.allow(self.gallery.ways);
-            self.gallery.pictures = Some(pictures);
+        if !std::mem::replace(&mut self.gallery.wanted, true) {
             self.connect_pictures();
         }
-        self.gallery.pictures.as_ref().expect("made above")
+        &self.gallery.pictures
     }
 
     /// Once the widgets have run: asks the terminal what it can if one of them wants to know.
@@ -218,16 +233,14 @@ impl<A: App> Ui<A> {
 
     /// Before a frame: marks the widgets whose pictures look different now.
     pub(super) fn follow_pictures(&mut self) {
-        if self.gallery.pictures.is_none() {
+        if !self.gallery.wanted {
             return;
         }
         self.gallery.tick(self.now());
         let colors = self.gallery.colors();
         self.store.looks.graphics = Graphics { colors, cell: self.cell_pixels() };
         let mut news = std::mem::take(&mut self.gallery.news);
-        if let Some(pictures) = &self.gallery.pictures {
-            pictures.take_news(&mut news);
-        }
+        self.gallery.pictures.take_news(&mut news);
         for at in 0..self.gallery.shown.len() {
             let (picture, by) = self.gallery.shown[at];
             if news.contains(&picture) {

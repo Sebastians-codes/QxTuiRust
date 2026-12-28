@@ -16,6 +16,7 @@ use crate::{Color, Rect, Size};
 
 mod blocks;
 mod card;
+pub mod cells;
 mod deflate;
 mod frames;
 mod kitty;
@@ -31,6 +32,7 @@ mod work;
 pub use card::{Card, CardFrame, CardFrames, CardRing, Target};
 pub use frames::{Frame, Frames, Rows, Shown, Wait};
 use memory::Files;
+pub use state::Ask;
 use state::State;
 
 /// The protocol's name, as programs ask for it and terminals answer.
@@ -196,13 +198,18 @@ impl Pictures {
         });
     }
 
+    /// Whether the screen itself may go over memory the terminal shares, where it does.
+    pub fn allow_cells(&self, allowed: bool) {
+        self.0.with(|state| state.allow_cells(allowed));
+    }
+
     /// There is a terminal, which was just entered: asks what it can. `waker` is used when a
     /// picture's cells have to be painted again.
-    pub fn connect(&self, output: GraphicsOut, waker: Waker) {
+    pub fn connect(&self, output: GraphicsOut, waker: Waker, what: Ask) {
         self.0.with(|state| {
             state.output = Some(output);
             state.waker = Some(waker);
-            state.ask();
+            state.ask_for(what);
         });
     }
 
@@ -211,17 +218,22 @@ impl Pictures {
         self.0.with(|state| {
             state.away = true;
             state.stirred = true;
+            state.drop_cells();
+            // whoever has the terminal then may read the answers
+            state.owed.clear();
         });
     }
 
-    /// The terminal was entered again. Unless it is the `same`, nothing known of it holds.
-    pub fn entered(&self, same: bool) {
+    /// The terminal was entered again. Unless it is the `same`, nothing known of it holds and it
+    /// is asked `what` it can.
+    pub fn entered(&self, same: bool, what: Ask) {
         self.0.with(|state| {
             state.away = false;
             state.forget_images();
             if !same {
                 state.close_link();
-                state.ask();
+                state.owed.clear();
+                state.ask_for(what);
             }
         });
     }
@@ -246,7 +258,8 @@ impl Pictures {
 
     fn follow(&self, state: &mut State, value: &[u8]) {
         let Some(address) = link::Address::read(value) else { return };
-        let session = state.open_link();
+        // asked twice it says the same twice
+        let Some(session) = state.open_link(&address) else { return };
         let shared = self.0.clone();
         let thread = std::thread::Builder::new().name("qxtui-pictures".into());
         if thread.spawn(move || link::follow(&shared, &address, session)).is_err() {

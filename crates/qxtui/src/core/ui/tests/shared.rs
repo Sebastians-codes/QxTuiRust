@@ -1,0 +1,578 @@
+//! One script, drawn every way a terminal can take it: as escape codes, as cells in memory both
+//! have, and with changes from one to the other at any moment. What is in front of the user is
+//! always a frame the app drew, never an older one than before, and the newest at rest.
+
+use std::process::Command;
+use std::time::Instant;
+
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+use super::orders::Rng;
+use super::*;
+use crate::anim::Clock;
+use crate::core::{ContextMenu, MenuItem};
+use crate::render::{Caret, CaretShape, Style, TextStyle};
+use crate::terminal::pictures::tests::far::{Cards, Far, Fault, Manner, Zemes};
+use crate::terminal::pictures::tests::glass::Counts;
+use crate::terminal::{HeadlessHandle, HeadlessTerminal};
+use crate::testing::ScreenCell;
+use crate::{Color, Point};
+
+const SCREEN: Size = Size::new(40, 12);
+const LABELS: usize = 3;
+/// Longer than a machine with much else to do takes for an answer.
+const LONG: Duration = Duration::from_secs(20);
+
+struct Plain;
+
+impl App for Plain {
+    type Msg = u32;
+
+    fn update(&mut self, _ui: &mut Ui<Self>, _msg: u32) {}
+}
+
+/// Lines in every look there is, from `top` on. What stands in one hangs on its number and on
+/// how often it was changed.
+struct Page {
+    top: i32,
+    changes: [u32; 32],
+    painted: Option<i32>,
+}
+
+impl Styled for Page {}
+
+impl Widget<Plain> for Page {
+    type Event = ();
+
+    fn paint(&mut self, cx: &View<'_, Plain>, canvas: &mut Canvas<'_>) {
+        if let Some(was) = self.painted.replace(self.top)
+            && cx.intact()
+        {
+            canvas.scroll_hint(self.top - was);
+        }
+        canvas.fill(Color::DEFAULT);
+        for y in 0..canvas.height() {
+            let line = self.top + y;
+            let changes = self.changes[line.rem_euclid(32) as usize];
+            let mut rng = Rng((line as u64) << 32 | u64::from(changes));
+            let mut x = 0;
+            while x < canvas.width() {
+                x += piece(&mut rng, canvas, x, y).max(1) + rng.below(4) as i32;
+            }
+        }
+    }
+}
+
+fn piece(rng: &mut Rng, canvas: &mut Canvas<'_>, x: i32, y: i32) -> i32 {
+    const PIECES: [&str; 8] = ["line", "漢字", "a", "🙂", "one two", "   ", "é", "xxxxxxxx"];
+    const COLORS: [Color; 5] = [
+        Color::DEFAULT,
+        Color::palette(3),
+        Color::rgb(10, 200, 30),
+        Color::palette(200),
+        Color::rgb(0, 0, 0),
+    ];
+    let mut color = || COLORS[rng.below(5) as usize];
+    let (style, line) = (TextStyle { fg: color(), bg: color(), bold: false }, color());
+    let columns = canvas.text(x, y, PIECES[rng.below(8) as usize], style);
+    let mut looks = Style::NONE;
+    if rng.one_in(3) {
+        looks = looks.with(Style::from_bits(1 << rng.below(8)));
+        looks = looks.with(Style::from_bits(1 << rng.below(8)));
+    }
+    for x in x..x + columns {
+        if let Some(cell) = canvas.cell(x, y) {
+            cell.set_style(looks);
+        }
+    }
+    if rng.one_in(3) {
+        canvas.underline(x, y, columns, line);
+    }
+    columns
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Act {
+    Say(usize, u64),
+    Change(i32),
+    Scroll(i32),
+    Open(Point, u32),
+    Close,
+    CloseAll,
+    Caret(Option<Caret>),
+    Resize(Size),
+    /// Another program gets the terminal; with true the screen stays up.
+    Away(bool),
+    Reattach,
+    Turn,
+    Rest,
+}
+
+fn script(rng: &mut Rng) -> Vec<Act> {
+    let mut size = SCREEN;
+    let mut acts = Vec::new();
+    for _ in 0..20 + rng.below(30) {
+        let mut at = |past: i32| {
+            let mut side = |of: i32| rng.below((of + past) as u64) as i32;
+            Point::new(side(size.w), side(size.h))
+        };
+        let (near, far) = (at(0), at(4));
+        acts.push(match rng.below(60) {
+            0..=6 => Act::Say(rng.below(LABELS as u64) as usize, rng.below(1000)),
+            7..=13 => Act::Change(rng.below(32) as i32),
+            14..=21 => Act::Scroll(rng.below(7) as i32 - 3),
+            22..=25 => Act::Open(near, 1 + rng.below(3) as u32),
+            26 | 27 => Act::Close,
+            28 => Act::CloseAll,
+            29..=32 => {
+                let shape = [CaretShape::Block, CaretShape::Underline, CaretShape::Bar];
+                let shape = shape[rng.below(3) as usize];
+                let caret = Caret { x: far.x, y: far.y, shape, blink: rng.one_in(2) };
+                Act::Caret((!rng.one_in(4)).then_some(caret))
+            }
+            33 | 34 => {
+                size = Size::new(1 + rng.below(50) as i32, 1 + rng.below(16) as i32);
+                Act::Resize(size)
+            }
+            35 => Act::Away(rng.one_in(2)),
+            36 if rng.one_in(2) => Act::Reattach,
+            37..=43 => Act::Rest,
+            _ => Act::Turn,
+        });
+    }
+    acts.push(Act::Rest);
+    acts
+}
+
+/// A screen as a user sees it.
+#[derive(Clone, Debug, PartialEq)]
+struct Sight {
+    size: Size,
+    cells: Vec<ScreenCell>,
+    caret: Option<(i32, i32)>,
+}
+
+impl Sight {
+    fn drawn(ui: &Ui<Plain>) -> Self {
+        let cells = ui.screen();
+        let size = Size::new(cells.width(), cells.height());
+        let at = |i: i32| ScreenCell::printed(cells, i % size.w, i / size.w).seen();
+        let caret = ui.renderer.caret;
+        let caret = caret.map(|c| (c.x.clamp(0, size.w - 1), c.y.clamp(0, size.h - 1)));
+        Self { size, cells: (0..size.w * size.h).map(at).collect(), caret }
+    }
+
+    fn shown(screen: &TerminalScreen) -> Self {
+        Self {
+            size: Size::new(screen.width(), screen.height()),
+            cells: screen.cells().iter().map(|cell| cell.seen()).collect(),
+            caret: screen.caret().map(|(x, y, _)| (x, y)),
+        }
+    }
+
+    /// Where the two differ.
+    fn unlike(&self, other: &Self) -> String {
+        if (self.size, self.caret) != (other.size, other.caret) {
+            let two = [(self.size, self.caret), (other.size, other.caret)];
+            return format!("size and caret {two:?}");
+        }
+        let at = self.cells.iter().zip(&other.cells).position(|(a, b)| a != b);
+        at.map_or("nothing".into(), |at| {
+            let place = (at as i32 % self.size.w, at as i32 / self.size.w);
+            format!("{place:?}: {:?}, {:?}", self.cells[at], other.cells[at])
+        })
+    }
+}
+
+struct Play {
+    ui: Ui<Plain>,
+    handle: HeadlessHandle,
+    far: Far,
+    page: Id<Page>,
+    labels: Vec<Id<Label>>,
+    menus: Vec<WidgetId>,
+    /// The frames drawn that the user has not seen a later one than.
+    drawn: Vec<Sight>,
+    /// The terminal's own screen was changed by another than the app: until it shows the newest
+    /// frame it may show anything.
+    loose: bool,
+    /// How many frames it was told of over its connection.
+    frames: usize,
+    allowed: bool,
+    /// Nothing goes wrong, so at rest the cells have to come from shared memory.
+    shares: bool,
+    /// How often there was nothing to do before something came.
+    waits: usize,
+}
+
+fn manner(zemes: Zemes) -> Manner {
+    Manner {
+        kitty: false,
+        files: false,
+        zemes,
+        cards: Cards::No,
+        silent: false,
+        only_whole: false,
+        cells: true,
+    }
+}
+
+impl Play {
+    fn new(zemes: Zemes, scroll: bool) -> Self {
+        let mut ui = Ui::new(SCREEN.w, SCREEN.h);
+        ui.set_clock(Clock::Virtual(Duration::ZERO));
+        ui.set_hardware_scroll(scroll);
+        let mut settings = ui.overlay_settings();
+        settings.animate = false;
+        ui.set_overlay_settings(settings);
+        let root = ui.root(Container::column());
+        let mut label = |n| {
+            let label = ui.add(root, Label::new(format!("row {n}")));
+            ui.style_mut(label).unwrap().height = Some(1);
+            label
+        };
+        let labels = (0..LABELS).map(&mut label).collect();
+        let page = ui.add(root, Page { top: 0, changes: [0; 32], painted: None });
+        ui.style_mut(page).unwrap().grow = 1.0;
+        let terminal = HeadlessTerminal::new(SCREEN).unwrap();
+        let handle = terminal.handle();
+        handle.input(b"\x1bP>|foot(1.2)\x1b\\");
+        ui.connect(terminal).unwrap();
+        let mut far = Far::new(manner(zemes));
+        far.own = Some(TerminalScreen::new(SCREEN.w, SCREEN.h));
+        Self {
+            ui,
+            handle,
+            far,
+            page,
+            labels,
+            menus: Vec::new(),
+            drawn: Vec::new(),
+            loose: true,
+            frames: 0,
+            allowed: true,
+            shares: false,
+            waits: 0,
+        }
+    }
+
+    fn turn(&mut self) -> Result<(), String> {
+        self.ui.look_at_terminal();
+        self.ui.turn(&mut Plain);
+        self.ui.drain();
+        let drawn = Sight::drawn(&self.ui);
+        if self.drawn.last() != Some(&drawn) {
+            self.drawn.push(drawn);
+        }
+        self.arrive()
+    }
+
+    /// The terminal takes what was sent, and what it shows is looked at.
+    fn arrive(&mut self) -> Result<(), String> {
+        let out = self.handle.take_output();
+        let answers = self.far.take(&out);
+        if !answers.is_empty() {
+            self.handle.input(answers.as_bytes());
+        }
+        if let Some(broken) = self.far.broken().first() {
+            return Err(broken.clone());
+        }
+        let shown = Sight::shown(&self.far.visible());
+        let counts = self.far.counts();
+        let frames = counts.whole + counts.parts;
+        let told = std::mem::replace(&mut self.frames, frames) != frames;
+        let Some(newest) = self.drawn.last() else { return Ok(()) };
+        if told && shown != *newest {
+            return Err(format!("the frame that came is another one: {}", shown.unlike(newest)));
+        }
+        match self.drawn.iter().position(|drawn| *drawn == shown) {
+            Some(at) => {
+                self.drawn.drain(..at);
+                self.loose &= self.drawn.len() > 1;
+                Ok(())
+            }
+            None if self.loose => Ok(()),
+            None => Err(format!("nobody drew what is shown: {}", shown.unlike(newest))),
+        }
+    }
+
+    fn woken(&self, limit: Duration) -> bool {
+        let fds = self.ui.terminal_fds();
+        let mut fds: Vec<_> =
+            fds.iter().flatten().map(|fd| PollFd::new(fd, PollFlags::IN)).collect();
+        assert!(!fds.is_empty(), "nothing to sleep on");
+        let limit = Timespec::try_from(limit).unwrap();
+        poll(&mut fds, Some(&limit)).unwrap() > 0
+    }
+
+    /// Runs as an app does, a turn for each reason there is, until `done` or for too long.
+    fn until(&mut self, done: impl Fn(&Self) -> bool) -> Result<(), String> {
+        let end = Instant::now() + LONG;
+        for _ in 0..500 {
+            if !self.woken(Duration::ZERO) {
+                match self.ui.sleep_limit() {
+                    Some(limit) => self.ui.clock_mut().advance(limit),
+                    None if done(self) => return Ok(()),
+                    None => {
+                        self.waits += 1;
+                        while !self.woken(Duration::from_millis(5)) {
+                            // the terminal does some things without a word to the app
+                            if done(self) {
+                                return Ok(());
+                            }
+                            if Instant::now() > end {
+                                let stands = self.stands();
+                                return Err(format!("nothing wakes the app any more: {stands}"));
+                            }
+                        }
+                    }
+                }
+            }
+            self.turn()?;
+        }
+        Err("the app never sleeps".into())
+    }
+
+    fn settled(&self) -> bool {
+        self.drawn.last().is_some_and(|newest| Sight::shown(&self.far.visible()) == *newest)
+    }
+
+    fn stands(&self) -> String {
+        let shown = Sight::shown(&self.far.visible());
+        let unlike = self.drawn.last().map(|drawn| shown.unlike(drawn));
+        format!("{unlike:?}, {} drawn, loose {}", self.drawn.len(), self.loose)
+    }
+
+    /// Answers what is shown once nothing happens any more.
+    fn rest(&mut self) -> Result<Sight, String> {
+        self.until(|play| (!play.shares || play.far.shows_cells()) && play.settled())?;
+        // it may have been drawn before as well, with another in between
+        self.drawn.drain(..self.drawn.len() - 1);
+        self.loose = false;
+        let (shape, caret) = (self.far.visible().caret(), self.ui.renderer.caret);
+        if shape.map(|c| c.2) != caret.map(Caret::decscusr) {
+            return Err(format!("the caret {caret:?} is shown as {shape:?}"));
+        }
+        Ok(self.drawn[0].clone())
+    }
+
+    fn act(&mut self, act: Act) -> Result<Option<Sight>, String> {
+        let ui = &mut self.ui;
+        match act {
+            Act::Say(row, n) => {
+                let fill = if n % 3 == 0 { "漢" } else { "x" };
+                let text = format!("new {n:03} {}", fill.repeat(n as usize % 20));
+                ui.get_mut(self.labels[row]).unwrap().set_text(&text);
+            }
+            Act::Change(line) => ui.get_mut(self.page).unwrap().changes[line as usize] += 1,
+            Act::Scroll(by) => ui.get_mut(self.page).unwrap().top += by,
+            Act::Open(at, items) => {
+                let items = (0..items).map(|i| MenuItem::new(format!("item {i}"), i)).collect();
+                self.menus.push(ui.open(ContextMenu::new(items, at)).into());
+            }
+            Act::Close => self.menus.pop().into_iter().for_each(|menu| ui.close(menu)),
+            Act::CloseAll => self.menus.drain(..).for_each(|menu| ui.close(menu)),
+            Act::Caret(caret) => {
+                ui.renderer.caret = caret;
+                // a frame though no widget paints
+                ui.unsent = true;
+            }
+            Act::Resize(size) => {
+                self.handle.resize(size);
+                self.far.own.as_mut().unwrap().resize(size.w, size.h);
+                self.loose = true;
+            }
+            Act::Away(keep) => {
+                ui.run_external(&mut Command::new("true"), keep);
+                self.loose = true;
+                self.arrive()?;
+            }
+            Act::Reattach => {
+                ui.reattach();
+                self.loose = true;
+                self.arrive()?;
+            }
+            Act::Turn => self.turn()?,
+            Act::Rest => return self.rest().map(Some),
+        }
+        Ok(None)
+    }
+
+    /// Something goes wrong, or another way is wanted.
+    fn trouble(&mut self, rng: &mut Rng) {
+        let fault = match rng.below(15) {
+            0 => Fault::Refuse,
+            1 if rng.one_in(3) => Fault::Misfit,
+            2 => Fault::TakeBack,
+            3..=5 => Fault::Move,
+            6 => Fault::Unwatched,
+            7 => Fault::HangUp,
+            8 | 9 => Fault::Keep,
+            10 => Fault::Hide,
+            _ => {
+                self.allowed = !self.allowed;
+                self.ui.allow_shared_cells(self.allowed);
+                return;
+            }
+        };
+        if fault == Fault::HangUp && self.far.shows_cells() {
+            // on its way back to escape codes the app may have printed a later frame than the
+            // cells the terminal now puts over it
+            let own = Sight::shown(self.far.own.as_ref().unwrap());
+            self.loose |= self.drawn.contains(&own);
+        }
+        self.far.fail(fault);
+        if fault == Fault::HangUp {
+            self.far.looked();
+        }
+    }
+
+    /// The app ends.
+    fn end(mut self) -> Result<Counts, String> {
+        drop(self.ui);
+        self.far.take(&self.handle.take_output());
+        match self.far.broken().first() {
+            Some(broken) => Err(broken.clone()),
+            None if self.far.shows_cells() => Err("the cells outlive the app".into()),
+            None => Ok(self.far.counts()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    Printed,
+    Shared(Zemes),
+    /// From one to the other, and with everything that goes wrong on the way.
+    Changing(Zemes),
+}
+
+const WAYS: [Way; 5] = [
+    Way::Printed,
+    Way::Shared(Zemes::Here),
+    Way::Shared(Zemes::Elsewhere),
+    Way::Changing(Zemes::Here),
+    Way::Changing(Zemes::Elsewhere),
+];
+
+/// Answers what was in front of the user at each rest.
+fn play(seed: u64, way: Way) -> Result<(Vec<Sight>, Counts), String> {
+    let mut rng = Rng(seed);
+    let scroll = rng.one_in(2);
+    let acts = script(&mut rng);
+    let zemes = match way {
+        Way::Printed => Zemes::No,
+        Way::Shared(zemes) | Way::Changing(zemes) => zemes,
+    };
+    let mut play = Play::new(zemes, scroll);
+    play.shares = matches!(way, Way::Shared(_));
+    let mut rests = Vec::new();
+    for (at, act) in acts.into_iter().enumerate() {
+        let failed = |what| format!("seed {seed}, {way:?}, step {at} {act:?}: {what}");
+        if matches!(way, Way::Changing(_)) && at > 0 && rng.one_in(6) {
+            play.trouble(&mut rng);
+        }
+        rests.extend(play.act(act).map_err(failed)?);
+    }
+    let counts = play.end().map_err(|what| format!("seed {seed}, {way:?}, the end: {what}"))?;
+    Ok((rests, counts))
+}
+
+#[test]
+fn every_way_shows_the_same_screen() {
+    const SEEDS: u64 = 240;
+    const THREADS: u64 = 8;
+    let run = |first: u64| -> Result<[Counts; 5], String> {
+        let mut all = [Counts::default(); 5];
+        for seed in (first..SEEDS).step_by(THREADS as usize) {
+            let mut printed = None;
+            for (all, way) in all.iter_mut().zip(WAYS) {
+                let (rests, counts) = play(seed, way)?;
+                all.add(counts);
+                let printed = printed.get_or_insert_with(|| rests.clone());
+                if let Some(at) = printed.iter().zip(&rests).position(|(a, b)| a != b) {
+                    let unlike = printed[at].unlike(&rests[at]);
+                    return Err(format!("seed {seed}, {way:?}, rest {at}: {unlike}"));
+                }
+            }
+        }
+        Ok(all)
+    };
+    let mut all = [Counts::default(); 5];
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..THREADS).map(|first| scope.spawn(move || run(first))).collect();
+        for thread in threads {
+            let some = thread.join().unwrap().unwrap_or_else(|what| panic!("{what}"));
+            all.iter_mut().zip(some).for_each(|(all, some)| all.add(some));
+        }
+    });
+    println!("{all:#?}");
+    let [printed, shared @ .., here, elsewhere] = all;
+    assert_eq!(printed.whole + printed.parts, 0);
+    // about half of what the scripts come to, for some of it hangs on who is first
+    for counts in shared {
+        assert!(counts.whole > 250 && counts.parts > 500 && counts.moves > 180, "{counts:?}");
+        assert!(counts.lined > 700 && counts.copied > 180 && counts.torn > 10, "{counts:?}");
+    }
+    for counts in [here, elsewhere] {
+        assert!(counts.whole > 150 && counts.parts > 120 && counts.moves > 40, "{counts:?}");
+        assert!(counts.lined > 250 && counts.copied > 80 && counts.torn > 5, "{counts:?}");
+        assert!(counts.printed > 50 && counts.kept > 50, "{counts:?}");
+    }
+}
+
+/// An app at rest on cells from shared memory.
+fn sharing() -> Play {
+    let mut play = Play::new(Zemes::Here, true);
+    play.shares = true;
+    play.rest().unwrap();
+    play.shares = false;
+    play
+}
+
+impl Play {
+    /// The app goes back to escape codes, and the terminal hasn't read them yet.
+    fn on_the_way_back(&mut self) {
+        self.ui.allow_shared_cells(false);
+        for _ in 0..3 {
+            self.ui.turn(&mut Plain);
+            self.ui.drain();
+        }
+    }
+}
+
+#[test]
+fn a_new_size_refused_on_the_way_back_to_escape_codes_is_printed() {
+    let mut play = sharing();
+    play.on_the_way_back();
+    play.far.fail(Fault::Refuse);
+    play.ui.allow_shared_cells(true);
+    play.act(Act::Resize(Size::new(30, 10))).unwrap();
+    // the last cells, cut off, can look just as the new frame does
+    play.until(|play| !play.far.shows_cells()).unwrap();
+    play.rest().unwrap();
+    // and another size is asked for again
+    play.act(Act::Resize(SCREEN)).unwrap();
+    play.shares = true;
+    play.rest().unwrap();
+}
+
+#[test]
+fn a_lost_answer_on_the_way_back_to_escape_codes_is_not_waited_for() {
+    let mut play = sharing();
+    play.on_the_way_back();
+    assert_eq!(play.far.take(&play.handle.take_output()), "\x1b[?62;22c");
+    assert!(play.far.shows_cells());
+    play.until(|play| !play.far.shows_cells()).unwrap();
+    play.rest().unwrap();
+}
+
+#[test]
+fn buffers_for_cells_that_never_come_are_not_waited_for() {
+    let mut play = sharing();
+    play.far.fail(Fault::Ignore);
+    play.act(Act::Resize(Size::new(30, 10))).unwrap();
+    // the last cells, cut off, can look just as the new frame does
+    play.until(|play| !play.far.shows_cells()).unwrap();
+    play.rest().unwrap();
+}

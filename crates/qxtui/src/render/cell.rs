@@ -195,6 +195,12 @@ impl Cell {
     /// The bits of the last word that [`Cell::may_be_past_bmp`] looks at.
     pub(super) const PAST_BMP: u32 = CHAR & !0xFFFF;
 
+    /// The cell as a terminal reads it from shared memory, but for what it says of its
+    /// neighbours.
+    pub(super) const fn numbers(&self) -> [u32; 3] {
+        [self.fg.raw() as u32, self.bg.raw() as u32, self.glyph]
+    }
+
     /// `==` without a branch per field, for the loops that compare whole screens.
     pub(super) const fn equals(&self, o: &Cell) -> bool {
         (self.fg.raw() ^ o.fg.raw() | self.bg.raw() ^ o.bg.raw()) == 0 && self.glyph == o.glyph

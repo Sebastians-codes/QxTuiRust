@@ -1128,6 +1128,8 @@ fn port(script: &Script) -> Reply {
                 );
                 let headless = HeadlessTerminal::new(size).expect("a terminal");
                 terminal = Some(headless.handle());
+                // the other side knows of no such question
+                ui.allow_shared_cells(false);
                 ui.connect(Scripted(headless, app.log.clone())).expect("connects");
                 ui.hold_jobs();
                 // the other side's terminal is entered by its run, which a script has none of

@@ -8,7 +8,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 
 use rustix::fs::{FileType, FlockOperation, Mode, OFlags, SealFlags};
@@ -62,6 +62,58 @@ impl Mapped {
     pub fn bytes_mut(&mut self) -> &mut [u8] {
         // SAFETY: as in `bytes`, and borrowed exclusively.
         unsafe { std::slice::from_raw_parts_mut(self.start.as_ptr(), self.len) }
+    }
+
+    /// The same as whole numbers of four bytes.
+    pub fn numbers(&self) -> &[u32] {
+        // SAFETY: as in `bytes`; a mapping begins on a page, and any four bytes are a number.
+        unsafe { std::slice::from_raw_parts(self.start.as_ptr().cast(), self.len / 4) }
+    }
+
+    pub fn numbers_mut(&mut self) -> &mut [u32] {
+        // SAFETY: as in `numbers`, and borrowed exclusively.
+        unsafe { std::slice::from_raw_parts_mut(self.start.as_ptr().cast(), self.len / 4) }
+    }
+
+    /// Writes which frame lies here into the first eight bytes, where the other side looks before
+    /// and after it reads. 0 is on its way before anything written later, any other number only
+    /// once all that was written earlier is.
+    ///
+    /// # Panics
+    /// When the memory is shorter than that.
+    pub fn set_frame(&mut self, frame: u64) {
+        assert!(self.len >= 8);
+        // SAFETY: the first eight bytes, at the start of a page and borrowed exclusively; the
+        // other side only reads them.
+        let number = unsafe { AtomicU64::from_ptr(self.start.as_ptr().cast()) };
+        if frame == 0 {
+            number.store(0, Ordering::Relaxed);
+            fence(Ordering::Release);
+        } else {
+            number.store(frame, Ordering::Release);
+        }
+    }
+
+    /// Which frame lies here, as the other side reads it before and after the rest.
+    #[cfg(test)]
+    pub fn frame(&self) -> u64 {
+        assert!(self.len >= 8);
+        fence(Ordering::Acquire);
+        // SAFETY: as in `set_frame`; it is only read.
+        unsafe { AtomicU64::from_ptr(self.start.as_ptr().cast()) }.load(Ordering::Acquire)
+    }
+
+    /// Writes where the cursor stands, if it shows, into the eight bytes behind the frame's
+    /// number, all of them at once: for whoever reads the screen without being told of frames.
+    ///
+    /// # Panics
+    /// When the memory is shorter than that.
+    pub fn set_cursor(&mut self, cursor: Option<(u16, u16)>) {
+        assert!(self.len >= 16);
+        let value = cursor.map_or(0, |(x, y)| u64::from(x) | u64::from(y) << 16 | 1 << 32);
+        // SAFETY: as in `set_frame`, eight bytes further on.
+        let place = unsafe { AtomicU64::from_ptr(self.start.as_ptr().add(8).cast()) };
+        place.store(value, Ordering::Relaxed);
     }
 }
 
