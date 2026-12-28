@@ -466,10 +466,12 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   `Widgets/Modal.cs`, `HandleKey`, a C# bug). The overlays hear a key before the focused widget,
   and a dimming or clearing modal swallows all of them, so its own text field cannot be typed
   into. In the port the focused widget is offered the key just before the overlay it is inside,
-  which gets only what it leaves: digits go into a field instead of pressing a chip. Nothing
+  which gets only what it leaves: digits go into a field instead of pressing a chip, and Ctrl+C
+  and Ctrl+A copy from and select in the widget. Nothing
   behind a modal hears a key, as before. The scripts give the original the same order
   (`parity/oracle/Screens.cs`, `FocusedFirst`).
-  Test: `a_field_in_a_modal_is_typed_into`. Asked for by the overseer.
+  Tests: `a_field_in_a_modal_is_typed_into`, `a_field_in_a_modal_is_copied_from`. Asked for by
+  the overseer.
 
 ## Overlays, as they look
 

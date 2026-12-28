@@ -203,7 +203,7 @@ internal static class Screens
                 var overlay = stack[i];
                 if (overlay == around)
                 {
-                    if (To(focused, key)) return true;
+                    if (To(focused, key) || SelectionKey(App, key, focused)) return true;
                     offered = true;
                     if (i >= stack.Count || stack[i] != overlay) continue;
                 }
@@ -215,7 +215,8 @@ internal static class Screens
                 return true;
             }
             if (App.Focused is { } now && !(offered && now == focused) && To(now, key)) return true;
-            if (App.Focused is { } selectable && SelectionKey(App, key, selectable)) return true;
+            if (App.Focused is { } selectable && !(offered && selectable == focused)
+                && SelectionKey(App, key, selectable)) return true;
             App.OnKey!(key);
             return true;
         }
