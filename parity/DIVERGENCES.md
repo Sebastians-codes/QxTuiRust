@@ -317,7 +317,9 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   starts a file without a base from `NightRgb`). The user's decision: the port's default, and
   what such a file starts from, is VeryVague, as in Edi. `"base": "night-rgb"` asks for the old
   start. Where a file on VeryVague sets its panel, the overlay's and the named grounds follow it.
-  The parity scripts and benchmarks name the C#'s themes themselves. Tests:
+  The parity scripts and benchmarks name the C#'s themes themselves. Edi's `git.*` and
+  `debug.*` colours are not part of the theme here: they are the app's own, and an app adds
+  them. Tests:
   `very_vague_is_the_colours_written_here`,
   `a_light_file_without_a_base_gets_no_dark_ground`.
 - **A theme file may set `overlay`, and the general names without a dot** (`Line`, `Visual`,

@@ -107,7 +107,12 @@ pub fn parse(
 
     let own_panel = root.get("colors").or_else(|| root.get("colours")).is_some_and(|colors| {
         matches!(colors.value, Value::Object)
-            && colors.members().any(|(key, _)| canonical(&folded(key.trim())) == "panel")
+            && colors.members().any(|(key, value)| {
+                // "none" and what can't be read leave the panel as it was
+                canonical(&folded(key.trim())) == "panel"
+                    && (value.str().is_some_and(|s| s.starts_with('@'))
+                        || read_color(&value).is_some_and(|c| !c.is_default()))
+            })
     });
     // a light panel under an inherited dark ground would be unreadable
     if own_panel && theme == Theme::very_vague() {

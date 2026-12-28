@@ -370,8 +370,10 @@ fn a_light_file_without_a_base_gets_no_dark_ground() {
     let t = own.theme.unwrap();
     assert_eq!(t.overlay_ground(), hex(0xeeeeee));
     assert_eq!(t.named("Visual", ThemeRole::Faint), hex(0xdddddd));
-    let other = read(r##"{ "colors": { "text": "#ffffff" } }"##).theme.unwrap();
-    assert_eq!(other.overlay_ground(), hex(0x19191e), "no panel of its own");
+    for colors in [r##""text": "#ffffff""##, r#""panel": "none""#, r#""panel": "nonsense""#] {
+        let other = read(&format!("{{ \"colors\": {{ {colors} }} }}")).theme.unwrap();
+        assert_eq!(other.overlay_ground(), hex(0x19191e), "no panel of its own: {colors}");
+    }
 }
 
 #[test]

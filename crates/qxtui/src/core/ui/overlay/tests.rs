@@ -1983,7 +1983,7 @@ impl Widget<Shell> for Noise {
             let (ch, fg, bg) = self.rows[y as usize % self.rows.len()];
             for x in 0..size.w {
                 if let Some(at) = canvas.cell(x, y) {
-                    *at = Cell::new(if x % 3 == 0 { ch } else { '.' }, fg, bg);
+                    *at = Cell::new(if x % 3 == 0 || ch == ' ' { ch } else { '.' }, fg, bg);
                 }
             }
         }
@@ -1999,7 +1999,14 @@ fn below(seed: &mut u64, n: i32) -> i32 {
 
 #[test]
 fn composing_the_written_rows_gives_the_cells_of_composing_the_whole_screen() {
-    let colours = [Color::DEFAULT, Color::palette(1), Color::palette(236), Color::rgb(90, 60, 30)];
+    let light = Color::rgb(250, 250, 250);
+    let colours = [
+        Color::DEFAULT,
+        Color::palette(1),
+        Color::palette(236),
+        Color::rgb(90, 60, 30),
+        light,
+    ];
     for scenario in 0..300 {
         let mut seed = 0x9e37_79b9_u64 + scenario * 7919;
         let seed = &mut seed;
@@ -2022,8 +2029,10 @@ fn composing_the_written_rows_gives_the_cells_of_composing_the_whole_screen() {
             match act {
                 0..=2 => {
                     let row = below(seed, 12) as usize;
-                    let (fg, bg) = (below(seed, 4) as usize, below(seed, 4) as usize);
-                    let ch = char::from(b'a' + below(seed, 26) as u8);
+                    let (fg, bg) = (below(seed, 5) as usize, below(seed, 5) as usize);
+                    // blanks too: a shadow strip is drawn by what text it crosses
+                    let ch = [' ', char::from(b'a' + below(seed, 26) as u8)]
+                        [below(seed, 2) as usize];
                     rig.ui.get_mut(noise).unwrap().rows[row] = (ch, colours[fg], colours[bg]);
                     rig.ui.invalidate(noise);
                 }
@@ -2065,7 +2074,9 @@ fn composing_the_written_rows_gives_the_cells_of_composing_the_whole_screen() {
                     let mut theme = rig.ui.theme().clone();
                     theme.shadow_style =
                         [ShadowStyle::Block, ShadowStyle::Soft][below(seed, 2) as usize];
-                    theme.panel_bg = colours[below(seed, 4) as usize];
+                    theme.panel_bg = colours[below(seed, 5) as usize];
+                    theme.shadow = [None, Some(Color::rgb(150, 150, 150))]
+                        [below(seed, 2) as usize];
                     rig.ui.set_theme(theme);
                 }
                 12 => {

@@ -746,7 +746,7 @@ impl<A: App> Ui<A> {
 
         let mut placing = std::mem::take(&mut self.overlays.placing);
         self.place_layers(&mut placing);
-        let Ui { overlays, base, .. } = self;
+        let Ui { overlays, base, store, .. } = self;
         let passing = !overlays.ghosts.is_empty() || overlays.drag.is_some();
         let same = overlays.live && !passing && !overlays.passing && overlays.laid == placing;
         overlays.placing = std::mem::replace(&mut overlays.laid, placing);
@@ -765,6 +765,10 @@ impl<A: App> Ui<A> {
                 *written |= dirty;
             }
             layer.buf.clear_dirty();
+        }
+        let soft = store.theme.shadow_style == ShadowStyle::Soft;
+        if same && soft && !overlays.settings.original_look {
+            redo_whole_strips(&mut changed, &overlays.laid);
         }
         let back = overlays.back.as_mut().expect("made above");
         for (y, &written) in changed.iter().enumerate() {
@@ -885,6 +889,27 @@ impl<A: App> Ui<A> {
             let shade = shadow.then_some(Shade { theme, original });
             let on = Ground { color, within: rect };
             lay(back, &layer.buf, reveal(rect, layer.reveal), band, shade, on, rows);
+        }
+    }
+}
+
+/// How a soft shadow's right strip looks follows from all its cells as they are without a
+/// shadow, so a strip with one row to redo is redone whole.
+fn redo_whole_strips(changed: &mut [bool], laid: &[Placed]) {
+    let height = changed.len() as i32;
+    let mut grew = true;
+    // strips may share rows: one redone can pull in the next
+    while std::mem::take(&mut grew) {
+        for rect in laid.iter().filter(|p| p.shadow).filter_map(|p| p.rect) {
+            let from = (rect.y + 1).clamp(0, height) as usize;
+            let to = rect.bottom().clamp(0, height) as usize;
+            if let Some(strip) = changed.get_mut(from..to)
+                && strip.contains(&true)
+                && strip.contains(&false)
+            {
+                strip.fill(true);
+                grew = true;
+            }
         }
     }
 }
