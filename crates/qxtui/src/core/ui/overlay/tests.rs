@@ -1200,7 +1200,7 @@ fn a_reattach_that_takes_a_hint_away_gives_the_keyboard_back() {
 
     rig.ui.reattach();
 
-    assert_eq!(rig.ui.focused(), Some(rig.under.into()));
+    assert_eq!(rig.ui.focused(), Some(rig.under));
 }
 
 #[test]
@@ -1719,8 +1719,8 @@ fn what_was_under_the_pointer_in_a_hidden_overlay_comes_back_unmarked() {
     rig.mouse(MouseKind::Motion, 0, 15, 6);
     let marks = |ui: &Ui<Shell>| (ui.store.hovered, ui.store.pressed);
     let (hovered, pressed) = marks(&rig.ui);
-    assert!(hovered.is_some() && hovered != Some(rig.under.into()));
-    assert!(pressed.is_some() && pressed != Some(rig.under.into()));
+    assert!(hovered.is_some() && hovered != Some(rig.under));
+    assert!(pressed.is_some() && pressed != Some(rig.under));
 
     rig.ui.hide(modal);
     rig.ui.show(modal);
