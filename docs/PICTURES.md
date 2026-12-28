@@ -463,9 +463,16 @@ this drawing and nothing else. Every picture was the same, pixel by pixel, as th
 whole.
 
 From the program's finished paint to handed to the card, in milliseconds, half of the frames take less
-(hyq as in §1, with its faster window; the trial with what hyq's window adds, @@BASE@@):
+(hyq as in §1, with its faster window; the trial with what hyq's window adds, 0.67 on NVIDIA and 0.58
+on AMD):
 
-@@TABLE@@
+| today → shared cells | 320x90, NVIDIA | 320x90, AMD | 600x180, NVIDIA | 600x180, AMD | 1920x540, NVIDIA | 1920x540, AMD |
+|---|---|---|---|---|---|---|
+| one changed cell | 1.22 → 0.90 | 1.12 → 0.96 | 1.66 → 0.90 | 1.83 → 0.89 | 7.21 → 0.90 | 7.04 → 0.85 |
+| a full page scrolled | 1.97 → 0.96 | 2.13 → 1.02 | 3.40 → 1.12 | 3.68 → 1.22 | 19.5 → 3.00 | 19.9 → 2.34 |
+| a new page of code | 3.99 → 0.99 | 3.47 → 1.03 | 8.59 → 1.21 | 8.04 → 1.29 | 79.9 → 3.49 | 68.6 → 3.28 |
+| a new page of Chinese | 2.47 → 0.96 | 2.50 → 1.01 | 5.45 → 1.15 | 5.72 → 1.20 | 42.4 → 3.59 | 43.2 → 2.70 |
+| a picture in half blocks | 5.63 → 0.95 | 5.42 → 1.00 | 16.1 → 1.13 | 16.0 → 1.07 | 150 → 3.58 | 141 → 2.47 |
 
 What the numbers say:
 
@@ -473,10 +480,10 @@ What the numbers say:
   the 7.2 ms of one changed cell at 1920x540 on NVIDIA, 57 of the 80 of a page of code. A window that
   keeps the pane's picture on the card and draws only the changed cells into it helps **every**
   program, and needs no protocol. Shared cells then take away the way there, through pty and server:
-  23 ms of that page of code, 105 of the 133 of a picture in half blocks.
+  23 ms of that page of code, 121 of the 150 of a picture in half blocks.
 - One changed cell costs the same at every size. Today it costs more the larger the pane is.
 - The program's own part gets cheaper wherever much changes (that page of code: 12 ms to 1.6). For one
-  changed cell it costs 13 µs more.
+  changed cell it costs 10 to 20 µs more.
 
 ### 7.1 In hyq
 
@@ -486,7 +493,9 @@ What the numbers say:
   own, says `Free`, and draws into the pane's texture. A letter the store on the card doesn't have yet
   is drawn by the UI thread, as today, and the frame waits for it.
 - **The UI thread only shows the texture.** GPUI can show its last scene once more without laying out
-  or painting anything (`needs_present` without a dirty window; stage two uses it already). @@PRESENT@@
+  or painting anything (`needs_present` without a dirty window; stage two uses it already). In an almost
+  empty pane that took 0.2 ms off 0.6 on NVIDIA; on AMD one run gave as much and another next to
+  nothing. Of what is left, 0.35 ms are the renderer's, most of it the submit.
 - With no window, or a hidden one, the server's picture thread takes the frames, notes the newest and
   frees the others.
 - The server's loop reads the ring only when somebody asks: attach, `read_pane`, search, copy,
