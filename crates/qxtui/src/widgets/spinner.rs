@@ -59,12 +59,6 @@ impl Styled for Spinner {}
 impl<A: App> Widget<A> for Spinner {
     type Event = ();
 
-    // the clock starts here, not at the first frame, which may come a while later
-    fn mounted(&mut self, cx: &mut Cx<'_, A, ()>) {
-        self.drawn = true;
-        self.run(cx, true);
-    }
-
     fn detached(&mut self, cx: &mut Cx<'_, A, ()>) {
         self.run(cx, false);
     }
