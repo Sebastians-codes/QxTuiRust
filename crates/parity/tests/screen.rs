@@ -738,10 +738,6 @@ fn drive(ui: &mut Ui<Texts>, app: &mut Texts, verb: &str, l: &mut Line) {
         let Some(field) = ui.get_mut(app.typed.fields[&at]) else { return };
         if verb == "value" {
             field.set_text(l.text());
-            // a text of more lines is laid out at the next pass there is, which the port's
-            // suggestion list makes more of (DIVERGENCES, "A suggestion list is open only
-            // while there is one to see"): both ask for it at once
-            ui.request_layout();
         } else {
             let (start, length) = (id(l), id(l));
             let byte = |text: &str, chars: usize| {
@@ -2631,6 +2627,19 @@ impl Gen {
     }
 }
 
+/// `script` with every field a single line high.
+fn one_row_fields(script: &Script) -> Script {
+    let mut out = Script::new("screen");
+    for line in script.lines() {
+        let mut words: Vec<&str> = line.splitn(8, ' ').collect();
+        if words[0] == "field" {
+            words[6] = "0";
+        }
+        out.push(words.join(" "));
+    }
+    out
+}
+
 #[test]
 fn fields_and_trees_take_keys_and_mouse_as_the_csharp_ones_do() {
     let mut oracle = Oracle::start();
@@ -2702,6 +2711,13 @@ fn fields_and_trees_take_keys_and_mouse_as_the_csharp_ones_do() {
             }
         }
         script.push("frame");
+        // a field of more lines shows a text put in by call at the next layout pass there is,
+        // and the port's suggestion list, coming and going, makes passes of its own
+        // (DIVERGENCES, "A suggestion list is open only while there is one to see"): the two
+        // are not put on one screen
+        if g.made.iter().any(|m| m.suggests) {
+            script = one_row_fields(&script);
+        }
         let mut want: Reply = oracle.ask(&script);
         for bytes in want.iter_mut().skip(1).step_by(3) {
             *bytes = unparked(std::mem::take(bytes));

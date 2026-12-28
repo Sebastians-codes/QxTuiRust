@@ -273,10 +273,10 @@ struct Buried<A: App> {
     parent: Option<WidgetId>,
 }
 
-/// What a widget is owed as soon as the app is at hand.
 /// Asked of a widget the keyboard came to or left.
 pub(crate) struct FocusHeld;
 
+/// What a widget is owed as soon as the app is at hand.
 enum Task<M> {
     Mounted(WidgetId, bool),
     /// With whether it left inside [`Ui::quietly`].
@@ -1267,7 +1267,10 @@ impl<A: App> Ui<A> {
                 self.call(id, |w, ui| w.descendant_focused(app, ui, id, focused));
             }
             Task::FocusChanged(to) => self.with_app(app, |app, ui| app.focus_changed(ui, to)),
-            Task::FocusHeld(id) => _ = self.ask(app, id, &mut FocusHeld),
+            // not `ask`, which would settle from inside the settling
+            Task::FocusHeld(id) => {
+                self.call(id, |w, ui| w.asked(app, ui, id, &mut FocusHeld));
+            }
             Task::DragStarted => self.resolve_drag(app),
             Task::DragCancel(drag) => self.end_drag(app, *drag, DropEffect::None),
             Task::Update(message) => {

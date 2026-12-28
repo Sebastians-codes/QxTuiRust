@@ -522,7 +522,15 @@ impl<A: App> Ui<A> {
         let animates = self.overlays.settings.animate && what.animates;
         let buf = self.overlays.blank(size);
         self.overlays.layers_opened += 1;
-        let at = self.overlays.front_of(what.kind);
+        // a suggestion list opens for the field with the keyboard, and lies just over that:
+        // what was opened over the field since stays over its list
+        let at = match what.kind {
+            OverlayKind::Suggestions => {
+                let held = self.focused().and_then(|id| self.layer_holding(id));
+                held.map_or(0, |layer| layer + 1)
+            }
+            kind => self.overlays.front_of(kind),
+        };
         let layer = Layer {
             serial: self.overlays.layers_opened,
             written: Vec::new(),

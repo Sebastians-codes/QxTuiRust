@@ -531,10 +531,7 @@ internal static class Screens
                     _desk.Terminal.Input(Encoding.ASCII.GetBytes($"\e[<{code};{Math.Max(x, 0) + 1};{Math.Max(y, 0) + 1}M"));
                     break;
                 }
-                case "value":
-                    ((TextField)_widgets[l.Int()]).SetText(l.Text());
-                    App.RequestLayout();
-                    break;
+                case "value": ((TextField)_widgets[l.Int()]).SetText(l.Text()); break;
                 case "range":
                 {
                     var field = (TextField)_widgets[l.Int()];

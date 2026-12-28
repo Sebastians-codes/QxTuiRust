@@ -3,10 +3,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use super::{TextEvent, TextField};
-use crate::Color;
+use crate::{Color, Point};
 use crate::anim::Clock;
 use crate::core::theme::ThemeRole;
-use crate::core::{App, Id, Styled, Ui, View, Widget};
+use crate::core::{App, ContextMenu, Id, MenuItem, Styled, Ui, View, Widget};
 use crate::terminal::keys::{Key, KeyEvent};
 use crate::terminal::{MouseEvent, MouseKind};
 use crate::widgets::{Canvas, Container, Suggestion};
@@ -716,4 +716,22 @@ fn a_list_closes_when_the_keyboard_leaves_and_opens_when_it_is_back() {
     desk.ui.focus(desk.field);
     desk.frame();
     assert_eq!(desk.ui.overlay_count(), 1);
+}
+
+#[test]
+fn a_list_that_comes_with_the_keyboard_lies_under_what_was_opened_over_its_field() {
+    let offer = |_: &Mine, _: &str| vec![Suggestion::from("apple")];
+    let mut desk = Desk::in_a_column(TextField::new().suggest(offer));
+    desk.types("a");
+    desk.ui.blur();
+    desk.frame();
+    let items = vec![MenuItem::new("copy", TextEvent::Changed(String::new()))];
+    desk.ui.open(ContextMenu::new(items, Point::new(0, 0)));
+    desk.frame();
+    let menu = [desk.row(1), desk.row(2), desk.row(3)];
+    // the app moves the keyboard back under the open menu
+    desk.ui.focus(desk.field);
+    desk.frame();
+    assert_eq!(desk.ui.overlay_count(), 2);
+    assert_eq!([desk.row(1), desk.row(2), desk.row(3)], menu);
 }
