@@ -464,11 +464,14 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
 - **Not there until it is drawn** (`Core/App.cs`, `TopMostAt`, a C# bug). An overlay gets its
   rect in the first frame after it is pushed. A mouse event read before that frame passes it by,
   so a press reaches whatever lies under a modal that has just opened. The port's overlays have
-  the screen's size from the moment they open. The overlay scripts draw a frame after every
-  input (`crates/parity/tests/screen.rs`). Nor has a menu rows to show before then: a key read
-  before its first frame scrolls it to the cursor as though one row fitted.
+  the screen's size from the moment they open, and one shown again after it was hidden is as
+  new. The overlay scripts draw a frame after every input, and before an input or a timer
+  reaches an overlay just put up (`crates/parity/tests/screen.rs`). Nor has a menu rows to show
+  before then: a key read before its first frame scrolls it to the cursor as though one row
+  fitted.
   Tests: `a_modal_blocks_the_mouse_before_it_is_first_drawn`,
-  `a_key_before_the_menu_is_drawn_does_not_scroll_it`. Agreed by the overseer.
+  `a_key_before_the_menu_is_drawn_does_not_scroll_it`,
+  `a_press_beside_a_modal_shown_again_closes_it_before_a_frame_too`. Agreed by the overseer.
 - **Hidden while opening** (`Core/App.cs`, `PushOverlay`, a C# bug). An overlay taken away
   with its entrance under way and pushed again is still driven by the first entrance, which
   writes after the new one: it comes back part open and is whole early. The port opens it

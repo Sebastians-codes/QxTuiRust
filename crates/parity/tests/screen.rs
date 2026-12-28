@@ -830,9 +830,10 @@ fn modal(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
 
 /// Tells the app what a call without it owes: the original calls back inside the call, the
 /// port once it has the app and no handler runs.
+// a question no widget knows: opening one with `with` would paint it again, which the
+// original's side does not
 fn deliver(app: &mut Texts, ui: &mut Ui<Texts>) {
-    let root = app.ids[0].cast::<Container>();
-    ui.with(app, root, |_, _| {});
+    ui.ask(app, app.ids[0], &mut ());
 }
 
 /// One line of a script, from the test or from inside the app.
@@ -2313,15 +2314,15 @@ fn modals_menus_and_tooltips_look_and_answer_as_the_csharp_ones_do() {
                         opened[at] = now;
                     }
                     // the C#'s overlays are nowhere until drawn once (DIVERGENCES, "Not there
-                    // until it is drawn"): what puts one up is drawn before an input reaches
-                    // it, and one input goes to a frame
+                    // until it is drawn"): what puts one up is drawn before an input or a
+                    // timer reaches it, and one input goes to a frame
                     let verb = line.split(' ').next().unwrap_or_default();
-                    if verb == "input" && undrawn {
+                    if ["input", "tick"].contains(&verb) && undrawn {
                         script.push("frame");
                     }
                     script.push(line);
                     undrawn = (undrawn || ["show", "modal", "menu"].contains(&verb))
-                        && !["frame", "input"].contains(&verb);
+                        && !["frame", "input", "tick"].contains(&verb);
                     if verb == "input" {
                         script.push("frame");
                     }
