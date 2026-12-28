@@ -543,11 +543,19 @@ selected throughout, wider than the fault needs; flat trees cover several.
   only when the pointer's row number changes (`Core/Widget.cs:615`, a C# bug), so a pointer that
   comes onto a row from the scrollbar beside it, or moves along it after a resize, lights
   nothing. Tests: `a_row_lights_when_the_pointer_comes_onto_it_from_the_scrollbar`,
-  `a_row_lights_when_the_pointer_moves_along_it_after_a_resize`. Agreed by the overseer.
+  `a_row_lights_when_the_pointer_moves_along_it_after_a_resize`. The scripts that light rows
+  have the oracle forget the C#'s row number before each input (`parity/oracle/Screens.cs`).
+  Agreed by the overseer.
 - **A used key paints the tree again**, as a used key or mouse event does every widget here. The
   C# paints only what changed, so a row lit under a pointer that the wheel has since taken
-  elsewhere stays lit there longer. The input scripts light no row; the mouse script does. Test:
+  elsewhere stays lit there longer. The input scripts that send keys light no row; the mouse
+  scripts that send none do. Test:
   `a_key_the_tree_uses_takes_the_light_off_a_row_the_pointer_has_left`. Agreed by the overseer.
+- **A new root ends what a press or a drag had begun** (`Widgets/TreeView.cs:25`, a C# bug).
+  Setting the root leaves `_collapseTo`, `_dragArmed` and `_dragThumb` as they were, so the
+  release leaves alone selected a node of the tree that is gone, the next motion drags from it,
+  or the thumb goes on scrolling the new tree. The port forgets all of them, and the drop mark.
+  Test: `what_a_press_began_ends_with_the_tree_it_was_in`. Agreed by the overseer.
 - **A pointer that never moved** (`Core/App.cs:1152`, a C# bug). It starts at (0, 0), so a tree
   in the top left corner lights its first row before any mouse is there. In the port the pointer
   is nowhere until it moves; the scripts put the C# one off screen. Test:

@@ -133,6 +133,8 @@ internal static class Screens
         // what fields and trees said, apart from the rest: the port's are delivered later
         private readonly List<string> _events = [];
         private bool _unlit;
+        private static readonly FieldInfo HoverRow =
+            typeof(Widget).GetField("_hoverRowY", BindingFlags.Instance | BindingFlags.NonPublic)!;
         private readonly Dictionary<TreeNode, int> _keys = [];
         private readonly Dictionary<int, TreeNode> _nodes = [];
         private readonly Dictionary<int, string> _labels = [];
@@ -409,7 +411,14 @@ internal static class Screens
                 case "focus": App.Focus(_widgets[l.Int()]); break;
                 case "blur": App.Focus(null); break;
                 case "tabs": App.TabCyclesFocus = l.Bool(); break;
-                case "input": _desk.Terminal.Input(Encoding.UTF8.GetBytes(l.Text())); break;
+                case "input":
+                    // the original paints a tree for the pointer only when its row number
+                    // changes (parity/DIVERGENCES.md, "Tree view")
+                    if (!_unlit)
+                        foreach (var tree in _widgets.Values.OfType<TreeView>())
+                            HoverRow.SetValue(tree, int.MinValue);
+                    _desk.Terminal.Input(Encoding.UTF8.GetBytes(l.Text()));
+                    break;
                 case "break":
                 {
                     var probe = (Probe)_widgets[l.Int()];
