@@ -31,6 +31,11 @@ impl Gate {
         self.given_back.load(Ordering::SeqCst)
     }
 
+    /// From here on nothing is written. Safe in a signal.
+    pub(super) fn close(&self) {
+        self.given_back.store(true, Ordering::SeqCst);
+    }
+
     pub(super) fn open(&self) {
         self.given_back.store(false, Ordering::SeqCst);
     }
