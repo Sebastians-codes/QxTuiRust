@@ -16,8 +16,8 @@ use qxtui::render::TextStyle;
 use qxtui::render::frame::BoxStyle;
 use qxtui::terminal::{Key, KeyEvent, MouseEvent, MouseKind, PosixTerminal};
 use qxtui::widgets::{
-    Container, Label, LiveLabel, Modal, ModalEvent, TextEvent, TextField, TreeEvent, TreeItem,
-    TreeView,
+    Container, Label, LiveLabel, Modal, ModalEvent, Split, TextEvent, TextField, TreeEvent,
+    TreeItem, TreeView,
 };
 use qxtui::{Color, Point, Size};
 
@@ -560,8 +560,8 @@ const GUIDE: &[(&str, &str)] = &[
     ("", "click, drag to select"),
     ("Modal", "n new, Enter, Esc"),
     ("", "d delete, ← → Enter"),
-    ("", "click x, drag the title"),
-    ("Size", "right-drag side, dialog"),
+    ("", "x, title drag, right size"),
+    ("Size", "drag a line, 2x resets"),
     ("Menu", "m, arrows, → ← Enter"),
     ("", "right-click, hover Move to"),
     ("Edges", "c: each corner in turn"),
@@ -597,8 +597,20 @@ impl Widget<Demo> for Guide {
 fn build(ui: &mut Ui<Demo>) -> Demo {
     let root = ui.root(Container::column());
     let header = ui.add(root, Label::new(" Notes: a QxTui demo").fg(ThemeRole::Title));
-    let body = ui.add(root, Container::row().grow(1.0).gap(1));
-    let left = ui.add(body, Container::column().width(24));
+    // a split keeps shares, so these give the side panes their widths on the screen they open on
+    let width = ui.size().w;
+    let (side, right) = (24, 36);
+    let outer = side as f32 / (width - 1).max(1) as f32;
+    let rest = (width - side - 2).max(1);
+    let inner = (rest - right).max(0) as f32 / rest as f32;
+    let body = ui.add(root, Split::new(outer).grow(1.0));
+    let (left, middle) = Split::panes(ui, body, Container::column(), Split::new(inner));
+    let (page, _) = Split::panes(ui, middle, Page, Guide);
+    for split in [body, middle] {
+        if let Some(split) = ui.get_mut(split) {
+            (split.min_first, split.min_second) = (12, 12);
+        }
+    }
     let field = ui.add(left, TextField::new().placeholder("filter  ( / )").height(1));
     let tree = ui.add(
         left,
@@ -628,10 +640,6 @@ fn build(ui: &mut Ui<Demo>) -> Demo {
             })
             .grow(1.0),
     );
-    let page = ui.add(body, Page.grow(1.0));
-    let guide = ui.add(body, Guide.width(36));
-    ui.set_resizable(left, Resizable::Width);
-    ui.set_resizable(guide, Resizable::Width);
     let bar = ui.add(root, Container::row().height(1).gap(1));
     let new = ui.add(bar, Button("New (n)"));
     let delete = ui.add(bar, Button("Delete (d)"));
@@ -700,8 +708,8 @@ fn build(ui: &mut Ui<Demo>) -> Demo {
 
 fn main() -> io::Result<()> {
     let mut ui = Ui::new(80, 24);
-    let mut app = build(&mut ui);
     ui.connect(PosixTerminal::new()?)?;
+    let mut app = build(&mut ui);
     ui.run(&mut app);
     Ok(())
 }
