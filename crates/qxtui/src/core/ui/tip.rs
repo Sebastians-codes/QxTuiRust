@@ -13,11 +13,12 @@ pub(super) struct TipBox {
     text: String,
     /// Where the pointer is.
     pub(super) anchor: Point,
+    shadow: bool,
 }
 
 impl TipBox {
-    pub(super) fn new(text: String, anchor: Point) -> Self {
-        Self { text, anchor }
+    pub(super) fn new(text: String, anchor: Point, shadow: bool) -> Self {
+        Self { text, anchor, shadow }
     }
 
     /// Below the pointer, above it near the bottom edge: by the widget it would seem to show
@@ -42,7 +43,8 @@ impl<A: App> Widget<A> for TipBox {
 
     fn overlay(&self) -> Overlay {
         // one that unfolded on every hover would flicker
-        Overlay { animates: false, ..Overlay::default() }
+        // its shadow would darken half of whatever button it lies over
+        Overlay { animates: false, shadow: self.shadow, ..Overlay::default() }
     }
 
     fn overlay_box(&self, _cx: &View<'_, A>, screen: Rect) -> Option<Rect> {

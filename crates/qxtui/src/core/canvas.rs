@@ -1,5 +1,6 @@
 //! A widget's own surface, in its own coordinates.
 
+use crate::core::pictures::{Brush, PictureId};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::render::frame::{self, BoxStyle};
 use crate::render::key_hints::{self, HintColors};
@@ -14,6 +15,10 @@ pub struct Canvas<'a> {
     clip: Rect,
     theme: &'a Theme,
     hint: &'a mut Option<(Rect, i32)>,
+    /// `None` where there are no pictures.
+    brush: Option<Brush<'a>>,
+    /// In an overlay, whose ground a field has to stand out from.
+    pub(crate) overlaid: bool,
 }
 
 impl<'a> Canvas<'a> {
@@ -28,15 +33,23 @@ impl<'a> Canvas<'a> {
         theme: &'a Theme,
         hint: &'a mut Option<(Rect, i32)>,
     ) -> Self {
-        Self { buf, rect, clip, theme, hint }
+        Self { buf, rect, clip, theme, hint, brush: None, overlaid: false }
     }
 
-    /// This canvas with text also kept inside `area`: a widget's inside, when it has a margin.
+    pub(super) fn with_pictures(mut self, brush: Option<Brush<'a>>) -> Self {
+        self.brush = brush;
+        self
+    }
+
+    /// This canvas with text and pictures also kept inside `area`: a widget's inside, when it
+    /// has a margin.
     pub fn clipped(&mut self, area: Rect) -> Canvas<'_> {
         let at = Rect::new(self.screen_x(area.x), self.screen_y(area.y), area.w, area.h);
         let clip = self.clip.intersect(at);
         let (buf, hint) = (&mut *self.buf, &mut *self.hint);
-        Canvas { buf, rect: self.rect, clip, theme: self.theme, hint }
+        let brush = self.brush.as_mut().map(Brush::again);
+        let (rect, theme, overlaid) = (self.rect, self.theme, self.overlaid);
+        Canvas { buf, rect, clip, theme, hint, brush, overlaid }
     }
 
     /// Says that the widget holds what it held at its last paint, moved `delta` rows
@@ -69,7 +82,10 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn color(&self, role: ThemeRole) -> Color {
-        self.theme.get(role)
+        match role {
+            ThemeRole::Field if self.overlaid => self.theme.overlay_field(),
+            _ => self.theme.get(role),
+        }
     }
 
     /// Blanks the whole widget on `bg`; what most painting starts with.
@@ -87,6 +103,22 @@ impl<'a> Canvas<'a> {
         }
         let at = Rect::new(self.screen_x(x0), self.screen_y(y0), x1 - x0, y1 - y0);
         self.buf.fill_rect(at, Cell::new(' ', Color::DEFAULT, bg));
+    }
+
+    /// Paints the picture `id` over `area`, squeezed or stretched to it, and of that only what
+    /// lies in `clip`. What it lets through is `bg`, and so is all of it until the terminal has
+    /// it.
+    pub fn picture(&mut self, area: Rect, id: PictureId, clip: Rect, bg: Color) {
+        let clip = clip.intersect(self.bounds());
+        let at = |r: Rect| Rect::new(self.screen_x(r.x), self.screen_y(r.y), r.w, r.h);
+        let (area, clip) = (at(area), at(clip).intersect(self.clip));
+        match &mut self.brush {
+            Some(brush) => {
+                brush.pictures.paint(self.buf, area, id.0, clip, bg);
+                brush.painted.push(id.0);
+            }
+            None => self.buf.fill_rect(area.intersect(clip), Cell::new(' ', Color::DEFAULT, bg)),
+        }
     }
 
     /// Writes one line from (x, y), cut at the widget's edge. Answers the columns it took.

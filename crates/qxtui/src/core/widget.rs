@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use crate::core::canvas::Canvas;
 use crate::core::keyboard::KeyboardState;
+use crate::core::pictures::Graphics;
 use crate::core::theme::Theme;
 use crate::core::ui::{App, Id, MenuItem, Overlay, Store, Ui, WidgetId};
 use crate::core::{Drag, DropEffect};
@@ -622,10 +623,21 @@ impl<'a, A: App> View<'a, A> {
         self.store.overlays_at_top
     }
 
+    pub(crate) fn original_look(&self) -> bool {
+        self.store.original_look
+    }
+
     /// Whether the widget or one under it has the keyboard: frames light up around the
     /// focused part.
     pub fn has_focus_within(&self) -> bool {
         self.store.focus.is_some_and(|id| self.store.within(id, self.slot))
+    }
+
+    /// How pictures look in this terminal, and the size of a cell. A widget that depends on it
+    /// answers it from [`Widget::watch`]: the terminal says it a moment after the start.
+    pub fn graphics(&self) -> Graphics {
+        self.store.looks.asked.set(true);
+        self.store.looks.graphics
     }
 
     /// Another widget, to read. `None` for a stale id, another type, or the widget itself.
