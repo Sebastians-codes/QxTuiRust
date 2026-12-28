@@ -71,3 +71,14 @@ fn a_widget_half_off_screen_paints_what_shows() {
     assert_eq!(row(&b, 0), "defgh");
     assert!(b.get(4, 0).unwrap().style().has(Style::UNDERLINE));
 }
+
+#[test]
+fn a_canvas_within_the_canvas_scrolls_the_whole_widget() {
+    let mut b = CellBuffer::new(20, 5);
+    let widget = Rect::new(4, 1, 12, 3);
+    let theme = Theme::NIGHT;
+    let mut hint = None;
+    let mut c = Canvas::new(&mut b, widget, widget, &theme, &mut hint);
+    c.clipped(Rect::new(1, 1, 5, 1)).scroll_hint(2);
+    assert_eq!(hint, Some((widget, 2)));
+}

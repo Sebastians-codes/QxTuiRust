@@ -182,11 +182,12 @@ another frame asks for it by what changes: a timer, an animation, work or `watch
 *another* widget from `prepare` is seen: in this frame if that one is painted later, else in the
 next. Two widgets that ask for each other every time never go idle, as in the C#.
 
-Pictures need no subscriptions. `View` and `Cx` have `graphics()`: whether the terminal can
-draw them (it answers a moment after the start), the cell's size in pixels, and a count of how
-often the terminal forgot what it was sent. A picture widget returns those from `watch`, so a
-change repaints it, and its `prepare` sends again when the count differs from the one it sent
-under. One that is hidden at the time finds that out when it is next painted.
+Pictures need no subscriptions (docs/PICTURES.md). `ui.picture` and `ui.video` answer a handle,
+`canvas.picture` paints it, and the library sends the pixels, again when the terminal forgot
+them; a widget that shows a picture is painted anew by itself when that needs other cells.
+`View` has `graphics()`: how true pictures look in this terminal (it answers a moment after the
+start) and the cell's size in pixels. A widget that lays itself out by those returns them from
+`watch`. `crates/qxtui/examples/video.rs` is a whole player.
 
 ### Settings on a widget, and widgets of unknown type
 
@@ -619,14 +620,14 @@ What the two apps do with `App`, and where it is:
 | --- | --- |
 | `Focus`, `Focused`, `PushOverlay`, `PopOverlay`, `OverlayCount`, `SetRoot` | the same names on `Ui` and `cx.ui` (`open`, `close`) |
 | `Post`, `Invoke`, `Effect`, `OnMessage` | `sender`, `spawn`, `update` |
-| `KeyPreview`, `OnKey`, `OnKeyRelease`, `MousePreview`, `OnPaste`, `WidgetError`, `FocusChanged`, `CellSizeChanged`, `GraphicsAvailableChanged`, `GraphicsReset` | methods of `App`; a widget watches `graphics()` |
+| `KeyPreview`, `OnKey`, `OnKeyRelease`, `MousePreview`, `OnPaste`, `WidgetError`, `FocusChanged`, `CellSizeChanged`, `GraphicsAvailableChanged`, `GraphicsReset` | methods of `App`; a widget watches `graphics()`; nobody hears of a reset |
 | `IsOpen`, `OverlayAt` | `is_open`, `overlay_at` |
 | `InvalidateAll`, `RequestLayout`, `PasteIntoFocusedInput`, `Stats` | on `Ui` |
 | `ClipboardReader`, `ClipboardWriter`, `ExternalRunner` | `set_clipboard`, `set_runner`, per `Ui` |
-| `ToastPlacement`, `OverlayShadows`, `AnimateOverlays`, `KittyKeyboard`, `KittyGraphics`, target frame rate | settings on `Ui` |
+| `ToastPlacement`, `OverlayShadows`, `AnimateOverlays`, `KittyKeyboard`, `KittyGraphics` (`allow_pictures`), target frame rate | settings on `Ui` |
 | `Scheduler` | `after`, `every`, `animate` |
 | `Copy`, clipboard read and write, `Toast`, `BeginDrag`, `ScrollHint` | on `Ui` and `cx.ui` |
-| `SendGraphics`, `GraphicsAvailable`, cell pixel size | `send_graphics`, `graphics()` |
+| `SendGraphics`, `GraphicsAvailable`, cell pixel size | `ui.picture`, `ui.video`, `graphics()` |
 | `TryReadScreen`, `AfterFrame`, `BackWidth/Height`, `Pointer` | `screen_cell`, `after_frame`, `size`, `pointer` |
 | `RunExternal`, `Quit`, `Run`, `Wake` | the same |
 | xidian's `ITerminal` wrapper for Alt keys | wrap the `Terminal` trait |

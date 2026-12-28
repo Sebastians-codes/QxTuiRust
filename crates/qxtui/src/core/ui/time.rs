@@ -69,13 +69,15 @@ impl<A: App> Ui<A> {
     }
 
     /// When [`Ui::turn`] next has something to do by time alone, on the `Ui`'s clock: a
-    /// timer, the pointer's rest, a drag held at an edge, or a resize that has settled.
+    /// timer, the pointer's rest, a drag held at an edge, a resize that has settled, or a
+    /// terminal that has had its time to say how it shows pictures.
     pub fn next_deadline(&self) -> Option<Duration> {
         let due = [
             self.timers.next_deadline(),
             self.rest_deadline(),
             self.drag_scroll_deadline(),
             self.settle_at,
+            self.gallery.deadline(),
         ];
         due.into_iter().flatten().min()
     }
