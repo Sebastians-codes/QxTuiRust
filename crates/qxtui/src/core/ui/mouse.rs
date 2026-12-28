@@ -73,6 +73,9 @@ impl<A: App> Ui<A> {
             if self.hit_test(app, self.overlays.root(layer), x, y) {
                 return self.topmost(app, self.overlays.range(layer), x, y);
             }
+            if self.overlay_of(self.overlays.root(layer)).kind == OverlayKind::Modal {
+                return None;
+            }
         }
         let base = match self.overlays.len() {
             0 => self.order.len(),
@@ -317,11 +320,11 @@ impl<A: App> Ui<A> {
             let root = self.overlays.root(layer);
             let id = self.store.id(root);
             owns = owns || self.ask(app, id, &mut MenuAsk::Owns(at));
-            if !owns && self.overlay_of(root).outside_closes {
+            if !owns && self.overlay_of(root).closes_outside() {
                 self.remove(id);
                 return true;
             }
-            if owns {
+            if owns || self.overlay_of(root).kind == OverlayKind::Modal {
                 break;
             }
         }

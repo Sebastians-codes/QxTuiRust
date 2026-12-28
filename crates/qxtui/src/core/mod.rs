@@ -17,6 +17,7 @@ pub use pictures::{Graphics, Picture, PictureId};
 pub(crate) use ui::BarAsk;
 pub use ui::{
     App, AppHost, ContextMenu, Drag, DragData, DropEffect, Ended, HostSender, Id, Lift, MenuItem,
-    MenuPicked, Overlay, OverlaySettings, Resizable, Sender, TimerId, Ui, ViewId, WidgetId,
+    MenuPicked, Overlay, OverlayKind, OverlaySettings, Resizable, Sender, TimerId, Ui, ViewId,
+    WidgetId,
 };
 pub use widget::{Cx, Flags, Node, Place, Styled, Tree, View, Widget};

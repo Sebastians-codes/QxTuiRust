@@ -6,40 +6,61 @@ use crate::anim::Easing;
 use crate::core::theme::ShadowStyle;
 use crate::{Color, Point};
 
+/// What a pop-up is, which fixes how the pointer and the keys treat it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OverlayKind {
+    /// A floating window: a press beside it reaches what is under it, one in it brings it to
+    /// the front.
+    #[default]
+    Window,
+    /// Nothing below it takes the pointer while it is open.
+    Modal,
+    /// A menu or a picker: a press beside it closes it and does nothing else.
+    List,
+    /// What an input offers while it is typed in, part of its opener: opened or closed, it
+    /// leaves what the pointer is over as it is.
+    Suggestions,
+    /// Only shows: it stays above the other overlays, takes no keys and changes nothing
+    /// else.
+    Hint,
+}
+
 /// What a widget is while it is open over the screen; it says so through [`Widget::overlay`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Overlay {
+    pub kind: OverlayKind,
     /// Nothing below is painted while it is open: it hides or dims the whole screen.
     pub blocks_base: bool,
     /// What lies below it, beside its box, is faded and stays in sight.
     pub dims: bool,
-    /// A press beside its box closes it and does nothing else.
+    /// A press beside its box closes it and does nothing else, as it does for a
+    /// [`OverlayKind::List`] without being asked.
     pub outside_closes: bool,
     /// It casts a shadow, where the app has shadows on.
     pub shadow: bool,
     /// It grows open and folds shut, where the app has animations on.
     pub animates: bool,
-    /// A press in it brings it in front of the other overlays.
-    pub raises: bool,
     /// Pastes for [`Ui::paste_into_focused`] go to it, though the keyboard is elsewhere.
     pub takes_paste: bool,
-    /// Opened or closed, it leaves what the pointer is over as it is: for a list that is part
-    /// of its opener more than a thing of its own.
-    pub keeps_hover: bool,
 }
 
 impl Default for Overlay {
     fn default() -> Self {
         Self {
+            kind: OverlayKind::Window,
             blocks_base: false,
             dims: false,
             outside_closes: false,
             shadow: true,
             animates: true,
-            raises: true,
             takes_paste: false,
-            keeps_hover: false,
         }
+    }
+}
+
+impl Overlay {
+    pub(super) fn closes_outside(self) -> bool {
+        self.outside_closes || self.kind == OverlayKind::List
     }
 }
 
@@ -225,6 +246,15 @@ impl Overlays {
 
     pub(super) fn is_empty(&self) -> bool {
         self.layers.is_empty()
+    }
+
+    /// Where a layer of this kind goes to be in front: below the hints, unless it is one.
+    fn front_of(&self, kind: OverlayKind) -> usize {
+        let hint = |layer: &Layer| layer.what.kind == OverlayKind::Hint;
+        match kind {
+            OverlayKind::Hint => self.layers.len(),
+            _ => self.layers.iter().position(hint).unwrap_or(self.layers.len()),
+        }
     }
 
     pub(super) fn len(&self) -> usize {
@@ -437,7 +467,8 @@ impl<A: App> Ui<A> {
         if top && (over_drag.is_none() || self.overlays.layers[layer].over_drag == over_drag) {
             return;
         }
-        if pressed && !self.overlay_of(self.overlays.root(layer)).raises {
+        let kind = self.overlay_of(self.overlays.root(layer)).kind;
+        if pressed && !matches!(kind, OverlayKind::Window | OverlayKind::Modal) {
             return;
         }
         if pressed {
@@ -447,7 +478,8 @@ impl<A: App> Ui<A> {
         }
         let mut raised = self.overlays.layers.remove(layer);
         raised.over_drag = over_drag.or(raised.over_drag.filter(|_| !pressed));
-        self.overlays.layers.push(raised);
+        let at = self.overlays.front_of(raised.what.kind);
+        self.overlays.layers.insert(at, raised);
         self.tree_changed = true;
         self.overlays.changed = true;
     }
@@ -481,7 +513,8 @@ impl<A: App> Ui<A> {
         let animates = self.overlays.settings.animate && what.animates;
         let buf = self.overlays.blank(size);
         self.overlays.layers_opened += 1;
-        self.overlays.layers.push(Layer {
+        let at = self.overlays.front_of(what.kind);
+        let layer = Layer {
             serial: self.overlays.layers_opened,
             written: Vec::new(),
             root: index,
@@ -497,11 +530,12 @@ impl<A: App> Ui<A> {
             start: 0,
             end: 0,
             over_drag: self.dragging.then_some(self.drag_serial),
-        });
+        };
+        self.overlays.layers.insert(at, layer);
         self.mount(index);
         self.overlays.changed = true;
-        // a tooltip is about what is hovered: showing one is no reason to forget it
-        if !self.is_tip(index) && !self.overlay_of(index).keeps_hover {
+        // a hint is about what is hovered: showing one is no reason to forget it
+        if !matches!(what.kind, OverlayKind::Suggestions | OverlayKind::Hint) {
             self.reset_hover();
         }
     }
@@ -560,9 +594,8 @@ impl<A: App> Ui<A> {
         let animates = self.overlays.settings.animate && self.overlay_of(slot).animates;
         let rects = animates.then(|| self.painted_rects(slot));
         let shadow = rects.as_ref().is_some_and(|rects| self.casts_shadow(slot, rects));
-        let is_tip = self.is_tip(slot);
         let layer = self.overlays.layers.remove(at);
-        let keeps_hover = layer.what.keeps_hover;
+        let kind = layer.what.kind;
         let focus_before = layer.focus_before;
         let from = if layer.opened.is_some() { layer.reveal } else { 1.0 };
         let boxed = layer.boxed.unwrap_or(Rect::new(0, 0, self.size.w, self.size.h));
@@ -582,7 +615,7 @@ impl<A: App> Ui<A> {
             self.overlays.keep(buf);
         }
         self.overlays.changed = true;
-        if !is_tip && !keeps_hover {
+        if !matches!(kind, OverlayKind::Suggestions | OverlayKind::Hint) {
             self.reset_hover();
         }
         Some(focus_before)

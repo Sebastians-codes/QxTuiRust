@@ -5,7 +5,7 @@ use std::cell::Cell as Kept;
 use crate::anim::Eased;
 use crate::core::canvas::Canvas;
 use crate::core::theme::{Theme, ThemeRole};
-use crate::core::{App, Cx, Overlay, View, Widget};
+use crate::core::{App, Cx, Overlay, OverlayKind, View, Widget};
 use crate::render::{TextStyle, grapheme, text, width};
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
 use crate::widgets::line_edit::{Edit, LineEdit};
@@ -334,7 +334,11 @@ impl<A: App> Widget<A> for Picker {
     type Event = PickerEvent;
 
     fn overlay(&self) -> Overlay {
-        Overlay { outside_closes: true, takes_paste: self.search.is_some(), ..Overlay::default() }
+        Overlay {
+            kind: OverlayKind::List,
+            takes_paste: self.search.is_some(),
+            ..Overlay::default()
+        }
     }
 
     fn overlay_box(&self, cx: &View<'_, A>, screen: Rect) -> Option<Rect> {

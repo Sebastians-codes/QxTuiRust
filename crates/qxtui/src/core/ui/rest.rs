@@ -115,10 +115,6 @@ impl<A: App> Ui<A> {
         self.rest.due.as_ref().map(|&(at, ..)| at)
     }
 
-    pub(super) fn is_tip(&self, slot: u32) -> bool {
-        self.rest.tip == Some(self.store.id(slot))
-    }
-
     /// The pointer is over `target` at `at`, having moved there.
     pub(super) fn rest_motion(&mut self, app: &mut A, target: WidgetId, at: Point) {
         self.rest.anchor = at;

@@ -163,7 +163,9 @@ impl<A: App> Ui<A> {
         while layer > 0 {
             layer -= 1;
             // one that took the key may have closed itself and others
-            if layer >= self.overlays.len() {
+            if layer >= self.overlays.len()
+                || self.overlay_of(self.overlays.root(layer)).kind == OverlayKind::Hint
+            {
                 continue;
             }
             let root = self.store.id(self.overlays.root(layer));

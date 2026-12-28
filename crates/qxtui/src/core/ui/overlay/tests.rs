@@ -89,7 +89,11 @@ impl Widget<Shell> for Floater {
     type Event = ();
 
     fn overlay(&self) -> Overlay {
-        Overlay { raises: !self.taken, ..Overlay::default() }
+        let kind = match self.taken {
+            true => OverlayKind::Suggestions,
+            false => OverlayKind::Window,
+        };
+        Overlay { kind, ..Overlay::default() }
     }
 
     fn overlay_box(&self, _cx: &View<'_, Shell>, _screen: Rect) -> Option<Rect> {
@@ -2248,4 +2252,58 @@ fn a_soft_shadow_crossing_text_on_a_light_ground_is_tinted_whole() {
     assert_eq!(shaded(paper, true), (('▀', paper), ('▘', paper), ('▌', paper)));
     let night = Color::rgb(20, 20, 20);
     assert_eq!(shaded(night, false), (('▀', night), ('▘', night), ('▌', night)));
+}
+
+// ---- kinds ----------------------------------------------------------------------------
+
+struct Note;
+
+impl Styled for Note {}
+
+impl Widget<Shell> for Note {
+    type Event = ();
+
+    fn overlay(&self) -> Overlay {
+        Overlay { kind: OverlayKind::Hint, animates: false, ..Overlay::default() }
+    }
+
+    fn overlay_box(&self, _cx: &View<'_, Shell>, _screen: Rect) -> Option<Rect> {
+        Some(Rect::new(0, 0, 4, 1))
+    }
+
+    fn hit_test(&self, _cx: &View<'_, Shell>, _x: i32, _y: i32) -> bool {
+        false
+    }
+
+    fn paint(&mut self, _cx: &View<'_, Shell>, canvas: &mut Canvas<'_>) {
+        for x in 0..4 {
+            if let Some(at) = canvas.cell(x, 0) {
+                *at = Cell::new('n', Color::DEFAULT, Color::DEFAULT);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_hint_stays_in_front_of_what_is_opened_and_raised_after_it() {
+    let (mut rig, _) = Rig::new(20, 6);
+    let note = rig.ui.open(Note);
+    let area = Rect::new(0, 0, 8, 2);
+    let below = rig.ui.open(Floater { area, taken: false, presses: Rc::default() });
+    rig.frame();
+    assert_eq!(rig.row(0), "nnnnooooTTTTTTTTTTTT");
+    assert_eq!(rig.top(), Some(note.into()));
+    rig.ui.bring_to_front(below);
+    assert_eq!(rig.top(), Some(note.into()));
+}
+
+#[test]
+fn a_press_beside_a_prompt_reaches_nothing() {
+    let (mut rig, base) = Rig::new(60, 20);
+    let prompt = rig.ui.open(crate::widgets::Prompt::new("sure?", ""));
+    rig.frame();
+    rig.click(1, 1);
+    assert!(rig.ui.is_open(prompt));
+    assert_eq!(base.clicks.get(), 0);
+    assert_eq!(rig.ui.widget_at(&rig.app, 1, 1), None);
 }

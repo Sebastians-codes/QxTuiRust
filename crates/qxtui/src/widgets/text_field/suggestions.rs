@@ -5,7 +5,7 @@ use std::fmt;
 
 use super::TextField;
 use crate::core::canvas::Canvas;
-use crate::core::{App, Cx, Flags, Overlay, View, Widget, WidgetId};
+use crate::core::{App, Cx, Flags, Overlay, OverlayKind, View, Widget, WidgetId};
 use crate::render::text::ellipsized;
 use crate::render::{Cell, TextStyle, width};
 use crate::terminal::{Key, KeyEvent};
@@ -136,7 +136,7 @@ impl<A: App> Widget<A> for SuggestionPopup {
     }
 
     fn overlay(&self) -> Overlay {
-        Overlay { keeps_hover: true, ..Overlay::default() }
+        Overlay { kind: OverlayKind::Suggestions, ..Overlay::default() }
     }
 
     fn overlay_box(&self, cx: &View<'_, A>, screen: Rect) -> Option<Rect> {

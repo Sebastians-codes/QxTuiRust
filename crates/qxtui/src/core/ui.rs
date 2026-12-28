@@ -39,7 +39,7 @@ pub use drag::{Drag, DragData, DropEffect, Lift};
 pub use hosted::{AppHost, Ended, HostSender, TimerId, ViewId};
 pub(crate) use menu::BarAsk;
 pub use menu::{ContextMenu, MenuItem, MenuPicked};
-pub use overlay::{Overlay, OverlaySettings};
+pub use overlay::{Overlay, OverlayKind, OverlaySettings};
 pub use resize::Resizable;
 use time::{Due, Timer};
 pub use work::Sender;

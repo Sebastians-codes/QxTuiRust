@@ -44,7 +44,12 @@ impl<A: App> Widget<A> for TipBox {
     fn overlay(&self) -> Overlay {
         // one that unfolded on every hover would flicker
         // its shadow would darken half of whatever button it lies over
-        Overlay { animates: false, shadow: self.shadow, ..Overlay::default() }
+        Overlay {
+            kind: OverlayKind::Hint,
+            animates: false,
+            shadow: self.shadow,
+            ..Overlay::default()
+        }
     }
 
     fn overlay_box(&self, _cx: &View<'_, A>, screen: Rect) -> Option<Rect> {

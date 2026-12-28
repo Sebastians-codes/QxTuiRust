@@ -353,7 +353,7 @@ impl<A: App> Widget<A> for ContextMenu<A> {
     type Event = ();
 
     fn overlay(&self) -> Overlay {
-        Overlay { outside_closes: true, ..Overlay::default() }
+        Overlay { kind: OverlayKind::List, ..Overlay::default() }
     }
 
     fn overlay_box(&self, cx: &View<'_, A>, screen: Rect) -> Option<Rect> {
