@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::core::Styled;
+use crate::core::theme::RowMark;
 use crate::signal::Signal;
 use crate::testing::TerminalScreen;
 use crate::widgets::{Container, Label, LiveLabel};
@@ -465,6 +466,42 @@ fn a_size_asked_for_and_grow_win_over_the_natural_one() {
     assert_eq!(b.ui.rect(sized).h, 4);
     assert_eq!(b.ui.rect(row).h, 6);
     assert_eq!((b.ui.rect(a).w, b.ui.rect(z).w), (20, 20));
+}
+
+/// As wide as its theme's row mark says.
+struct Themed;
+
+impl Styled for Themed {}
+
+impl Widget<Mine> for Themed {
+    type Event = ();
+
+    fn measure(&mut self, cx: &View<'_, Mine>, _room: Size) -> Size {
+        Size::new(if cx.theme().current_row == RowMark::Bar { 3 } else { 6 }, 1)
+    }
+
+    fn paint(&mut self, _cx: &View<'_, Mine>, _canvas: &mut Canvas<'_>) {}
+}
+
+#[test]
+fn a_new_theme_has_every_widget_measured_again() {
+    let mut b = Bench::new(20, 4);
+    let marked = |current_row| Theme { current_row, ..Theme::MONO };
+    b.ui.set_theme(marked(RowMark::Bar));
+    let root = b.ui.root(Container::column());
+    let row = b.ui.add(root, Container::row());
+    let themed = b.ui.add(row, Themed);
+    let other = b.ui.add(root, Label::new("other"));
+    b.frame();
+    // every widget was told its first size: one layout more and none is left to measure
+    b.ui.style_mut(other);
+    b.frame();
+    assert_eq!(b.ui.rect(themed).w, 3);
+    b.ui.set_theme(marked(RowMark::Fill));
+    // the next layout, whatever asks for it
+    b.ui.style_mut(other);
+    b.frame();
+    assert_eq!(b.ui.rect(themed).w, 6);
 }
 
 fn paint_again(b: &mut Bench, id: Id<Probe>) -> bool {
