@@ -6,12 +6,14 @@ pub mod jobs;
 pub mod keyboard;
 pub mod markdown;
 pub mod notify;
+mod pictures;
 pub mod post;
 pub mod theme;
 mod ui;
 pub mod watch;
 mod widget;
 
+pub use pictures::{Graphics, Picture, PictureId};
 pub(crate) use ui::BarAsk;
 pub use ui::{
     App, AppHost, ContextMenu, Drag, DragData, DropEffect, Ended, HostSender, Id, Lift, MenuItem,

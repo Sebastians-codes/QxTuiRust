@@ -84,6 +84,15 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   `a_larger_value_holding_a_nan_is_told_again_when_set_to_itself`. Parity's signals hold plain
   floats.
 
+## Widget tree
+
+- **No move makes a loop** (a C# bug, from reading it: `Core/Widget.cs`, `AddChild`, takes any
+  widget without a parent, one above the new parent too, and then recurses for ever). Above a
+  widget is its parent, or for an overlay whoever opened it (the C# has no openers): `attach`
+  and `reparent` that would make `id` lie above itself do nothing. An overlay given a parent is
+  an overlay no longer, where the C# would hold it as both. Tests: `core/ui/tests/moves.rs`.
+  Asked for by the overseer.
+
 ## Keys and terminal
 
 - **A character past U+FFFF is one `KeyEvent`.** C# holds a UTF-16 unit per key, so an emoji,
@@ -123,6 +132,14 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   nothing, so the frame loop spins on a full core. The port marks the terminal closed and polls
   it no more. Test: `a_terminal_that_hangs_up_is_closed_and_waited_on_no_more`
   (`tests/posix_terminal.rs`). Asked for in review.
+- **A signal from outside gives the terminal back** (a C# bug). The C# registers only
+  `SIGWINCH` (`Terminal/PosixTerminal.cs`), so `SIGHUP`, `SIGINT`, `SIGQUIT` or `SIGTERM`
+  ends an app with the alternate screen, hidden cursor, mouse reports and raw mode on. The
+  port puts the terminal back as leaving does and then ends by that signal. It leaves alone
+  one that was ignored at start or has a handler of the app's, a second signal ends at once,
+  and a terminal handed to another program is not touched, except that a screen kept up for
+  it is left (its mode stays the program's). Tests: `tests/fatal_signals.rs`.
+  Decided by the overseer.
 - **Writing nothing to a gone output** (`Terminal/StreamTerminal.cs:220`). The C# hands an
   empty span to the stream, and one that throws marks the output closed. `write_all` of no
   bytes never calls the output, so the port finds it gone at the next real write. An empty

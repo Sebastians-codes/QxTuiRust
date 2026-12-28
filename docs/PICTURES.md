@@ -4,8 +4,10 @@ How an app built on QxTui shows a picture, a video or a game in any terminal, an
 a faster way that hyq gets first and any other terminal can have too. Its messages are in a document
 of their own, [PICTURE-PROTOCOL.md](PICTURE-PROTOCOL.md); T and P numbers here are rules there.
 
-Nothing here is built yet. Each claim says where it comes from: **measured** (§1), **tried** (the
-trial of §1.3), **read** in code or a specification, or **guess**.
+Built are the interface with its ways but sixel (§2, §3), shared buffers in memory with `Next` and
+`Hidden` (§4, §5), and the test client: steps 1 to 4 of §10. The rest is design. Each claim says
+where it comes from: **measured** (§1), **tried** (the trial of §1.3), **read** in code or a
+specification, or **guess**.
 
 In short:
 
@@ -108,7 +110,7 @@ every pixel compared.
 let cover = cx.ui.picture(Still::png(bytes));            // or Still::pixels(size, format, bytes)
 let (screen, mut frames) = cx.ui.video(size, Format::Bgrx);
 canvas.picture(rect, cover.id(), clip, bg);              // in paint: the picture's cells
-let can = cx.ui.pictures_can();          // colours (Full | Few | Blocks), a video's size and rate
+let can = cx.ui.pictures_can();          // colours (Full | Blocks | None), a video's size and rate
 ```
 
 `Picture` is a handle: dropping it takes the picture off the terminal. The library keeps a still's
@@ -122,7 +124,7 @@ cell and for drawing something else where pictures would only be blocks of colou
 impl Frames {
     fn size(&self) -> Size;               // draw at this size: smaller than asked over a slow way
     fn begin(&mut self) -> Option<Frame>; // None: every buffer is in use; draw later, never block
-    fn put(&mut self, pixels: &[u8], stride: usize);           // pixels that already lie somewhere
+    fn put(&mut self, pixels: &[u8], stride: usize) -> bool;   // pixels that already lie somewhere
     fn wait(&mut self, limit: Duration) -> Wait;               // Draw | Hidden | Late | Over
     fn shown(&self) -> Option<Shown>;     // which frame was last on screen, when, and the refresh
     fn resize(&mut self, size: Size);     // same picture, same cells; the old frame stays meanwhile
@@ -131,13 +133,15 @@ impl Frames {
 impl Frame<'_> {
     fn rows(&mut self) -> Rows<'_>;       // the shared buffer itself, with its stride
     fn age(&self) -> u32;                 // frames since this buffer was drawn; 0: draw all of it
-    fn show(self, changed: &[Rect]);      // empty: all of it
+    fn show(self, changed: &[Rect]) -> u64;                    // empty: all of it. The frame's number
 }
 ```
 
 **The latest frame wins.** `show` replaces a frame that was not taken yet; nothing queues. `put`
-turns other pixel orders into the one the terminal takes. `Over` means the app dropped the picture
-itself; a terminal that goes away is not the app's concern.
+takes pixels of the size the app asked for, scales them where `size` is smaller, and turns other
+pixel orders into the one the terminal takes; false means every buffer is in use. `Rows::whole` is
+the buffer in one piece with its stride, for a decoder that writes it itself. `Over` means the app
+dropped the picture itself; a terminal that goes away is not the app's concern.
 
 **With a card** a frame lies in one of two places, and the program is told which each time:
 
@@ -207,7 +211,11 @@ The first that works:
    app's thread. This works wherever text does, so no app needs an answer of its own for terminals
    without pictures, as QxCord has today.
 
-`App::pictures(Ways)` can switch one off, as `KittyGraphics` does now.
+`Ui::allow_pictures(Ways)` can switch one off, as `KittyGraphics` does now.
+
+A PNG goes as it is wherever the terminal reads PNGs itself (3 and 4 come before 2 for it): it is
+small, and nobody here has to decode it. The library decodes one only for the ways that need pixels,
+and not the interlaced ones, which are shown only by a terminal that reads PNGs.
 
 For kitty through memory the library asks for an answer to each frame, which QxEngine doesn't, so
 that it needn't trust eight files to be enough. (That kitty and Ghostty answer `a=f` like other
@@ -220,21 +228,24 @@ terminal scales it up to the same cells, so nothing moves.
 
 ### 3.2 The test that proves it
 
-`every_way_shows_the_same`, in `crates/qxtui/tests/ways.rs`. One seeded script of an app: text, wide
-characters, pictures that are moved, clipped, covered and resized, video frames, scrolling, another
-program printing in between. It runs once over each way against the emulator the tests already have
-(`testing::TerminalScreen`), which learns the terminal's side of each way; the shared buffers go
-over a real socket. At a random step the way breaks: no answer, `Refused`, `Gone`, `Move`, a
-hang-up, a terminal that stops reading.
+`every_way_shows_the_same`, in `crates/qxtui/src/terminal/pictures/tests.rs`: hundreds of seeded
+scripts, each with a terminal that has some of the ways. Videos and stills come, go and change their
+size, frames change in parts and are drawn only where the buffer lacks something. At any step the
+way may break: no answer at all, a ring refused or taken back, a `Move`, the window closed, a
+hang-up, a terminal that stops reading, frames it says it couldn't show, the app suspended, and the
+same app going on in another terminal. The shared buffers go over a real socket.
 
-After every step all screens must be equal to the one of plain kitty text: each cell's character,
-colours and style, the cursor, and in each picture cell the same part of the same frame. Pixels must
-be equal where a way carries them all, and close, by a limit written in the test, where it has fewer
-colours or a smaller picture. As with the parity tests, it counts only once three deliberate breaks
-were caught.
+The rule it checks is one: however the script went, in the end the terminal shows the last frame of
+every video and every still. Pixels must be equal, where the way carries them all; as blocks, equal
+to the same picture in blocks. The terminal in the test also notes every rule the program broke (a
+buffer written that wasn't its own, a message out of turn), and there may be none.
 
-Two more stand beside it: in hyq the same script against its real emulator, window detached and
-attached again on the way, and the test client of §10, for terminals that aren't ours.
+What a picture's cells look like is the same over every way but blocks, since all of them are placed
+by `render/image.rs`; moving, clipping and covering them are tested there. `core/pictures/tests.rs`
+goes the whole way from an app's `canvas.picture` to the terminal.
+
+Two more stand beside it: in hyq its own tests of the part that keeps the buffers, and the test
+client of §10, for hyq and for terminals that aren't ours.
 
 ## 4. Shared buffers: why they are as they are
 
@@ -250,15 +261,8 @@ attached to a message, not the messages (annex B there; from knowledge, not trie
 variable is wrong inside tmux, and hyq and several other terminals answer it already (**read** for
 hyq). It is a new question for QxTui, asked with the others at the start.
 
-**The name** is the user's to pick. `framelink` stands in both documents until then.
-
-| | For | Against |
-|---|---|---|
-| `framelink` | one short word, can be searched for, fits pictures and cells | says little by itself |
-| `shared-frames` | says what it is | two common words, hard to search for |
-| `term-buffers` | says whose buffers they are | sounds like the text buffer |
-
-Whether one of them is taken by something else has not been looked up.
+**The name** is Zemes, `zemes` on the wire. Each side has it in one constant. Whether something else
+already goes by it has not been looked up.
 
 ### 4.2 hyq's parts
 
@@ -353,13 +357,15 @@ Left out, because they bring nothing here:
 A ring of three buffers, made by the window: sealed `memfd`s in the pixel order the window uploads
 (B, G, R, A), rows padded as the card wants them. `begin` gives a free one, already mapped.
 
-Of the eleven copies two are left: the program's write and wgpu's own on the way to the card.
+Of the eleven copies two are left: the program's write and the window's own into memory the card
+reads.
 
 1. The program writes its pixels: the only write there is if it draws into the buffer itself.
 2. `Ready` (about 100 bytes).
 3. The window's picture thread uploads the changed rectangles into a texture that stays, one per
-   picture, and wakes the UI thread.
-4. `Free`, at once: the pixels are on their way in wgpu's own memory.
+   picture, and wakes the UI thread. They go through staging buffers of the thread's own that stay
+   mapped: with `write_texture` the UI thread's submits wait, up to 6 ms (**measured**).
+4. `Free`, at once: the pixels are on their way in the window's own memory.
 
 What hyq's gpui needs: a surface primitive that draws a texture it is given (`PaintSurface` and its
 pipeline exist, but do nothing on Linux: **read**), which replaces the atlas for this. Mapping the
@@ -485,7 +491,8 @@ parsing the same cells from text. If that isn't clearly less, the stage isn't bu
 
 ## 8. Sixel, built last
 
-For foot, Windows Terminal, xterm, Konsole and others with sixel and without kitty pictures.
+For foot, Windows Terminal, xterm, Konsole and others with sixel and without kitty pictures. Until it
+is built they show half blocks.
 
 **Detected** by `4` in the answer to the device attributes question (`CSI c`), and only used when
 the terminal also tells the size of a cell in pixels (`CSI 16 t`); without that a picture can't be
@@ -550,9 +557,83 @@ targets, not results.
 | A tenth of the picture changed | everything again | a tenth uploaded | |
 
 Where the stage-one times come from: 0.5 ms for the program's copy, 0.5 to 0.8 for wgpu's, and an
-upload that took 0.9 (AMD) to 3.3 ms (NVIDIA) with a texture made anew for each frame. That keeping
-the texture makes up the difference on NVIDIA is the one **guess** in it. Stage two's come from
-§1.3.
+upload that took 0.9 (AMD) to 3.3 ms (NVIDIA) with a texture made anew for each frame. Stage two's
+come from §1.3.
+
+That keeping the texture makes up the difference on NVIDIA was a guess, and is **tried** now. From
+the frame lying in shared memory to its upload being submitted, 60 a second, half and 95 % of the
+frames in milliseconds:
+
+| | A new texture a frame | Kept, `write_texture` | Kept, own staging buffers |
+|---|---|---|---|
+| NVIDIA, 1080p | 3.7 / 6.9 | 2.4 / 6.9 | **2.0 / 6.5** |
+| NVIDIA, 4K | 9.5 / 10.1 | 7.9 / 9.1 | **6.0 / 9.1** |
+| AMD, 1080p | 7.6 / 8.1 | 7.7 / 8.3 | **0.8 / 1.0** |
+| AMD, 4K | 6.6 / 7.0 | 6.6 / 6.8 | **4.4 / 4.5** |
+
+So hyq keeps one texture for each picture and fills it from staging buffers of its own that stay
+mapped. In this trial that met the target for half of the frames on NVIDIA; in hyq itself it doesn't
+(§9.1).
+
+### 9.1 Stage one as measured
+
+hyq and QxTui as built, alone on the machine, 6 seconds a run, a window of 2560x1440 on a screen of
+60 Hz, a second pane that answers keys all the while. Times are half / 95 % / longest of the frames,
+in milliseconds. **Bold misses the target.** "Own clock" is a program that draws 60 a second whether
+or not the window is ready; "with `Next`" one that waits to be asked.
+
+| | Target | NVIDIA | AMD |
+|---|---|---|---|
+| 1080p: frame done to upload submitted, own clock | 3 | **5.9 / 6.2 / 6.2** | 0.6 / 0.7 / 1.1 |
+| 1080p: the same with `Next` | 3 | **5.9 / 5.9 / 13.0** | 0.6 / 1.0 / 7.1 |
+| 4K: the same, own clock | 14 | 8.6 / 14.0 / 26.4 | 10.2 / 12.7 / 13.9 |
+| 4K: the same with `Next` | 14 | 11.7 / 11.8 / 24.2 | 2.2 / 2.4 / 6.2 |
+| 960x540: the same, own clock | | 1.5 / 1.8 / 2.0 | 1.3 / 5.1 / 8.5 |
+| Upload submitted to drawn, 1080p with `Next` | 3 | **10.0 / 13.5 / 16.0** | **15.1 / 15.4 / 16.0** |
+| The same at 4K | 3 | **4.1 / 8.1 / 12.3** | **11.0 / 11.2 / 11.7** |
+| 1080p shown a second, made at 60 and at 240 | the screen's 60 | 59.8, 59.7 | 59.7, 59.7 |
+| 4K shown a second | 60 | 59.0 | 59.3 |
+| Server's CPU, 1080p at 60, beyond a window without pictures | 0 | 0 | 0 |
+| Window's CPU, 1080p at 60 (49 and 43 without pictures) | 150 ms/s | **389 ms/s** | 75 ms/s |
+| Window's CPU, 4K at 60 | | 566 ms/s | 201 ms/s |
+| Window's UI thread per frame, beyond a window without pictures | 0.5 | 0 | 0 |
+| Another pane's longest wait, over all runs (0.5 when idle) | 1 | 0.5 to 0.8, **1.1** once | 0.4 to 0.5 |
+| A tenth changed, 1080p: copy and upload | a tenth | 0.6, whole 5.9 | 0.1, whole 0.6 |
+| A tenth changed, 4K: copy and upload | a tenth | 2.4, whole 6.2 to 11.7 | 0.5, whole 2.5 |
+
+Beside it the same video in the same hyq by files, kitty's way (server's and window's CPU, frames
+shown a second, another pane's 95 % / longest):
+
+| | NVIDIA | AMD |
+|---|---|---|
+| 960x540 | 148 + 187 ms/s, 60.0, 0.3 / 2.0 | 154 + 99 ms/s, 59.9, 0.3 / 1.9 |
+| 1080p | 444 + 685 ms/s, 59.8, 4.3 / 8.7 | 361 + 406 ms/s, 59.8, 0.8 / 5.8 |
+| 4K | 1246 + 1289 ms/s, 49.0, 38 / 50 | 1247 + 1394 ms/s, 49.1, 41 / 47 |
+
+What it says:
+
+- Other panes hardly feel it any more: on AMD their longest wait is that of a window without
+  pictures, on NVIDIA up to twice that, at 4K too (kitty's way: 9 and 50 ms). The server does
+  nothing for a frame.
+- **On NVIDIA the copy into the staging buffer misses its target at 1080p**, and nearly all of the
+  window's CPU is that copy. It takes 5.9 ms for 8 MB, and at 4K 6 to 12 for 33 MB; a rare frame at
+  4K takes 24 to 26, past that target too. By its speed the buffer lies in the card's own memory:
+  wgpu asks for that for what the processor writes, and gets it when the card lets the processor
+  reach all of it. So the copy goes at the speed of the bus, and with this little to do the driver
+  keeps the bus slow: 2.5 GT/s in 70 of 80 readings while the video played, never above 5, on a link
+  that can do 16. The usual times at 4K fit a faster bus, the rare slow ones the slowest. Staging
+  buffers in main memory would spare the processor this, but the card would then fetch the pixels in
+  the queue the window draws with. Which is better is for a measurement to say.
+- **`Next` doesn't shorten the wait for a repaint yet.** It is said when a frame was drawn, so the
+  program draws at once and its frame then waits for the rest of the refresh. Said later, as late as
+  the frame can still make it, the wait would shrink to what is left over.
+- With its own clock a program that is out of step with the screen waits for its turn as well: the
+  window copies one frame of a picture for each repaint, so at 4K on AMD a frame lies up to 10 ms
+  before a copy of 2.5.
+
+Both misses look like work on hyq's side only, with the messages as they are. The picture is the
+same by both ways: screenshots of a still through Zemes and through kitty's protocol differ in no
+pixel, on either card.
 
 ## 10. Building it
 
@@ -566,7 +647,19 @@ Each step stands on its own and ends in a number.
    another pane's wait is the same with and without a video.
 3. **A test client** for the protocol, a small program that runs in any terminal: it goes through
    the T rules one by one, plays the broken program of §4.3 as well, and says which rule failed.
-   With it the document stops being a draft.
+   With it the document stops being a draft. It is `crates/zemes-check`, which shares no code with
+   QxTui, so that the two can't be wrong together:
+
+   ```
+   zemes-check              every rule, a line each: ok, not seen, or BROKEN and why
+   zemes-check T13 T23      only these
+   zemes-check show         the same picture twice, over Zemes on the left and kitty on the right
+   zemes-check resize       a picture that keeps changing its size
+   zemes-check watch FILE   shows a moving picture and logs what the terminal says about it
+   ```
+
+   It ends with 0 when no rule is broken, 1 when one is, 2 where the terminal has no Zemes. "Not
+   seen" is what a program can't see from its side, or what this terminal doesn't offer.
 4. **Pacing**: `Next`, `Hidden`, times. Done when a hidden game draws nothing.
 5. **Shared buffers on the card** (§6): the ring in `gpui_wgpu`, the try on a throwaway device, a
    QxEngine that can draw into it. Done at the targets on both cards and across.
@@ -580,8 +673,7 @@ other panes today. Pictures sent whole (`a=t`, `a=T`) already go to a worker of 
 
 ## 11. Not known yet
 
-- Whether `write_texture` on the picture thread makes the UI thread's submit wait (wgpu takes a
-  lock; how long is to be measured in step 2).
+- Why one upload in twenty takes three times as long as the others on NVIDIA (§9).
 - The delay from `Ready` to light on the screen. §1 ends at the upload; what the compositor adds is
   the same for every way.
 - Cards other than these two, and Intel's: **guess** that they behave like AMD's, same driver

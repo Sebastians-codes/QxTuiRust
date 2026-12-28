@@ -30,6 +30,9 @@ pub(crate) fn ellipsized(text: &str, max_width: i32) -> (&str, &'static str) {
     if width::of_text(text) <= max_width {
         return (text, "");
     }
+    if max_width == 1 {
+        return ("", "…");
+    }
     let (mut used, mut end) = (0, 0);
     while end < text.len() {
         let next = end + grapheme::first(&text[end..]);

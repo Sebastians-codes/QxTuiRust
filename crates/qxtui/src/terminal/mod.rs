@@ -9,9 +9,11 @@ use crate::geom::Size;
 
 pub mod caps;
 pub mod cpr;
+mod fatal;
 pub mod headless;
 pub mod keys;
 pub mod mouse;
+pub mod pictures;
 pub mod posix;
 pub mod presenter;
 pub mod restore;
