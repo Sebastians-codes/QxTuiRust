@@ -162,6 +162,19 @@ impl<'a> Canvas<'a> {
         if w < 2 || h < 2 || !inside {
             return;
         }
+        self.frame_cut(area, style, border, title, title_fg);
+    }
+
+    /// [`Canvas::frame`] for a box that may reach past the edges, and is cut there.
+    pub(crate) fn frame_cut(
+        &mut self,
+        area: Rect,
+        style: &BoxStyle,
+        border: Option<Color>,
+        title: Option<&str>,
+        title_fg: Option<Color>,
+    ) {
+        let Rect { x, y, w, h } = area;
         let look =
             TextStyle { fg: title_fg.unwrap_or(self.theme.title), bg: Color::DEFAULT, bold: true };
         let at = Rect::new(self.screen_x(x), self.screen_y(y), w, h);

@@ -28,8 +28,8 @@ use qxtui::terminal::{
     HeadlessHandle, HeadlessTerminal, Key, KeyEvent, MouseEvent, Terminal, Waker,
 };
 use qxtui::widgets::{
-    Backdrop, Container, LiveLabel, Modal, ModalEvent, Split, TextEvent, TextField, TreeEvent,
-    TreeItem, TreeView,
+    Backdrop, Container, LiveLabel, Modal, ModalEvent, Picker, PickerEvent, Prompt, PromptEvent,
+    Split, TextEvent, TextField, TreeEvent, TreeItem, TreeView,
 };
 
 use controls::{Control, told_key, told_mouse};
@@ -110,6 +110,7 @@ struct Typed {
     unlit: bool,
     trees: HashMap<usize, Id<TreeView<i32>>>,
     fields: HashMap<usize, Id<TextField>>,
+    pickers: HashMap<usize, Id<Picker>>,
 }
 
 /// Opens a menu where it is clicked, as an app's own widget would.
@@ -228,10 +229,15 @@ impl App for Texts {
         true
     }
 
-    fn focus_changed(&mut self, _ui: &mut Ui<Self>, to: Option<WidgetId>) {
+    fn focus_changed(&mut self, ui: &mut Ui<Self>, to: Option<WidgetId>) {
         match to {
             Some(to) => {
-                let to = self.numbers[&to];
+                // one the script did not make, as a prompt's field, goes by what it lies in
+                let mut at = to;
+                while !self.numbers.contains_key(&at) {
+                    at = ui.parent(at).expect("a widget of the script's around it");
+                }
+                let to = self.numbers[&at];
                 self.say(format_args!("focus {to}"));
             }
             None => self.say(format_args!("focus -")),
@@ -698,6 +704,66 @@ fn modal(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
     app.numbers.insert(open.raw(), number);
 }
 
+/// The items a `picker` or `items` line lists.
+fn listed(spec: &str) -> Vec<String> {
+    if spec.is_empty() { Vec::new() } else { spec.split('|').map(str::to_owned).collect() }
+}
+
+fn picker(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
+    let number = id(l);
+    let (search, creates, commands) = (l.bool(), l.bool(), l.bool());
+    let stays = l.bool();
+    let title = l.text().to_owned();
+    let mut picker = Picker::new(title, listed(l.text()));
+    if search {
+        picker = picker.search(|query, items: &[String], out| {
+            let held = items.iter().enumerate().filter(|(_, item)| item.contains(query));
+            out.extend(held.map(|(i, _)| i as u32));
+        });
+    }
+    picker.creates = creates;
+    picker.commands = commands;
+    picker.stays_open = stays;
+    assert_eq!((number, app.texts.len()), (app.ids.len(), app.ids.len()));
+    let open = ui.open(picker);
+    ui.on(open, move |event| {
+        Some(Msg::Say(match event {
+            PickerEvent::Picked { row, query, .. } => format!("picked {number} {row} {query}"),
+            PickerEvent::Created(name) => format!("created {number} {name}"),
+            PickerEvent::Key { ch, row, query } => {
+                format!("key {number} {} {row} {query}", u32::from(ch))
+            }
+        }))
+    });
+    app.texts.push(String::new());
+    app.ids.push(open.raw());
+    app.numbers.insert(open.raw(), number);
+    app.typed.pickers.insert(number, open);
+}
+
+fn prompt(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
+    let number = id(l);
+    let secret = l.bool();
+    let title = l.text().to_owned();
+    let placeholder = l.text().to_owned();
+    let mut prompt = Prompt::new(title, placeholder).text(l.text());
+    if secret {
+        prompt = prompt.secret();
+    }
+    assert_eq!((number, app.texts.len()), (app.ids.len(), app.ids.len()));
+    let open = ui.open(prompt);
+    ui.on(open, move |event| {
+        Some(Msg::Say(match event {
+            PromptEvent::Changed(now) => format!("changed {number} {now}"),
+            PromptEvent::Submitted(answer) => format!("submit {number} {answer}"),
+            PromptEvent::Cancelled => format!("cancel {number}"),
+        }))
+    });
+    app.texts.push(String::new());
+    app.ids.push(open.raw());
+    app.numbers.insert(open.raw(), number);
+}
+
 /// Tells the app what a call without it owes: the original calls back inside the call, the
 /// port once it has the app and no handler runs.
 fn deliver(app: &mut Texts, ui: &mut Ui<Texts>) {
@@ -712,6 +778,15 @@ fn run(app: &mut Texts, ui: &mut Ui<Texts>, l: &mut Line) {
     let ms = |l: &mut Line| Duration::from_millis(l.int() as u64);
     match verb.as_str() {
         "add" => add(ui, app, l),
+        "picker" => picker(ui, app, l),
+        "prompt" => prompt(ui, app, l),
+        "items" => {
+            let at = id(l);
+            let items = listed(l.text());
+            if let Some(picker) = ui.get_mut(app.typed.pickers[&at]) {
+                picker.set_items(items);
+            }
+        }
         "remove" => ui.remove(widget(app, l)),
         "detach" => ui.detach(widget(app, l)),
         "attach" => {
@@ -866,8 +941,15 @@ fn run(app: &mut Texts, ui: &mut Ui<Texts>, l: &mut Line) {
             ui.set_tooltip(at, l.text());
         }
         "tipdelay" => ui.set_default_tooltip_delay(ms(l)),
-        "close" => ui.close(widget(app, l)),
-        "hide" => ui.hide(widget(app, l)),
+        "close" => {
+            ui.close(widget(app, l));
+            // a cancelled prompt says so inside the call
+            deliver(app, ui);
+        }
+        "hide" => {
+            ui.hide(widget(app, l));
+            deliver(app, ui);
+        }
         "show" => _ = ui.show(widget(app, l)),
         "front" => ui.bring_to_front(widget(app, l)),
         "overlays" => ui.set_overlay_settings(OverlaySettings {
@@ -2134,6 +2216,130 @@ fn modals_menus_and_tooltips_look_and_answer_as_the_csharp_ones_do() {
                     }
                 }
                 if g.animate {
+                    script.push("frame");
+                }
+            }
+        }
+        script.push("frame");
+        let mut want: Reply = oracle.ask(&script);
+        for bytes in want.iter_mut().skip(1).step_by(3) {
+            *bytes = unparked(std::mem::take(bytes));
+        }
+        let (script, want) = without_refused(&script, want);
+        assert_replies(&script, &want, &port(&script));
+    }
+}
+
+impl Gen {
+    /// A list or a question, and what is done with them.
+    fn asking_step(&mut self) -> Option<String> {
+        const KEYS: &[&str] = &[
+            "\x1b[A", "\x1b[B", "\x1b[B", "\x1b[D", "\r", "\r", "\x1b[27u", "a", "b", "é", " ",
+            "\x7f", "\n", "\x0b", "\x04", "\x16",
+        ];
+        Some(match self.rng.below(10) {
+            0 => {
+                let id = self.made.len();
+                self.made.push(Made::new(None, LABEL).in_overlay());
+                let flag = |g: &mut Self| u8::from(g.rng.one_in(2));
+                let (search, creates, commands) = (flag(self), flag(self), flag(self));
+                let stays = u8::from(!self.rng.one_in(4));
+                let title = self.title();
+                let items = if self.rng.one_in(6) { String::new() } else { self.items() };
+                format!(
+                    "picker {id} {search} {creates} {commands} {stays} {} {}\nframe",
+                    Script::quote(&title),
+                    Script::quote(&items)
+                )
+            }
+            1 => {
+                let id = self.made.len();
+                self.made.push(Made::new(None, LABEL).in_overlay());
+                let secret = u8::from(self.rng.one_in(4));
+                let (title, hint, text) = (self.title(), self.title(), self.title());
+                format!(
+                    "prompt {id} {secret} {} {} {}\nframe",
+                    Script::quote(&title),
+                    Script::quote(&hint),
+                    Script::quote(&text)
+                )
+            }
+            2..=5 => {
+                let mut bytes = String::new();
+                for _ in 0..self.rng.range(1, 4) {
+                    bytes.push_str(self.rng.pick(KEYS));
+                    // an Escape and what follows it must not read as one key
+                    if bytes.ends_with("\x1b[27u") {
+                        break;
+                    }
+                }
+                Self::said(&bytes) + "\nframe"
+            }
+            6 => {
+                // the pointer over a box in the middle: moved, or pressed and let go
+                let at = (
+                    self.size.0 / 2 + self.rng.range(-6, 7),
+                    self.size.1 / 2 + self.rng.range(-5, 6),
+                );
+                let at = (at.0.max(1), at.1.max(1));
+                if self.rng.one_in(3) {
+                    Self::said(&Self::report(at, 35, false)) + "\nframe"
+                } else {
+                    let press = Self::said(&Self::report(at, 0, false));
+                    format!("{press}\n{}\nframe", Self::said(&Self::report(at, 0, true)))
+                }
+            }
+            7 if self.rng.one_in(3) => format!("clipboard {}", Script::quote(&self.value())),
+            _ => self.overlay_step()?,
+        })
+    }
+}
+
+/// The line with a mouse report's right button turned into the left one.
+fn left_only(line: &str) -> String {
+    let mut parts = line.split("[<");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let (code, rest) = part.split_once(';').expect("a report");
+        let code: u32 = code.parse().expect("its button");
+        let code = if code < 64 && code & 3 == 2 { code - 2 } else { code };
+        write!(out, "[<{code};{rest}").expect("to a string");
+    }
+    out
+}
+
+#[test]
+fn lists_and_prompts_look_and_answer_as_the_csharp_ones_do() {
+    let mut oracle = Oracle::start();
+    let mut g = generator(0x0c4);
+    for _ in 0..1500 {
+        g.made = vec![Made::new(None, 1)];
+        (g.keys, g.jobs) = (0, Vec::new());
+        g.size = (g.rng.range(14, 60), g.rng.range(5, 20));
+        let mut script = Script::new("screen");
+        script.push(format!("new {} {}", g.size.0, g.size.1));
+        g.animate = false;
+        if g.rng.one_in(4) {
+            script.push(format!("overlays 0 0 {}", u8::from(g.rng.one_in(3))));
+        }
+        for _ in 0..g.rng.range(1, 3) {
+            for line in g.control().split('\n') {
+                script.push(line);
+            }
+        }
+        script.push("frame");
+        // the port's text field has no menu of its own to show on a right click
+        let mut asked = false;
+        for _ in 0..24 {
+            let Some(lines) = g.asking_step() else { continue };
+            for line in lines.split('\n') {
+                asked |= line.starts_with("prompt ");
+                if asked {
+                    script.push(left_only(line));
+                } else {
+                    script.push(line);
+                }
+                if line.starts_with("input ") {
                     script.push("frame");
                 }
             }

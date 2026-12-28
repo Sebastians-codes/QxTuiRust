@@ -63,8 +63,37 @@ internal static class BenchOverlays
                     foreach (byte b in "\x1b[B"u8) s.Term.Input.Enqueue(b);
                 };
             });
+            // a list of 100,000 lines: at rest, and searched again for each letter
+            Add("pick-still", s =>
+            {
+                s.App.PushOverlay(LongList());
+                return _ => { };
+            });
+            Add("pick-type", s =>
+            {
+                s.App.PushOverlay(LongList());
+                return frame => Type(s, frame);
+            });
+            Add("prompt-type", s =>
+            {
+                s.App.PushOverlay(new Prompt("commit message", "message", _ => { }));
+                return frame => Type(s, frame);
+            });
         }
         return scenes;
+    }
+
+    private static Picker LongList()
+    {
+        string[] items = [.. Enumerable.Range(0, 100_000).Select(i => $"item {i}")];
+        return new Picker("pick", () => items, (_, _) => { },
+            search: query => [.. items.Where(item => item.Contains(query, StringComparison.Ordinal))]);
+    }
+
+    /// <summary>A letter typed, and in the next frame taken back.</summary>
+    private static void Type(BenchWidgets.State s, int frame)
+    {
+        foreach (byte b in frame % 2 == 0 ? "7"u8 : "\x7f"u8) s.Term.Input.Enqueue(b);
     }
 
     private static Modal Box(bool dim)

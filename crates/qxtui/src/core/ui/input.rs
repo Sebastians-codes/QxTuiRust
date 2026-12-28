@@ -259,6 +259,17 @@ impl<A: App> Ui<A> {
     /// Pasted text for the focused widget; `false` when none has the keyboard or it takes no
     /// pastes, so that [`App::on_paste`] can try this first and keep what is left.
     pub fn paste_into_focused(&mut self, app: &mut A, text: &str) -> bool {
+        // from the front: an overlay that searches as it is typed into, or the field focused in one
+        for layer in (0..self.overlays.len()).rev() {
+            let root = self.store.id(self.overlays.root(layer));
+            if self.overlay_of(self.overlays.root(layer)).takes_paste {
+                return self.send_paste(app, root, text);
+            }
+            let focused = self.focused();
+            if let Some(focused) = focused.filter(|&id| self.overlay_around(id) == Some(root)) {
+                return self.send_paste(app, focused, text);
+            }
+        }
         self.focused().is_some_and(|id| self.send_paste(app, id, text))
     }
 

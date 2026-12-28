@@ -1,9 +1,16 @@
 //! The widgets the library brings, and what they are built from.
 
+use crate::core::canvas::Canvas;
+use crate::render::frame::BoxStyle;
+use crate::render::{Cell, width};
+use crate::{Color, Rect};
+
 mod container;
 mod label;
 pub mod line_edit;
 mod modal;
+mod picker;
+mod prompt;
 mod split;
 pub mod text_field;
 pub mod tree_view;
@@ -12,6 +19,32 @@ pub mod vscroll;
 pub use container::Container;
 pub use label::{Label, LabelLook, LabelText, LiveLabel};
 pub use modal::{Backdrop, Modal, ModalEvent};
+pub use picker::{Picker, PickerEvent};
+pub use prompt::{Prompt, PromptEvent};
 pub use split::{Split, SplitEvent};
 pub use text_field::{TextEvent, TextField};
 pub use tree_view::{TreeEvent, TreeItem, TreeView};
+
+/// What a title or a line counts for in the size of an overlay's box: its columns, or as the
+/// original has it, its UTF-16 units.
+fn extent(text: &str, original: bool) -> i32 {
+    if original {
+        i32::try_from(text.encode_utf16().count()).unwrap_or(i32::MAX)
+    } else {
+        width::of_text(text)
+    }
+}
+
+/// An overlay's box: its ground, a rounded border and the title in it.
+fn card(canvas: &mut Canvas<'_>, b: Rect, title: &str, border: Color) {
+    let theme = canvas.theme();
+    let (text, panel, ink) = (theme.text, theme.panel_bg, theme.title);
+    for y in b.y..b.bottom() {
+        for x in b.x..b.right() {
+            if let Some(cell) = canvas.cell(x, y) {
+                *cell = Cell::new(' ', text, panel);
+            }
+        }
+    }
+    canvas.frame_cut(b, &BoxStyle::ROUNDED, Some(border), Some(title), Some(ink));
+}

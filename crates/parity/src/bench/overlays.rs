@@ -8,7 +8,7 @@
 use qxtui::Point;
 use qxtui::core::{ContextMenu, Id, MenuItem, OverlaySettings, Ui};
 use qxtui::terminal::KeyParser;
-use qxtui::widgets::{Backdrop, Modal};
+use qxtui::widgets::{Backdrop, Modal, Picker, Prompt};
 
 use super::widgets::{State, wide};
 use super::{Build, Scene};
@@ -153,8 +153,46 @@ pub fn scenes() -> Vec<(String, Build)> {
                 }
             })
         });
+        // a list of 100,000 lines: at rest, and searched again for each letter
+        add("pick-still", |size| {
+            scene(size, |ui| {
+                ui.open(long_list());
+                |_: &mut State, _: &mut Ui<State>, _| {}
+            })
+        });
+        add("pick-type", |size| {
+            scene(size, |ui| {
+                ui.open(long_list());
+                typing()
+            })
+        });
+        add("prompt-type", |size| {
+            scene(size, |ui| {
+                ui.open(Prompt::new("commit message", "message"));
+                typing()
+            })
+        });
     }
     scenes
+}
+
+fn long_list() -> Picker {
+    let items = (0..100_000).map(|i| format!("item {i}")).collect();
+    Picker::new("pick", items).search(|query, items: &[String], out| {
+        let held = items.iter().enumerate().filter(|(_, item)| item.contains(query));
+        out.extend(held.map(|(i, _)| i as u32));
+    })
+}
+
+/// A letter typed, and in the next frame taken back.
+fn typing() -> impl FnMut(&mut State, &mut Ui<State>, usize) {
+    let mut parser = KeyParser::new();
+    move |app: &mut State, ui: &mut Ui<State>, frame: usize| {
+        parser.feed(if frame.is_multiple_of(2) { b"7" } else { b"\x7f" }, 0);
+        while let Some(key) = parser.read_key() {
+            ui.dispatch_key(app, &key);
+        }
+    }
 }
 
 fn change_one(app: &mut State, _ui: &mut Ui<State>, frame: usize) {

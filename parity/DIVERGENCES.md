@@ -517,6 +517,31 @@ look byte for byte; each difference is pinned by a test in `core/ui/overlay/test
   `one_button_is_filled_and_the_x_waits_for_the_pointer`,
   `a_body_has_a_blank_row_above_and_below`.
 
+## Lists and prompts
+
+`Picker` and `Prompt`. The scripts set `original_look`.
+
+- **Closed before it is heard.** By the time the app hears a prompt's submit or cancel, or a
+  list's pick, the overlay is closed and the focus back, so a handler that moves the focus or
+  opens the next overlay wins. The C# calls a cancelled prompt's `Cancelled` before the focus
+  returns: the scripts have the oracle say it after (`parity/oracle/Screens.cs`, `SayOwed`).
+  Tests: `a_handler_of_a_submit_finds_the_prompt_closed_and_its_focus_wins`,
+  `a_handler_of_a_cancel_finds_the_prompt_closed_and_may_open_the_next`,
+  `a_handler_of_a_pick_finds_the_list_closed_and_its_focus_wins`. Decided by the overseer.
+- **A pick closes the list** (`Widgets/Picker.cs`). The C# leaves that to the app; the port's
+  `stays_open` does the same, and most scripts set it. The others pop the C#'s list in its
+  callback. Tests: `enter_picks_the_row_under_the_cursor_and_esc_picks_nothing`,
+  `a_list_that_stays_open_takes_pick_after_pick_until_the_app_closes_it`. Decided by the
+  overseer.
+- **A click on a scrolled list** (`Widgets/Picker.cs`, `OnMouse`, a C# bug). The C# counts the
+  row from the first item, not the first one in sight. Kept under `original_look`. Test:
+  `a_click_on_a_scrolled_list_picks_the_line_under_the_pointer`.
+- **Backspace takes a whole character.** The C# takes a UTF-16 unit off the query and can
+  leave half of a pair, which UTF-8 cannot hold.
+- **The oracle's stand-ins.** The C#'s app moves the focus on a prompt's Enter and Esc ahead
+  of the prompt; the oracle keeps them from it. What is left of a closed list's size glide, or
+  of a closed prompt's click flash, is not counted as animating.
+
 ## Tree view
 
 The C# holds the cursor, the anchor and a multiple selection as row numbers (`Widgets/TreeView.cs`,

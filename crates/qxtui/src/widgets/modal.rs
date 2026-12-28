@@ -4,10 +4,10 @@ use std::cell::Cell as Kept;
 
 use crate::core::canvas::Canvas;
 use crate::core::{App, Cx, Flags, Overlay, View, Widget};
-use crate::render::frame::BoxStyle;
+use crate::render::TextStyle;
 use crate::render::text::ellipsize;
-use crate::render::{Cell, TextStyle};
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
+use crate::widgets::{card, extent};
 use crate::{Color, Point, Rect, Size};
 
 /// What a [`Modal`] shows around its box.
@@ -80,11 +80,6 @@ pub struct Modal<A: App> {
     grab: Option<Point>,
 }
 
-/// Lengths as the text has them in UTF-16: what the box's size is counted in.
-fn units(text: &str) -> i32 {
-    text.encode_utf16().count() as i32
-}
-
 impl<A: App> Modal<A> {
     /// A dimming modal with the title and nothing in it.
     pub fn new(title: impl Into<String>) -> Self {
@@ -136,7 +131,7 @@ impl<A: App> Modal<A> {
     fn chip_places(&self, inner: i32) -> impl Iterator<Item = (i32, i32, i32)> {
         let (mut x, mut row) = (0_i32, 0);
         self.chips.iter().map(move |label| {
-            let width = units(label) + 2;
+            let width = extent(label, true) + 2;
             let need = width + 3;
             if x + need > inner && x > 0 {
                 row += 1;
@@ -184,11 +179,11 @@ impl<A: App> Modal<A> {
         let cap = if at_top { screen.h } else { screen.h - 2 };
         let room = screen.w - 4;
         let lines = self.lines.len() as i32;
-        let mut w = room.min((units(&self.title) + 8).max(24));
+        let mut w = room.min((extent(&self.title, true) + 8).max(24));
         for line in &self.lines {
-            w = room.min(w.max(units(line) + 4));
+            w = room.min(w.max(extent(line, true) + 4));
         }
-        let buttons: i32 = self.chips.iter().map(|label| units(label) + 5).sum();
+        let buttons: i32 = self.chips.iter().map(|label| extent(label, true) + 5).sum();
         w = room.min(w.max(buttons + 4));
         let fit = self.fit_body.as_ref().map(|fit| fit(cx));
         if let Some(fit) = fit
@@ -333,14 +328,7 @@ impl<A: App> Widget<A> for Modal<A> {
             Backdrop::None => {}
         }
         let b = self.box_in(cx, screen);
-        for y in b.y..b.bottom() {
-            for x in b.x..b.right() {
-                if let Some(cell) = canvas.cell(x, y) {
-                    *cell = Cell::new(' ', text, panel);
-                }
-            }
-        }
-        canvas.frame(b, &BoxStyle::ROUNDED, Some(border), Some(&self.title), Some(title));
+        card(canvas, b, &self.title, border);
         let ink = Color::palette(232);
         let original = cx.original_look();
         let hover_chip = self.hover_chip.filter(|_| original || cx.hovered());

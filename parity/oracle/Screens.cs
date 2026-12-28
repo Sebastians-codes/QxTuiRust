@@ -161,6 +161,7 @@ internal static class Screens
             App.WidgetError = (w, e) => Say($"widget error {Id(w)} {e.Message}");
             App.KeyPreview = k =>
             {
+                SayOwed();
                 Say($"preview {Control.Told(k)} {Held()}");
                 return k.Char == 'q' || FocusedFirst(k);
             };
@@ -177,6 +178,7 @@ internal static class Screens
             };
             App.MousePreview = m =>
             {
+                SayOwed();
                 Say($"mouse preview {Control.Told(m)}");
                 return m.Button == 1;
             };
@@ -197,7 +199,8 @@ internal static class Screens
             var stack = Overlays(App);
             Widget? around = focused.Parent;
             while (around is not null && !stack.Contains(around)) around = around.Parent;
-            if (around is null) return false;
+            // a prompt hands its field the key itself, keeping Enter and Esc
+            if (around is null || around is Prompt && key.Key is Key.Enter or Key.Escape) return false;
             var offered = false;
             for (int i = stack.Count - 1; i >= 0; i--)
             {
@@ -252,7 +255,13 @@ internal static class Screens
         private static string Hex(string text) =>
             Convert.ToHexStringLower(Encoding.UTF8.GetBytes(text));
 
-        private int Id(Widget widget) => _widgets.First(p => p.Value == widget).Key;
+        // a widget the script did not make, as a prompt's field, goes by the one it lies in
+        private int Id(Widget widget)
+        {
+            for (var at = widget; ; at = at.Parent!)
+                foreach (var pair in _widgets)
+                    if (pair.Value == at) return pair.Key;
+        }
 
         public void Run(Line l)
         {
@@ -531,6 +540,9 @@ internal static class Screens
                     break;
                 }
                 case "modal": OpenModal(l); break;
+                case "picker": OpenPicker(l); break;
+                case "prompt": OpenPrompt(l); break;
+                case "items": _texts[l.Int()] = l.Text(); break;
                 case "menu":
                 {
                     int x = l.Int(), y = l.Int();
@@ -628,6 +640,57 @@ internal static class Screens
             }
             string picked = spec;
             return new MenuItem(spec, Act: () => Say($"picked {picked}"), Enabled: enabled, Hint: hint, Key: key);
+        }
+
+        /// <summary>The port's widgets are heard after the call they speak in, so a
+        /// cancelled prompt's word follows the focus it gave back
+        /// (parity/DIVERGENCES.md).</summary>
+        private readonly List<string> _owed = [];
+
+        public void SayOwed()
+        {
+            foreach (var owed in _owed) Say(owed);
+            _owed.Clear();
+        }
+
+        private void OpenPicker(Line l)
+        {
+            int id = l.Int();
+            bool search = l.Bool(), creates = l.Bool(), commands = l.Bool(), stays = l.Bool();
+            string title = l.Text();
+            _texts[id] = l.Text();
+            IReadOnlyList<string> Lines() => _texts[id].Length == 0 ? [] : _texts[id].Split('|');
+            Picker picker = null!;
+            // unless it stays open, the port's closes before it is heard (parity/DIVERGENCES.md)
+            void Answer(string said)
+            {
+                if (!stays) App.PopOverlay(picker);
+                Say(said);
+            }
+            picker = new Picker(title, Lines,
+                (row, query) => Answer($"picked {id} {row} {query}"),
+                commands ? (c, row, query) => Say($"key {id} {(int)c} {row} {query}") : null,
+                search ? q => [.. Lines().Where(line => line.Contains(q, StringComparison.Ordinal))] : null,
+                creates ? name => Answer($"created {id} {name}") : null);
+            _widgets[id] = picker;
+            App.PushOverlay(picker);
+        }
+
+        private void OpenPrompt(Line l)
+        {
+            int id = l.Int();
+            bool secret = l.Bool();
+            string title = l.Text(), placeholder = l.Text(), text = l.Text();
+            var prompt = new Prompt(title, placeholder, answer => Say($"submit {id} {answer}"))
+            {
+                Secret = secret,
+                Text = text,
+                Cancelled = () => _owed.Add($"cancel {id}"),
+                Changed = now => Say($"changed {id} {now}"),
+            };
+            _widgets[id] = prompt;
+            _texts[id] = "";
+            App.PushOverlay(prompt);
         }
 
         private void OpenModal(Line l)
@@ -838,10 +901,13 @@ internal static class Screens
 
         /// <summary>Whether anything animates as the port has it: the original also runs out,
         /// with nothing left to draw, the entrance of an overlay closed while opening, the fold
-        /// of one a resize dropped, and the flash of a widget a click destroyed.</summary>
+        /// of one a resize dropped, the flash of a widget a click destroyed, and the size glide of
+        /// a picker that has closed.</summary>
         [DynamicDependency(DynamicallyAccessedMemberTypes.All, "QxTui.Animation.AnimationScheduler", "QxTui")]
         [DynamicDependency(DynamicallyAccessedMemberTypes.All, "QxTui.Animation.AnimationScheduler.Running", "QxTui")]
         [DynamicDependency(DynamicallyAccessedMemberTypes.NonPublicFields, typeof(App))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.NonPublicFields, typeof(Picker))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.NonPublicFields, typeof(Eased))]
         private bool Animating()
         {
             const BindingFlags any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
@@ -855,7 +921,7 @@ internal static class Screens
                 T Read<T>(string name) => type.GetProperty(name, any) is { } property
                     ? (T)property.GetValue(run)!
                     : (T)type.GetField(name, any)!.GetValue(run)!;
-                if (Read<bool>("Discrete") || Read<bool>("Cancelled")) continue;
+                if (Read<bool>("Discrete") || Read<bool>("Cancelled") || Left(run)) continue;
                 var target = Read<Action<float>>("Write").Target;
                 var lasts = Read<TimeSpan>("Duration");
                 var easing = Read<Easing>("Easing");
@@ -869,17 +935,36 @@ internal static class Screens
             return false;
         }
 
+        /// <summary>Whether <paramref name="run"/> is the size glide of a picker no longer
+        /// open.</summary>
+        private bool Left(object run)
+        {
+            const BindingFlags own = BindingFlags.Instance | BindingFlags.NonPublic;
+            foreach (var picker in _widgets.Values.OfType<Picker>())
+            {
+                if (Overlays(App).Contains(picker) || _hidden.Contains(picker)) continue;
+                foreach (var name in (string[])["_easedW", "_easedH"])
+                {
+                    var eased = typeof(Picker).GetField(name, own)!.GetValue(picker)!;
+                    if (ReferenceEquals(typeof(Eased).GetField("_run", own)!.GetValue(eased), run))
+                        return true;
+                }
+            }
+            return false;
+        }
+
         private bool Destroyed(Widget widget)
         {
             if (_removed.Contains(widget)) return true;
             while (widget.Parent is { } parent) widget = parent;
-            return widget is Modal or ContextMenuPopup
+            return widget is Modal or ContextMenuPopup or Prompt or Picker
                 && !Overlays(App).Contains(widget) && !_hidden.Contains(widget);
         }
 
         public void Frame(Reply r)
         {
             App.RunFrame();
+            SayOwed();
             foreach (var said in _events) Say(said);
             _events.Clear();
             // the drag's timer runs all along here, in the port only at an edge
@@ -912,7 +997,7 @@ internal static class Screens
                         world = new World(l.Int(), l.Int());
                         break;
                     case "frame": world!.Frame(reply); break;
-                    default: world!.Run(l); break;
+                    default: world!.Run(l); world.SayOwed(); break;
                 }
             }
         }

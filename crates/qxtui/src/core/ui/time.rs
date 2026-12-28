@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use super::{App, Ui, WidgetId};
-use crate::anim::{AnimId, Step, Transition};
+use crate::anim::{AnimId, Eased, Step, Transition};
 use crate::core::widget::Tree;
 
 /// What a step of the scheduler is for.
@@ -238,5 +238,12 @@ impl<A: App, E: 'static> Tree<'_, A, E> {
     pub fn animate(&mut self, key: u32, from: f32, to: f32, transition: Transition) -> AnimId {
         let due = Due::Animation(self.me(), key);
         self.timers.animate(from, to, transition, due)
+    }
+
+    /// [`Eased::follow`], with the glide's steps given to
+    /// [`Widget::animate`](crate::core::widget::Widget::animate) under `key`.
+    pub fn follow(&mut self, key: u32, eased: &mut Eased, target: i32) -> i32 {
+        let due = Due::Animation(self.me(), key);
+        eased.follow(target, true, &mut self.timers, due)
     }
 }

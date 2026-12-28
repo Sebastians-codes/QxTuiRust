@@ -10,7 +10,7 @@ use qxtui::render::CellBuffer;
 use qxtui::render::status_line::{StatusItem, StatusLine};
 use qxtui::terminal::HeadlessTerminal;
 use qxtui::text::syntax::{SyntaxLines, for_name};
-use qxtui::widgets::{Container, Label, Modal, TextField, TreeItem, TreeView};
+use qxtui::widgets::{Container, Label, Modal, Picker, Prompt, TextField, TreeItem, TreeView};
 
 struct Counting;
 
@@ -147,6 +147,38 @@ fn whole_frames_of_a_tree_a_field_and_a_modal_are_drawn_without_allocating() {
             ui.invalidate(filter);
             ui.invalidate(tree);
             ui.invalidate(name);
+            ui.frame(&mut app, &mut out);
+        }
+    });
+    assert_eq!((steady, painted), (0, 0));
+}
+
+#[test]
+fn whole_frames_of_a_long_list_and_a_prompt_are_drawn_without_allocating() {
+    let (mut ui, mut app) = (Ui::new(80, 24), Game::default());
+    ui.root(Label::new("x"));
+    let items = (0..100_000).map(|i| format!("item {i}")).collect();
+    let list = ui.open(Picker::new("pick", items).search(|query, items: &[String], out| {
+        let held = items.iter().enumerate().filter(|(_, item)| item.contains(query));
+        out.extend(held.map(|(i, _)| i as u32));
+    }));
+    let prompt = ui.open(Prompt::new("name", "a name"));
+    let mut out = Vec::with_capacity(1 << 20);
+    for _ in 0..3 {
+        ui.invalidate_all();
+        ui.frame(&mut app, &mut out);
+    }
+    let steady = allocations(|| {
+        for _ in 0..100 {
+            out.clear();
+            ui.frame(&mut app, &mut out);
+        }
+    });
+    let painted = allocations(|| {
+        for _ in 0..100 {
+            out.clear();
+            ui.invalidate(list);
+            ui.invalidate(prompt);
             ui.frame(&mut app, &mut out);
         }
     });
