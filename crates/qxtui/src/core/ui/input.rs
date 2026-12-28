@@ -160,7 +160,8 @@ impl<A: App> Ui<A> {
             if let Some((focused, around)) = inside
                 && around == root
             {
-                if self.key_to(app, focused, key) {
+                // copying is the focused widget's too, before what would swallow the key
+                if self.key_to(app, focused, key) || self.edit_key(app, focused, key) {
                     return;
                 }
                 offered = Some(focused);
@@ -179,26 +180,29 @@ impl<A: App> Ui<A> {
         }
         if let Some(id) = self.focused()
             && offered != Some(id)
-            && self.key_to(app, id, key)
+            && (self.key_to(app, id, key) || self.edit_key(app, id, key))
         {
             return;
         }
-        // copy and select-all, as control characters or as letters with Ctrl
-        if key.key == Key::Char
-            && let Some(id) = self.focused()
-        {
-            let is = |control: char, letter: char| {
-                key.ch == control || key.ctrl && key.ch.eq_ignore_ascii_case(&letter)
-            };
-            if is('\u{3}', 'c') && self.copy_selection(app, id) {
-                return;
-            }
-            if is('\u{1}', 'a') && self.call(id, |w, ui| w.select_all(app, ui, id)) == Some(true) {
-                self.invalidate(id);
-                return;
-            }
-        }
         self.with_app(app, |app, ui| app.on_key(ui, key));
+    }
+
+    /// Copy and select-all, as control characters or as letters with Ctrl, for what `id` left.
+    fn edit_key(&mut self, app: &mut A, id: WidgetId, key: &KeyEvent) -> bool {
+        if key.key != Key::Char {
+            return false;
+        }
+        let is = |control: char, letter: char| {
+            key.ch == control || key.ctrl && key.ch.eq_ignore_ascii_case(&letter)
+        };
+        if is('\u{3}', 'c') {
+            return self.copy_selection(app, id);
+        }
+        if is('\u{1}', 'a') && self.call(id, |w, ui| w.select_all(app, ui, id)) == Some(true) {
+            self.invalidate(id);
+            return true;
+        }
+        false
     }
 
     /// The root of the overlay `id` lies in, unless it is that root itself or in none.

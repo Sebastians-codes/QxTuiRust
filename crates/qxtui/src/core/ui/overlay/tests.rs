@@ -1,4 +1,4 @@
-use std::cell::Cell as Kept;
+use std::cell::{Cell as Kept, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -435,11 +435,15 @@ impl Widget<Shell> for Typed {
     }
 
     fn key(&mut self, _cx: &mut Cx<'_, Shell, ()>, key: &KeyEvent) -> bool {
-        if key.key == Key::Char {
+        if key.key == Key::Char && !key.ctrl {
             self.text.push(key.ch);
             return true;
         }
         key.key == Key::Escape && std::mem::take(&mut self.keeps_esc)
+    }
+
+    fn selected_text<'a>(&'a self, _view: &View<'a, Shell>) -> Option<std::borrow::Cow<'a, str>> {
+        Some(self.text.as_str().into())
     }
 
     fn paint(&mut self, _cx: &View<'_, Shell>, _canvas: &mut Canvas<'_>) {}
@@ -470,6 +474,19 @@ fn a_field_in_a_modal_is_typed_into() {
     rig.key(&esc());
     assert_eq!(rig.ui.overlay_count(), 0);
     assert_eq!(rig.said(), ["t Dismissed"]);
+}
+
+#[test]
+fn a_field_in_a_modal_is_copied_from() {
+    let (mut rig, _) = Rig::new(30, 12);
+    let field = with_field(&mut rig);
+    let taken = Rc::new(RefCell::new(String::new()));
+    let write = taken.clone();
+    rig.ui.set_clipboard(move |text| *write.borrow_mut() = text.to_owned(), || None);
+    rig.ui.get_mut(field).unwrap().text = "word".into();
+    let copy = KeyEvent { ctrl: true, ..typed('c') };
+    rig.key(&copy);
+    assert_eq!(*taken.borrow(), "word");
 }
 
 #[test]
