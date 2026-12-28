@@ -355,6 +355,23 @@ doesn't end the app.
 all. Widgets ask `cx.theme()` and never keep it. An app cross-fading between two themes (Edi)
 uses `after_frame` and reads cells back, as now.
 
+`ui.set_ground(Some(ThemeRole::PanelBg))` stands the page on the theme's background, so a light
+theme can be read on a dark terminal. Off by default: most widgets leave the terminal's.
+
+## A settings page
+
+`SettingsView` shows the app's values: it asks `get` as it draws and sends what `set` makes of a
+choice. `Setting::list` is for many options (themes): keys and clicks choose, and each choice is
+sent as it is made, so the app can show it at once; the wheel only scrolls, the list first and
+the page at its end.
+
+`draft(save, cancel)` adds Save and Cancel. **The app keeps the draft**: without one each move is
+already the app's new value. With one, each move is still sent, so the app holds the old values
+from when it opens the page, puts them back on `cancel` and keeps what it has on `save`. One of
+the two is sent exactly once, whatever way out: the buttons, Ctrl+S, Esc, the cross, a click
+beside the box, or the app closing the page. A page that is part of a layout stays, and answers
+again once something has changed. See `settings_page` in `examples/demo.rs`.
+
 ## The frame loop, input, writer
 
 `ui.run(&mut app)`, or `ui.frame(&mut app)` for a host that drives it. A frame does what

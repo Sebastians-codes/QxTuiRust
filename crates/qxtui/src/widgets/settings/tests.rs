@@ -20,6 +20,9 @@ struct Editor {
     closed: u32,
     /// The app takes no new delay.
     fixed: bool,
+    saved: u32,
+    cancelled: u32,
+    picked: Vec<usize>,
 }
 
 enum Msg {
@@ -29,6 +32,9 @@ enum Msg {
     Delay(i32),
     Run,
     Said(SettingsEvent),
+    Save,
+    Cancel,
+    Pick(usize),
 }
 
 impl App for Editor {
@@ -42,6 +48,12 @@ impl App for Editor {
             Msg::Delay(ms) if !self.fixed => self.delay = ms,
             Msg::Delay(_) => {}
             Msg::Run => self.ran += 1,
+            Msg::Save => self.saved += 1,
+            Msg::Cancel => self.cancelled += 1,
+            Msg::Pick(at) => {
+                self.status = at;
+                self.picked.push(at);
+            }
             Msg::Said(SettingsEvent::Closed) => self.closed += 1,
             Msg::Said(SettingsEvent::Changed { section, item }) => {
                 self.changed.push((section, item, self.delay));
@@ -201,7 +213,7 @@ fn it_shows_the_sections_each_setting_and_what_it_does() {
         "Appearance",
         "Long lines wrap onto the rows below.",
         "500 ms",
-        " Top   Bottom   Off ",
+        " Top  Bottom  Off ",
         " Edit… ",
     ] {
         assert!(rig.shows(text), "{text:?}");
@@ -261,7 +273,7 @@ fn the_mouse_works_each_control() {
     let mut rig = Rig::new();
     // the switch on Word wrap's row: the knob sits at the left while off
     let row = rig.at("Word wrap");
-    let knob = rig.at(" ●   ");
+    let knob = rig.at("▐●");
     assert_eq!(row.1, knob.1);
     rig.click((knob.0 + 1, knob.1));
     assert!(rig.app.wrap);
@@ -329,9 +341,11 @@ fn a_short_value_is_centred_by_the_columns_it_fills() {
         SettingsView::new("Settings", vec![SettingsSection::new("Editor", vec![size])]),
     );
     let (_, y) = rig.at("‹");
-    // two columns in a room of four: one blank to either side, the row holding a second
-    // blank for the wide character's other half
-    assert!(rig.row(y).contains("‹  你   ›"), "{:?}", rig.row(y));
+    let row = rig.row(y);
+    let inside = row.split(['‹', '›']).nth(1).expect("between the arrows");
+    let before = inside.chars().take_while(|&c| c == ' ').count();
+    let after = inside.chars().rev().take_while(|&c| c == ' ').count();
+    assert!(before.abs_diff(after) <= 1, "{row:?}");
 }
 
 #[test]
@@ -406,7 +420,7 @@ fn a_page_in_a_layout_fills_its_place_and_stays_on_esc() {
     assert!(rig.shows("Search settings"));
     assert!(!rig.shows("╭"), "no box of its own");
     assert_eq!(rig.ui.focused(), Some(rig.page.into()));
-    let knob = rig.at(" ●   ");
+    let knob = rig.at("▐●");
     rig.click((knob.0 + 1, knob.1));
     assert!(rig.app.wrap);
     rig.send(ESCAPE);
@@ -417,11 +431,11 @@ fn a_page_in_a_layout_fills_its_place_and_stays_on_esc() {
 #[test]
 fn space_is_search_text_while_the_search_holds_some() {
     let mut rig = Rig::new();
-    assert!(rig.shows("Space toggle  Esc close"));
+    assert!(rig.shows("Space toggle   Esc close"));
     rig.send(b"word wrap");
     assert!(!rig.app.wrap);
     assert_eq!(rig.page().filter(), "word wrap");
-    assert!(rig.shows("Enter toggle  Esc clear"));
+    assert!(rig.shows("Enter toggle   Esc clear"));
     rig.send(b"\r");
     assert!(rig.app.wrap);
 }
@@ -431,14 +445,16 @@ fn a_press_beside_the_list_changes_nothing_of_it() {
     let options = ["the first of two rather long options", "and the other one, just as long"];
     let font = Setting::choice("Font", options, |a: &Editor| a.status, Msg::Status);
     let page = SettingsView::new("Settings", vec![SettingsSection::new("Editor", vec![font])]);
-    let mut rig = Rig::open(64, 20, page);
+    let mut rig = Rig::open(80, 20, page);
     let (_, y) = rig.at("›");
-    let (border, _) = rig.at("┬");
-    // the control, cut off, begins left of the list
-    for x in 0..=border {
+    // the box's own border, then the line between the sections and the list
+    let line = rig.row(y).chars().enumerate().filter(|&(_, c)| c == '│').nth(1);
+    let (line, _) = line.expect("the sections' column");
+    for x in 3..=i32::try_from(line).expect("a column") {
         rig.click((x, y));
         assert_eq!(rig.app.status, 1, "a press at {x}");
     }
+    assert!(rig.ui.is_open(rig.page));
 }
 
 #[test]
@@ -465,4 +481,117 @@ fn what_is_too_long_is_cut_inside_the_box() {
     let (_, y) = rig.at("No settings match");
     assert!(rig.row(y).trim_end().ends_with("…│"), "{:?}", rig.row(y));
     assert!(rig.shows("…▏"));
+}
+
+fn drafted() -> SettingsView<Editor> {
+    SettingsView::new("Settings", sections()).draft(|| Msg::Save, || Msg::Cancel)
+}
+
+#[test]
+fn a_draft_is_saved_or_cancelled_once_whatever_the_way_out() {
+    type Way = fn(&mut Rig);
+    let ways: [(&str, Way, bool); 9] = [
+        ("Ctrl+S", |r| r.send(b"\x13"), true),
+        ("Tab, Enter", |r| r.send(b"\t\r"), true),
+        ("Save", |r| r.click(r.at(" Save ")), true),
+        ("Cancel", |r| r.click(r.at(" Cancel ")), false),
+        ("Tab, Tab, Enter", |r| r.send(b"\t\t\r"), false),
+        ("Esc", |r| r.send(ESCAPE), false),
+        ("the cross", |r| r.click((r.at(" × ").0 + 1, r.at(" × ").1)), false),
+        ("beside the box", |r| r.click((0, 0)), false),
+        (
+            "the app",
+            |r| {
+                r.ui.close(r.page);
+                r.frame();
+            },
+            false,
+        ),
+    ];
+    for (name, way, kept) in ways {
+        let mut rig = Rig::open(100, 30, drafted());
+        rig.send(b" ");
+        way(&mut rig);
+        rig.frame();
+        let want = if kept { (1, 0) } else { (0, 1) };
+        assert_eq!((rig.app.saved, rig.app.cancelled), want, "{name}");
+        assert_eq!(rig.app.closed, 1, "{name}");
+        assert!(!rig.ui.is_open(rig.page), "{name}");
+    }
+}
+
+#[test]
+fn a_draft_in_a_layout_stays_and_answers_again_after_a_change() {
+    let mut ui = Rig::blank(90, 24);
+    let root = ui.root(Container::column());
+    let page = ui.add(root, drafted());
+    ui.style_mut(page).expect("added").grow = 1.0;
+    let mut rig = Rig::wired(ui, page);
+    rig.send(b"\x13");
+    assert_eq!((rig.app.saved, rig.app.cancelled), (1, 0));
+    rig.send(b" ");
+    rig.send(ESCAPE);
+    assert_eq!((rig.app.saved, rig.app.cancelled), (1, 1));
+    rig.ui.remove(rig.page);
+    rig.frame();
+    assert_eq!((rig.app.saved, rig.app.cancelled), (1, 1), "already answered");
+}
+
+fn themes() -> Rig {
+    let names = (1..=12).map(|i| format!("Theme {i}."));
+    let list = Setting::list("Theme", names, |a: &Editor| a.status, Msg::Pick);
+    let more =
+        (1..=20).map(|i| Setting::toggle(format!("Option {i}"), |_: &Editor| false, Msg::Wrap));
+    let items = std::iter::once(list).chain(more).collect();
+    let page = SettingsView::new("Settings", vec![SettingsSection::new("All", items)]);
+    Rig::open(100, 24, page)
+}
+
+#[test]
+fn keys_and_clicks_choose_in_a_list_and_the_view_follows() {
+    let mut rig = themes();
+    rig.send(RIGHT);
+    assert_eq!(rig.app.picked, [2]);
+    rig.send(b"\x1b[F");
+    assert_eq!(rig.app.picked, [2, 11]);
+    assert!(rig.shows("Theme 12.") && !rig.shows("Theme 5."));
+    rig.send(b"\x1b[H");
+    assert!(rig.shows("Theme 1."));
+    rig.click(rig.at("Theme 4."));
+    rig.click(rig.at("Theme 4."));
+    assert_eq!(rig.app.picked, [2, 11, 0, 3], "a click on the value is no choice");
+}
+
+#[test]
+fn the_wheel_over_a_list_scrolls_it_then_the_page_and_chooses_nothing() {
+    let mut rig = themes();
+    let at = rig.at("Theme 3.");
+    for _ in 0..5 {
+        rig.mouse(MouseKind::WheelDown, 0, at);
+    }
+    assert!(rig.shows("Theme 12.") && rig.shows("Theme 6.") && !rig.shows("Theme 5."));
+    assert!(rig.shows("Theme    "), "the page has not moved");
+    rig.mouse(MouseKind::WheelDown, 0, at);
+    assert!(!rig.shows("Theme    "));
+    assert!(rig.app.picked.is_empty());
+}
+
+#[test]
+fn a_narrow_page_drops_the_sections_and_gives_a_wide_control_its_own_row() {
+    let rig = Rig::open(34, 30, SettingsView::new("Settings", sections()));
+    let (_, title) = rig.at("Status bar");
+    let (_, control) = rig.at(" Top  Bottom  Off ");
+    assert_eq!(control, title + 1);
+    assert_eq!(rig.row(title).chars().filter(|&c| c == '│').count(), 2, "only the box's");
+}
+
+#[test]
+fn the_row_under_the_pointer_is_lit_apart_from_the_chosen_one() {
+    let mut rig = Rig::new();
+    let ground = |rig: &Rig, (x, y): (i32, i32)| rig.ui.screen().get(x, y).expect("there").bg;
+    let (chosen, other) = (rig.at("Word wrap"), rig.at("Vim keys"));
+    let before = ground(&rig, other);
+    rig.mouse(MouseKind::Motion, 3, other);
+    assert_ne!(ground(&rig, other), before);
+    assert_ne!(ground(&rig, other), ground(&rig, chosen));
 }

@@ -672,6 +672,10 @@ selected throughout, wider than the fault needs; flat trees cover several.
 
 ## Settings
 
+The port's page looks and is laid out differently; the C#'s painting and layout are kept under
+`original_look`, which the scripts and benchmarks set. A list (`Setting::list`), a draft with
+Save and Cancel, and lighting under the pointer are the port's own.
+
 - **A short value of a choice is centred by its columns** (`Widgets/SettingsView.cs`, a C# bug).
   The C# pads a value shorter than four by its UTF-16 units, so a wide one (`你`) makes the
   control wider than it need be and an emoji sits off centre. The scripts offer no value under
