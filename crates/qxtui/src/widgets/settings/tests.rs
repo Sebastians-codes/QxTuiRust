@@ -649,3 +649,28 @@ fn the_originals_look_has_no_buttons_for_tab_to_reach() {
     rig.send(b"\t\r");
     assert_eq!((rig.app.saved, rig.app.cancelled), (0, 0));
 }
+
+#[test]
+fn the_wheel_where_the_list_was_finds_nothing_after_a_search_without_a_match() {
+    let page = || {
+        let names = (1..=9).map(|i| format!("Theme {i}."));
+        let list = Setting::list("Theme", names, |a: &Editor| a.status, Msg::Pick);
+        Rig::open(
+            100,
+            30,
+            SettingsView::new("Settings", vec![SettingsSection::new("All", vec![list])]),
+        )
+    };
+    // after the frame that shows nothing matches, and before it
+    let mut rig = page();
+    let at = rig.at("Theme 1.");
+    rig.send(b"zz");
+    rig.mouse(MouseKind::WheelDown, 0, at);
+    let mut rig = page();
+    let mut keys = KeyParser::new();
+    keys.feed(b"zz", 0);
+    while let Some(key) = keys.read_key() {
+        rig.ui.dispatch_key(&mut rig.app, &key);
+    }
+    rig.mouse(MouseKind::WheelDown, 0, at);
+}

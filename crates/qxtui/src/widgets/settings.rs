@@ -392,6 +392,8 @@ impl<A: App> SettingsView<A> {
                 }
             }
         }
+        // rows index into `shown`, and the wheel may come before the next frame lays them
+        self.rows.clear();
         self.rows_for = None;
     }
 
