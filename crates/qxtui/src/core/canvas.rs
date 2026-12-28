@@ -186,14 +186,13 @@ impl<'a> Canvas<'a> {
             && y >= 0
             && x.saturating_add(w) <= self.rect.w
             && y.saturating_add(h) <= self.rect.h;
-        if w < 2 || h < 2 || !inside {
-            return;
+        if inside {
+            self.frame_clipped(area, style, border, title, title_fg);
         }
-        self.frame_cut(area, style, border, title, title_fg);
     }
 
-    /// [`Canvas::frame`] for a box that may reach past the edges, and is cut there.
-    pub(crate) fn frame_cut(
+    /// [`Canvas::frame`] for a popup's box, which a small screen may cut: what shows is drawn.
+    pub(crate) fn frame_clipped(
         &mut self,
         area: Rect,
         style: &BoxStyle,
@@ -201,10 +200,9 @@ impl<'a> Canvas<'a> {
         title: Option<&str>,
         title_fg: Option<Color>,
     ) {
-        let Rect { x, y, w, h } = area;
         let look =
             TextStyle { fg: title_fg.unwrap_or(self.theme.title), bg: Color::DEFAULT, bold: true };
-        let at = Rect::new(self.screen_x(x), self.screen_y(y), w, h);
+        let at = Rect::new(self.screen_x(area.x), self.screen_y(area.y), area.w, area.h);
         let border = border.unwrap_or(self.theme.border);
         frame::draw(self.buf, at, style, border, title.map(|t| (t, look)));
     }

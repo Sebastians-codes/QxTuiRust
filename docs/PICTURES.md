@@ -19,8 +19,8 @@ In short:
   program draws into it, says "frame n is ready", and gets it back when the terminal is done. A bad
   buffer can't take the terminal down because no program can give it one.
 - The same few messages serve every stage: memory a program writes with the CPU (§5), memory its
-  graphics card draws into (§6), and perhaps changed cells of text (§7). hyq's loop never touches a
-  pixel, or even sees a frame of pixels go by.
+  graphics card draws into (§6), and the screen's own cells (§7), which is how QxTui draws every
+  frame in a terminal that has it. hyq's loop never touches a pixel, or even sees a frame go by.
 
 ## 1. Today
 
@@ -456,38 +456,128 @@ the buffer that holds the window up, and any program with such frames freezes hy
 it doesn't happen (1.2 to 2.2 ms). Whether a queue of higher priority would help the window on AMD
 is in §11.
 
-## 7. Stage three, perhaps: changed cells
+## 7. Stage three: the screen as cells
 
-The same connection, ring and words can carry text: a QxTui frame as the cells that changed, instead
-of escape codes that hyq parses again. The layout is annex A of the protocol, a sketch until numbers
-say it is worth building: how much of a frame is writing the codes, moving them through the pty and
-parsing them is being measured for each scene and size. **Nothing of it is built before that.** What
-it could save at most is exactly those three parts, less one copy and check of the cells.
+**Decided by the user:** in a terminal that has it, this is how QxTui draws every frame, not only one
+full of colour. Escape codes stay for all other terminals, with the same screen.
 
-The hand-over is made to fit now, and two things follow from what must be kept:
+A program's whole screen lies in the ring as cells, and it says which runs of them changed. The window
+gives just those to its card, which draws them from a store of letters. Nothing is written as escape
+codes, sent through the pty, parsed, compared again or laid out again. The messages are annex A of the
+protocol. **Tried** in a program of its own, not in hyq: the library's own frames, and a window with
+this drawing and nothing else. Every picture was the same, pixel by pixel, as the same screen drawn
+whole.
 
-- **Cells go to hyq's server, pictures to its window.** The server owns the screen, and everything
-  that reads it. So cells use the first connection, which stays the server's, and never a moved one.
-- **The mark in the output is the "ready".** Pixels may overtake text; cells may not. A mark of some
-  forty bytes stands in the pty where the escape codes would have stood, and hyq's loop applies the
-  frame when it gets there, as it already stops parsing at each picture command (**read**).
+From the program's finished paint to handed to the card, in milliseconds, half of the frames take less
+(hyq as in §1, with its faster window; the trial with what hyq's window adds, 0.67 on NVIDIA and 0.58
+on AMD):
+
+| today → shared cells | 320x90, NVIDIA | 320x90, AMD | 600x180, NVIDIA | 600x180, AMD | 1920x540, NVIDIA | 1920x540, AMD |
+|---|---|---|---|---|---|---|
+| one changed cell | 1.22 → 0.90 | 1.12 → 0.96 | 1.66 → 0.90 | 1.83 → 0.89 | 7.21 → 0.90 | 7.04 → 0.85 |
+| a full page scrolled | 1.97 → 0.96 | 2.13 → 1.02 | 3.40 → 1.12 | 3.68 → 1.22 | 19.5 → 3.00 | 19.9 → 2.34 |
+| a new page of code | 3.99 → 0.99 | 3.47 → 1.03 | 8.59 → 1.21 | 8.04 → 1.29 | 79.9 → 3.49 | 68.6 → 3.28 |
+| a new page of Chinese | 2.47 → 0.96 | 2.50 → 1.01 | 5.45 → 1.15 | 5.72 → 1.20 | 42.4 → 3.59 | 43.2 → 2.70 |
+| a picture in half blocks | 5.63 → 0.95 | 5.42 → 1.00 | 16.1 → 1.13 | 16.0 → 1.07 | 150 → 3.58 | 141 → 2.47 |
+
+What the numbers say:
+
+- **Two steps, and each pays alone.** hyq's window paints the whole pane again for each frame: 5.4 of
+  the 7.2 ms of one changed cell at 1920x540 on NVIDIA, 57 of the 80 of a page of code. A window that
+  keeps the pane's picture on the card and draws only the changed cells into it helps **every**
+  program, and needs no protocol. Shared cells then take away the way there, through pty and server:
+  23 ms of that page of code, 121 of the 150 of a picture in half blocks.
+- One changed cell costs 0.23 to 0.38 ms in the trial, whatever the size. Today it costs more the
+  larger the pane is. What hyq's window adds was measured once, with an almost empty pane of 40x10 cells
+  in a small window, and is the same number in every column: that it doesn't grow with the window is
+  **not measured**.
+- **The card itself gains everywhere only on NVIDIA.** On AMD it needs more in 20 of 39 rows: up to a
+  fifth more at 1920x540 (Chinese 10.1 → 12.4 ms), and much more at the small sizes (320x90: a scrolled
+  page 0.13 → 0.25, Chinese 0.27 → 0.48, particles 0.06 → 0.15; 600x180: 0.50 → 0.81 for the page, 1.04
+  → 1.60 for Chinese). The letters are drawn into the kept picture, and that is then drawn to the
+  window. With the card's time added on both sides, cells stay ahead in every scene, size and card.
+- The program's own part gets cheaper wherever much changes (that page of code: 12 ms to 1.6). For one
+  changed cell it costs 10 to 20 µs more.
+
+### 7.1 In hyq
+
+- **The server makes the ring**, and hands copies of its descriptors to the program and to the window.
+  So a window may end, and another come, without the program noticing more than a new connection.
+- The window's picture thread takes the frames: it copies the changed runs into a staging buffer of its
+  own, says `Free`, and draws into the pane's texture. A letter the store on the card doesn't have yet
+  is drawn by the UI thread, as today, and the frame waits for it.
+- **The UI thread only shows the texture.** GPUI can show its last scene once more without laying out
+  or painting anything (`needs_present` without a dirty window; stage two uses it already). In an almost
+  empty pane that took 0.2 ms off 0.6 on NVIDIA; on AMD one run gave as much and another next to
+  nothing. Of what is left, 0.35 ms are the renderer's, most of it the submit.
+- With no window, or a hidden one, the server's picture thread takes the frames, notes the newest and
+  frees the others.
+- The server's loop reads the ring only when somebody asks: attach, `read_pane`, search, copy,
+  screenshots. Whether the screen changed at all, for the sidebar and for agents that wait on a pane,
+  it sees by the frame's number.
+- A copy that a new frame got into is taken again. The window sends `Free`, not the server, so after
+  three times in vain the server asks the window to hold: the window keeps back its next `Free` for this
+  pane and answers with that buffer's number, the server copies and tells it to go on. The window frees
+  the buffer by itself after 50 ms, so a server that is stuck doesn't hold up the program. This is a
+  last resort: a buffer is written again only after a whole further frame went into the other.
+  **Not tried.**
+- For a pane that has cells the loop reads the pty, then looks at the program's first connection, then
+  parses (T34). **Measured** in this order: a program's end, by a signal, by its own fault or with eight
+  threads, and a message sent before the text, were all there once the text after it had been read,
+  1000 of 1000 each. The same for a program stopped by `SIGSTOP` (T37): when the prompt of bash or zsh
+  had been read, the shell was the pty's foreground again, 100 of 100 each, and after `fg` the program
+  was before it ran on.
+
+What stage two leaves to build for this: the door takes `Cells`, `Frame` and `Drop` on the first
+connection and makes that ring itself; the loop holds a copy of that connection; the picture thread
+takes the moves and runs of a frame it passes over; the store of letters and its shader, which hyq's
+grid (`shaders_grid.wgsl`) is the start of.
+
+### 7.2 What must be kept
 
 | To keep | How |
 |---|---|
-| scrollback, selection, search, copy mode, reflow, agents reading panes | the cells are written into the emulator's own grid, so all of it reads what it reads today |
-| detach and attach, several windows | windows get their rows from the server as now; the program doesn't notice |
-| order against other output on the pane | the mark, also between lines another program prints |
-| lines for the history | are printed; a frame of cells never reaches the history |
-| a program that dies in the middle of a frame | no mark, nothing shown; behind the mark, a whole frame |
-| a size that changes meanwhile | what lies outside is cut, as with text; the app paints the new size anyway |
-| a bad or missing frame | the server says `Gone`, the library sends the whole screen as escape codes |
-| recorders, `script`, tmux in between | the server gives cells only to a program whose terminal is the pane's own pty; otherwise the text must pass through |
+| ligatures, fallback fonts, colour letters | the window shapes and draws them once, as today, and keeps them in the store; a run drawn again takes its neighbours along where letters join. **Not tried** |
+| wide and combined characters | the right half is a cell of its own; several code points stand in the store of texts. The second **not tried** |
+| underlines of every kind and colour | bits in the cell, the colour in the second plane |
+| cursor, selection, search marks | drawn over the kept picture, never into it; they are the window's |
+| links | the address is a text in the store; an address in plain text is looked for under the pointer, as today |
+| pictures between cells | placeholder cells, found among the changed runs |
+| scrollback, reflow, lines for the history | only the alternate screen is shared, which has none of them; the rest is printed |
+| detach, attach, several windows | §7.1 |
+| a program that also writes escape codes | they go to the terminal's own alternate screen, unseen; title, clipboard, modes and questions work as always |
+| a program that dies, also in the middle of a frame | the last whole frame is copied into the emulator's grid; the shell goes on from there |
+| two sides at one buffer | a buffer belongs to one side at a time; a program that breaks the rule garbles its own screen |
+| a program stopped from outside | when the shell is in front again, the last whole frame goes into the emulator's grid and its prompt below; the program's next frame shows the cells again (T37). **Not tried** |
+| a new size | new memory each time; the last frame stays, with its buffers, until the first of the new size |
+| recorders, `script`, tmux, ssh in between | no cells: the text must pass through |
+| every other terminal | escape codes, the same screen |
 
-A frame that wasn't taken is no base for the next one, and none may be left out. The presenter
-already works by that rule when its writer is busy.
+The library picks the way when a connection has `CELLS`, and leaves it again without the app noticing.
+**The test that proves the rule** runs one script through every way, as escape codes, as cells, and
+with a change from one to the other in the middle, and asks each time for the same screen:
+`every_way_shows_the_same_screen`.
 
-The server's loop does touch these cells, unlike pixels: it copies and checks them in place of
-parsing the same cells from text. If that isn't clearly less, the stage isn't built.
+**Text another program prints** onto the same alternate screen, a child's error message say, stays
+unseen (annex A.5). In an ordinary terminal it lies on top until the app happens to paint there. So no
+app can count on it, and none loses anything. One that wants it seen reads its child's output and
+shows it, or leaves the alternate screen for it, as for an editor.
+
+### 7.3 Two buffers
+
+One screen that the program keeps up to date would do, with one copy less. **Tried:** it takes as
+long for a small frame and 0.5 to 0.8 ms longer for a large one (1920x540, NVIDIA), because the
+changed cells are copied into it before `Ready` and not after. On most frames it saves the program
+10 to 25 % of its processor time. But with one, a program that dies while it writes leaves half a
+frame behind; with two there is always a whole one. So two. In memory: 12 bytes a cell and buffer,
+25 MB at 1920x540 and 0.2 MB at 200x50; the second plane adds 8 bytes, but only for pages somebody
+wrote to.
+
+### 7.4 Order
+
+1. hyq's window draws cells on the card into a picture it keeps, and shows it without laying out.
+2. The server stops comparing rows it knows to be unchanged. Both help every program.
+3. Shared cells, in the library and in hyq.
 
 ## 8. Sixel, built last
 
@@ -664,7 +754,8 @@ Each step stands on its own and ends in a number.
 5. **Shared buffers on the card** (§6): the ring in `gpui_wgpu`, the try on a throwaway device, a
    QxEngine that can draw into it. Done at the targets on both cards and across.
 6. **Sixel** (§8).
-7. **Changed cells** (§7), if the numbers are for it.
+7. **The screen as cells** (§7), in the order of §7.4. Done when one changed cell costs the same at
+   every size, no scene is slower than as escape codes, and `every_way_shows_the_same_screen` passes.
 
 Apart from this, hyq should stop reading and converting the frames of a kitty *animation* (`a=f`) on
 the session's loop: that is what QxEngine and QxCord's video send, and it holds up the session's
@@ -683,5 +774,6 @@ other panes today. Pictures sent whole (`a=t`, `a=T`) already go to a worker of 
   while a game fills the card's graphics queue. wgpu doesn't ask for one.
 - Whether a terminal other than hyq prints something when it is asked XTGETTCAP for a name it
   doesn't know.
-- How much stage three would save (§7).
+- Ligatures, fallback fonts, colour letters and combined characters drawn from shared cells (§7.2):
+  the trial had none of them.
 - How terminals other than foot treat a sixel that is partly overwritten or scrolled.

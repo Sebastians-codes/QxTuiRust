@@ -253,6 +253,9 @@ All ported from `App.cs` as it is, rule for rule, since parity is whole screens:
   the app turns that off. Ancestors on both ends repaint and hear `descendant_focused`.
 - **Keys** go: the app's `key_preview`, overlays top down, Tab, the focused widget (not its
   parents, as in the C#), selection copy, the app's `on_key`.
+- **A tab strip** takes no focus of its own accord. An app that wants its tabs worked by keyboard
+  sets `focusable`; focused, it takes Left and Right (the tab beside, stopping at the ends), Home
+  and End, and Delete to close the selected tab where tabs are closable.
 - **Mouse**: a widget flagged `captures_mouse` gets every event from its press to the release;
   a release that never comes is ended by the next press or a plain hover; right drag resizes
   and right release opens the menu unless a widget takes the right button; wheel climbs to the

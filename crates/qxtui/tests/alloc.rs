@@ -11,8 +11,8 @@ use qxtui::render::status_line::{StatusItem, StatusLine};
 use qxtui::terminal::{HeadlessTerminal, KeyEvent};
 use qxtui::text::syntax::{SyntaxLines, for_name};
 use qxtui::widgets::{
-    Container, Finder, FinderItem, FinderPreview, Label, Modal, Picker, Prompt, TextField,
-    TreeItem, TreeView,
+    BarButton, Container, Finder, FinderItem, FinderPreview, Label, Menu, MenuBar, Modal, Picker,
+    Prompt, TabStrip, TextField, TreeItem, TreeView,
 };
 
 struct Counting;
@@ -224,4 +224,32 @@ fn whole_frames_of_a_finder_with_a_long_list_and_a_preview_are_drawn_without_all
         }
     });
     assert_eq!((steady, painted), (0, 0));
+}
+
+#[test]
+fn a_menu_bar_and_a_tab_strip_are_drawn_without_allocating() {
+    let (mut ui, mut app) = (Ui::new(60, 10), Game::default());
+    let root = ui.root(Container::column());
+    let mut bar = MenuBar::new([Menu::new("File", |_| Vec::new())]);
+    bar.search = Some("a search box with a long label".into());
+    bar.leading = vec![BarButton::new("←")];
+    bar.trailing = vec![BarButton::new("◧")];
+    let bar = ui.add(root, bar);
+    let mut strip = TabStrip::new((0..20).map(|i| format!("file{i}.rs")));
+    (strip.closable, strip.addable) = (true, true);
+    let strip = ui.add(root, strip);
+    let mut out = Vec::with_capacity(1 << 20);
+    for _ in 0..3 {
+        ui.invalidate_all();
+        ui.frame(&mut app, &mut out);
+    }
+    let painted = allocations(|| {
+        for i in 0..100 {
+            out.clear();
+            ui.invalidate(bar);
+            ui.get_mut(strip).expect("a live strip").set_selected(i % 20);
+            ui.frame(&mut app, &mut out);
+        }
+    });
+    assert_eq!(painted, 0);
 }

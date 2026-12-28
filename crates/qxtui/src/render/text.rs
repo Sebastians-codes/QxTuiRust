@@ -8,32 +8,31 @@ use super::{grapheme, width};
 /// is never cut, neither a wide one nor a flag's half nor a joined emoji: a terminal draws the
 /// lone half wider than it counts here, and everything after it shifts.
 pub fn ellipsize(text: &str, max_width: i32) -> Cow<'_, str> {
-    let (kept, cut) = cut(text, max_width);
-    if !cut {
-        return Cow::Borrowed(kept);
+    match ellipsized(text, max_width) {
+        (head, "") => Cow::Borrowed(head),
+        ("", tail) => Cow::Borrowed(tail),
+        (head, tail) => {
+            // sized once, without the formatting machinery
+            let mut cut = String::with_capacity(head.len() + tail.len());
+            cut.push_str(head);
+            cut.push_str(tail);
+            Cow::Owned(cut)
+        }
     }
-    if kept.is_empty() {
-        return Cow::Borrowed("…");
-    }
-    // sized once, without the formatting machinery
-    let mut cut = String::with_capacity(kept.len() + '…'.len_utf8());
-    cut.push_str(kept);
-    cut.push('…');
-    Cow::Owned(cut)
 }
 
-/// [`ellipsize`] in two pieces, for painting without allocating: what is kept of `text`, and
-/// whether a `…` follows it.
-pub(crate) fn cut(text: &str, max_width: i32) -> (&str, bool) {
+/// [`ellipsize`] in two pieces, to be written one after the other: for a frame that must not
+/// allocate.
+pub(crate) fn ellipsized(text: &str, max_width: i32) -> (&str, &'static str) {
     if max_width <= 0 {
-        return ("", false);
+        return ("", "");
     }
     if width::of_text(text) <= max_width {
-        return (text, false);
+        return (text, "");
     }
     // not even a mark of no width is kept beside it
     if max_width == 1 {
-        return ("", true);
+        return ("", "…");
     }
     let (mut used, mut end) = (0, 0);
     while end < text.len() {
@@ -45,7 +44,7 @@ pub(crate) fn cut(text: &str, max_width: i32) -> (&str, bool) {
         }
         end = next;
     }
-    (&text[..end], true)
+    (&text[..end], "…")
 }
 
 /// Exactly `width` columns: ellipsized when longer, padded with blanks when shorter, on the

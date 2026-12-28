@@ -300,11 +300,11 @@ impl Picker {
             let panel = canvas.color(ThemeRole::PanelBg);
             let style = TextStyle { fg: accent, bg: panel, bold: false };
             canvas.text(b.x + 1, y, "> ", style);
-            let (kept, cut) = text::cut(self.query.text(), b.w - 5);
+            let (kept, tail) = text::ellipsized(self.query.text(), b.w - 5);
             canvas.text(b.x + 3, y, kept, style);
             let x = b.x + 3 + width::of_text(kept);
-            if cut {
-                canvas.text(x, y, "…", style);
+            if !tail.is_empty() {
+                canvas.text(x, y, tail, style);
             }
             let typed = extent(self.query.text(), true).min(b.w - 5);
             let caret = TextStyle { fg: CARET_FG, bg: accent, bold: false };
@@ -482,11 +482,11 @@ impl<A: App> Widget<A> for Picker {
             // by the widths: what is left of a box off screen is cut from each piece
             canvas.text(b.x + 1, y, lead, style);
             let mut x = b.x + 2;
-            let (kept, cut) = text::cut(self.line(row), b.w - if original { 3 } else { 4 });
+            let (kept, tail) = text::ellipsized(self.line(row), b.w - if original { 3 } else { 4 });
             canvas.text(x, y, kept, style);
             x += width::of_text(kept);
-            if cut {
-                canvas.text(x, y, "…", style);
+            if !tail.is_empty() {
+                canvas.text(x, y, tail, style);
                 x += 1;
             }
             // the original marks the line's text, here the whole row is the line's

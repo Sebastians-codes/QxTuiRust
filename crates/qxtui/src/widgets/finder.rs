@@ -265,10 +265,10 @@ fn position(text: &str, at: usize, original: bool) -> i32 {
 
 /// `line` in `columns`, ending in "…" when cut, without allocating.
 fn write_fit(canvas: &mut Canvas<'_>, x: i32, y: i32, columns: i32, line: &str, style: TextStyle) {
-    let (kept, cut) = text::cut(line, columns);
+    let (kept, tail) = text::ellipsized(line, columns);
     canvas.text(x, y, kept, style);
-    if cut {
-        canvas.text(x + width::of_text(kept), y, "…", style);
+    if !tail.is_empty() {
+        canvas.text(x + width::of_text(kept), y, tail, style);
     }
 }
 
@@ -918,12 +918,12 @@ impl Finder {
         if let Some(title) = title.filter(|t| !t.is_empty()) {
             let style = TextStyle { fg: theme.title, bg, bold: true };
             let mut canvas = canvas.clipped(Rect::new(r.x, top, r.w, 1));
-            let (kept, cut) = text::cut(title, (r.w - 4).max(1));
+            let (kept, tail) = text::ellipsized(title, (r.w - 4).max(1));
             let mut x = r.x + 1;
             x += canvas.text(x, top, " ", style);
             x += canvas.text(x, top, kept, style);
-            if cut {
-                x += canvas.text(x, top, "…", style);
+            if !tail.is_empty() {
+                x += canvas.text(x, top, tail, style);
             }
             canvas.text(x, top, " ", style);
         }

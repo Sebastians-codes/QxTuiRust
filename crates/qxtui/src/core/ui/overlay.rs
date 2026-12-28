@@ -601,7 +601,7 @@ impl<A: App> Ui<A> {
         }
     }
 
-    fn is_mounted(&self, id: WidgetId) -> bool {
+    pub(super) fn is_mounted(&self, id: WidgetId) -> bool {
         self.store.find(id).is_some_and(|i| self.store.slots[i].flags & MOUNTED != 0)
     }
 

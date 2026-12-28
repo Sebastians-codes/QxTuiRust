@@ -9,10 +9,12 @@ mod container;
 mod finder;
 mod label;
 pub mod line_edit;
+mod menu_bar;
 mod modal;
 mod picker;
 mod prompt;
 mod split;
+mod tab_strip;
 pub mod text_field;
 pub mod tree_view;
 pub mod vscroll;
@@ -20,10 +22,12 @@ pub mod vscroll;
 pub use container::Container;
 pub use finder::{Finder, FinderEvent, FinderFeed, FinderItem, FinderPreview, FinderSink};
 pub use label::{Label, LabelLook, LabelText, LiveLabel};
+pub use menu_bar::{BarButton, BarEvent, Menu, MenuBar};
 pub use modal::{Backdrop, Modal, ModalEvent};
 pub use picker::{Picker, PickerEvent};
 pub use prompt::{Prompt, PromptEvent};
 pub use split::{Split, SplitEvent};
+pub use tab_strip::{TabDrag, TabStrip, TabsEvent};
 pub use text_field::{TextEvent, TextField};
 pub use tree_view::{TreeEvent, TreeItem, TreeView};
 
@@ -48,5 +52,5 @@ fn card(canvas: &mut Canvas<'_>, b: Rect, title: &str, border: Color) {
             }
         }
     }
-    canvas.frame_cut(b, &BoxStyle::ROUNDED, Some(border), Some(title), Some(ink));
+    canvas.frame_clipped(b, &BoxStyle::ROUNDED, Some(border), Some(title), Some(ink));
 }

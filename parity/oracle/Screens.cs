@@ -1,3 +1,4 @@
+using QxTui.Reactive;
 using QxTui.Terminal;
 using System.Collections;
 using System.Collections.Concurrent;
@@ -440,6 +441,65 @@ internal static class Screens
                 case "clipboard": _desk.Clipboard = l.Text(); break;
                 case "field": Field(l); break;
                 case "split": Split(l); break;
+                case "strip": Strip(l); break;
+                case "mbar": Bar(l); break;
+                case "mopen":
+                {
+                    int id = l.Int();
+                    ((MenuBar)_widgets[id]).Open(l.Int());
+                    break;
+                }
+                case "mmenus":
+                {
+                    int id = l.Int();
+                    ((MenuBar)_widgets[id]).SetMenus(Menus(l, _bars[id]));
+                    break;
+                }
+                case "mtitle":
+                {
+                    int id = l.Int(), menu = l.Int();
+                    _bars[id].Titles[menu] = l.Text();
+                    _widgets[id].Invalidate();
+                    break;
+                }
+                case "mbutton":
+                {
+                    int id = l.Int(), side = l.Int(), at = l.Int();
+                    var states = side == 0 ? _bars[id].Leading : _bars[id].Trailing;
+                    states[at][0] = (l.Int(), l.Bool());
+                    _widgets[id].Invalidate();
+                    break;
+                }
+                case "mstate":
+                {
+                    int id = l.Int();
+                    var bar = (MenuBar)_widgets[id];
+                    Say($"bar {id} open {bar.OpenIndex} tip {bar.HoveredTooltip}");
+                    break;
+                }
+                case "tabsel":
+                {
+                    int id = l.Int();
+                    _setting = true;
+                    _selected[id].Set(l.Int());
+                    _setting = false;
+                    break;
+                }
+                case "titles":
+                {
+                    int id = l.Int();
+                    var titles = _titles[id];
+                    titles.Clear();
+                    for (int n = l.Int(); n > 0; n--) titles.Add(l.Text());
+                    _widgets[id].Invalidate();
+                    break;
+                }
+                case "tabat":
+                {
+                    int id = l.Int(), x = l.Int();
+                    Say($"tab at {id} {x} {((TabStrip)_widgets[id]).TabAt(x)}");
+                    break;
+                }
                 case "ratio": ((Split)_widgets[l.Int()]).Ratio.Value = l.Int() / 100f; break;
                 case "mins":
                 {
@@ -882,6 +942,142 @@ internal static class Screens
             _widgets[id] = w;
             if (_widgets[parent] is Modal modal) modal.Body = w;
             else _widgets[parent].AddChild(w);
+        }
+
+        private readonly Dictionary<int, List<string>> _titles = [];
+        private readonly Dictionary<int, BarState> _bars = [];
+        private readonly Dictionary<int, Signal<int>> _selected = [];
+        // the script's own selecting is no news
+        private bool _setting;
+
+        private void Strip(Line l)
+        {
+            int id = l.Int(), parent = l.Int();
+            int width = l.Int(), height = l.Int(), grow = l.Int();
+            bool closable = l.Bool(), addable = l.Bool(), movable = l.Bool(), dragOut = l.Bool();
+            bool focusable = l.Bool(), tips = l.Bool(), accepts = l.Bool();
+            var titles = new List<string>();
+            for (int n = l.Int(); n > 0; n--) titles.Add(l.Text());
+            var selected = new Signal<int>(0);
+            int was = 0;
+            selected.Subscribe(i =>
+            {
+                // the wheel over a strip with no tabs selects -1 here, and nothing in the port
+                // (parity/DIVERGENCES.md)
+                if (i < 0)
+                {
+                    selected.Set(was);
+                    return;
+                }
+                if (!_setting && i != was) _events.Add($"tab selected {id} {i}");
+                was = i;
+            });
+            var strip = new TabStrip(selected, () => titles) { DragOut = dragOut, Focusable = focusable };
+            if (closable)
+                strip.Closed = i =>
+                {
+                    if ((uint)i >= (uint)titles.Count) return;
+                    _events.Add($"tab closed {id} {i}");
+                    titles.RemoveAt(i);
+                };
+            if (addable) strip.Added = () => _events.Add($"tab added {id}");
+            if (movable)
+                strip.Moved = (from, to) =>
+                {
+                    _events.Add($"tab moved {id} {from} {to}");
+                    var title = titles[from];
+                    titles.RemoveAt(from);
+                    titles.Insert(to, title);
+                };
+            if (tips)
+                strip.TooltipOf = item => (int)item < titles.Count ? $"tip {titles[(int)item]}" : null;
+            if (accepts)
+            {
+                strip.Accepts = s => s.Payload is TabDrag ? DropEffect.Copy : DropEffect.None;
+                strip.DroppedAt = (s, slot) => _events.Add($"tab dropped {id} {slot}");
+            }
+            Size(strip, width, height, grow, 0);
+            _texts[id] = "";
+            _titles[id] = titles;
+            _selected[id] = selected;
+            _widgets[id] = strip;
+            _widgets[parent].AddChild(strip);
+        }
+
+        private void Bar(Line l)
+        {
+            int id = l.Int(), parent = l.Int();
+            int width = l.Int(), height = l.Int(), grow = l.Int();
+            bool hover = l.Bool(), shortcuts = l.Bool(), search = l.Bool();
+            string text = l.Text();
+            var state = new BarState();
+            var leading = Buttons(l, id, "lead", state.Leading);
+            var trailing = Buttons(l, id, "trail", state.Trailing);
+            var bar = new MenuBar(Menus(l, state))
+            {
+                OpenOnHover = hover,
+                Shortcuts = shortcuts,
+                Leading = leading,
+                Trailing = trailing,
+            };
+            if (search)
+            {
+                bar.Search = () => text;
+                bar.SearchClicked = () => _events.Add($"bar search {id}");
+            }
+            Size(bar, width, height, grow, 0);
+            _texts[id] = "";
+            _bars[id] = state;
+            _widgets[id] = bar;
+            _widgets[parent].AddChild(bar);
+        }
+
+        private sealed class BarState
+        {
+            public readonly List<string> Titles = [];
+            public readonly List<(int On, bool Enabled)[]> Leading = [], Trailing = [];
+        }
+
+        private BarButton[] Buttons(Line l, int id, string side, List<(int On, bool Enabled)[]> states)
+        {
+            var buttons = new BarButton[l.Int()];
+            for (int i = 0; i < buttons.Length; i++)
+            {
+                string icon = l.Text(), off = l.Text(), tip = l.Text();
+                int at = i;
+                (int On, bool Enabled)[] state = [(l.Int(), l.Bool())];
+                states.Add(state);
+                buttons[i] = new BarButton(icon, () => _events.Add($"bar {side} {id} {at}"), tip.Length > 0 ? tip : null)
+                {
+                    IconOff = off.Length > 0 ? off : null,
+                    IsOn = state[0].On < 0 ? null : () => state[0].On > 0,
+                    IsEnabled = () => state[0].Enabled,
+                };
+            }
+            return buttons;
+        }
+
+        /// <summary>A menu whose title changes is the one Alt and a letter do not open: it has
+        /// its title from a function.</summary>
+        private Menu[] Menus(Line l, BarState state)
+        {
+            var menus = new Menu[l.Int()];
+            state.Titles.Clear();
+            for (int i = 0; i < menus.Length; i++)
+            {
+                string title = l.Text();
+                bool tag = l.Bool(), letter = l.Bool();
+                string items = l.Text();
+                int at = i;
+                state.Titles.Add(title);
+                menus[i] = new Menu(title)
+                {
+                    Tag = tag,
+                    TitleSource = letter ? null : () => state.Titles[at],
+                    ItemsSource = () => Items(items),
+                };
+            }
+            return menus;
         }
 
         private void Split(Line l)
