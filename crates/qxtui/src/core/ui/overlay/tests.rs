@@ -1189,6 +1189,21 @@ fn the_loop_wakes_when_a_resting_pointer_is_due_its_tooltip() {
 }
 
 #[test]
+fn a_reattach_that_takes_a_hint_away_gives_the_keyboard_back() {
+    let (mut rig, _) = resting();
+    rig.ui.set_tooltip(rig.under, "tip");
+    rig.ui.focus(rig.under);
+    rig.move_to(30, 3);
+    rig.rest();
+    assert_eq!(rig.ui.overlay_count(), 1);
+    rig.ui.blur();
+
+    rig.ui.reattach();
+
+    assert_eq!(rig.ui.focused(), Some(rig.under.into()));
+}
+
+#[test]
 fn a_tooltip_casts_no_shadow() {
     let (mut rig, _) = resting();
     let tint = Color::palette(52);
