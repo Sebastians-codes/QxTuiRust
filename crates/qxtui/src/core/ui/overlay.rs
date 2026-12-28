@@ -301,6 +301,11 @@ impl Overlays {
         }
     }
 
+    /// Whether a frame has shown the layer.
+    pub(super) fn seen(&self, layer: usize) -> bool {
+        self.layers[layer].arranged
+    }
+
     pub(super) fn len(&self) -> usize {
         self.layers.len()
     }

@@ -741,6 +741,7 @@ fn a_press_beside_the_box_closes_one_that_asks_for_it_and_goes_no_further() {
     let mut modal = Modal::new("m").line("x");
     modal.outside_closes = true;
     rig.open(modal);
+    rig.frame();
     rig.mouse(MouseKind::Press, 0, 1, 1);
     assert_eq!(rig.ui.overlay_count(), 0);
     rig.mouse(MouseKind::Release, 0, 1, 1);
@@ -1640,35 +1641,41 @@ fn a_menu_shown_again_and_closed_before_a_frame_leaves_no_trace() {
 }
 
 #[test]
-fn a_press_beside_a_menu_shown_again_closes_it_before_a_frame_too() {
-    let (mut rig, base) = Rig::new(40, 12);
-    let open = rig.menu(menu(vec![item("one")], 2, 1));
-    rig.ui.hide(open);
-    rig.frame();
+fn a_press_before_a_menu_was_on_screen_chooses_and_closes_nothing() {
+    for (x, y) in [(35, 10), (4, 2)] {
+        let (mut rig, base) = Rig::new(40, 12);
+        let open = rig.menu(menu(vec![item("one")], 2, 1));
+        rig.ui.hide(open);
+        rig.frame();
 
-    rig.ui.show(open);
-    rig.click(35, 10);
+        rig.ui.show(open);
+        rig.click(x, y);
 
-    assert!(!rig.ui.is_open(open));
-    assert_eq!(base.clicks.get(), 0);
+        assert!(rig.ui.is_open(open), "({x}, {y})");
+        assert_eq!(base.clicks.get(), 0, "({x}, {y})");
+        assert!(rig.app.said.is_empty(), "({x}, {y})");
+        // once drawn it takes the next one
+        rig.frame();
+        rig.click(35, 10);
+        assert!(!rig.ui.is_open(open));
+    }
 }
 
 #[test]
-fn a_press_beside_a_modal_shown_again_closes_it_before_a_frame_too() {
+fn a_press_before_a_modal_was_on_screen_does_not_close_it() {
     let (mut rig, base) = Rig::new(40, 12);
     let mut modal = Modal::new("m").backdrop(Backdrop::Clear);
     modal.outside_closes = true;
     let open = rig.ui.open(modal);
-    rig.frame();
-    rig.ui.hide(open);
-    rig.frame();
 
-    rig.ui.show(open);
     rig.mouse(MouseKind::Press, 0, 1, 1);
     rig.mouse(MouseKind::Release, 0, 1, 1);
 
-    assert!(!rig.ui.is_open(open));
+    assert!(rig.ui.is_open(open));
     assert_eq!(base.clicks.get(), 0);
+    rig.frame();
+    rig.click(1, 1);
+    assert!(!rig.ui.is_open(open));
 }
 
 #[test]

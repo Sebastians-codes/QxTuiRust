@@ -3,13 +3,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use super::{TextEvent, TextField};
-use crate::{Color, Point};
 use crate::anim::Clock;
 use crate::core::theme::ThemeRole;
 use crate::core::{App, ContextMenu, Id, MenuItem, Styled, Ui, View, Widget};
 use crate::terminal::keys::{Key, KeyEvent};
 use crate::terminal::{MouseEvent, MouseKind};
 use crate::widgets::{Canvas, Container, Suggestion};
+use crate::{Color, Point};
 
 #[derive(Default)]
 struct Mine {
@@ -624,6 +624,18 @@ fn a_list_over_its_field_takes_a_second_click_only_once_drawn() {
     desk.frame();
     desk.click(0, 2, 1);
     assert_eq!(desk.submitted(), ["ac"]);
+}
+
+#[test]
+fn a_double_click_selects_a_word_under_a_list_not_yet_drawn() {
+    let offer = |_: &Mine, _: &str| vec![Suggestion::from("ab")];
+    let mut field = TextField::new().suggest(offer);
+    field.set_text("one two");
+    let mut desk = Desk::new(field, 20, 2);
+    for kind in [MouseKind::Press, MouseKind::Release, MouseKind::Press, MouseKind::Release] {
+        desk.undrawn(kind, 0, 7, 1);
+    }
+    assert_eq!(desk.view().selected_text(), Some("two"));
 }
 
 #[test]

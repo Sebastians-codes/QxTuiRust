@@ -513,8 +513,8 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   Test: `a_popup_closed_before_it_was_drawn_leaves_no_trace`. Agreed by the overseer.
 - **Not there until it is drawn** (`Core/App.cs`, `TopMostAt`, a C# bug). An overlay gets its
   rect in the first frame after it is pushed. A mouse event read before that frame passes it by,
-  so a press reaches whatever lies under a modal that has just opened. The port's overlays have
-  the screen's size from the moment they open, and one shown again after it was hidden is as
+  so a press reaches whatever lies under a modal that has just opened. The port's overlays block
+  from the moment they open (a press then is used up, see below), and one shown again after it was hidden is as
   new. The overlay scripts draw a frame after every input, and before an input or a timer
   reaches an overlay just put up (`crates/parity/tests/screen.rs`). A held drag passes it by
   too: when a beat of its scrolling is due in that first frame, or it is let go before it, the
@@ -525,7 +525,6 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   fitted.
   Tests: `a_modal_blocks_the_mouse_before_it_is_first_drawn`,
   `a_key_before_the_menu_is_drawn_does_not_scroll_it`,
-  `a_press_beside_a_modal_shown_again_closes_it_before_a_frame_too`,
   `a_held_drag_reaches_nothing_under_a_modal_before_its_first_frame`,
   `a_held_drag_raises_no_older_window_over_one_that_just_opened`. Agreed by the overseer.
 - **Hidden while opening** (`Core/App.cs`, `PushOverlay`, a C# bug). An overlay taken away
@@ -620,12 +619,16 @@ look byte for byte; each difference is pinned by a test in `core/ui/overlay/test
   selection to the node pressed. The scripts lose releases only where one node is selected at
   most. Tests: `a_lost_release_is_no_click`, `a_lost_release_narrows_no_selection`.
 
-- **No box until drawn.** An overlay shown again has no box until a frame draws it, so a press
-  before that is beside it; the C# keeps the box it had. The same holds for a field's list that
-  lies over the field itself: a second click before a frame is the field's, not a pick. The finder
-  scripts draw a frame after `show`, the field scripts after every input where a field suggests.
-  Tests: `a_press_beside_a_menu_shown_again_closes_it_before_a_frame_too`,
-  `a_list_over_its_field_takes_a_second_click_only_once_drawn`. Agreed by the overseer.
+- **A press before a pop-up is on screen is used up** (`Core/App.cs`, `OnMouse`). Nobody can
+  have aimed at what no frame has shown, so a press that reaches such a pop-up, on it or beside
+  one that closes then, chooses and closes nothing, and its release goes with it. The C# goes by
+  what it has: a menu opened by a key takes the pick of a click already on its way. A
+  suggestion list lying over its own field leaves the press to the field, so a double click
+  still selects a word. The stand-in (`parity/oracle/Screens.cs`, `TooEarly`) swallows the same
+  press. Tests: `a_press_before_a_menu_was_on_screen_chooses_and_closes_nothing`,
+  `a_press_before_a_modal_was_on_screen_does_not_close_it`,
+  `a_list_over_its_field_takes_a_second_click_only_once_drawn`,
+  `a_double_click_selects_a_word_under_a_list_not_yet_drawn`. Agreed by the overseer.
 
 - **A panel folded before it was laid out opens again** (`Widgets/Panel.cs`, `ApplyCollapse`, a
   C# bug). With no size in its style there is none to remember, and opening leaves the rail's

@@ -858,7 +858,12 @@ internal static class Screens
         // where they are
         private bool Swallowed(MouseEvent m)
         {
-            if (m.Kind == MouseKind.Press) return _held = Shielded(m);
+            if (m.Kind == MouseKind.Press)
+            {
+                _held = false;
+                return (_usedUp = TooEarly(m)) || (_held = Shielded(m));
+            }
+            if (m.Kind == MouseKind.Release && _usedUp) return !(_usedUp = false);
             if (m.Kind is MouseKind.Release or MouseKind.Motion)
             {
                 bool held = _held;
@@ -877,6 +882,39 @@ internal static class Screens
             return Shielded(m);
         }
 
+        private void Uncover()
+        {
+            foreach (var widget in _covered) widget.OutsideClickCloses = true;
+            _covered.Clear();
+        }
+
+        /// <summary>The overlays a frame has shown, and whether the last press was used up.</summary>
+        private readonly HashSet<Widget> _seen = [];
+        private bool _usedUp;
+
+        /// <summary>A closed overlay is unseen again when it comes back.</summary>
+        public void ForgetClosed() => _seen.IntersectWith(Overlays(App));
+
+        // as the port has it: a press that came before a pop-up was on screen chooses and
+        // closes nothing (parity/DIVERGENCES.md)
+        private bool TooEarly(MouseEvent m)
+        {
+            Uncover();
+            var open = Overlays(App);
+            for (int i = open.Count - 1; i >= 0; i--)
+            {
+                var overlay = open[i];
+                bool modal = overlay is Prompt or Modal { Backdrop: not ModalBackdrop.None };
+                if (!_seen.Contains(overlay))
+                {
+                    if (overlay is TooltipBox || overlay.GetType().Name == "SuggestionPopup") continue;
+                    if (modal || overlay.OutsideClickCloses || overlay.OwnsPoint(m.X, m.Y)) return true;
+                }
+                else if (modal || overlay.OutsideClickCloses || overlay.OwnsPoint(m.X, m.Y)) return false;
+            }
+            return false;
+        }
+
         /// <summary>The overlays below a modal that a press beside would have closed.</summary>
         private readonly List<Widget> _covered = [];
 
@@ -884,8 +922,7 @@ internal static class Screens
         // nothing under a modal (parity/DIVERGENCES.md)
         private bool Shielded(MouseEvent m)
         {
-            foreach (var widget in _covered) widget.OutsideClickCloses = true;
-            _covered.Clear();
+            Uncover();
             var open = Overlays(App);
             bool under = false;
             for (int i = open.Count - 1; i >= 0; i--)
@@ -1580,6 +1617,8 @@ internal static class Screens
         public void Frame(Reply r)
         {
             App.RunFrame();
+            _seen.Clear();
+            _seen.UnionWith(Overlays(App));
             SayOwed();
             foreach (var said in _events) Say(said);
             _events.Clear();
@@ -1619,7 +1658,7 @@ internal static class Screens
                         world = new World(l.Int(), l.Int());
                         break;
                     case "frame": world!.Frame(reply); break;
-                    default: world!.Run(l); world.SayOwed(); break;
+                    default: world!.Run(l); world.SayOwed(); world.ForgetClosed(); break;
                 }
             }
         }
