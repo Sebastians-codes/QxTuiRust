@@ -111,7 +111,7 @@ pub fn parse(
                 // "none" and what can't be read leave the panel as it was
                 canonical(&folded(key.trim())) == "panel"
                     && (value.str().is_some_and(|s| s.starts_with('@'))
-                        || read_color(&value).is_some_and(|c| !c.is_default()))
+                        || read_color(value).is_some_and(|c| !c.is_default()))
             })
     });
     // a light panel under an inherited dark ground would be unreadable
