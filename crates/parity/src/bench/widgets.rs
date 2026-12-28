@@ -3,7 +3,7 @@
 //! change also at 1920x540. The wide tree's rows grow in height with the screen to cover it.
 
 use qxtui::core::theme::Theme;
-use qxtui::core::{App, Id, Node, OverlaySettings, Styled, Ui};
+use qxtui::core::{App, Id, Node, OverlaySettings, Styled, Ui, WidgetId};
 use qxtui::layout::Direction;
 use qxtui::widgets::{
     Container, Divider, KeyEntry, KeyGuide, LabelText, LiveLabel, Panel, PanelFrame, Split,
@@ -48,13 +48,15 @@ pub(super) fn rooted((width, height): (i32, i32)) -> (State, Ui<State>, Id<Conta
 }
 
 /// 50 rows of 20 labels, growing in height with the screen to cover it.
-fn rows(ui: &mut Ui<State>, tree: Id<Container>, height: i32) {
+fn rows(ui: &mut Ui<State>, tree: Id<Container>, height: i32) -> Vec<WidgetId> {
+    let mut labels = Vec::with_capacity(1000);
     for r in 0..50 {
         let row = ui.add(tree, Container::row().height(height / 50));
         for c in 0..20 {
-            ui.add(row, label(r * 20 + c).grow(1.0));
+            labels.push(ui.add(row, label(r * 20 + c).grow(1.0)).into());
         }
     }
+    labels
 }
 
 impl App for State {
@@ -71,6 +73,7 @@ struct Frames {
     extra: Option<Id<Container>>,
     one: usize,
     scale: i32,
+    label: WidgetId,
     change: Change,
 }
 
@@ -101,21 +104,22 @@ fn build(deep: bool, (width, height): (i32, i32), change: Change) -> Box<dyn Sce
     let root = ui.root(Container::column());
     let tree = ui.add(root, Container::column().grow(1.0));
     let (count, one) = if deep { (60, 5) } else { (1000, 137) };
+    let mut labels: Vec<WidgetId> = Vec::with_capacity(count);
     if deep {
         let mut at = tree;
         for d in 0..60 {
-            ui.add(at, label(d).width(8).height(1));
+            labels.push(ui.add(at, label(d).width(8).height(1)).into());
             let direction = if d % 2 == 0 { Direction::Row } else { Direction::Column };
             let next = flex(direction).grow(1.0).styled(|s| s.pad_x = d as i32 % 2);
             at = ui.add(at, next);
         }
     } else {
-        rows(&mut ui, tree, height);
+        labels = rows(&mut ui, tree, height);
     }
     let mut app = State { texts: (0..count).map(|i| WORDS[i % WORDS.len()]).collect() };
     let mut out = Vec::with_capacity(1 << 20);
     ui.frame(&mut app, &mut out);
-    Box::new(Frames { app, ui, out, root, extra: None, one, scale, change })
+    Box::new(Frames { app, ui, out, root, extra: None, one, scale, label: labels[one], change })
 }
 
 /// A panel of 1,040 widgets comes on even frames and goes on odd ones.
@@ -137,7 +141,7 @@ fn churn(s: &mut Frames, _frame: usize) {
 type Change = fn(&mut Frames, usize);
 
 pub fn scenes() -> Vec<(String, Build)> {
-    let changes: [(&str, Change); 5] = [
+    let changes: [(&str, Change); 6] = [
         ("steady", |_, _| {}),
         ("one", |s, frame| s.app.texts[s.one] = WORDS[frame % WORDS.len()]),
         ("all", |s, frame| s.app.change_all(frame)),
@@ -146,6 +150,10 @@ pub fn scenes() -> Vec<(String, Build)> {
             s.ui.resize(s.scale * w, s.scale * h);
         }),
         ("churn", churn),
+        ("width", |s, frame| {
+            s.ui.style_mut(s.label).expect("it is never removed").width =
+                Some(4 + frame as i32 % 9);
+        }),
     ];
     let mut scenes = Vec::new();
     for (name, deep) in [("deep", true), ("wide", false)] {

@@ -227,6 +227,25 @@ fn many_at_once_leave_what_one_by_one_leaves() {
     }
 }
 
+#[test]
+fn what_is_left_takes_the_room_of_what_went() {
+    let mut ui: Ui<Told> = Ui::new(20, 6);
+    let root = ui.root(Container::column());
+    let list = ui.add(root, Container::column());
+    let rows = ["one", "two", "three"].map(|text| ui.add(list, Label::new(text).height(1)));
+    let foot = ui.add(root, Label::new("foot").height(1));
+    let mut app = Told::default();
+    ui.frame(&mut app, &mut Vec::new());
+    // a layout that moves nothing: from here only what a removal touches is laid out
+    ui.style_mut(foot);
+    ui.frame(&mut app, &mut Vec::new());
+
+    ui.remove_all([rows[0]]);
+    ui.frame(&mut app, &mut Vec::new());
+    let tops = [ui.rect(rows[1]).y, ui.rect(rows[2]).y, ui.rect(foot).y];
+    assert_eq!(tops, [0, 1, 2]);
+}
+
 /// How long it takes to take `rows` rows out of a list, front first.
 fn front_first(rows: usize, at_once: bool) -> Duration {
     let mut ui: Ui<Told> = Ui::new(80, 24);

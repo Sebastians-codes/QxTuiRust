@@ -1410,7 +1410,6 @@ internal static class Screens
             if (min >= 0) divider.Min = min;
             if (max >= 0) divider.Max = max;
             if (back >= 0) divider.Background = (ThemeRole)back;
-            // the limits are set after the constructor clamped with its own
             _widgets[id] = divider;
             _widgets[id + 1] = pane;
             if (after) { _widgets[parent].AddChild(divider); _widgets[parent].AddChild(pane); }
