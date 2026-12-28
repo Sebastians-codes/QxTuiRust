@@ -366,3 +366,17 @@ fn a_selection_made_in_code_shows_the_caret_and_an_edit_of_nothing_does_not() {
     desk.frame();
     assert_eq!(lit(&desk), on);
 }
+
+#[test]
+fn a_held_button_selects_no_further_once_the_focus_is_gone() {
+    let mut desk = Desk::new(TextField::new(), 20, 1);
+    desk.view().set_text("two lines");
+    desk.frame();
+    desk.mouse(MouseKind::Press, 2);
+    desk.ui.blur();
+    desk.frame();
+    desk.ui.focus(desk.field);
+    desk.frame();
+    desk.mouse(MouseKind::Motion, 6);
+    assert_eq!(desk.view().selected_text(), None);
+}

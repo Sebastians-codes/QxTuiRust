@@ -401,6 +401,7 @@ impl<A: App> Ui<A> {
         let at = Point::new(event.x.wrapping_sub(rect.x), event.y.wrapping_sub(rect.y));
         self.call(id, |w, ui| w.click(app, ui, id, at));
         self.invalidate(id);
+        self.flash_pressed(id);
         // the first click did its own work; two on the same thing add a double click
         // a click that took its widget away was still the last one
         let Some(index) = self.store.find(id) else {

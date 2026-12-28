@@ -489,6 +489,12 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
         self.handle_key(cx, key)
     }
 
+    fn drag_auto_scroll(&mut self, cx: &mut Cx<'_, A, TreeEvent<K>>, dir: i32) -> bool {
+        let before = self.offset;
+        self.scroll_by(cx, dir);
+        self.offset != before
+    }
+
     fn mouse(&mut self, cx: &mut Cx<'_, A, TreeEvent<K>>, event: &MouseEvent) -> bool {
         if event.kind == MouseKind::Motion
             && self.lit_by(cx.ui.rect(), Point::new(event.x, event.y)) != self.lit

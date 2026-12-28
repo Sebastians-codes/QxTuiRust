@@ -10,7 +10,7 @@ namespace Oracle;
 internal sealed class Control(int id, Action<string> say, Func<Widget, int> number) : Widget
 {
     public const int Focus = 1, Click = 2, Captures = 4, RightButton = 8, Keys = 16, Mouse = 32,
-        Source = 64, Takes = 128, Selects = 256;
+        Source = 64, Takes = 128, Selects = 256, Scrolls = 512;
 
     public readonly int Number = id;
     private int _bits, _used;
@@ -37,7 +37,7 @@ internal sealed class Control(int id, Action<string> say, Func<Widget, int> numb
     {
         var r = Rect;
         buffer.FillRect(r.X, r.Y, r.W, r.H, new Cell { Char = ' ', Fg = -1, Bg = -1 });
-        string state = $"{Number}{(Hovered ? 'h' : '-')}{(Pressed ? 'p' : '-')}{(Focused ? 'f' : '-')}{_used % 10}";
+        string state = $"{Number}{(Hovered ? 'h' : '-')}{(Pressed || FlashActive ? 'p' : '-')}{(Focused ? 'f' : '-')}{_used % 10}";
         buffer.WriteTextClipped(Clip, r.X, r.Y, state, fg: -1, bg: -1);
     }
 
@@ -102,6 +102,12 @@ internal sealed class Control(int id, Action<string> say, Func<Widget, int> numb
 
     public override void Drop(DragSession session, Point local, DropEffect effect) =>
         say($"drop {Number} {session.Payload} {local.X},{local.Y} {(int)effect}");
+
+    public override bool DragAutoScroll(int dir)
+    {
+        say($"scroll {Number} {dir}");
+        return Use(Scrolls);
+    }
 
     /// <summary>The port tells a source through its own methods what the original tells the
     /// session.</summary>

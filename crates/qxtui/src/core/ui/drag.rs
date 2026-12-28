@@ -126,6 +126,33 @@ impl Drag {
     }
 }
 
+/// The scrolling under a drag held at an edge.
+#[derive(Clone, Copy)]
+pub(super) struct AutoScroll {
+    every: Duration,
+    /// For the next drag: the beats of this one are counted in `every`.
+    next: Duration,
+    /// When the drag began, and the last beat dealt with.
+    from: Duration,
+    heard: i64,
+    /// The widget under the pointer.
+    hit: Option<WidgetId>,
+}
+
+impl AutoScroll {
+    /// A widget that left the screen is not scrolled.
+    pub(super) fn forget(&mut self, leaving: WidgetId) {
+        self.hit.take_if(|held| *held == leaving);
+    }
+}
+
+impl Default for AutoScroll {
+    fn default() -> Self {
+        let every = Duration::from_millis(70);
+        Self { every, next: every, from: Duration::ZERO, heard: 0, hit: None }
+    }
+}
+
 impl<A: App> Ui<A> {
     /// Starts dragging `data` from `source`, at the pointer's cell; the press is a drag from
     /// here on and no click. What lies under the pointer is asked once the handler that
@@ -140,6 +167,9 @@ impl<A: App> Ui<A> {
         self.forget_right_press();
         self.dragging = true;
         self.drag_serial = self.drag_serial.wrapping_add(1);
+        let now = self.timers.clock.now();
+        let next = self.drag_scroll.next;
+        self.drag_scroll = AutoScroll { every: next, next, from: now, heard: 0, hit: None };
         let lifted = data.lift.and_then(|lift| self.lift_cells(lift));
         self.overlays.changed = true;
         self.store.drag = Some(Drag {
@@ -207,6 +237,7 @@ impl<A: App> Ui<A> {
     pub(super) fn resolve_drag(&mut self, app: &mut A) {
         let Some(mut drag) = self.store.drag.take() else { return };
         let mut at = self.target_at(app, drag.at.x, drag.at.y);
+        self.drag_scroll.hit = at;
         let (mut target, mut effect, mut hint) = (None, DropEffect::None, None);
         while let Some(id) = at {
             drag.hint = None;
@@ -227,6 +258,82 @@ impl<A: App> Ui<A> {
         }
         (drag.target, drag.effect, drag.hint) = (target, effect, hint);
         self.give_back(app, drag);
+    }
+
+    /// How often a drag held at an edge scrolls; zero: it doesn't. A running drag keeps the
+    /// beat it began with.
+    pub fn set_drag_scroll_interval(&mut self, every: Duration) {
+        self.drag_scroll.next = every;
+    }
+
+    /// Beats of the scrolling passed since the drag began.
+    fn scroll_beats(&self) -> i64 {
+        let AutoScroll { every, from, .. } = self.drag_scroll;
+        let since = self.timers.clock.now().saturating_sub(from);
+        since.as_nanos().checked_div(every.as_nanos()).unwrap_or(0) as i64
+    }
+
+    /// The nearest widget from `from` outwards with the drag on its top or bottom row, and
+    /// which of the two.
+    fn scroll_edge(&self, from: Option<WidgetId>) -> Option<(WidgetId, i32)> {
+        let at = self.store.drag.as_ref()?.at;
+        let mut next = from;
+        while let Some(id) = next {
+            let rect = self.rect(id);
+            if at.x >= rect.x && at.x < rect.right() {
+                if at.y == rect.y {
+                    return Some((id, -1));
+                }
+                if at.y == rect.bottom() - 1 {
+                    return Some((id, 1));
+                }
+            }
+            next = self.parent(id);
+        }
+        None
+    }
+
+    /// When the drag next asks for a scroll: only while it is held at an edge.
+    pub(super) fn drag_scroll_deadline(&self) -> Option<Duration> {
+        let AutoScroll { every, from, heard, hit, .. } = self.drag_scroll;
+        if !self.dragging || every.is_zero() {
+            return None;
+        }
+        self.scroll_edge(hit)?;
+        let beats = u32::try_from(heard + 1).ok()?;
+        Some(from + every.saturating_mul(beats))
+    }
+
+    /// For the loop as it wakes: it sleeps through the beats while the pointer is off every
+    /// edge, and those are over with, whatever woke it.
+    pub(super) fn pass_drag_beats(&mut self) {
+        if self.dragging && self.scroll_edge(self.drag_scroll.hit).is_none() {
+            self.drag_scroll.heard = self.scroll_beats();
+        }
+    }
+
+    /// Scrolls under a held drag once a beat has passed. The beats are counted from the start
+    /// of the drag, wherever the pointer has been since.
+    pub(super) fn drag_scroll_due(&mut self, app: &mut A) {
+        if !self.dragging {
+            return;
+        }
+        let beats = self.scroll_beats();
+        if beats <= self.drag_scroll.heard {
+            return;
+        }
+        self.drag_scroll.heard = beats;
+        let mut from = self.drag_scroll.hit;
+        while let Some((id, dir)) = self.scroll_edge(from) {
+            if self.call(id, |w, ui| w.drag_auto_scroll(app, ui, id, dir)) == Some(true) {
+                self.invalidate(id);
+                // other rows are under the pointer now
+                self.resolve_drag(app);
+                break;
+            }
+            from = self.parent(id);
+        }
+        self.settle(app);
     }
 
     pub(super) fn drag_motion(&mut self, app: &mut A, event: &MouseEvent) {

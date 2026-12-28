@@ -488,6 +488,21 @@ fn a_dragged_row_travels_with_the_pointer() {
     assert_eq!(desk.row(8), pressed);
 }
 
+#[test]
+fn a_drag_resting_at_an_edge_scrolls_the_tree() {
+    let root = folder("r", ["a", "b", "c", "d", "e", "f", "g", "h"].map(leaf));
+    let tree = TreeView::new(root).without_root().drag_source(|_: &Mine, _: &[Name]| {
+        Some(DragData { payload: Box::new(()), label: "a".into(), count: 1, lift: None })
+    });
+    let mut desk = Desk::new(tree, 10, 4);
+    desk.ui.set_clock(Clock::Virtual(Duration::ZERO));
+    desk.send(MouseKind::Press, 1, 1, false, false);
+    desk.send(MouseKind::Motion, 1, 3, false, false);
+    desk.ui.clock_mut().advance(Duration::from_millis(70));
+    desk.frame();
+    assert_eq!(desk.view().offset(), 1);
+}
+
 fn motion(desk: &mut Desk, x: i32, y: i32) {
     let event = MouseEvent {
         x,

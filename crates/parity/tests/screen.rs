@@ -898,7 +898,12 @@ fn port(script: &Script) -> Reply {
                 for event in std::mem::take(&mut *app.events.borrow_mut()).lines() {
                     app.log.say(event);
                 }
-                let next = ui.next_deadline().map_or("-".into(), |at| at.as_millis().to_string());
+                // a drag of the original's has its timer all along, the port's only at an edge
+                let next = match ui.next_deadline() {
+                    _ if ui.drag().is_some() => "drag".into(),
+                    Some(at) => at.as_millis().to_string(),
+                    None => "-".into(),
+                };
                 app.log.say(format!("next {next} animating {}", u8::from(ui.animating())));
                 reply.push(std::mem::take(&mut *app.log.0.lock().unwrap()).into_bytes());
                 let handle = terminal.as_ref().expect("new comes first");
@@ -1090,7 +1095,8 @@ impl Gen {
                 Script::quote(&hint)
             )
         } else {
-            let root_shown = u8::from(!self.rng.one_in(3));
+            // a flat tree has no folder to close over a selection, not even a shown root
+            let root_shown = u8::from(!self.rng.one_in(3) && !self.flat);
             // nor do the input scripts, whose wheel and clicks go where they please
             made.tree.descend = self.rng.one_in(2) && !(self.flat || self.homing);
             let bar = u8::from(!self.rng.one_in(4));
@@ -1418,7 +1424,7 @@ impl Gen {
         self.made.push(Made::new(Some(parent), CONTROL));
         let size = self.size();
         let mut lines = format!("add {id} {parent} 4 {size} 0 0 -1 0 \"\"");
-        _ = write!(lines, "\nflags {id} {}", self.rng.below(512));
+        _ = write!(lines, "\nflags {id} {}", self.rng.below(1024));
         if self.rng.one_in(3) {
             _ = write!(lines, "\nresizable {id} {}", self.rng.below(4));
         }
@@ -1467,6 +1473,13 @@ impl Gen {
             if self.rng.one_in(3) {
                 lines.push("frame".into());
             }
+            // held still for some beats of the scrolling under a drag
+            if self.rng.one_in(3) {
+                for _ in 0..self.rng.range(1, 4) {
+                    let ms = self.rng.pick(&[30, 69, 70, 71, 120, 200]);
+                    lines.push(format!("tick {ms}\nframe"));
+                }
+            }
             if self.rng.one_in(12) {
                 lines.push(Self::said(self.rng.pick(&["\x1b[27u", "\t", "a"])));
             }
@@ -1483,7 +1496,7 @@ impl Gen {
                 lines.push(Self::said(&Self::report(at, button + mods, true)));
                 // a second click in the same place
                 if self.rng.one_in(4) {
-                    lines.push(format!("tick {}", self.rng.pick(&[0, 200, 449, 450, 600])));
+                    lines.push(format!("tick {}", self.rng.pick(&[0, 100, 200, 449, 450, 600])));
                     lines.push(Self::said(&Self::report(at, button, false)));
                     lines.push(Self::said(&Self::report(at, button, true)));
                 }
@@ -1618,17 +1631,6 @@ impl Gen {
     }
 }
 
-/// The C#'s last line of what happened says when a timer is next due: it has one while a drag
-/// runs and flashes what is clicked, neither of which the port does yet.
-fn untimed(mut reply: Reply) -> Reply {
-    for part in reply.iter_mut().step_by(3) {
-        let end = part.len().saturating_sub(1);
-        let from = part[..end].iter().rposition(|&b| b == b'\n').map_or(0, |at| at + 1);
-        part.truncate(from);
-    }
-    reply
-}
-
 /// The script and the replies without the `attach` steps the oracle says it left out.
 fn without_refused(script: &Script, mut reply: Reply) -> (Script, Reply) {
     let mut refused = Vec::new();
@@ -1666,6 +1668,9 @@ fn keys_mouse_and_paste_reach_the_widgets_the_csharp_one_gives_them_to() {
         (g.keys, g.jobs) = (0, Vec::new());
         g.size = (g.rng.range(4, 40), g.rng.range(2, 12));
         g.ctrl_wheel = g.rng.one_in(2);
+        // no folders: a mouse here goes anywhere, and would close one over the selection
+        // (parity/DIVERGENCES.md, "Tree view")
+        g.flat = true;
         let mut script = Script::new("screen");
         let push = |script: &mut Script, lines: String| {
             for line in lines.split('\n') {
@@ -1694,8 +1699,8 @@ fn keys_mouse_and_paste_reach_the_widgets_the_csharp_one_gives_them_to() {
         for bytes in want.iter_mut().skip(1).step_by(3) {
             *bytes = unparked(std::mem::take(bytes));
         }
-        let (script, want) = without_refused(&script, untimed(want));
-        assert_replies(&script, &want, &untimed(port(&script)));
+        let (script, want) = without_refused(&script, want);
+        assert_replies(&script, &want, &port(&script));
     }
 }
 
@@ -1840,7 +1845,7 @@ impl Gen {
                 _ = write!(script, "\nadd {child} {id} 5 -1 -1 1 0 0 0 -1 0 {rows}");
             } else {
                 _ = write!(script, "\nadd {child} {id} 4 -1 -1 0 0 0 0 -1 0 \"\"");
-                _ = write!(script, "\nflags {child} {}", self.rng.below(512));
+                _ = write!(script, "\nflags {child} {}", self.rng.below(1024));
             }
             if self.rng.one_in(2) {
                 _ = write!(script, "\nfocus {child}");
@@ -1970,8 +1975,8 @@ fn fields_and_trees_take_keys_and_mouse_as_the_csharp_ones_do() {
         for bytes in want.iter_mut().skip(1).step_by(3) {
             *bytes = unparked(std::mem::take(bytes));
         }
-        let (script, want) = without_refused(&script, untimed(want));
-        assert_replies(&script, &want, &untimed(port(&script)));
+        let (script, want) = without_refused(&script, want);
+        assert_replies(&script, &want, &port(&script));
     }
 }
 
@@ -2047,7 +2052,7 @@ fn modals_menus_and_tooltips_look_and_answer_as_the_csharp_ones_do() {
         for bytes in want.iter_mut().skip(1).step_by(3) {
             *bytes = unparked(std::mem::take(bytes));
         }
-        let (script, want) = without_refused(&script, untimed(want));
-        assert_replies(&script, &want, &untimed(port(&script)));
+        let (script, want) = without_refused(&script, want);
+        assert_replies(&script, &want, &port(&script));
     }
 }

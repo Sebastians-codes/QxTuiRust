@@ -281,7 +281,10 @@ impl<A: App> Widget<A> for TextField {
     type Event = TextEvent;
 
     fn prepare(&mut self, cx: &mut Cx<'_, A, TextEvent>) {
-        if self.blink.is_none() && cx.ui.focused() == Some(cx.ui.me()) {
+        if cx.ui.focused() != Some(cx.ui.me()) {
+            // a button still held selects no further once the focus is gone
+            self.dragging = false;
+        } else if self.blink.is_none() {
             self.blink = Some(cx.ui.every(0, BLINK));
         }
     }

@@ -205,6 +205,8 @@ pub(crate) struct Store<A: App> {
     /// Under the pointer, and held down by a button. May be stale.
     pub(crate) hovered: Option<WidgetId>,
     pub(crate) pressed: Option<WidgetId>,
+    /// Those showing the pushed-down look after a click.
+    pub(crate) flashing: Vec<WidgetId>,
     pub(crate) keys: KeyboardState,
     /// Out while a handler is handed it.
     pub(crate) drag: Option<Drag>,
@@ -310,6 +312,7 @@ pub struct Ui<A: App> {
     /// Who gives the keyboard up once what was said has been heard, if it still has it.
     let_go: Option<WidgetId>,
     drag_serial: u32,
+    drag_scroll: drag::AutoScroll,
 
     /// A resize the next frame has to take on.
     resized: bool,
@@ -415,6 +418,7 @@ impl<A: App> Ui<A> {
                 focus: None,
                 hovered: None,
                 pressed: None,
+                flashing: Vec::new(),
                 keys: KeyboardState::new(),
                 drag: None,
                 pointer: None,
@@ -446,6 +450,7 @@ impl<A: App> Ui<A> {
             clipboard: clipboard::Clipboard::default(),
             let_go: None,
             drag_serial: 0,
+            drag_scroll: drag::AutoScroll::default(),
             resized: false,
             base: CellBuffer::new(width, height),
             renderer: Renderer::new(width, height),
@@ -601,6 +606,7 @@ impl<A: App> Ui<A> {
             self.store.hovered.take_if(|held| *held == id);
             self.store.pressed.take_if(|held| *held == id);
             self.mouse.resizing.take_if(|resize| resize.id == id);
+            self.drag_scroll.forget(id);
             if let Some(drag) = &mut self.store.drag {
                 drag.forget(id);
             }
@@ -1132,6 +1138,7 @@ impl<A: App> Ui<A> {
             self.settle_at = None;
         }
         self.tick_timers(app);
+        self.drag_scroll_due(app);
         self.rest_due(app);
         self.overlays.tick(self.timers.clock.now());
         if self.tree_changed {

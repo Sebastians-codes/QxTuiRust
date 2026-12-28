@@ -1,5 +1,5 @@
-using System.Collections;
 using QxTui.Terminal;
+using System.Collections;
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
@@ -64,25 +64,14 @@ internal static class Screens
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_Pointer")]
     private static extern void SetPointer(App app, Point at);
 
-    /// <summary>Drops the repaints a click's flash keeps asking of fields and trees: the port
-    /// does not flash yet, and a tree repainted by it would show the pointer where it has
-    /// since gone.</summary>
-    [DynamicDependency(DynamicallyAccessedMemberTypes.PublicProperties,
-        "QxTui.Animation.AnimationScheduler.Running", "QxTui")]
-    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "kept by the line above")]
-    private static void EndFlashes(AnimationScheduler scheduler)
-    {
-        var running = (IList)typeof(AnimationScheduler)
-            .GetField("_running", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .GetValue(scheduler)!;
-        for (int i = running.Count - 1; i >= 0; i--)
-        {
-            var write = (Delegate)running[i]!.GetType().GetProperty("Write")!.GetValue(running[i])!;
-            if (write.Target is TreeView or TextField) running.RemoveAt(i);
-        }
-    }
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_overlays")]
     private static extern ref List<Widget> Overlays(App app);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_entering")]
+    private static extern ref Dictionary<Widget, float> Entering(App app);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_resizeSettleAt")]
+    private static extern ref TimeSpan? ResizeSettleAt(App app);
 
     private sealed record Do(string Line);
 
@@ -153,8 +142,6 @@ internal static class Screens
             _desk = new Desk(width, height, root.Node);
             _desk.Terminal.Said = Say;
             App.ClipboardWriter = text => _events.Add($"copy {Hex(text)}");
-            // nor does a drag resting at an edge scroll in the port yet
-            App.DragAutoScrollInterval = TimeSpan.FromDays(1);
             // no mouse has moved, so it is nowhere (parity/DIVERGENCES.md)
             SetPointer(App, new Point(-1, -1));
             App.OnMessage<Do>(m =>
@@ -215,7 +202,6 @@ internal static class Screens
 
         public void Run(Line l)
         {
-            EndFlashes(App.Scheduler);
             switch (l.Verb)
             {
                 case "add": Add(l); break;
@@ -731,13 +717,58 @@ internal static class Screens
             foreach (var child in _widgets.Values.Where(c => c.Parent == w).ToArray()) Forget(child);
         }
 
+        /// <summary>Whether anything animates as the port has it: the original also runs out,
+        /// with nothing left to draw, the entrance of an overlay closed while opening, the fold
+        /// of one a resize dropped, and the flash of a widget a click destroyed.</summary>
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, "QxTui.Animation.AnimationScheduler", "QxTui")]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, "QxTui.Animation.AnimationScheduler.Running", "QxTui")]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.NonPublicFields, typeof(App))]
+        private bool Animating()
+        {
+            const BindingFlags any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            var ghosts = (ICollection)typeof(App).GetField("_ghosts", any)!.GetValue(App)!;
+            // entrances and folds are counted by what they still draw
+            if (Entering(App).Count > 0 || ghosts.Count > 0) return true;
+            var running = typeof(AnimationScheduler).GetField("_running", any)!.GetValue(App.Scheduler)!;
+            foreach (var run in (IEnumerable)running)
+            {
+                var type = run.GetType();
+                T Read<T>(string name) => type.GetProperty(name, any) is { } property
+                    ? (T)property.GetValue(run)!
+                    : (T)type.GetField(name, any)!.GetValue(run)!;
+                if (Read<bool>("Discrete") || Read<bool>("Cancelled")) continue;
+                var target = Read<Action<float>>("Write").Target;
+                var lasts = Read<TimeSpan>("Duration");
+                var easing = Read<Easing>("Easing");
+                // the app's own tweens, not a widget's
+                if (target is not Widget && (lasts == App.OverlayEntrance && easing == Easing.OutCubic
+                    || lasts == App.OverlayExit && easing == Easing.InQuad)) continue;
+                if (target is Widget widget && lasts == TimeSpan.FromMilliseconds(120)
+                    && Destroyed(widget)) continue;
+                return true;
+            }
+            return false;
+        }
+
+        private bool Destroyed(Widget widget)
+        {
+            if (_removed.Contains(widget)) return true;
+            while (widget.Parent is { } parent) widget = parent;
+            return widget is Modal or ContextMenuPopup
+                && !Overlays(App).Contains(widget) && !_hidden.Contains(widget);
+        }
+
         public void Frame(Reply r)
         {
             App.RunFrame();
             foreach (var said in _events) Say(said);
             _events.Clear();
-            var next = App.Scheduler.NextDiscreteDeadline() is { } at ? $"{(long)at.TotalMilliseconds}" : "-";
-            Say($"next {next} animating {(App.Scheduler.HasContinuousActive ? 1 : 0)}");
+            // the drag's timer runs all along here, in the port only at an edge
+            // a resize settling is a frame due too, which the original keeps apart from its timers
+            var due = new[] { App.Scheduler.NextDiscreteDeadline(), ResizeSettleAt(App) }.Min();
+            var next = App.Drag is not null ? "drag"
+                : due is { } at ? $"{(long)at.TotalMilliseconds}" : "-";
+            Say($"next {next} animating {(Animating() ? 1 : 0)}");
             r.Add(_log.ToString());
             r.Add(_desk.Terminal.Written.WrittenSpan);
             r.Add(Buffers.Dump(App.Back));

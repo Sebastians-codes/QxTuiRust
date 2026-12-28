@@ -123,6 +123,7 @@ impl<A: App> Ui<A> {
             }
             if limit != Some(Duration::ZERO) {
                 host.terminal.wait(limit);
+                self.pass_drag_beats();
             }
         }
     }
@@ -218,8 +219,7 @@ impl<A: App> Ui<A> {
         if self.frames_follow() || self.ask_again || keys {
             return Some(Duration::ZERO);
         }
-        let due = [self.next_deadline(), self.rest_deadline(), self.settle_at];
-        let due = due.into_iter().flatten().min();
+        let due = self.next_deadline();
         let now = self.timers.clock.now();
         let mut due = due.map(|at| at.saturating_sub(now).max(Duration::from_millis(1)));
         if self.live_poll && self.watching() {
@@ -263,6 +263,7 @@ impl<A: App> Ui<A> {
     /// its exit code, 128 and the signal's number for one a signal ended, `None` when it did
     /// not start. With `keep_screen` the last frame stays up while it starts.
     pub fn run_external(&mut self, command: &mut Command, keep_screen: bool) -> Option<i32> {
+        self.cancel_tooltip();
         if let Some(run) = &mut self.runner {
             return run(command);
         }
@@ -284,6 +285,7 @@ impl<A: App> Ui<A> {
     /// The terminal was swapped or came back, as a detached session's does: every mode is
     /// asked for again and the next frame sends everything.
     pub fn reattach(&mut self) {
+        self.cancel_tooltip();
         if let Some(host) = &mut self.host {
             // the old screen's frame must not land after entering clears
             host.presenter.drain(DRAIN);
