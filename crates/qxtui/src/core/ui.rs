@@ -233,6 +233,12 @@ impl<A: App> Store<A> {
         WidgetId { ui: self.tag, index, generation }
     }
 
+    /// Whether `child`, listed by `parent`, is still its child: [`Ui::remove_all`] leaves
+    /// those it removed in the list until it is done.
+    fn holds(&self, parent: u32, child: u32) -> bool {
+        self.slots[child as usize].parent == parent
+    }
+
     /// Whether `id` is the widget in `slot` or lies under it.
     pub(crate) fn within(&self, id: WidgetId, slot: u32) -> bool {
         let Some(at) = self.find(id) else { return false };
@@ -394,14 +400,22 @@ fn around(a: Rect, b: Rect) -> Rect {
     Rect::new(x, y, w, h)
 }
 
+/// Whether the two overlap. One with no cells still does what it lies strictly inside: what
+/// surrounds a widget that had none is painted again as it grows or goes.
+fn overlaps(a: Rect, b: Rect) -> bool {
+    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+}
+
 /// Adds what of `rect` is on a screen of `size` to the rects to blank, growing the last one
 /// where the two make one rect.
 fn vacate(vacated: &mut Vec<Rect>, rect: Rect, size: Size) {
     // there is nothing to blank off the screen, and a long list is mostly off it
-    let rect = rect.intersect(Rect::new(0, 0, size.w, size.h));
-    if rect.is_empty() {
+    let screen = Rect::new(0, 0, size.w, size.h);
+    // the default is a widget that was nowhere yet
+    if rect == Rect::default() || !overlaps(screen, rect) {
         return;
     }
+    let rect = if rect.is_empty() { rect } else { rect.intersect(screen) };
     if let Some(last) = vacated.last_mut() {
         let both = around(*last, rect);
         let column = last.x == rect.x && last.w == rect.w;
@@ -609,13 +623,16 @@ impl<A: App> Ui<A> {
         self.stack.clear();
         self.stack.push(top as u32);
         while let Some(index) = self.stack.pop() {
+            // not those `remove_all` freed: a task queued for one would reach whoever gets its
+            // place next
+            let listed = &self.store.slots[index as usize].children;
+            self.stack.extend(listed.iter().filter(|&&child| self.store.holds(index, child)));
             let slot = &mut self.store.slots[index as usize];
             slot.flags &= !MOUNTED;
             slot.pos = NONE;
             if layer.is_none() && slot.rect.intersect(cover) != slot.rect {
                 vacate(&mut self.vacated, slot.rect, self.size);
             }
-            self.stack.extend(slot.children.iter());
             let id = self.store.id(index);
             unfocused |= self.store.focus == Some(id);
             // nor may a gesture go on into it
@@ -658,8 +675,7 @@ impl<A: App> Ui<A> {
             if slot.flags & (MOUNTED | DIRTY) != MOUNTED {
                 continue;
             }
-            let near = !slot.rect.intersect(bounds).is_empty();
-            if near && self.vacated.iter().any(|&r| !slot.rect.intersect(r).is_empty()) {
+            if overlaps(slot.rect, bounds) && self.vacated.iter().any(|&r| overlaps(slot.rect, r)) {
                 self.mark(index);
             }
         }
@@ -669,14 +685,60 @@ impl<A: App> Ui<A> {
     /// Destroys a widget and everything under it.
     pub fn remove(&mut self, id: impl Into<WidgetId>) {
         let Some(index) = self.store.find(id.into()) else { return };
+        self.destroy(index, None);
+        self.forget_removed();
+    }
+
+    /// [`Ui::remove`] for each of `ids` in turn, with the same said by everyone in the same
+    /// order, in a time that grows with their number and not with its square: a parent's
+    /// list of children is closed up once, at the end.
+    pub fn remove_all(&mut self, ids: impl IntoIterator<Item = impl Into<WidgetId>>) {
+        let mut thinned = Vec::new();
+        for id in ids {
+            if let Some(index) = self.store.find(id.into()) {
+                self.destroy(index, Some(&mut thinned));
+            }
+        }
+        thinned.sort_unstable();
+        thinned.dedup();
+        for parent in thinned {
+            // one that went itself has no list left
+            if self.store.slots[parent as usize].flags & LIVE != 0 {
+                let mut children = std::mem::take(&mut self.store.slots[parent as usize].children);
+                children.retain(|&child| self.store.holds(parent, child));
+                self.store.slots[parent as usize].children = children;
+                self.layout.sweep(self.store.slots[parent as usize].node);
+            }
+        }
+        self.forget_removed();
+    }
+
+    /// Ends what was started for widgets that are gone.
+    fn forget_removed(&mut self) {
+        self.forget_timers();
+        self.work.forget(&self.store);
+    }
+
+    /// With `thinned`, the parent keeps the widget in its list and is noted there instead.
+    fn destroy(&mut self, index: usize, thinned: Option<&mut Vec<u32>>) {
         let parent = self.store.slots[index].parent;
         // what a closing overlay says still finds who opened it
         let id = self.store.id(index as u32);
         let kept = self.overlays.hidden.iter().find(|h| h.0 == id).and_then(|h| h.1);
         let owner = self.overlays.owner_of(index as u32).or(kept);
         self.unmount(index);
-        self.unlink(index);
-        self.layout.remove(self.store.slots[index].node);
+        let node = self.store.slots[index].node;
+        match thinned {
+            Some(thinned) if self.store.slots[index].parent != NONE => {
+                thinned.push(self.store.slots[index].parent);
+                self.store.slots[index].parent = NONE;
+                self.layout.remove_unswept(node);
+            }
+            _ => {
+                self.unlink(index);
+                self.layout.remove(node);
+            }
+        }
         if self.root == index as u32 {
             self.root = NONE;
         }
@@ -684,8 +746,11 @@ impl<A: App> Ui<A> {
         let mut doomed = vec![(index as u32, parent)];
         while let Some((index, parent)) = doomed.pop() {
             let id = self.store.id(index);
+            let mut children = std::mem::take(&mut self.store.slots[index as usize].children);
+            let held = children.drain(..).filter(|&child| self.store.holds(index, child));
+            doomed.extend(held.map(|child| (child, Some(id))));
             let slot = &mut self.store.slots[index as usize];
-            doomed.extend(slot.children.drain(..).map(|child| (child, Some(id))));
+            slot.children = children;
             self.rest.forget(id);
             self.overlays.hidden.retain(|h| h.0 != id);
             let widget = slot.widget.take();
@@ -704,8 +769,6 @@ impl<A: App> Ui<A> {
                 self.free.push(index);
             }
         }
-        self.forget_timers();
-        self.work.forget(&self.store);
         // an opener that was off the screen leaves what it had hidden
         self.close_orphans();
     }

@@ -412,16 +412,26 @@ impl<A: App> Ui<A> {
         let widget = self.store.slots[index].widget.as_ref();
         let element =
             widget.map_or(0, |w| w.click_element(&self.view_of(app, index as u32, now), at));
+        if self.pair_click(id, element) {
+            self.call(id, |w, ui| w.double_click(app, ui, id, at));
+        }
+    }
+
+    /// Notes a click on `element` of the widget: whether it is the second of a double click.
+    pub(crate) fn pair_click(&mut self, id: WidgetId, element: u64) -> bool {
+        let now = self.timers.clock.now();
         let window = self.mouse.double_click;
         let double = self.mouse.last_click.is_some_and(|(last, what, when)| {
             last == id && what == element && now.saturating_sub(when) <= window
         });
-        if double {
-            self.mouse.last_click = None;
-            self.call(id, |w, ui| w.double_click(app, ui, id, at));
-        } else {
-            self.mouse.last_click = Some((id, element, now));
-        }
+        // a third click starts a new pair
+        self.mouse.last_click = (!double).then_some((id, element, now));
+        double
+    }
+
+    /// The next click starts a new pair: something came between.
+    pub(crate) fn forget_click(&mut self) {
+        self.mouse.last_click = None;
     }
 }
 

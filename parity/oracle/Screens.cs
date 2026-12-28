@@ -133,6 +133,8 @@ internal static class Screens
         // what fields and trees said, apart from the rest: the port's are delivered later
         private readonly List<string> _events = [];
         private bool _unlit;
+        private static readonly FieldInfo HoverRow =
+            typeof(Widget).GetField("_hoverRowY", BindingFlags.Instance | BindingFlags.NonPublic)!;
         private readonly Dictionary<TreeNode, int> _keys = [];
         private readonly Dictionary<int, TreeNode> _nodes = [];
         private readonly Dictionary<int, string> _labels = [];
@@ -409,7 +411,14 @@ internal static class Screens
                 case "focus": App.Focus(_widgets[l.Int()]); break;
                 case "blur": App.Focus(null); break;
                 case "tabs": App.TabCyclesFocus = l.Bool(); break;
-                case "input": _desk.Terminal.Input(Encoding.UTF8.GetBytes(l.Text())); break;
+                case "input":
+                    // the original paints a tree for the pointer only when its row number
+                    // changes (parity/DIVERGENCES.md, "Tree view")
+                    if (!_unlit)
+                        foreach (var tree in _widgets.Values.OfType<TreeView>())
+                            HoverRow.SetValue(tree, int.MinValue);
+                    _desk.Terminal.Input(Encoding.UTF8.GetBytes(l.Text()));
+                    break;
                 case "break":
                 {
                     var probe = (Probe)_widgets[l.Int()];
@@ -420,6 +429,33 @@ internal static class Screens
                 case "unlit": _unlit = true; break;
                 case "clipboard": _desk.Clipboard = l.Text(); break;
                 case "field": Field(l); break;
+                case "split": Split(l); break;
+                case "ratio": ((Split)_widgets[l.Int()]).Ratio.Value = l.Int() / 100f; break;
+                case "mins":
+                {
+                    var split = (Split)_widgets[l.Int()];
+                    (split.MinFirst, split.MinSecond) = (l.Int(), l.Int());
+                    split.Invalidate();
+                    break;
+                }
+                case "dirty": _widgets[l.Int()].Invalidate(); break;
+                case "share":
+                {
+                    int at = l.Int();
+                    Say($"share {at} {BitConverter.SingleToInt32Bits(((Split)_widgets[at]).Ratio.Value)}");
+                    break;
+                }
+                case "at":
+                {
+                    // the mouse on a split's line, or `off` cells from it
+                    var split = (Split)_widgets[l.Int()];
+                    int along = l.Int(), off = l.Int(), code = l.Int();
+                    var first = split.Children[0].Rect;
+                    int x = split.Stacked ? split.Rect.X + along : first.Right + off;
+                    int y = split.Stacked ? first.Bottom + off : split.Rect.Y + along;
+                    _desk.Terminal.Input(Encoding.ASCII.GetBytes($"\e[<{code};{Math.Max(x, 0) + 1};{Math.Max(y, 0) + 1}M"));
+                    break;
+                }
                 case "value": ((TextField)_widgets[l.Int()]).SetText(l.Text()); break;
                 case "range":
                 {
@@ -658,6 +694,37 @@ internal static class Screens
             _widgets[id] = w;
             if (_widgets[parent] is Modal modal) modal.Body = w;
             else _widgets[parent].AddChild(w);
+        }
+
+        private void Split(Line l)
+        {
+            int id = l.Int(), parent = l.Int();
+            int width = l.Int(), height = l.Int(), grow = l.Int();
+            bool stacked = l.Bool();
+            float ratio = l.Int() / 100f;
+            int minFirst = l.Int(), minSecond = l.Int();
+            bool focusable = l.Bool();
+            Widget Pane()
+            {
+                int pane = l.Int();
+                var box = new Container();
+                box.Node.Direction = l.Bool() ? FlexDirection.Column : FlexDirection.Row;
+                _texts[pane] = "";
+                _widgets[pane] = box;
+                return box;
+            }
+            var first = Pane();
+            var second = Pane();
+            var split = new Split(first, second, ratio, stacked)
+            {
+                MinFirst = minFirst,
+                MinSecond = minSecond,
+                Focusable = focusable,
+            };
+            Size(split, width, height, grow, 1);
+            _texts[id] = "";
+            _widgets[id] = split;
+            _widgets[parent].AddChild(split);
         }
 
         private void Field(Line l)
