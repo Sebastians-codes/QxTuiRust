@@ -1739,7 +1739,7 @@ impl Gen {
             let hint = if self.rng.one_in(2) { self.text() } else { String::new() };
             let words = if self.said.one_in(2) { self.offered() } else { String::new() };
             made.suggests = !words.is_empty();
-            // nor does a list hanging past the screen take a press out there
+            // the port takes no press on the part of a list that hangs past the screen
             self.held_in |= made.suggests;
             let mark = *self.said.pick(&["", "", "", "→ ", "好"]);
             format!(
@@ -2347,6 +2347,8 @@ fn keys_mouse_and_paste_reach_the_widgets_the_csharp_one_gives_them_to() {
     let mut g = generator(0x0a2);
     for _ in 0..2500 {
         g.made = vec![Made::new(None, 1)];
+        // until a field that suggests is added
+        g.held_in = false;
         (g.keys, g.jobs) = (0, Vec::new());
         g.size = (g.rng.range(4, 40), g.rng.range(2, 12));
         g.ctrl_wheel = g.rng.one_in(2);
