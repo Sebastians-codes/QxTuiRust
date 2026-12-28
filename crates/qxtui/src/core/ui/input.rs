@@ -1,5 +1,6 @@
 //! Keys and focus: who has the keyboard, and who is offered a key.
 
+use super::menu::BarAsk;
 use super::*;
 use crate::terminal::{Key, KeyEvent, KeyKind};
 
@@ -141,6 +142,15 @@ impl<A: App> Ui<A> {
         if key.key == Key::Escape && self.dragging {
             self.end_cancelled(app);
             return;
+        }
+        let mut at = self.previews.len();
+        while at > 0 {
+            at -= 1;
+            // one that used the key may have taken others off the screen
+            let Some(&id) = self.previews.get(at) else { continue };
+            if self.is_mounted(id) && self.ask(app, id, &mut BarAsk::Key(*key)) {
+                return;
+            }
         }
         if self.with_app(app, |app, ui| app.key_preview(ui, key)) {
             return;

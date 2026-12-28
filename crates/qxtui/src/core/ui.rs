@@ -36,6 +36,7 @@ mod work;
 
 pub use drag::{Drag, DragData, DropEffect, Lift};
 pub use hosted::{AppHost, Ended, HostSender, TimerId, ViewId};
+pub(crate) use menu::BarAsk;
 pub use menu::{ContextMenu, MenuItem};
 pub use overlay::{Overlay, OverlaySettings};
 pub use resize::Resizable;
@@ -304,6 +305,8 @@ pub struct Ui<A: App> {
     dirty: Vec<u64>,
     /// The widgets whose `watch` is to be asked.
     watchers: Vec<u32>,
+    /// The widgets that see keys before all others, asked the latest first.
+    previews: Vec<WidgetId>,
     tree_changed: bool,
     keyboard: held::Protocol,
     /// How many updates have run.
@@ -463,6 +466,7 @@ impl<A: App> Ui<A> {
             order: Vec::new(),
             dirty: Vec::new(),
             watchers: Vec::new(),
+            previews: Vec::new(),
             tree_changed: false,
             updates: 0,
             ask_again: false,
@@ -896,6 +900,13 @@ impl<A: App> Ui<A> {
         let Some(index) = self.store.find(id.raw) else { return };
         self.store.slots[index].connect =
             Some(Box::new(move |event| f(*event.downcast::<W::Event>().ok()?)));
+    }
+
+    /// Has `id` see every key first, as [`BarAsk::Key`], for as long as it is on screen.
+    pub(crate) fn preview_keys(&mut self, id: WidgetId) {
+        let store = &self.store;
+        self.previews.retain(|&p| p != id && store.find(p).is_some());
+        self.previews.push(id);
     }
 
     /// Drops what is said while `f` runs.

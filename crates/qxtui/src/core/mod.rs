@@ -12,6 +12,7 @@ mod ui;
 pub mod watch;
 mod widget;
 
+pub(crate) use ui::BarAsk;
 pub use ui::{
     App, AppHost, ContextMenu, Drag, DragData, DropEffect, Ended, HostSender, Id, Lift, MenuItem,
     Overlay, OverlaySettings, Resizable, Sender, TimerId, Ui, ViewId, WidgetId,
