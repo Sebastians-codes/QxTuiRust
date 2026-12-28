@@ -1,0 +1,260 @@
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::render::Cell;
+use crate::terminal::pictures::tests::far::{Cards, Far, Fault, Manner, Zemes};
+use crate::terminal::pictures::tests::glass::Counts;
+use crate::testing::TerminalScreen;
+use crate::{Color, Rect};
+
+const LARGE: Size = Size::new(160, 50);
+const LONG: Duration = Duration::from_secs(20);
+
+/// The frame loop's part, with frames of one letter each and the caret where their number says.
+struct Bench {
+    far: Far,
+    link: Pictures,
+    screen: Screen,
+    cells: CellBuffer,
+    drawn: i32,
+}
+
+fn letter(frame: i32) -> char {
+    char::from(b'a' + (frame % 26) as u8)
+}
+
+fn caret(frame: i32) -> (i32, i32) {
+    (frame % LARGE.w, frame % LARGE.h)
+}
+
+impl Bench {
+    /// With a terminal that takes cells and has given its buffers.
+    fn new() -> Self {
+        let mut far = Far::new(Manner {
+            kitty: false,
+            files: false,
+            zemes: Zemes::Here,
+            cards: Cards::No,
+            silent: false,
+            only_whole: false,
+            cells: true,
+        });
+        let mut own = TerminalScreen::new(LARGE.w, LARGE.h);
+        own.alternate = true;
+        far.own = Some(own);
+        let link = Pictures::default();
+        far.connect(&link);
+        let cells = CellBuffer::new(LARGE.w, LARGE.h);
+        let mut bench = Self { far, screen: Screen::new(link.clone()), link, cells, drawn: 0 };
+        bench.place();
+        bench
+    }
+
+    /// The next free buffer, or `None` when nothing goes this way any more.
+    fn try_place(&mut self) -> Option<Place> {
+        let end = Instant::now() + LONG;
+        loop {
+            match self.screen.way(LARGE) {
+                Way::Share(place) => return Some(place),
+                Way::Print { .. } if self.drawn > 0 => return None,
+                _ => {}
+            }
+            assert!(Instant::now() < end, "no buffer");
+            if self.drawn == 0 {
+                self.far.pump(&self.link);
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    /// Until the terminal's answer to the last question is there, or is given up on.
+    fn answered(&mut self) {
+        let end = Instant::now() + LONG;
+        while !self.screen.due() {
+            assert!(Instant::now() < end, "no answer");
+            self.far.pump(&self.link);
+            std::thread::yield_now();
+        }
+    }
+
+    fn place(&mut self) -> Place {
+        self.try_place().expect("a buffer")
+    }
+
+    /// Draws the next frame; false when nobody took it.
+    fn draw(&mut self, place: Place) -> bool {
+        self.drawn += 1;
+        let cell = Cell::new(letter(self.drawn), Color::DEFAULT, Color::DEFAULT);
+        self.cells.fill_rect(Rect::new(0, 0, LARGE.w, LARGE.h), cell);
+        let (x, y) = caret(self.drawn);
+        let (caret, presenter) = (Some(Caret::new(x, y)), &self.far.presenter);
+        self.screen.share(place, &mut self.cells, caret, None, presenter).is_some()
+    }
+
+    /// The frame on the terminal's own screen, whole and with its own caret.
+    fn copied(&mut self) -> i32 {
+        self.far.pump(&self.link);
+        assert!(!self.far.shows_cells());
+        assert_eq!(self.far.broken(), Vec::<String>::new());
+        let own = self.far.own.as_ref().unwrap();
+        let (x, y, _) = own.caret().expect("a caret");
+        let first = own.get(0, 0).ch;
+        assert!(own.cells().iter().all(|cell| cell.ch == first), "two frames in one");
+        let frame = (1..=self.drawn).rev().find(|&n| letter(n) == first && caret(n) == (x, y));
+        frame.unwrap_or_else(|| panic!("{first} with the caret at {x}, {y}: nobody drew that"))
+    }
+}
+
+#[test]
+fn a_frame_half_written_at_the_end_leaves_the_one_before_with_its_caret() {
+    let mut b = Bench::new();
+    for _ in 0..5 {
+        let place = b.place();
+        assert!(b.draw(place));
+    }
+    let place = b.place();
+    let ring = b.screen.ring.as_mut().unwrap();
+    let buffer = &mut ring.buffers[place.buffer];
+    buffer.set_frame(0);
+    buffer.set_cursor(Some((9, 9)));
+    buffer.numbers_mut()[4..].iter_mut().step_by(5).for_each(|number| *number = 7);
+    b.link.close();
+    assert_eq!(b.copied(), 5);
+}
+
+#[test]
+fn after_a_frame_nobody_was_told_of_all_is_printed() {
+    let mut b = Bench::new();
+    for _ in 0..3 {
+        let place = b.place();
+        assert!(b.draw(place));
+    }
+    let place = b.place();
+    b.link.0.with(|state| state.close_link());
+    assert!(!b.draw(place));
+    // whichever of the two it found
+    assert!(b.copied() >= 3);
+    assert_eq!(b.screen.way(LARGE), Way::Print { anew: true });
+}
+
+#[test]
+fn whoever_hangs_up_at_any_moment_has_a_whole_frame() {
+    let mut all = Counts::default();
+    for round in 0..150 {
+        let mut b = Bench::new();
+        for _ in 0..=round % 4 {
+            let place = b.place();
+            assert!(b.draw(place));
+        }
+        let told = b.drawn;
+        b.far.fail(Fault::HangUp);
+        while let Some(place) = b.try_place() {
+            b.draw(place);
+        }
+        assert!(b.copied() >= told);
+        all.add(b.far.counts());
+    }
+    assert!(all.copied > 100 && all.torn > 10, "{all:?}");
+}
+
+#[test]
+fn a_terminal_that_hangs_up_before_it_hears_that_all_is_printed_gets_all_of_it_again() {
+    let mut b = Bench::new();
+    let place = b.place();
+    assert!(b.draw(place));
+    b.link.allow_cells(false);
+    assert_eq!(b.screen.way(LARGE), Way::Print { anew: true });
+    b.link.0.with(|state| state.cells_printed());
+    {
+        // nobody hears yet that the terminal is gone
+        let mut state = b.link.0.state();
+        b.far.fail(Fault::HangUp);
+        b.far.looked();
+        state.answers_are_in();
+    }
+    b.answered();
+    assert_eq!(b.screen.way(LARGE), Way::Print { anew: true });
+}
+
+#[test]
+fn new_buffers_may_be_fewer_than_the_ones_before() {
+    let mut b = Bench::new();
+    let place = b.place();
+    assert!(b.draw(place));
+    let generation = b.screen.ring.as_ref().unwrap().generation;
+    // the frame before stood in the last of seven, as many as there may be
+    b.screen.last = Some(6);
+    b.link.0.with(|state| state.cells_gone(generation));
+    let place = b.place();
+    assert!(b.screen.ring.as_ref().unwrap().generation > generation);
+    assert!(place.whole && b.draw(place));
+}
+
+#[test]
+fn buffers_that_came_as_the_size_changed_are_whole_when_it_changes_back() {
+    for (fault, rows) in [(Fault::Refuse, 70), (Fault::Refuse, 20), (Fault::Ignore, 70)] {
+        let mut b = Bench::new();
+        let generation = b.screen.ring.as_ref().unwrap().generation;
+        b.link.0.with(|state| state.cells_gone(generation));
+        assert_ne!(b.screen.way(LARGE), Way::Wait);
+        b.answered();
+        b.far.fail(fault);
+        b.screen.way(Size::new(LARGE.w, rows));
+        b.answered();
+        let place = b.place();
+        assert_eq!(b.screen.ring.as_ref().unwrap().generation, generation + 1);
+        assert!(place.whole && b.draw(place));
+        b.link.close();
+        assert_eq!(b.copied(), 1);
+    }
+}
+
+#[test]
+fn a_frame_given_back_again_frees_no_later_one() {
+    let mut b = Bench::new();
+    for _ in 0..200 {
+        let place = b.place();
+        assert!(b.draw(place));
+        let (generation, frame) = (b.screen.ring.as_ref().unwrap().generation, b.screen.frame);
+        b.link.0.with(|state| state.cells_freed(generation, place.buffer as u32, frame - 1));
+        // before the terminal has given the other one back, mostly
+        if let Way::Share(next) = b.screen.way(LARGE) {
+            assert_ne!(next.buffer, place.buffer);
+        }
+    }
+}
+
+#[test]
+fn the_cells_stay_until_what_was_printed_is_out() {
+    let mut b = Bench::new();
+    let place = b.place();
+    assert!(b.draw(place));
+    b.link.allow_cells(false);
+    assert_eq!(b.screen.way(LARGE), Way::Print { anew: true });
+    b.screen.printed(1);
+    let presenter = &b.far.presenter;
+    b.screen.go_on_leaving(presenter);
+    assert!(b.screen.leaving());
+    // a new size cuts it off: another has to come
+    b.screen.cut();
+    b.screen.go_on_leaving(presenter);
+    assert!(b.screen.leaving());
+    assert_eq!(b.screen.way(LARGE), Way::Print { anew: true });
+    b.screen.printed(2);
+    let end = Instant::now() + LONG;
+    for frame in 1..=2 {
+        assert!(b.screen.leaving());
+        presenter.submit(&mut b"all of it".to_vec(), frame);
+        while presenter.written_id() < frame {
+            assert!(Instant::now() < end, "never written");
+            std::thread::yield_now();
+        }
+        b.screen.go_on_leaving(presenter);
+    }
+    assert!(!b.screen.leaving());
+    while b.far.shows_cells() {
+        assert!(Instant::now() < end, "the cells stay");
+        b.far.pump(&b.link);
+        std::thread::yield_now();
+    }
+}

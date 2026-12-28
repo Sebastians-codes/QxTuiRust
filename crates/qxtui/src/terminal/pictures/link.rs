@@ -7,8 +7,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::message::{self, CARD, ELSEWHERE, FENCE, LONGEST, PACE, Said, Token, VERSION};
+use super::message::{self, CARD, CELLS, ELSEWHERE, FENCE, LONGEST, PACE, Said, Token, VERSION};
 use super::packets::{Got, Packets, Sent};
+use super::state::cells::Over;
 use super::state::{Does, State};
 use super::{GRACE, Shared};
 use crate::Size;
@@ -91,7 +92,10 @@ impl Talk<'_> {
                 // the first one says what comes now
                 self.moved = None;
                 self.due = Some(Instant::now() + ANSWER);
-                self.shared.with(|state| state.link_between(self.session));
+                self.shared.with(|state| {
+                    state.link_between(self.session);
+                    state.cells_go_first(self.session);
+                });
             }
             let first = self.first.clone();
             if !self.read(&first, &mut read, &mut attached) {
@@ -99,6 +103,10 @@ impl Talk<'_> {
             }
             let now = Instant::now();
             let limit = self.shared.clone().with(|state| {
+                #[cfg(test)]
+                {
+                    state.looks += 1;
+                }
                 if !state.is_link(self.session) {
                     return Err(());
                 }
@@ -109,6 +117,9 @@ impl Talk<'_> {
                 if self.due.is_some_and(|at| at <= now) {
                     self.due = None;
                     state.link_silent(self.session);
+                    if self.moved.is_some() {
+                        state.cells_go_first(self.session);
+                    }
                     if self.moved.is_none() && !self.elsewhere {
                         return Err(()); // it never even said hello
                     }
@@ -162,6 +173,10 @@ impl Talk<'_> {
         match *said {
             Said::Hello { version, .. } if version != VERSION => return false,
             Said::Hello { features, width, height, card, .. } => {
+                let cells = features & CELLS != 0;
+                if on_first {
+                    state.cells_offered(self.session, cells);
+                }
                 if on_first && features & ELSEWHERE != 0 {
                     self.elsewhere = true;
                     self.due = Some(Instant::now() + ANSWER); // for Move, Hidden or End
@@ -179,6 +194,10 @@ impl Talk<'_> {
                     card,
                 };
                 state.link_ready(self.session, over, does);
+                if !on_first {
+                    let over = if cells { Over::To(over.clone()) } else { Over::Lacking };
+                    state.cells_go(self.session, over);
+                }
                 (self.due, self.grace) = (None, None);
             }
             Said::Move => {
@@ -187,7 +206,10 @@ impl Talk<'_> {
                 if let Some(before) = self.moved.replace(Arc::new(moved)) {
                     before.hang_up();
                 }
+                // whatever its hello said, only the word on the first one brings the next
+                self.elsewhere = true;
                 state.link_between(self.session);
+                state.cells_go(self.session, Over::Nowhere);
                 self.due = Some(Instant::now() + ANSWER);
             }
             Said::Hidden(0) if on_first => {
@@ -200,10 +222,19 @@ impl Talk<'_> {
                 }
             }
             Said::Hidden(picture) => state.hidden(picture),
+            // picture 0 is the screen itself
+            Said::Buffers(ring) if ring.picture == 0 => state.cells_came(&ring, attached),
+            Said::Refused { picture: 0, generation, why } => state.cells_refused(generation, why),
+            Said::Gone { picture: 0, generation } => state.cells_gone(generation),
+            Said::Free { picture: 0, generation, buffer, frame } => {
+                state.cells_freed(generation, buffer, frame);
+            }
             Said::Buffers(ring) => state.buffers_came(&ring, attached),
             Said::Refused { picture, generation, why } => state.refused(picture, generation, why),
             Said::Gone { picture, generation } => state.gone(picture, generation),
-            Said::Free { picture, generation, buffer } => state.freed(picture, generation, buffer),
+            Said::Free { picture, generation, buffer, .. } => {
+                state.freed(picture, generation, buffer);
+            }
             Said::Next { picture, frame, at, refresh } => state.next(picture, frame, at, refresh),
             Said::End(_) => return false,
             Said::Unknown => {}

@@ -29,7 +29,7 @@ impl Caret {
     }
 
     /// The DECSCUSR parameter.
-    pub(super) const fn decscusr(self) -> i32 {
+    pub(crate) const fn decscusr(self) -> i32 {
         let blinking = match self.shape {
             CaretShape::Block => 1,
             CaretShape::Underline => 3,

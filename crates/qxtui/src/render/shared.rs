@@ -1,0 +1,273 @@
+//! A frame in memory the terminal reads for itself, in place of the bytes that would draw it:
+//! the cells, the runs of them that changed, and where each lies (docs/PICTURE-PROTOCOL.md,
+//! A.3 and A.4). All of it is numbers of four bytes.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
+
+use super::buffer::is_wide;
+use super::{Cell, CellBuffer, lines, width};
+use crate::Size;
+
+/// Most runs told of a row: there is no room for more.
+const MOST_RUNS: usize = 4;
+/// Changed cells this near each other go as one run.
+const JOINED: usize = 8;
+/// Cells compared at a time.
+const BLOCK: usize = 64;
+/// Cells of the app's own screen compared at a time.
+const TOGETHER: usize = 16;
+
+/// A cell as the terminal reads it: the text's colour, the background, the character with its
+/// look.
+type Shown = [u32; 3];
+
+/// Rows that lie elsewhere than in the frame before: `rows` of them from `first` on went `up`
+/// by so many, or down when it is below 0. What leaves at one end comes in at the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Moved {
+    pub first: i32,
+    pub rows: i32,
+    pub up: i32,
+}
+
+impl Moved {
+    /// The rows that are not where they were.
+    pub fn all(self) -> Range<usize> {
+        self.first as usize..(self.first + self.rows) as usize
+    }
+
+    /// Where row `y` was.
+    fn before(self, y: usize) -> usize {
+        if !self.all().contains(&y) {
+            return y;
+        }
+        (self.first + (y as i32 - self.first + self.up).rem_euclid(self.rows)) as usize
+    }
+}
+
+/// Where everything lies in a buffer that holds a screen. Places and lengths are in numbers of
+/// four bytes, but for those `new` is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sheet {
+    width: usize,
+    height: usize,
+    /// Where the first row begins, and how far it is from one to the next.
+    cells: usize,
+    stride: usize,
+}
+
+impl Sheet {
+    /// `None` where a screen of this size can't lie like that. `offset` and `stride` are in
+    /// bytes.
+    pub fn new(size: Size, offset: u64, stride: u32) -> Option<Self> {
+        let side = |n: i32| u16::try_from(n).ok().filter(|&n| n > 0).map(usize::from);
+        let (width, height) = (side(size.w)?, side(size.h)?);
+        // in front of the cells stand the frame's number and the cursor
+        let first = usize::try_from(offset).ok().filter(|at| (16..1 << 30).contains(at))?;
+        let stride = stride as usize;
+        let fits = first.is_multiple_of(4) && stride.is_multiple_of(4) && stride < 1 << 24;
+        let (cells, stride) = (first / 4, stride / 4);
+        (fits && stride >= width * 3).then_some(Self { width, height, cells, stride })
+    }
+
+    /// How long a buffer has to be.
+    pub fn needed(&self) -> usize {
+        self.runs() + self.height * MOST_RUNS * 2
+    }
+
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    fn row(&self, y: usize) -> Range<usize> {
+        let at = self.cells + y * self.stride;
+        at..at + self.width * 3
+    }
+
+    /// The second plane: what a cell has no room for. Two numbers each, its underline's colour,
+    /// then its link, of which there is none.
+    fn more(&self, y: usize) -> Range<usize> {
+        let at = self.cells + self.height * self.stride + y * self.width * 2;
+        at..at + self.width * 2
+    }
+
+    fn runs(&self) -> usize {
+        self.more(self.height).start
+    }
+
+    /// Writes row `y` of `from` as the terminal is to show it: the one place that knows what
+    /// becomes of a [`Cell`].
+    pub fn put_row(&self, from: &CellBuffer, y: usize, to: &mut [u32]) {
+        let row = &from.cells()[y * self.width..][..self.width];
+        let (shown, _) = to[self.row(y)].as_chunks_mut::<3>();
+        let mut simple = true;
+        for (to, cell) in shown.iter_mut().zip(row) {
+            *to = cell.numbers();
+            simple &= cell.is_simple();
+        }
+        if !simple {
+            mend(row, shown);
+        }
+        if from.lines.in_row(y) {
+            let (more, _) = to[self.more(y)].as_chunks_mut::<2>();
+            for (x, to) in more.iter_mut().enumerate() {
+                // a wide character's right half is underlined as its left one is
+                let x = x - usize::from(is_right_half(row, x));
+                let color = lines::color(&from.lines.colors, &row[x], y * self.width + x);
+                *to = [color.raw() as u32, 0];
+            }
+        }
+    }
+
+    /// Whether writing row `y` of `from` into `shown` would change nothing. With underlines that
+    /// have colours of their own it says no, whatever they are. What [`mend`] made of a cell it
+    /// leaves alone, so a row that lies there as it is needs no second look.
+    pub fn has_row(&self, from: &CellBuffer, y: usize, shown: &[u32]) -> bool {
+        let (row, last) = from.cells()[y * self.width..][..self.width].as_chunks::<TOGETHER>();
+        let (shown, _) = shown[self.row(y)].as_chunks::<3>();
+        let (shown, last_shown) = shown.as_chunks::<TOGETHER>();
+        !from.lines.in_row(y)
+            && row.iter().zip(shown).all(|(row, shown)| are_same(row, shown))
+            && last.iter().zip(last_shown).all(|(cell, shown)| cell.numbers() == *shown)
+    }
+
+    /// Writes down where the rows `marked` of `new`, and those that `moved`, differ from `old`,
+    /// the frame before. Answers how many runs that makes.
+    pub fn compare(
+        &self,
+        new: &mut [u32],
+        old: &[u32],
+        marked: &[bool],
+        moved: Option<Moved>,
+    ) -> usize {
+        let mut count = 0;
+        let elsewhere = moved.map_or(0..0, Moved::all);
+        for y in (0..self.height).filter(|y| marked[*y] || elsewhere.contains(y)) {
+            let before = moved.map_or(y, |moved| moved.before(y));
+            count += self.compare_row(new, y, old, before, count);
+        }
+        count
+    }
+
+    /// Adds the runs of one row behind the `count` there are, and answers how many.
+    fn compare_row(
+        &self,
+        new: &mut [u32],
+        y: usize,
+        old: &[u32],
+        before: usize,
+        count: usize,
+    ) -> usize {
+        let (now, _) = new[self.row(y)].as_chunks::<3>();
+        let (was, _) = old[self.row(before)].as_chunks::<3>();
+        // cells alone can't tell that an underline has another colour
+        let lined = now.iter().any(has_more);
+        if now == was && !lined {
+            return 0;
+        }
+        let (more_now, _) = new[self.more(y)].as_chunks::<2>();
+        let (more_was, _) = old[self.more(before)].as_chunks::<2>();
+        let same = |x: usize| {
+            now[x] == was[x] && (!lined || !has_more(&now[x]) || more_now[x] == more_was[x])
+        };
+        let mut found = [(0, 0); MOST_RUNS];
+        let mut n = 0;
+        for start in (0..self.width).step_by(BLOCK) {
+            let end = self.width.min(start + BLOCK);
+            if now[start..end] == was[start..end] && !lined {
+                continue;
+            }
+            let mut x = start;
+            while let Some(from) = (x..end).find(|&x| !same(x)) {
+                let to = (from..end).find(|&x| same(x)).unwrap_or(end);
+                match found[..n].last_mut() {
+                    // the last one there is room for goes on to the last change
+                    Some((_, last)) if from - *last <= JOINED || n == MOST_RUNS => *last = to,
+                    _ => {
+                        found[n] = (from, to);
+                        n += 1;
+                    }
+                }
+                x = to;
+            }
+        }
+        let (runs, _) = new[self.runs() + count * 2..][..n * 2].as_chunks_mut::<2>();
+        for (run, (from, to)) in runs.iter_mut().zip(found) {
+            *run = [(y | from << 16) as u32, (to - from) as u32];
+        }
+        n
+    }
+
+    /// How many cells the first runs of a buffer cover.
+    pub fn told(&self, buffer: &[u32], runs: usize) -> usize {
+        let (runs, _) = buffer[self.runs()..][..runs * 2].as_chunks::<2>();
+        runs.iter().map(|run| run[1] as usize).sum()
+    }
+
+    /// Whether a buffer shows what `from` does: writes all of it again and looks whether that
+    /// changed anything, which needs no memory of its own.
+    pub fn shows(&self, buffer: &mut [u32], from: &CellBuffer) -> bool {
+        let before = self.hash(buffer);
+        (0..self.height).for_each(|y| self.put_row(from, y, buffer));
+        self.hash(buffer) == before
+    }
+
+    /// Of all that is seen of a buffer.
+    fn hash(&self, buffer: &[u32]) -> u64 {
+        let mut hash = DefaultHasher::new();
+        for y in 0..self.height {
+            let (cells, _) = buffer[self.row(y)].as_chunks::<3>();
+            let (more, _) = buffer[self.more(y)].as_chunks::<2>();
+            for (cell, more) in cells.iter().zip(more) {
+                (cell, has_more(cell).then_some(more)).hash(&mut hash);
+            }
+        }
+        hash.finish()
+    }
+}
+
+fn are_same(row: &[Cell; TOGETHER], shown: &[Shown; TOGETHER]) -> bool {
+    // laid out as plain numbers first, and with no way out before the end, the compiler compares
+    // several at once
+    let row = row.each_ref().map(Cell::numbers);
+    let pairs = row.as_flattened().iter().zip(shown.as_flattened());
+    pairs.fold(0, |unlike, (now, was)| unlike | (now ^ was)) == 0
+}
+
+/// Whether the second plane says more about a cell.
+fn has_more(cell: &Shown) -> bool {
+    cell[2] & 1 << 31 != 0
+}
+
+fn is_right_half(row: &[Cell], x: usize) -> bool {
+    row[x].is_pad() && x > 0 && is_wide(&row[x - 1])
+}
+
+/// Puts right the cells of a row that a terminal would not print as they stand: half a wide
+/// character is none, and the right half of a whole one looks as the left one does.
+fn mend(row: &[Cell], shown: &mut [Shown]) {
+    for (x, cell) in row.iter().enumerate() {
+        if cell.is_simple() {
+            continue;
+        }
+        let mut mended = *cell;
+        if is_right_half(row, x) {
+            mended = row[x - 1];
+            mended.set_pad(' ');
+        } else if cell.is_pad() {
+            mended.set_ch(' ');
+        } else if width::may_be_wide(cell.ch())
+            && is_wide(cell)
+            && !row.get(x + 1).is_some_and(Cell::is_pad)
+        {
+            mended.set_ch('?');
+        } else {
+            continue;
+        }
+        shown[x] = mended.numbers();
+    }
+}
+
+#[cfg(test)]
+mod tests;

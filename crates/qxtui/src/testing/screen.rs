@@ -1,8 +1,8 @@
 //! A small terminal emulator: applies the renderer's output to a grid, so a test checks what
 //! the terminal would show instead of matching bytes.
 
-use crate::Color;
-use crate::render::{CellBuffer, image, width};
+use crate::render::{CellBuffer, Style, image, width};
+use crate::{Color, Size};
 
 /// What one cell of the screen shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,15 +12,28 @@ pub struct ScreenCell {
     pub pad: bool,
     pub fg: Color,
     pub bg: Color,
-    pub bold: bool,
+    pub style: Style,
+    /// The colour of its underline, where that has one of its own.
+    pub underline: Color,
 }
 
-const BLANK: ScreenCell =
-    ScreenCell { ch: ' ', pad: false, fg: Color::DEFAULT, bg: Color::DEFAULT, bold: false };
+pub const BLANK: ScreenCell = ScreenCell {
+    ch: ' ',
+    pad: false,
+    fg: Color::DEFAULT,
+    bg: Color::DEFAULT,
+    style: Style::NONE,
+    underline: Color::DEFAULT,
+};
+
+const LINES: Style = Style::STRIKE.with(UNDERLINES);
+const UNDERLINES: Style =
+    Style::UNDERLINE.with(Style::DOUBLE_UNDERLINE).with(Style::CURLY_UNDERLINE);
 
 /// It understands exactly what the renderer sends (CUP, CUF, CUB, CUU, CUD, CHA, CR, LF, SGR,
-/// DECSTBM, SU, SD, ED 2, EL, REP, private modes, CAN) and panics on anything else, so a new
-/// sequence can't slip past. It resizes as Ghostty's alternate screen does.
+/// DECSTBM, SU, SD, ED 2, EL, REP, DECSCUSR, private modes, CAN) and panics on anything else, so
+/// a new sequence can't slip past. It resizes as Ghostty's alternate screen does.
+#[derive(Clone)]
 pub struct TerminalScreen {
     cells: Vec<ScreenCell>,
     width: i32,
@@ -33,6 +46,11 @@ pub struct TerminalScreen {
     pending_wrap: bool,
     resized: bool,
     last_glyph: Option<char>,
+    caret_shows: bool,
+    /// What DECSCUSR said last.
+    caret_shape: i32,
+    /// The screen of full-screen programs is on.
+    pub alternate: bool,
 }
 
 impl TerminalScreen {
@@ -49,7 +67,31 @@ impl TerminalScreen {
             pending_wrap: false,
             resized: false,
             last_glyph: None,
+            caret_shows: true,
+            caret_shape: 0,
+            alternate: false,
         }
+    }
+
+    /// Shows these cells and this caret from here on, whatever was there before.
+    ///
+    /// # Panics
+    /// When there are not as many as it has.
+    pub fn show(&mut self, size: Size, cells: &[ScreenCell], caret: Option<(i32, i32)>) {
+        self.resize(size.w, size.h);
+        self.cells.copy_from_slice(cells);
+        self.caret_shows = caret.is_some();
+        (self.x, self.y) = caret.unwrap_or_default();
+        self.pending_wrap = false;
+    }
+
+    pub fn cells(&self) -> &[ScreenCell] {
+        &self.cells
+    }
+
+    /// Where the caret stands, if it shows, and its shape.
+    pub fn caret(&self) -> Option<(i32, i32, i32)> {
+        self.caret_shows.then_some((self.x, self.y, self.caret_shape))
     }
 
     pub fn width(&self) -> i32 {
@@ -159,8 +201,20 @@ impl TerminalScreen {
         let f = body[end..].chars().next().expect("truncated CSI");
         let rest = &body[end + f.len_utf8()..];
         if private {
-            assert!("hlupc".contains(f), "unknown private CSI {f}");
+            assert!("hlupcq".contains(f), "unknown private CSI {f}");
+            match (p[0], f) {
+                (25, 'h' | 'l') => self.caret_shows = f == 'h',
+                (1049, 'h' | 'l') => {
+                    self.alternate = f == 'h';
+                    self.cells.fill(BLANK);
+                }
+                _ => {}
+            }
             return rest;
+        }
+        if f == ' ' {
+            self.caret_shape = p[0].max(0);
+            return rest.strip_prefix('q').expect("only DECSCUSR has a blank");
         }
         let arg = |k: usize, default: i32| p.get(k).copied().filter(|&v| v > 0).unwrap_or(default);
         if f != 'm' && f != 'b' {
@@ -177,7 +231,7 @@ impl TerminalScreen {
             'A' => self.y = (self.y - arg(0, 1)).max(0),
             'B' => self.y = (self.y + arg(0, 1)).min(last_y),
             'G' => self.x = (arg(0, 1) - 1).clamp(0, last_x),
-            'm' => self.sgr(&p),
+            'm' => self.sgr(&body[..end]),
             'b' => {
                 let glyph = self.last_glyph.expect("REP with nothing to repeat");
                 for _ in 0..arg(0, 1) {
@@ -219,33 +273,50 @@ impl TerminalScreen {
                 self.cut(from);
                 self.cells[from..to].fill(ScreenCell { bg: self.pen.bg, ..BLANK });
             }
-            // window and cell size queries
-            't' => {}
+            // window and cell size queries, and what every terminal answers
+            't' | 'c' => {}
             other => panic!("unknown CSI {other}"),
         }
         rest
     }
 
-    fn sgr(&mut self, p: &[i32]) {
-        let mut p = p.iter().map(|&v| v.max(0));
-        while let Some(v) = p.next() {
-            match v {
-                0 => self.pen = BLANK,
-                1 => self.pen.bold = true,
-                22 => self.pen.bold = false,
-                39 => self.pen.fg = Color::DEFAULT,
-                49 => self.pen.bg = Color::DEFAULT,
-                38 | 48 => {
-                    let mut next = || p.next().expect("short extended colour") as u8;
+    fn sgr(&mut self, codes: &str) {
+        let mut codes = codes.split(';');
+        while let Some(code) = codes.next() {
+            let pen = &mut self.pen;
+            let mut turn = |style: Style, off: Style| pen.style = pen.style.without(off) | style;
+            match code {
+                "" | "0" => self.pen = BLANK,
+                "1" => turn(Style::BOLD, Style::NONE),
+                "2" => turn(Style::FAINT, Style::NONE),
+                "3" => turn(Style::ITALIC, Style::NONE),
+                "4" => turn(Style::UNDERLINE, UNDERLINES),
+                "4:2" => turn(Style::UNDERLINE | Style::DOUBLE_UNDERLINE, UNDERLINES),
+                "4:3" => turn(Style::UNDERLINE | Style::CURLY_UNDERLINE, UNDERLINES),
+                "5" => turn(Style::BLINK, Style::NONE),
+                "9" => turn(Style::STRIKE, Style::NONE),
+                "22" => turn(Style::NONE, Style::BOLD | Style::FAINT),
+                "23" => turn(Style::NONE, Style::ITALIC),
+                "24" => turn(Style::NONE, UNDERLINES),
+                "25" => turn(Style::NONE, Style::BLINK),
+                "29" => turn(Style::NONE, Style::STRIKE),
+                "39" => pen.fg = Color::DEFAULT,
+                "49" => pen.bg = Color::DEFAULT,
+                "59" => pen.underline = Color::DEFAULT,
+                "38" | "48" | "58" => {
+                    let mut next = || {
+                        let part = codes.next().and_then(|part| part.parse().ok());
+                        part.expect("short extended colour")
+                    };
                     let c = match next() {
                         5 => Color::palette(next()),
                         2 => Color::rgb(next(), next(), next()),
                         kind => panic!("bad extended colour {kind}"),
                     };
-                    if v == 38 {
-                        self.pen.fg = c;
-                    } else {
-                        self.pen.bg = c;
+                    match code {
+                        "38" => pen.fg = c,
+                        "48" => pen.bg = c,
+                        _ => pen.underline = c,
                     }
                 }
                 other => panic!("unknown SGR {other}"),
@@ -287,25 +358,56 @@ impl TerminalScreen {
         (0..self.width).any(|x| self.get(x, y).ch != ' ')
     }
 
-    /// The first cell where the screen doesn't show `back`: characters and backgrounds
-    /// everywhere, foreground and weight where there is ink.
+    /// The first cell where the screen doesn't show `back`, but for what nobody sees.
     pub fn mismatch(&self, back: &CellBuffer) -> Option<(i32, i32)> {
         let w = back.width();
-        (0..back.height()).flat_map(|y| (0..w).map(move |x| (x, y))).find(|&(x, y)| {
-            let want = back.cells()[(y * w + x) as usize];
-            let got = self.get(x, y);
-            if want.is_pad() != got.pad {
-                return true;
-            }
-            if want.is_pad() {
-                return false;
-            }
-            let ch = if want.place().is_some() { image::PLACEHOLDER } else { want.ch() };
-            if ch != got.ch || want.bg != got.bg {
-                return true;
-            }
-            let bold = want.style().has(crate::render::Style::BOLD);
-            !want.is_blank() && (want.fg != got.fg || bold != got.bold)
-        })
+        (0..back.height())
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .find(|&(x, y)| ScreenCell::printed(back, x, y).seen() != self.get(x, y).seen())
+    }
+}
+
+impl ScreenCell {
+    /// What a terminal shows for a cell of `back`. Half a wide character is none.
+    pub fn printed(back: &CellBuffer, x: i32, y: i32) -> Self {
+        let row = &back.cells()[(y * back.width()) as usize..][..back.width() as usize];
+        let x = x as usize;
+        let wide = |x: usize| !row[x].is_pad() && width::of(row[x].ch()) == 2;
+        let cell = row[x];
+        let pad = cell.is_pad() && x > 0 && wide(x - 1);
+        let ch = match cell.ch() {
+            _ if cell.is_pad() => ' ',
+            _ if cell.place().is_some() => image::PLACEHOLDER,
+            _ if wide(x) && !row.get(x + 1).is_some_and(|next| next.is_pad()) => '?',
+            ch => ch,
+        };
+        let underline = back.underline(x as i32, y);
+        Self { ch, pad, fg: cell.fg, bg: cell.bg, style: cell.style(), underline }
+    }
+
+    /// The same without what nobody sees. A blank has no ink but for the lines through and under
+    /// it, and those are printed in the colour of the text before them; a right half looks as its
+    /// left one does.
+    pub fn seen(mut self) -> Self {
+        if self.pad {
+            return Self { pad: true, ..BLANK };
+        }
+        if self.ch == ' ' {
+            self.fg = Color::DEFAULT;
+            self.style = Style::from_bits(self.style.bits() & LINES.bits());
+        }
+        // one line is drawn, whatever else the cell asks for
+        let line = if self.style.has(Style::CURLY_UNDERLINE) {
+            Style::UNDERLINE | Style::CURLY_UNDERLINE
+        } else if self.style.has(Style::DOUBLE_UNDERLINE) {
+            Style::UNDERLINE | Style::DOUBLE_UNDERLINE
+        } else if self.style.has(Style::UNDERLINE) {
+            Style::UNDERLINE
+        } else {
+            self.underline = Color::DEFAULT;
+            Style::NONE
+        };
+        self.style = self.style.without(UNDERLINES) | line;
+        self
     }
 }

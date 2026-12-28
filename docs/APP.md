@@ -189,6 +189,15 @@ them; a widget that shows a picture is painted anew by itself when that needs ot
 start) and the cell's size in pixels. A widget that lays itself out by those returns them from
 `watch`. `crates/qxtui/examples/video.rs` is a whole player.
 
+Where the terminal reads cells from shared memory (docs/PICTURE-PROTOCOL.md, annex A) the screen
+goes there that way instead of as escape codes, and back to them when that ends. The app sees
+nothing of it. For that every app, with pictures or without, has a connection to a terminal that
+offers Zemes, and one more thread, `qxtui-pictures`, which sleeps until the terminal says something.
+No frame waits for either: until the terminal has said what it takes, the screen is printed.
+`allow_shared_cells(false)` keeps to escape codes, for an app whose output somebody records. Called
+before the app has its terminal, it also leaves the connection and the thread away, unless there
+are pictures.
+
 ### Settings on a widget, and widgets of unknown type
 
 What the C# sets on any widget from outside is kept in its slot and set through the `Ui`:
@@ -354,6 +363,23 @@ doesn't end the app.
 `Theme` and theme files are ported already. The `Ui` holds the theme; `ui.set_theme` repaints
 all. Widgets ask `cx.theme()` and never keep it. An app cross-fading between two themes (Edi)
 uses `after_frame` and reads cells back, as now.
+
+`ui.set_ground(Some(ThemeRole::PanelBg))` stands the page on the theme's background, so a light
+theme can be read on a dark terminal. Off by default: most widgets leave the terminal's.
+
+## A settings page
+
+`SettingsView` shows the app's values: it asks `get` as it draws and sends what `set` makes of a
+choice. `Setting::list` is for many options (themes): keys and clicks choose, and each choice is
+sent as it is made, so the app can show it at once; the wheel only scrolls, the list first and
+the page at its end.
+
+`draft(save, cancel)` adds Save and Cancel. **The app keeps the draft**: without one each move is
+already the app's new value. With one, each move is still sent, so the app holds the old values
+from when it opens the page, puts them back on `cancel` and keeps what it has on `save`. One of
+the two is sent exactly once, whatever way out: the buttons, Ctrl+S, Esc, the cross, a click
+beside the box, or the app closing the page. A page that is part of a layout stays, and answers
+again once something has changed. See `settings_page` in `examples/demo.rs`.
 
 ## The frame loop, input, writer
 

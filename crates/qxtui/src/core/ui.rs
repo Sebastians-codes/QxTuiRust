@@ -17,7 +17,7 @@ use crate::core::widget::{Cx, Erased, Flags, Node, Place, View, Widget};
 use crate::layout::{Content, Layout, NodeId, Style, take_out};
 use crate::render::{Cell, CellBuffer, RenderResult, Renderer, Style as CellStyle, TextStyle};
 use crate::terminal::{KeyEvent, MouseEvent, restore};
-use crate::{Rect, Size};
+use crate::{Color, Rect, Size};
 
 mod clipboard;
 mod drag;
@@ -205,6 +205,8 @@ pub(crate) struct Store<A: App> {
     tag: u32,
     slots: Vec<Slot<A>>,
     pub(crate) theme: Theme,
+    /// [`Ui::set_ground`].
+    ground: Option<ThemeRole>,
     /// May be stale: read it through [`Ui::focused`].
     pub(crate) focus: Option<WidgetId>,
     /// Under the pointer, and held down by a button. May be stale.
@@ -447,6 +449,7 @@ impl<A: App> Ui<A> {
                 tag: TAG.fetch_add(1, Ordering::Relaxed),
                 slots: Vec::new(),
                 theme: Theme::default(),
+                ground: None,
                 focus: None,
                 hovered: None,
                 pressed: None,
@@ -1101,6 +1104,25 @@ impl<A: App> Ui<A> {
         self.store.theme = theme;
         // a shadow reaches rows that no widget paints
         self.overlays.lay_again();
+        if self.store.ground.is_some() {
+            self.lay_ground_again();
+        } else {
+            self.invalidate_all();
+        }
+    }
+
+    /// Stands the page on this colour of the theme: every cell a widget leaves on the terminal's
+    /// own background gets it, so that a light theme can be read on a dark terminal. Overlays
+    /// have grounds of their own. `None`, the default, leaves the terminal's.
+    pub fn set_ground(&mut self, role: Option<ThemeRole>) {
+        self.store.ground = role;
+        self.lay_ground_again();
+    }
+
+    /// A cell no widget paints again would keep the ground it was last given.
+    fn lay_ground_again(&mut self) {
+        self.base.clear();
+        self.overlays.lay_again();
         self.invalidate_all();
     }
 
@@ -1323,12 +1345,15 @@ impl<A: App> Ui<A> {
         if painted || laid_out || settled || changed {
             self.compose_layers();
         }
-        if painted || laid_out || settled || changed || self.unsent {
-            self.unsent = !self.host.as_ref().is_none_or(|host| host.make_way(&mut self.renderer));
-            if !self.unsent {
-                let cells = self.overlays.composed().unwrap_or(&mut self.base);
-                result = self.renderer.render(cells, out, false);
-            }
+        let due = self.host.as_ref().is_some_and(|host| host.due());
+        if painted || laid_out || settled || changed || self.unsent || due {
+            let cells = self.overlays.composed().unwrap_or(&mut self.base);
+            let sent = match &mut self.host {
+                Some(host) => host.show(&mut self.renderer, cells, out),
+                None => Some(self.renderer.render(cells, out, false)),
+            };
+            self.unsent = sent.is_none();
+            result = sent.unwrap_or_default();
         }
         let updates = self.updates;
         self.settle(app);
@@ -1575,6 +1600,9 @@ impl<A: App> Ui<A> {
             if let Some(what) = &failed {
                 paint_error(&mut canvas, widget.name(), what);
             }
+            if let (None, Some(role)) = (layer, ui.store.ground) {
+                stand_on(cells, area, ui.store.theme.get(role));
+            }
             cells.set_clip(before);
             // a hint names rows of the screen, which an overlay's cells are not
             if let (None, Some((rect, delta))) = (layer, hint) {
@@ -1651,9 +1679,21 @@ pub(super) fn guarded<A: App, R>(call: impl FnOnce() -> R) -> Result<R, String> 
     restore::catching(|| catch_unwind(AssertUnwindSafe(call))).map_err(|panic| message(&*panic))
 }
 
+fn stand_on(cells: &mut CellBuffer, area: Rect, ground: Color) {
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            if let Some(cell) = cells.get_mut(x, y)
+                && cell.bg.is_default()
+            {
+                cell.bg = ground;
+            }
+        }
+    }
+}
+
 /// What a widget that could not paint shows instead.
 fn paint_error(canvas: &mut Canvas<'_>, name: &str, what: &str) {
-    canvas.fill(crate::Color::DEFAULT);
+    canvas.fill(Color::DEFAULT);
     let line = format!("! {name}: {what}");
     let style = TextStyle { fg: canvas.color(ThemeRole::Danger), ..TextStyle::default() };
     canvas.text_fit(0, 0, canvas.width(), &line, style);

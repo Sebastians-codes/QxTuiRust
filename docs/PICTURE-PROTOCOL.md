@@ -530,6 +530,9 @@ the part that draws (§3.1).
   `ELSEWHERE`. With nobody to draw it notes which buffer is the newest and frees the others.
 - **P22.** When the connection for frames changes, every buffer is the program's again. It sends its
   newest screen there as a new frame of which all changed.
+- **T39.** So a frame that still comes over the connection before holds no buffer: the terminal may
+  show it if its number stands there after the copy too (A.3), and MUST NOT count its buffer as in
+  use.
 - `Hidden` for picture 0 speaks of pictures only. A screen nobody looks at may still be read, by a
   search or another program, so frames go on.
 - **P23.** A program MUST NOT leave its connections open to the programs it starts (close-on-exec):
@@ -549,10 +552,11 @@ the size changes.
 | 24 | 8 | zero |
 
 The answer is `Buffers` or `Refused`. In `Buffers`, kind is 4, width and height are columns and
-rows, format is 1 (the cell of A.4), stride is at least 12 bytes a column. There are 2 to 7 buffers
-(with one there would be no whole frame while the program writes the next, and none to free),
-and one more descriptor than buffers is attached: the last is the store of texts (A.4), and its size
-follows at offset 64, 8 bytes. All of it is memory as in §5.1.
+rows, format is 1 (the cell of A.4), stride is at least 12 bytes a column, offset at least 16 (A.3),
+and both are a multiple of 4. There are 2 to 7 buffers (with one there would be no whole frame while
+the program writes the next, and none to free), and one more descriptor than buffers is attached:
+the last is the store of texts (A.4), and its size follows at offset 64, 8 bytes. All of it is
+memory as in §5.1.
 
 **`Frame`, 0x0006**, 64 bytes and 16 for each move. It takes the place of `Ready`.
 
@@ -573,11 +577,15 @@ follows at offset 64, 8 bytes. All of it is memory as in §5.1.
 
 `Free`, `Next`, `Gone` and `Drop` as for pictures.
 
+- **P27.** A `Free` counts only for the frame it names. Around a `Move` a frame may be given back
+  over both connections, and by the second time a later one can lie in that buffer.
+
 ### A.3 A frame
 
 | In the buffer, at | Size | |
 |---|---|---|
 | 0 | 8 | the frame's number; 0 while the program writes here |
+| 8 | 8 | the cursor: column, row, 1 if it shows, zero, 2 bytes each |
 | *offset* from `Buffers` | rows x stride | the cells |
 | behind the cells | rows x columns x 8 | the second plane (A.4) |
 | behind that | 8 a run | runs: row, first column, how many columns, zero, 2 bytes each |
@@ -585,25 +593,32 @@ follows at offset 64, 8 bytes. All of it is memory as in §5.1.
 There is room for at least four runs a row. A program with more joins neighbours: a run may hold
 cells that didn't change.
 
-- **P18.** Before it touches a buffer, the program sets the number there to 0; when cells and runs
-  are written, it sets the frame's number, and then sends `Frame`. One processor MUST see these in
-  that order when another wrote them (release and acquire).
+- **P18.** Before it touches a buffer, the program sets the number there to 0; when cells, runs and
+  cursor are written, it sets the frame's number, and then sends `Frame`. One processor MUST see
+  these in that order when another wrote them (release and acquire).
+- **P28.** The cursor is written as one value of 8 bytes. It is the one in `Frame`, for whoever
+  reads the screen without having been told of the frame: with `ELSEWHERE` that is the part of the
+  terminal that copies the last one when the program ends (T34). For a frame that is shown, the one
+  in `Frame` counts. A cursor that moves on its own is a frame with a number of its own, so the
+  newest buffer always has the right one.
+- **T38.** A cursor outside the screen is no error; it doesn't show.
 - **P19.** Moves are taken first, in their order. A move turns its rows round: what leaves at one
   end comes in at the other. The runs then cover every cell that differs from the frame sent before.
   The first frame of a generation says that all of it changed.
 - **T31.** A frame passed over still counts: its moves and runs are taken before its buffer is free,
   or the next one is drawn whole.
 - **T32.** Runs and moves are copied, then cut to the screen's size; no value in a cell may lead out
-  of a table. The same for a text in the store, whose length and bytes may change while they are read:
-  the length is copied once and cut to the store's end, the bytes are copied, and only the copy is
-  looked at for being UTF-8. A program that breaks P10 garbles its own screen and nothing else.
+  of a table. The same for a text in the store, whose length and bytes may change while they are
+  read: the length is copied once and cut to the store's end, the bytes are copied, and only the
+  copy is looked at for being UTF-8. A program that breaks P10 garbles its own screen and nothing
+  else.
 - **T33.** Frames MUST NOT pass through the part of the terminal that reads other screens' text.
   What they cost there would hold those up.
 
 **Reading the screen** without the program's help, for a copy, a search, a new window: take the
-buffer with the larger number, copy the rows wanted, look at the number again. If it changed, once
-more from the start. After a few times in vain the terminal keeps the next `Free` back until it has
-read; for a few milliseconds, not longer.
+buffer with the largest number, copy the rows wanted and the cursor, look at the number again. If it
+changed, once more from the start. After a few times in vain the terminal keeps the next `Free` back
+until it has read; for a few milliseconds, not longer.
 
 ### A.4 A cell
 
@@ -611,7 +626,7 @@ read; for a few milliseconds, not longer.
 
 | Offset | |
 |---|---|
-| 0 | text colour: `0xFFFFFFFF` the default, 0 to 255 the palette, `0x40000000` + red, green, blue |
+| 0 | text colour: `0xFFFFFFFF` the default, 0 to 255 the palette, `0x40000000` + red x 65536 + green x 256 + blue; any other value is read as the default |
 | 4 | background, the same |
 | 8 | the character and its look, below |
 
@@ -623,6 +638,10 @@ read; for a few milliseconds, not longer.
 | 21 and 22 | both: bits 0–20 are the place in the store of what stands here, in units of 8 bytes |
 | 23–30 | bold, struck out, italic, underline, double underline, curly underline, faint, blinking |
 | 31 | the second plane has more about this cell |
+
+Bits 26 to 28 are one line under the text: curly goes before double, double before straight, and
+each of them is a line without the others too. A line has the text's colour unless the second plane
+names another.
 
 A character is as wide as the cells say. The two sides needn't agree on a table of widths.
 
@@ -648,35 +667,38 @@ Both ways are open at once, and neither waits for the other. This is what makes 
 - **P20.** Before a program leaves the alternate screen for a while (stopped, or an editor started),
   it says `Drop`, and asks anew when it is back. A frame from before then never shows.
 - **T34.** On `Drop`, or when the program hangs up, the terminal copies the last whole frame into
-  its own alternate screen, with the cursor, and shows that. While a program has cells, the terminal
-  takes text in like this, each time: it reads the pty, **then** looks at the *first* connection for
-  a `Drop` or a hang-up, and only then parses what it read. The other way round, a `Drop` and the text
-  after it could both come between the look and the reading. So what a program prints after its `Drop`,
-  or a shell after a crash, lands on the screen the program left: on Linux a program's connections are
-  closed before its parent hears that it ended. Text from before the `Drop` that was read along with it
-  lands there too.
-- **T37.** A program stopped from outside (`SIGSTOP`) can't say `Drop`. So when the terminal has read
-  text and the pty's foreground process group is no longer the one the program is in, it copies the last
-  whole frame as in T34 and shows its own screen, but the program keeps its buffers: its next `Frame`
-  shows the cells again. A terminal that can't tell the group shows no prompt until the program ends or
-  goes on.
+  its own alternate screen, with the cursor beside it (A.3), and shows that. While a program has
+  cells, the terminal takes text in like this, each time: it reads the pty, **then** looks at the
+  *first* connection for a `Drop` or a hang-up, and only then parses what it read. The other way
+  round, a `Drop` and the text after it could both come between the look and the reading. So what a
+  program prints after its `Drop`, or a shell after a crash, lands on the screen the program left:
+  on Linux a program's connections are closed before its parent hears that it ended. Text from
+  before the `Drop` that was read along with it lands there too.
+- **T37.** A program stopped from outside (`SIGSTOP`) can't say `Drop`. So when the terminal has
+  read text and the pty's foreground process group is no longer the one the program is in, it copies
+  the last whole frame as in T34 and shows its own screen, but the program keeps its buffers: its
+  next `Frame` shows the cells again. A terminal that can't tell the group shows no prompt until the
+  program ends or goes on.
 - **P21.** To go on with escape codes, after `Gone` or by its own choice, the program writes its
   whole screen, then a question every terminal answers (`ESC [ c`), and after that answer says
   `Drop` with 1 at offset 12: the terminal's own screen is up to date, nothing is copied. Nothing
   flickers.
+- **P29.** When the terminal hangs up while it shows cells, or at any time after a `Drop` with 1,
+  the program prints its whole screen once more. The terminal may have gone before it read that
+  `Drop`, and have copied the last frame over what was printed (T34).
 
 ### A.6 A new size
 
 The program hears of it as always, and sends `Cells`. Until the first frame of the new generation
 the terminal shows the last one unscaled, cut off or with room left.
 
-- **T36.** Each generation gets memory of its own, never used before, so every frame number in it is 0
-  until the program writes one. The terminal keeps the old buffers until it has taken in the first
+- **T36.** Each generation gets memory of its own, never used before, so every frame number in it is
+  0 until the program writes one. The terminal keeps the old buffers until it has taken in the first
   frame of the new generation: until then the last whole frame, for T34 and for whoever reads the
   screen, is in them, and the program may still be painting there.
-- **P26.** While it waits for an answer to `Cells`, a program asks for no further size. When the answer
-  is there and the size has changed again, it asks for the newest one. So dragging a window's edge
-  makes no more buffers than the program can follow.
+- **P26.** While it waits for an answer to `Cells`, a program asks for no further size. When the
+  answer is there and the size has changed again, it asks for the newest one. So dragging a window's
+  edge makes no more buffers than the program can follow.
 
 ### A.7 A frame, start to end
 

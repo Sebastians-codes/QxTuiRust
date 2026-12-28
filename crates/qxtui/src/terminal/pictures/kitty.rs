@@ -124,20 +124,29 @@ pub fn question(id: u32) -> Vec<u8> {
     format!("\x1b_Gi={id},s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\").into_bytes()
 }
 
-/// Asks for all that decides how pictures are sent: whether the terminal has kitty's graphics,
-/// whether it can read `file` (3 bytes) and whether it has Zemes. The last question is one every
-/// terminal answers: what has no answer by then has none.
+/// The question every terminal answers: what it is.
+pub const ATTRIBUTES: &[u8] = b"\x1b[c";
+
+/// Asks whether the terminal has Zemes, and where.
+pub fn ask_for_link() -> Vec<u8> {
+    let mut out = b"\x1bP+q".to_vec();
+    for b in NAME.bytes() {
+        let _ = write!(out, "{b:02x}");
+    }
+    out.extend_from_slice(b"\x1b\\");
+    out
+}
+
+/// Asks for all that decides how pictures are sent but Zemes: whether the terminal has kitty's
+/// graphics and whether it can read `file` (3 bytes). The last question is one every terminal
+/// answers: what has no answer by then has none.
 pub fn questions(file: Option<&Path>) -> Vec<u8> {
     let mut out = question(KITTY_QUERY_ID);
     if let Some(file) = file {
         let _ = write!(out, "\x1b_Gi={KITTY_FILE_QUERY_ID},s=1,v=1,a=q,f=24,t=f");
         pieces(file.as_os_str().as_encoded_bytes(), &mut out);
     }
-    out.extend_from_slice(b"\x1bP+q");
-    for b in NAME.bytes() {
-        let _ = write!(out, "{b:02x}");
-    }
-    out.extend_from_slice(b"\x1b\\\x1b[c");
+    out.extend_from_slice(ATTRIBUTES);
     out
 }
 
@@ -232,8 +241,8 @@ mod tests {
         assert_eq!(
             asked,
             "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\
-             \x1b_Gi=32,s=1,v=1,a=q,f=24,t=f;Zm9v\x1b\\\
-             \x1bP+q7a656d6573\x1b\\\x1b[c"
+             \x1b_Gi=32,s=1,v=1,a=q,f=24,t=f;Zm9v\x1b\\\x1b[c"
         );
+        assert_eq!(text(ask_for_link()), "\x1bP+q7a656d6573\x1b\\");
     }
 }

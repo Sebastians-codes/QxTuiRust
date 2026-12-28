@@ -1490,6 +1490,8 @@ fn port(script: &Script) -> Reply {
                 );
                 let headless = HeadlessTerminal::new(size).expect("a terminal");
                 terminal = Some(headless.handle());
+                // the other side knows of no such question
+                ui.allow_shared_cells(false);
                 ui.connect(Scripted(headless, app.log.clone())).expect("connects");
                 ui.hold_jobs();
                 // the other side's terminal is entered by its run, which a script has none of
@@ -1739,6 +1741,8 @@ impl Gen {
             let hint = if self.rng.one_in(2) { self.text() } else { String::new() };
             let words = if self.said.one_in(2) { self.offered() } else { String::new() };
             made.suggests = !words.is_empty();
+            // the port takes no press on the part of a list that hangs past the screen
+            self.held_in |= made.suggests;
             let mark = *self.said.pick(&["", "", "", "→ ", "好"]);
             format!(
                 "field {id} {parent} {width} {height} {grow} {multiline} {} {} {} {}",
@@ -1755,6 +1759,9 @@ impl Gen {
             let bar = u8::from(!self.rng.one_in(4));
             let unfocused = u8::from(self.rng.one_in(2));
             let scroll_off = if self.rng.one_in(4) { self.rng.below(4) } else { 0 };
+            // a press near an edge would scroll, and its release close the folder now under it,
+            // over the node just selected
+            let scroll_off = if self.homing { 0 } else { scroll_off };
             let empty = if self.rng.one_in(2) { "nothing" } else { "" };
             let most = *self.rng.pick(&[1, 4, 12, 30]);
             let below = self.rng.below(most);
@@ -1808,7 +1815,14 @@ impl Gen {
                 let count = self.rng.below(7);
                 let mut new = Vec::new();
                 // their depths are counted from the node
-                let line = self.nodes(1, count, &mut new);
+                let mut line = self.nodes(1, count, &mut new).to_string();
+                // nor do they make a folder of a flat tree's node, to close over a selection;
+                // its hidden root may be given rows
+                if self.flat && depth > 0 {
+                    new.clear();
+                    line.clear();
+                }
+                let count = new.len();
                 for seen in &mut new {
                     seen.depth += depth;
                 }
@@ -2336,6 +2350,8 @@ fn keys_mouse_and_paste_reach_the_widgets_the_csharp_one_gives_them_to() {
     let mut g = generator(0x0a2);
     for _ in 0..2500 {
         g.made = vec![Made::new(None, 1)];
+        // until a field that suggests is added
+        g.held_in = false;
         (g.keys, g.jobs) = (0, Vec::new());
         g.size = (g.rng.range(4, 40), g.rng.range(2, 12));
         g.ctrl_wheel = g.rng.one_in(2);
@@ -2642,10 +2658,10 @@ fn fields_and_trees_take_keys_and_mouse_as_the_csharp_ones_do() {
         // a list or a menu takes no press until it is drawn (DIVERGENCES, "Not there until it
         // is drawn"): one opens at the right button's release, and under a field that
         // suggests at any edit or click
-        let suggests = g.made.iter().any(|m| m.suggests);
-        // nor does a list hanging past the screen take a press out there
-        g.held_in = suggests;
+        g.held_in = g.made.iter().any(|m| m.suggests);
         let steps: Vec<String> = (0..24).filter_map(|_| g.editing_step()).collect();
+        // a step may have added a field that suggests
+        let suggests = g.made.iter().any(|m| m.suggests);
         // the port closes a list with the field that leaves, and a field that returns with
         // suggestions opens another, which comes in again; the original keeps its one for
         // good, even coming in with nothing to show
@@ -2654,8 +2670,17 @@ fn fields_and_trees_take_keys_and_mouse_as_the_csharp_ones_do() {
         if suggests && steps.iter().flat_map(|step| step.split('\n')).any(moves) {
             script.push("overlays 0 1 0");
         }
+        // an edit menu closes with the field that leaves, where the original's stays and
+        // pastes into it (DIVERGENCES, "The edit menu closes with its field")
+        let mut menu = false;
         for lines in &steps {
             for line in lines.split('\n') {
+                menu |= opens_menu(line);
+                if menu && moves(line) {
+                    script.push(r#"input "\u{1b}[27u""#);
+                    script.push("frame");
+                    menu = false;
+                }
                 // and whatever fades on its list, once clicked, ends first: the port's list
                 // goes with the field, the original's fade runs on
                 if suggests && moves(line) {

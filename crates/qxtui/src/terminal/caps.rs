@@ -61,6 +61,12 @@ pub fn kitty_graphics(name: Option<&str>, term_program: Option<&str>, term: Opti
         || matches!(term, Some("xterm-ghostty" | "xterm-kitty"))
 }
 
+/// Whether the terminal would print a question for one of its capabilities (XTGETTCAP) as text:
+/// Terminal.app does, and the console of older kernels.
+pub fn prints_questions(term_program: Option<&str>, term: Option<&str>) -> bool {
+    term_program == Some("Apple_Terminal") || term == Some("linux")
+}
+
 /// See [`BandOverflow`]. By XTVERSION name or, when the terminal did not say (Alacritty does
 /// not answer XTVERSION), by TERM and ALACRITTY_WINDOW_ID.
 pub fn inline_band_overflow(
