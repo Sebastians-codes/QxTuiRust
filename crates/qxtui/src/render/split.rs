@@ -1,7 +1,6 @@
 //! Whether long work pays to be split over the shared threads, chosen while running from what
 //! the same work took before: how fast a machine is, and how busy, no fixed size can know.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -16,27 +15,28 @@ const ENOUGH: Duration = Duration::from_micros(100);
 pub(crate) const MOST_PARTS: usize = 8;
 /// A shorter run says more about the cost of a call than of a unit.
 const SHORTEST: Duration = Duration::from_micros(5);
+/// Split runs judged together: their parts may wait for a core, or not.
+const JUDGED: u32 = 4;
+/// Split runs before one is worked alone again, to know what that takes now.
+const PROBE: u32 = 32;
 /// The runs worked alone after splitting did not pay: the first time, and at most.
 const REST: (u32, u32) = (16, 1024);
 
 static CORES: LazyLock<usize> =
     LazyLock::new(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
 
-/// A run: the parts' times added up, and what the caller waited.
-struct Took {
-    parts: usize,
-    busy: Duration,
-    wall: Duration,
-}
-
 /// One kind of work, in units that each cost about the same.
 #[derive(Clone, Debug)]
 pub(crate) struct Split {
-    /// What a unit takes one core, in picoseconds.
+    /// What a unit takes one core, in picoseconds: the first guess until a run alone.
     cost: u64,
+    measured: bool,
     split: bool,
-    /// The last split run took longer than one core would have.
-    missed: bool,
+    /// The split runs not yet judged, and the sum of what a unit of each took.
+    runs: u32,
+    spent: u64,
+    /// Split runs left before one alone.
+    probe: u32,
     /// Runs left to work alone.
     rest: u32,
     next_rest: u32,
@@ -50,8 +50,11 @@ impl Split {
     pub(crate) const fn new(cost: u64) -> Self {
         Self {
             cost,
+            measured: false,
             split: false,
-            missed: false,
+            runs: 0,
+            spent: 0,
+            probe: 0,
             rest: 0,
             next_rest: REST.0,
             #[cfg(test)]
@@ -63,8 +66,8 @@ impl Split {
     /// many cores as pay for `units`.
     pub(crate) fn run(&mut self, units: usize, most: usize, work: &(dyn Fn(usize, usize) + Sync)) {
         let parts = self.choose(units, most);
-        if let Some(took) = self.timed(parts, work) {
-            self.learn(units, took);
+        if let Some(wall) = self.timed(parts, work) {
+            self.learn(units, parts, wall);
         }
     }
 
@@ -81,8 +84,8 @@ impl Split {
             let mut split = lock();
             (split.choose(units, most), split.clone())
         };
-        if let Some(took) = chosen.timed(parts, work) {
-            lock().learn(units, took);
+        if let Some(wall) = chosen.timed(parts, work) {
+            lock().learn(units, parts, wall);
         }
     }
 
@@ -94,8 +97,8 @@ impl Split {
         self.parts(units, most.min(*CORES))
     }
 
-    /// Runs `parts` of them; how long it took, when that says something.
-    fn timed(&self, parts: usize, work: &(dyn Fn(usize, usize) + Sync)) -> Option<Took> {
+    /// Runs `parts` of them; how long the caller waited, when that says something.
+    fn timed(&self, parts: usize, work: &(dyn Fn(usize, usize) + Sync)) -> Option<Duration> {
         #[cfg(test)]
         if self.fixed.is_some() {
             pool::run(parts, &|part| work(part, parts));
@@ -104,21 +107,11 @@ impl Split {
         let start = Instant::now();
         if parts == 1 {
             work(0, 1);
-            let wall = start.elapsed();
-            return Some(Took { parts, busy: wall, wall });
+        } else if !pool::run(parts, &|part| work(part, parts)) {
+            // with the threads taken it ran here, which says nothing about splitting it
+            return None;
         }
-        let busy = AtomicU64::new(0);
-        let got = pool::run(parts, &|part| {
-            let start = Instant::now();
-            work(part, parts);
-            busy.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
-        });
-        // with the threads taken it ran here, which says nothing about splitting it
-        got.then(|| Took {
-            parts,
-            busy: Duration::from_nanos(busy.into_inner()),
-            wall: start.elapsed(),
-        })
+        Some(start.elapsed())
     }
 
     /// What one core would take.
@@ -140,55 +133,61 @@ impl Split {
             self.rest -= 1;
             return 1;
         }
+        if self.probe == 0 {
+            self.probe = PROBE;
+            return 1;
+        }
+        self.probe -= 1;
         let parts = alone.as_nanos() / ENOUGH.as_nanos();
         usize::try_from(parts).unwrap_or(usize::MAX).clamp(2, most.min(MOST_PARTS))
     }
 
-    fn learn(&mut self, units: usize, Took { parts, busy, wall }: Took) {
-        if units == 0 || busy < SHORTEST {
+    /// Only what the caller waited counts: the parts' own times also hold the waits of a busy
+    /// machine and two threads on one core, and say nothing of what one core would take.
+    fn learn(&mut self, units: usize, parts: usize, wall: Duration) {
+        if units == 0 || wall < SHORTEST {
             return;
         }
-        // two misses on end: one can be a thread's start, or another program's turn
-        if parts > 1 {
-            let missed = wall > self.alone(units);
-            if missed && self.missed {
-                self.rest = self.next_rest;
-                self.next_rest = (self.next_rest * 2).min(REST.1);
-            } else if !missed {
-                self.next_rest = REST.0;
-            }
-            self.missed = missed;
+        let sample = (wall.as_nanos() as u64).saturating_mul(1000) / units as u64;
+        if parts == 1 {
+            // one held up by another program counts as twice the cost at most
+            let near = sample.min(self.cost.saturating_mul(2));
+            self.cost = if self.measured { (self.cost * 3 + near) / 4 } else { sample }.max(1);
+            self.measured = true;
+            return;
         }
-        let sample = (busy.as_nanos() as u64).saturating_mul(1000) / units as u64;
-        // a busy machine and two threads on one core only ever add time: believe a low sample
-        // at once, a high one by little
-        self.cost = if sample < self.cost {
-            self.cost.midpoint(sample)
+        self.spent = self.spent.saturating_add(sample.min(self.cost.saturating_mul(4)));
+        self.runs += 1;
+        if self.runs < JUDGED {
+            return;
+        }
+        // splitting has to win by an eighth: the other cores' time is not free
+        if self.spent / u64::from(JUDGED) > self.cost - self.cost / 8 {
+            self.rest = self.next_rest;
+            self.next_rest = (self.next_rest * 2).min(REST.1);
         } else {
-            self.cost + (sample - self.cost).min(self.cost / 16)
+            self.next_rest = REST.0;
         }
-        .max(1);
+        (self.runs, self.spent) = (0, 0);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     /// 1 ns a unit.
     const UNIT: u64 = 1000;
 
-    fn micros(n: u64) -> Duration {
-        Duration::from_micros(n)
-    }
-
-    fn learn(split: &mut Split, units: usize, parts: usize, busy: u64, wall: u64) {
-        split.learn(units, Took { parts, busy: micros(busy), wall: micros(wall) });
+    fn learn(split: &mut Split, units: usize, parts: usize, wall: u64) {
+        split.learn(units, parts, Duration::from_micros(wall));
     }
 
     #[test]
     fn splits_past_the_size_that_pays_and_stops_only_well_below_it() {
         let mut split = Split::new(UNIT);
+        split.probe = u32::MAX;
         let mut parts = |units| split.parts(units, 8);
         assert_eq!(parts(150_000), 1);
         assert_eq!(parts(250_000), 2);
@@ -203,48 +202,57 @@ mod tests {
     }
 
     #[test]
-    fn a_slow_sample_counts_for_little_and_a_fast_one_at_once() {
+    fn a_unit_costs_what_runs_alone_take_of_late() {
         let mut split = Split::new(UNIT);
-        learn(&mut split, 100_000, 1, 1000, 1000);
-        assert_eq!(split.cost, UNIT + UNIT / 16);
-        learn(&mut split, 100_000, 1, 10, 10);
-        assert_eq!(split.cost, (UNIT + UNIT / 16 + 100) / 2);
-        let before = split.cost;
-        learn(&mut split, 100_000, 1, 4, 4);
-        assert_eq!(split.cost, before);
+        // the first one is believed, however far from the guess
+        learn(&mut split, 100_000, 1, 500);
+        assert_eq!(split.cost, 5 * UNIT);
+        learn(&mut split, 100_000, 1, 900);
+        assert_eq!(split.cost, 6 * UNIT);
+        // and one held up for long counts as twice the cost
+        learn(&mut split, 100_000, 1, 100_000);
+        assert_eq!(split.cost, 7500);
+        learn(&mut split, 100_000, 1, 4);
+        assert_eq!(split.cost, 7500);
+    }
+
+    #[test]
+    fn what_splitting_pays_for_stays_split_with_a_run_alone_now_and_then() {
+        let mut split = Split::new(UNIT);
+        let units = 400_000;
+        let mut alone = 0;
+        for _ in 0..330 {
+            let parts = split.parts(units, 8);
+            alone += u32::from(parts == 1);
+            learn(&mut split, units, parts, if parts == 1 { 400 } else { 100 });
+        }
+        assert_eq!(alone, 10);
+        assert_eq!(split.rest, 0);
     }
 
     #[test]
     fn what_splitting_does_not_pay_for_is_worked_alone_for_longer_each_time() {
         let mut split = Split::new(UNIT);
         let units = 400_000;
-        // each part's core is shared: the parts add up to the work, but take turns
-        let miss = |split: &mut Split| learn(split, units, 4, 400, 500);
-        miss(&mut split);
-        assert_eq!(split.parts(units, 8), 4);
-        miss(&mut split);
-        for _ in 0..16 {
-            assert_eq!(split.parts(units, 8), 1);
+        learn(&mut split, units, 1, 400);
+        let judged = |split: &mut Split, wall| (0..4).for_each(|_| learn(split, units, 4, wall));
+        let rested = |split: &mut Split| {
+            split.probe = u32::MAX;
+            (0..2000).take_while(|_| split.parts(units, 8) == 1).count()
+        };
+        // as long as alone, or a little less, is not worth the other cores
+        judged(&mut split, 380);
+        assert_eq!(rested(&mut split), 16);
+        judged(&mut split, 900);
+        assert_eq!(rested(&mut split), 32);
+        // one that waited for a core among fast ones is made up for
+        for wall in [100, 500, 100, 100] {
+            learn(&mut split, units, 4, wall);
         }
-        assert_eq!(split.parts(units, 8), 4);
-        miss(&mut split);
-        assert_eq!((0..100).filter(|_| split.parts(units, 8) == 1).count(), 32);
-        // once it pays again, a later miss starts from the short rest
-        learn(&mut split, units, 4, 400, 120);
-        miss(&mut split);
-        miss(&mut split);
-        assert_eq!((0..100).filter(|_| split.parts(units, 8) == 1).count(), 16);
-    }
-
-    #[test]
-    fn parts_add_up_to_no_more_than_the_work_leave_the_choice_where_it_is() {
-        let mut split = Split::new(UNIT);
-        // two threads on each core: every part takes 1.6 times as long
-        for _ in 0..200 {
-            let parts = split.parts(400_000, 8);
-            assert!(parts > 1);
-            learn(&mut split, 400_000, parts, 640, 100);
-        }
+        assert_eq!(rested(&mut split), 0);
+        // and a later miss starts from the short rest again
+        judged(&mut split, 900);
+        assert_eq!(rested(&mut split), 16);
     }
 
     #[test]
