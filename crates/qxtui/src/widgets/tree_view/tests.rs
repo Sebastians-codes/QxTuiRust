@@ -727,3 +727,143 @@ fn a_hint_is_about_one_node_and_there_is_none_below_the_last() {
     assert!(desk.ui.rest_deadline().is_none());
     assert!(hover(&mut desk, 0));
 }
+
+fn ms(ms: u64) -> Duration {
+    Duration::from_millis(ms)
+}
+
+/// A project with `src` shut, its rows proj, src, readme.md, taking drops of its own rows.
+fn shut(delay: Option<Duration>) -> Desk {
+    let mut tree = TreeView::new(project())
+        .drag_source(|_: &Mine, keys: &[Name]| {
+            let payload = Box::new(keys.to_vec());
+            Some(DragData { payload, label: keys.join(" "), count: 1, lift: None })
+        })
+        .accept_drop(|_: &Mine, _, onto: Option<&Name>| match onto {
+            Some(_) => DropEffect::Move,
+            None => DropEffect::None,
+        });
+    if let Some(delay) = delay {
+        tree.drag_expand_delay = delay;
+    }
+    tree.set_expanded(&"src", false);
+    Desk::new(tree, 30, 10)
+}
+
+impl Desk {
+    fn wait(&mut self, time: Duration) {
+        self.ui.clock_mut().advance(time);
+        self.frame();
+        self.frame();
+    }
+
+    /// Takes readme.md up and holds it over row `y`.
+    fn carry(&mut self, y: i32) {
+        self.send(MouseKind::Press, 5, 2, false, false);
+        self.send(MouseKind::Motion, 5, 3, false, false);
+        self.send(MouseKind::Motion, 6, y, false, false);
+    }
+
+    fn open(&mut self) -> bool {
+        self.view().is_expanded(&"src") == Some(true)
+    }
+
+    fn toggles(&self) -> usize {
+        self.app.told.iter().filter(|told| matches!(told, TreeEvent::Toggled(_))).count()
+    }
+}
+
+#[test]
+fn a_folder_under_a_resting_drag_opens_and_then_takes_the_drop() {
+    let mut desk = shut(None);
+    desk.carry(1);
+    assert!(!desk.open());
+    desk.wait(ms(700));
+    assert!(desk.open());
+    assert_eq!(desk.toggles(), 1);
+    desk.send(MouseKind::Motion, 6, 2, false, false);
+    desk.send(MouseKind::Release, 6, 2, false, false);
+    assert!(desk.app.told.contains(&TreeEvent::Dropped {
+        keys: vec!["readme.md"],
+        onto: Some("main.cs"),
+        effect: DropEffect::Move,
+    }));
+}
+
+#[test]
+fn staying_on_a_folder_goes_on_waiting_and_leaving_it_starts_over() {
+    let mut desk = shut(None);
+    desk.carry(1);
+    desk.wait(ms(400));
+    // along the row: still the same folder
+    desk.send(MouseKind::Motion, 8, 1, false, false);
+    assert!(!desk.open());
+    desk.wait(ms(200));
+    assert!(desk.open());
+
+    let mut desk = shut(None);
+    desk.carry(1);
+    desk.wait(ms(400));
+    desk.send(MouseKind::Motion, 6, 0, false, false);
+    desk.send(MouseKind::Motion, 6, 1, false, false);
+    desk.wait(ms(400));
+    assert!(!desk.open());
+    desk.wait(ms(200));
+    assert!(desk.open());
+}
+
+#[test]
+fn a_drag_that_left_the_tree_or_ended_opens_nothing_later() {
+    // off the tree's edge
+    let mut desk = shut(None);
+    desk.carry(1);
+    desk.send(MouseKind::Motion, 6, -1, false, false);
+    assert!(desk.view().rest_timer.is_none());
+    // let go over the folder, and the next drag to rest there waits afresh
+    let mut desk = shut(None);
+    desk.carry(1);
+    desk.send(MouseKind::Release, 6, 1, false, false);
+    assert!(desk.view().rest_timer.is_none());
+    desk.wait(ms(700));
+    assert!(!desk.open());
+    desk.carry(1);
+    desk.wait(ms(700));
+    assert!(desk.open());
+    // called off
+    let mut desk = shut(None);
+    desk.carry(1);
+    desk.ui.cancel_drag();
+    desk.frame();
+    desk.wait(ms(700));
+    assert!(!desk.open());
+}
+
+#[test]
+fn only_a_shut_folder_under_a_drag_starts_a_timer() {
+    let mut desk = shut(None);
+    desk.carry(2);
+    assert!(desk.view().rest_timer.is_none(), "a leaf");
+    desk.send(MouseKind::Motion, 6, 0, false, false);
+    assert!(desk.view().rest_timer.is_none(), "an open folder");
+    desk.send(MouseKind::Motion, 29, 1, false, false);
+    assert!(desk.view().rest_timer.is_none(), "the scrollbar's column");
+    desk.send(MouseKind::Motion, 6, 1, false, false);
+    assert!(desk.view().rest_timer.is_some());
+
+    let mut desk = shut(Some(Duration::ZERO));
+    desk.carry(1);
+    assert!(desk.view().rest_timer.is_none());
+    desk.wait(ms(5000));
+    assert!(!desk.open());
+}
+
+#[test]
+fn a_new_tree_under_a_resting_drag_is_not_opened_by_the_old_wait() {
+    let mut desk = shut(None);
+    desk.carry(1);
+    desk.view().set_root(project());
+    desk.view().set_expanded(&"src", false);
+    desk.wait(ms(700));
+    assert!(!desk.open());
+    assert_eq!(desk.toggles(), 0);
+}

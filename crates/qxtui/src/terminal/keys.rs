@@ -228,6 +228,22 @@ pub struct KeyParser {
     window_pixels: (i32, i32),
     pixel_mouse: Option<bool>,
     focus_reports: Option<bool>,
+    // a cell's pixels, once mouse events are wanted in an app's units (`app_units`)
+    app_cell: Option<(i32, i32)>,
+    units: Units,
+}
+
+/// What the numbers of a mouse report are, at the place reached in the input.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Units {
+    #[default]
+    Cells,
+    Pixels,
+    /// The terminal was told to switch and has not said it did: a report could be either.
+    Unsure,
+    /// As [`Self::Unsure`], told to stop by one that may be another and may not know the
+    /// question: its answer to the second device attributes ends it too.
+    Leaving,
 }
 
 impl KeyParser {
@@ -288,6 +304,30 @@ impl KeyParser {
             *before = before.saturating_sub(1);
         }
         Some(key)
+    }
+
+    /// From here on a mouse event's `x` and `y` are cells whatever the terminal reports, and
+    /// its `px` and `py` are pixels or -1. `cell` is a cell's pixels, 0 by 0 while unknown; a
+    /// report in pixels is dropped until it is known.
+    pub(crate) fn app_units(&mut self, cell: (i32, i32)) {
+        self.app_cell = Some(cell);
+    }
+
+    /// Whether the terminal has said it reports pixels.
+    pub(crate) fn in_pixels(&self) -> bool {
+        self.units == Units::Pixels
+    }
+
+    /// Drops mouse reports until the terminal says which units it is in.
+    pub(crate) fn mouse_unsure(&mut self) {
+        self.units = Units::Unsure;
+    }
+
+    /// Another terminal is there, which reports cells until it says otherwise. With `leaving`
+    /// it was just told to, and may be the one that reported pixels until now.
+    pub(crate) fn forget_pixel_mouse(&mut self, leaving: bool) {
+        self.units = if leaving { Units::Leaving } else { Units::Cells };
+        self.pixel_mouse = None;
     }
 
     pub fn read_mouse(&mut self) -> Option<MouseEvent> {
@@ -599,6 +639,11 @@ impl KeyParser {
                 self.device_attributes_seen = true; // CSI ? 62 ; … c
                 self.reply(Reply::Attributes);
             }
+            (b'c', _) if len > 0 && first == b'>' => {
+                if self.units == Units::Leaving {
+                    self.units = Units::Cells;
+                }
+            }
             (b'u', _) if len > 0 && first.is_ascii_digit() => self.kitty_key(),
             (b'u', _) if private && len > 1 => {
                 // the answer to CSI ? u
@@ -745,6 +790,9 @@ impl KeyParser {
         let (w, h) = if height_first { (b, a) } else { (a, b) };
         if w > 0 && h > 0 {
             self.cell_pixels = (w, h);
+            if let Some(cell) = &mut self.app_cell {
+                *cell = (w, h);
+            }
         }
     }
 
@@ -765,7 +813,10 @@ impl KeyParser {
         // DECRPM status: 0 unknown, 1 set, 2 reset, 3 permanently set, 4 permanently reset
         let supported = matches!(status, 1..=3);
         match mode {
-            1016 => self.pixel_mouse = Some(supported),
+            1016 => {
+                self.pixel_mouse = Some(supported);
+                self.units = if matches!(status, 1 | 3) { Units::Pixels } else { Units::Cells };
+            }
             1004 => self.focus_reports = Some(supported),
             _ => {}
         }
@@ -797,15 +848,23 @@ impl KeyParser {
             () if btn & 128 != 0 => 8 + (btn & 3),
             () => btn & 3,
         };
-        let (x, y) = (x - 1, y - 1);
+        let (mut x, mut y) = (x - 1, y - 1);
+        let (mut px, mut py) = (x, y);
+        if let Some((w, h)) = self.app_cell {
+            match self.units {
+                Units::Cells => (px, py) = (-1, -1),
+                Units::Pixels if w > 0 && h > 0 => (x, y) = (x.div_euclid(w), y.div_euclid(h)),
+                Units::Pixels | Units::Unsure | Units::Leaving => return,
+            }
+        }
         self.mouse_in += 1;
         self.mouse.push_back(MouseEvent {
             x,
             y,
             button,
             kind,
-            px: x,
-            py: y,
+            px,
+            py,
             shift: btn & 4 != 0,
             alt: btn & 8 != 0,
             ctrl: btn & 16 != 0,
