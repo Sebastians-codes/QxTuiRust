@@ -2111,6 +2111,7 @@ fn modals_menus_and_tooltips_look_and_answer_as_the_csharp_ones_do() {
         script.push("frame");
         // the script's clock, and when each widget was last opened by it
         let (mut now, mut opened) = (0, Vec::new());
+        let mut undrawn = false;
         for _ in 0..24 {
             if let Some(lines) = g.overlay_step() {
                 opened.resize(g.made.len(), now);
@@ -2129,10 +2130,17 @@ fn modals_menus_and_tooltips_look_and_answer_as_the_csharp_ones_do() {
                         }
                         opened[at] = now;
                     }
+                    // the C#'s overlays are nowhere until drawn once (DIVERGENCES, "Not there
+                    // until it is drawn"): what puts one up is drawn before an input reaches
+                    // it, and one input goes to a frame
+                    let verb = line.split(' ').next().unwrap_or_default();
+                    if verb == "input" && undrawn {
+                        script.push("frame");
+                    }
                     script.push(line);
-                    // one input to a frame: the C#'s overlays are nowhere until drawn once
-                    // (DIVERGENCES, "Not there until it is drawn")
-                    if line.starts_with("input ") {
+                    undrawn = (undrawn || ["show", "modal", "menu"].contains(&verb))
+                        && !["frame", "input"].contains(&verb);
+                    if verb == "input" {
                         script.push("frame");
                     }
                 }
