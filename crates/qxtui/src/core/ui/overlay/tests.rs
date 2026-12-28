@@ -1871,3 +1871,18 @@ fn the_x_of_a_modal_without_a_backdrop_is_quiet_once_the_pointer_has_left() {
     rig.frame();
     assert_eq!(rig.bg(x + 1, y), quiet);
 }
+
+#[test]
+fn a_button_of_a_modal_without_a_backdrop_is_quiet_once_the_pointer_has_left() {
+    let (mut rig, _) = Rig::new(40, 14);
+    rig.open(Modal::new("t").line("x").chip("1 no").chip("2 yes").backdrop(Backdrop::None));
+    rig.frame();
+    let (x, y) = rig.find("2 yes").unwrap();
+    let quiet = rig.bg(x, y);
+    rig.mouse(MouseKind::Motion, 3, x, y);
+    rig.frame();
+    assert_ne!(rig.bg(x, y), quiet);
+    rig.mouse(MouseKind::Motion, 3, 0, 0);
+    rig.frame();
+    assert_eq!(rig.bg(x, y), quiet);
+}

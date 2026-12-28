@@ -40,6 +40,9 @@ type Fit<A> = Box<dyn Fn(&View<'_, A>) -> Size>;
 ///
 /// Its first child is its body, placed between the lines and the buttons once
 /// [`Modal::body_rows`] or [`Modal::fit_body`] asks for room.
+///
+/// Enter presses [`Modal::main`], the first button unless set: a dialog that destroys
+/// something sets it to the safe one.
 pub struct Modal<A: App> {
     pub title: String,
     pub lines: Vec<String>,
@@ -340,6 +343,7 @@ impl<A: App> Widget<A> for Modal<A> {
         canvas.frame(b, &BoxStyle::ROUNDED, Some(border), Some(&self.title), Some(title));
         let ink = Color::palette(232);
         let original = cx.original_look();
+        let hover_chip = self.hover_chip.filter(|_| original || cx.hovered());
         // a backdrop of none hears nothing of a pointer that has left the box
         let close = if original || (self.hover_close && cx.hovered()) {
             TextStyle { fg: ink, bg: danger, bold: true }
@@ -362,7 +366,7 @@ impl<A: App> Widget<A> for Modal<A> {
             // one button stands out, the others wait quietly
             let filled = original || i == main;
             let (fg, bg) = match () {
-                _ if self.hover_chip == Some(i) => (ink, title),
+                _ if hover_chip == Some(i) => (ink, title),
                 _ if filled => (ink, accent),
                 _ => (text, faint),
             };

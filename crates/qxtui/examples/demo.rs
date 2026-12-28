@@ -560,7 +560,7 @@ const GUIDE: &[(&str, &str)] = &[
     ("Modal", "n new, Enter, Esc"),
     ("", "d delete, ← → Enter"),
     ("", "click x, drag the title"),
-    ("Size", "right-drag pane, dialog"),
+    ("Size", "right-drag side, dialog"),
     ("Menu", "m, arrows, → ← Enter"),
     ("", "right-click, hover Move to"),
     ("Edges", "c: each corner in turn"),
@@ -630,7 +630,6 @@ fn build(ui: &mut Ui<Demo>) -> Demo {
     let page = ui.add(body, Page.grow(1.0));
     let guide = ui.add(body, Guide.width(36));
     ui.set_resizable(left, Resizable::Width);
-    ui.set_resizable(page, Resizable::Both);
     ui.set_resizable(guide, Resizable::Width);
     let bar = ui.add(root, Container::row().height(1).gap(1));
     let new = ui.add(bar, Button("New (n)"));
