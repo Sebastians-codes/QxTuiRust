@@ -14,8 +14,9 @@ pub(super) const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴",
 
 /// One cell that turns by itself, for work whose progress is unknown.
 ///
-/// It runs a timer only while it is seen: off the screen, folded away, detached or under an
-/// overlay that hides it, it wakes nobody and goes on where it was when it shows again.
+/// Its timer rests while it is off the screen, folded away, detached, or on the page under an
+/// overlay that blocks it: it wakes nobody then, and goes on where it was when it shows again.
+/// Inside a pop-up that another one covers it keeps its timer.
 #[derive(Debug)]
 pub struct Spinner {
     pub role: ThemeRole,

@@ -122,10 +122,11 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   Test: `a_removed_field_takes_its_edit_menu_along_where_the_csharp_one_pastes_into_it`.
   Agreed by the overseer.
 
-- **A spinner nobody sees has no timer** (`Widgets/Spinner.cs`). The original's turns, and wakes
-  the app, for as long as it is in the tree. The port's stops while it is off the screen,
-  collapsed, detached or under an overlay that hides it, and goes on where it stood: once back,
-  it shows another step than the original's. Tests:
+- **A spinner out of sight rests** (`Widgets/Spinner.cs`). The original's turns, and wakes the
+  app, for as long as it is in the tree. The port's stops while it is off the screen, collapsed,
+  detached, or on the page under an overlay that blocks it, and goes on where it stood: once
+  back, it shows another step than the original's. Inside a pop-up that another one covers it
+  keeps its timer. Tests:
   `one_pushed_off_the_screen_has_no_timer_until_it_is_back`,
   `spinners_that_leave_the_screen_and_come_back_stand_where_the_csharp_ones_stand`
   (`crates/parity/tests/spinner.rs`). Agreed by the overseer.
