@@ -692,12 +692,14 @@ The rest are C# bugs kept under `original_look`, which the scripts set.
   the overseer.
 - **What the list cuts off takes no press.** A control wider than the list is cut when drawn,
   but the C# presses it where it would be, so a click on the section list changes a setting.
-  Test: `a_press_beside_the_list_changes_nothing_of_it`. Found by the reviewer.
+  Test: `a_press_beside_the_list_changes_nothing_of_it`. Agreed by the
+  overseer.
 - **A number's arrows stay in range**, as the arrow keys do. From a value outside, the C#'s
   `›` can send one that is still outside. Test:
-  `an_arrow_brings_a_number_from_outside_its_range_inside`. Found by the reviewer.
+  `an_arrow_brings_a_number_from_outside_its_range_inside`. Agreed by the
+  overseer.
 - **Nothing is drawn over the box.** A long title, or a long search that finds nothing, is cut
   with `…`, and the caret of a cut search stands after what is shown. The C# writes over the
-  cross, the corner and the border. Test: `what_is_too_long_is_cut_inside_the_box`. Found by
-  the reviewer.
+  cross, the corner and the border. Test: `what_is_too_long_is_cut_inside_the_box`. Agreed by
+  the overseer.
 
