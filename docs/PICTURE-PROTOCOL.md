@@ -545,8 +545,9 @@ the part that draws (§3.1).
   the screen as it is by then MUST come at once.
 - **P31.** A program that keeps to the screen's rate works out the refreshes from the last `Next`
   and doesn't wait for another: one slower than the screen would halve its own rate, and a word that
-  doesn't come would stop it. A refresh of 0 keeps the last one known. `Next` alone is no reason to
-  draw (but for P30), nor to wake.
+  doesn't come would stop it. A refresh of 0 ends the one before, which may have been another
+  screen's: the program keeps its own pace until it is told of one again. `Next` alone is no reason
+  to draw (but for P30), nor to wake.
 - **P23.** A program MUST NOT leave its connections open to the programs it starts (close-on-exec):
   the terminal would not see it end.
 
@@ -658,8 +659,10 @@ names another.
 A character is as wide as the cells say. The two sides needn't agree on a table of widths.
 
 The second plane has 8 bytes a cell, looked at only where bit 31 is set: the underline's colour (4
-bytes, as above), then bits 0–20 the place in the store of a hyperlink's address (0: none), 21
-dotted and 22 dashed instead of the underline's own form, 23 a line above, 24 hidden, 25 reversed.
+bytes, as above), then bits 0–20 the place in the store of a hyperlink's address (0: none), 21 a
+dotted line under the text and 22 a dashed one, each a line without bits 26 to 28 too and instead of
+theirs, 23 a line above, 24 hidden, 25 reversed. An address that is longer than 8192 bytes, isn't
+UTF-8 or has a control character in it links to nothing.
 
 **The store** holds characters made of several code points, and addresses: a length (4 bytes), then
 as many bytes of UTF-8, filled up to a multiple of 8. Place 0 stays empty. All buffers share it, the

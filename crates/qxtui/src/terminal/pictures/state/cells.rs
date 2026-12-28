@@ -265,12 +265,12 @@ impl State {
     /// nothing to draw: when frames follow, the loop asks for the pace itself.
     pub fn cells_next(&mut self, at: u64, refresh: u32) {
         let cells = &mut self.cells;
-        let refresh = match refresh {
-            0 => cells.beat.map(|beat| beat.refresh),
-            _ => Some(u64::from(refresh).clamp(Beat::REFRESH[0], Beat::REFRESH[1])),
-        };
         let at = if at == 0 { monotonic() } else { at };
-        cells.beat = refresh.map(|refresh| Beat { at, refresh });
+        // 0 is not known, and the rate known before may be another screen's
+        cells.beat = (refresh > 0).then(|| Beat {
+            at,
+            refresh: u64::from(refresh).clamp(Beat::REFRESH[0], Beat::REFRESH[1]),
+        });
         cells.hidden = false;
         if std::mem::take(&mut cells.held) {
             self.look_at_cells();

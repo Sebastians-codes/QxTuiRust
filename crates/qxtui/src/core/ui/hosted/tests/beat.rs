@@ -398,7 +398,7 @@ fn an_app_at_rest_while_its_window_moves_draws_its_next_frame_at_once() {
 }
 
 #[test]
-fn a_refresh_that_is_not_known_keeps_the_last_one() {
+fn a_refresh_that_is_not_known_ends_the_one_before() {
     let mut stage = Stage::new(Zemes::Here, None);
     stage.shared_without_a_word();
     let says = |stage: &Stage, at: u64, refresh: u32| {
@@ -412,8 +412,9 @@ fn a_refresh_that_is_not_known_keeps_the_last_one() {
     says(&stage, zero + FIRST, HZ144);
     stage.keeps(0, HZ144, true);
     says(&stage, zero + FIRST, 0);
-    stage.keeps(0, HZ144, true);
-    // nor is there more than one word: the beat goes on without
+    stage.keeps(0, OWN, false);
+    says(&stage, zero + FIRST, HZ144);
+    // one word is enough: the beat goes on without another
     stage.on(Duration::from_secs(2));
     stage.keeps(0, HZ144, true);
     // when is not known: the word itself tells
