@@ -705,6 +705,14 @@ fn a_frame_on_the_card_that_is_gone_is_asked_for_again() {
 
 /// The picture stays with what was shown last, and no buffer gets lost.
 #[test]
+fn a_thread_still_at_work_at_the_end_leaves_no_file() {
+    let pictures = Pictures::default();
+    let held = pictures.0.files.make(10).unwrap();
+    pictures.close();
+    assert!(!held.path().exists());
+}
+
+#[test]
 fn a_frame_of_the_card_that_is_dropped_is_never_seen() {
     let mut rng = Rng(6);
     let mut screen = Screen::new(manner(Zemes::Here), ALL);

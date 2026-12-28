@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::card::{Card, CardFrames};
 use super::kitty::{self, Body, Pixels};
-use super::memory::NamedFile;
+use super::memory::{Files, NamedFile};
 use super::message::MOST_RECTS;
 use super::pixels::{Held, scale, swap_in_place};
 use super::state::{Begun, Done, Made, Ready, Way};
@@ -189,7 +189,7 @@ impl Frame<'_> {
             format = if format.alpha() { Format::Bgra } else { Format::Bgrx };
         }
         let held = Held { memory: begun.memory, size: begun.size, stride: begun.stride, format };
-        let made = make(&held, begun.way, begun.file);
+        let made = make(&held, begun.way, begun.file, &self.of.shared.files);
         let done = Done {
             serial: begun.serial,
             index: begun.index,
@@ -227,13 +227,13 @@ pub fn parts_of(changed: &[Rect], size: Size) -> ([Rect; MOST_RECTS], usize) {
 
 /// Makes of a finished picture what the terminal gets by `way`. `spare` is a file no longer
 /// read.
-pub fn make(held: &Held, way: Way, spare: Option<NamedFile>) -> Made {
+pub fn make(held: &Held, way: Way, spare: Option<NamedFile>, files: &Files) -> Made {
     match way {
         Way::Files => {
             let stride = held.size.w as usize * 4;
             let len = stride * held.size.h as usize;
             let spare = spare.filter(|file| file.memory.bytes().len() == len);
-            let Some(mut file) = spare.or_else(|| NamedFile::new(len).ok()) else {
+            let Some(mut file) = spare.or_else(|| files.make(len).ok()) else {
                 return Made::Nothing;
             };
             held.copy(file.memory.bytes_mut(), stride, Format::Rgba);

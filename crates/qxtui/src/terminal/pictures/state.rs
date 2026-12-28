@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use super::card::CardRing;
 use super::kitty::{self, Body, Image};
-use super::memory::{Mapped, NamedFile};
+use super::memory::{Files, Mapped, NamedFile};
 use super::message::{self, AR24, Card, MEMORY, NEVER, ON_CARD, PLAIN, Told, Wanted, XR24};
 use super::packets::{Packets, Sent};
 use super::pixels::{Held, Memory};
@@ -271,6 +271,7 @@ pub struct State {
     answers_in: bool,
     pub said_kitty: bool,
     pub said_files: bool,
+    pub files: Files,
     /// The file it was asked to read.
     probe: Option<NamedFile>,
     link: Option<Link>,
@@ -307,6 +308,7 @@ impl Default for State {
             answers_in: true,
             said_kitty: false,
             said_files: false,
+            files: Files::default(),
             probe: None,
             link: None,
             link_broken: false,
@@ -332,7 +334,7 @@ impl State {
     pub fn ask(&mut self) {
         let Some(output) = &self.output else { return };
         if self.probe.is_none() {
-            self.probe = NamedFile::new(3).ok();
+            self.probe = self.files.make(3).ok();
         }
         output.control(&kitty::questions(self.probe.as_ref().map(NamedFile::path)));
         (self.settled, self.answers_in) = (false, false);
@@ -876,7 +878,7 @@ impl State {
             self.remove(id);
         }
         self.close_link();
-        self.probe = None;
+        self.files.close();
     }
 
     /// Takes the image and what is known of its place off the terminal, for good.
