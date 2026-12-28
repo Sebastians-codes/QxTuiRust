@@ -654,7 +654,7 @@ the terminal shows the last one unscaled, cut off or with room left.
   until the program writes one. The terminal keeps the old buffers until it has taken in the first
   frame of the new generation: until then the last whole frame, for T34 and for whoever reads the
   screen, is in them, and the program may still be painting there.
-- **P24.** While it waits for an answer to `Cells`, a program asks for no further size. When the answer
+- **P26.** While it waits for an answer to `Cells`, a program asks for no further size. When the answer
   is there and the size has changed again, it asks for the newest one. So dragging a window's edge
   makes no more buffers than the program can follow.
 
