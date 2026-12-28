@@ -54,6 +54,9 @@ pub struct OverlaySettings {
     pub shadows: bool,
     /// Boxes keep to the top of the screen, for an app that draws in a band of the terminal.
     pub at_top: bool,
+    /// A drag entering a window brings it to the front, so that the drop goes where it can be
+    /// seen. On from the start.
+    pub drag_raises: bool,
     /// Overlays without the solid ground, the fading backdrop and the roomier modal, and a
     /// right drag counted step by step, for the
     /// scripts that compare the screen with a program that has none of them.
@@ -69,6 +72,7 @@ impl Default for OverlaySettings {
             exit: Duration::from_millis(140),
             shadows: false,
             at_top: false,
+            drag_raises: true,
             original_look: false,
         }
     }
@@ -422,7 +426,8 @@ impl<A: App> Ui<A> {
         self.raise(id.into(), false);
     }
 
-    /// `pressed`: asked for by a press, which an overlay may refuse.
+    /// `pressed`: asked for by the pointer, a press or a drag coming in, which an overlay may
+    /// refuse.
     pub(super) fn raise(&mut self, id: WidgetId, pressed: bool) {
         let Some(layer) = self.layer_holding(id) else { return };
         let top = layer + 1 == self.overlays.len();
