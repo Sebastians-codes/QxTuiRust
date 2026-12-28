@@ -101,8 +101,12 @@ pub(super) struct SuggestionPopup {
 }
 
 impl SuggestionPopup {
-    pub fn new(field: WidgetId) -> Self {
-        Self { field, top: 0 }
+    pub fn new(field: WidgetId, top: usize) -> Self {
+        Self { field, top }
+    }
+
+    pub fn top(&self) -> usize {
+        self.top
     }
 
     /// The field, while it has a list to show.

@@ -639,6 +639,30 @@ fn a_double_click_selects_a_word_under_a_list_not_yet_drawn() {
 }
 
 #[test]
+fn a_list_opens_again_scrolled_as_it_was_left() {
+    let offer = |_: &Mine, _: &str| (0..12).map(|i| Suggestion::from(format!("s{i}"))).collect();
+    let mut desk = Desk::in_a_column(TextField::new().suggest(offer));
+    let parent = desk.ui.parent(desk.field).unwrap();
+    let other = desk.ui.add(parent, TextField::new().height(1));
+    desk.types("s");
+    for (key, times) in [(Key::Down, 9), (Key::Up, 3)] {
+        for _ in 0..times {
+            desk.key(KeyEvent::of(key));
+        }
+    }
+    let listed = |desk: &Desk| (0..10).map(|y| desk.row(y)).collect::<Vec<_>>();
+    let before = listed(&desk);
+    assert!(before.iter().any(|row| row.contains("s2")), "{before:?}");
+
+    desk.ui.focus(other);
+    desk.frame();
+    desk.ui.focus(desk.field);
+    desk.frame();
+
+    assert_eq!(listed(&desk), before);
+}
+
+#[test]
 fn a_field_moved_about_between_two_frames_has_one_list_or_none() {
     let offer = |_: &Mine, _: &str| vec![Suggestion::from("apple")];
     let mut desk = Desk::in_a_column(TextField::new().suggest(offer));

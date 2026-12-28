@@ -52,6 +52,8 @@ pub struct TextField {
     /// What to offer under the field.
     suggest: Suggest,
     popup: Option<Id<SuggestionPopup>>,
+    /// The first suggestion the list showed when it last closed, where it opens again.
+    listed_from: usize,
     /// It has had a list before: only the first takes the hover off what it may cover.
     listed: bool,
     /// Enter leaves the field focused.
@@ -76,6 +78,7 @@ impl TextField {
             dragging: false,
             suggest: Suggest::default(),
             popup: None,
+            listed_from: 0,
             listed: false,
             keep_focus_on_submit: false,
         }
@@ -148,6 +151,7 @@ impl TextField {
             Some(popup) if wanted => _ = cx.ui.get_mut(popup),
             Some(popup) => {
                 self.popup = None;
+                self.listed_from = cx.ui.get(popup).map_or(0, SuggestionPopup::top);
                 cx.ui.close(popup);
             }
             None if wanted => {
@@ -155,7 +159,7 @@ impl TextField {
                     self.listed = true;
                     cx.ui.reset_hover();
                 }
-                self.popup = Some(cx.ui.open(SuggestionPopup::new(me)));
+                self.popup = Some(cx.ui.open(SuggestionPopup::new(me, self.listed_from)));
             }
             None => {}
         }
