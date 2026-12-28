@@ -272,6 +272,9 @@ struct Buried<A: App> {
 }
 
 /// What a widget is owed as soon as the app is at hand.
+/// Asked of a widget the keyboard came to or left.
+pub(crate) struct FocusHeld;
+
 enum Task<M> {
     Mounted(WidgetId, bool),
     /// With whether it left inside [`Ui::quietly`].
@@ -280,6 +283,8 @@ enum Task<M> {
     /// With the widget under it that took the keyboard.
     DescendantFocused(WidgetId, WidgetId),
     FocusChanged(Option<WidgetId>),
+    /// A widget got the keyboard or lost it: it is asked [`FocusHeld`].
+    FocusHeld(WidgetId),
     DragStarted,
     DragCancel(Box<Drag>),
     /// A message for the app, from a widget that has to say it behind what is already waiting.
@@ -1235,6 +1240,7 @@ impl<A: App> Ui<A> {
                 self.call(id, |w, ui| w.descendant_focused(app, ui, id, focused));
             }
             Task::FocusChanged(to) => self.with_app(app, |app, ui| app.focus_changed(ui, to)),
+            Task::FocusHeld(id) => _ = self.ask(app, id, &mut FocusHeld),
             Task::DragStarted => self.resolve_drag(app),
             Task::DragCancel(drag) => self.end_drag(app, *drag, DropEffect::None),
             Task::Update(message) => {

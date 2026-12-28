@@ -15,6 +15,7 @@ mod widget;
 
 pub use pictures::{Graphics, Picture, PictureId};
 pub(crate) use ui::BarAsk;
+pub(crate) use ui::FocusHeld;
 pub use ui::{
     App, AppHost, ContextMenu, Drag, DragData, DropEffect, Ended, HostSender, Id, Lift, MenuItem,
     MenuPicked, Overlay, OverlayKind, OverlaySettings, Resizable, Sender, TimerId, Ui, ViewId,

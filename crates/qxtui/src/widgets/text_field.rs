@@ -11,6 +11,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use crate::anim::AnimId;
+use crate::core::FocusHeld;
 use crate::core::canvas::Canvas;
 use crate::core::theme::ThemeRole;
 use crate::core::{App, Cx, Flags, Id, MenuItem, MenuPicked, Styled, View, Widget};
@@ -136,22 +137,27 @@ impl TextField {
         if !self.suggest.refresh(cx.app, focused.then_some(text)) {
             return;
         }
-        if self.popup.is_some_and(|popup| cx.ui.is_open(popup)) {
-            self.show_suggestions(cx);
-        } else if !self.suggest.items.is_empty() {
-            if !self.listed {
-                self.listed = true;
-                cx.ui.reset_hover();
-            }
-            let me = cx.ui.me();
-            self.popup = Some(cx.ui.open(SuggestionPopup::new(me)));
-        }
+        self.sync_suggestions(cx);
     }
 
-    /// Has the list painted again.
-    fn show_suggestions<A: App>(&mut self, cx: &mut Cx<'_, A, TextEvent>) {
-        if let Some(popup) = self.popup {
-            cx.ui.get_mut(popup);
+    /// The list is open just while there is one to see: opened, closed or painted again.
+    fn sync_suggestions<A: App>(&mut self, cx: &mut Cx<'_, A, TextEvent>) {
+        let me = cx.ui.me();
+        let wanted = cx.ui.focused() == Some(me) && !self.suggest.items.is_empty();
+        match self.popup.filter(|&popup| cx.ui.is_open(popup)) {
+            Some(popup) if wanted => _ = cx.ui.get_mut(popup),
+            Some(popup) => {
+                self.popup = None;
+                cx.ui.close(popup);
+            }
+            None if wanted => {
+                if !self.listed {
+                    self.listed = true;
+                    cx.ui.reset_hover();
+                }
+                self.popup = Some(cx.ui.open(SuggestionPopup::new(me)));
+            }
+            None => {}
         }
     }
 
@@ -234,7 +240,7 @@ impl TextField {
 
     fn close_suggestions<A: App>(&mut self, cx: &mut Cx<'_, A, TextEvent>) {
         if self.suggest.refresh(cx.app, None) {
-            self.show_suggestions(cx);
+            self.sync_suggestions(cx);
         }
     }
 
@@ -416,11 +422,7 @@ impl<A: App> Widget<A> for TextField {
     fn mounted(&mut self, cx: &mut Cx<'_, A, TextEvent>) {
         // the list closed when the field left the screen, and what it offered still stands:
         // Enter would submit a row nobody sees
-        let open = self.popup.is_some_and(|popup| cx.ui.is_open(popup));
-        if !open && !self.suggest.items.is_empty() {
-            let me = cx.ui.me();
-            self.popup = Some(cx.ui.open(SuggestionPopup::new(me)));
-        }
+        self.sync_suggestions(cx);
     }
 
     // a field moved several times between two frames hears of each leaving and return only
@@ -509,10 +511,14 @@ impl<A: App> Widget<A> for TextField {
             self.edit_menu_picked(cx, row);
             return true;
         }
+        if question.is::<FocusHeld>() {
+            self.sync_suggestions(cx);
+            return true;
+        }
         match question.downcast_ref::<Ask>() {
             Some(&Ask::Move(by)) => {
                 self.suggest.move_highlight(by);
-                self.show_suggestions(cx);
+                self.sync_suggestions(cx);
             }
             Some(&Ask::Accept { index, submit }) => self.accept(cx, index, submit),
             Some(Ask::Close) => self.close_suggestions(cx),

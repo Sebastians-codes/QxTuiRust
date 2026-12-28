@@ -64,6 +64,9 @@ impl<A: App> Ui<A> {
                 above = self.parent(id);
             }
         }
+        for end in [from, to].into_iter().flatten() {
+            self.tasks.push_back(Task::FocusHeld(end));
+        }
         self.tasks.push_back(Task::FocusChanged(to));
     }
 

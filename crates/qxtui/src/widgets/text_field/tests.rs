@@ -680,10 +680,40 @@ fn only_a_field_s_first_list_takes_the_hover() {
     desk.ui.detach(desk.field);
     desk.ui.attach(root, desk.field);
     desk.frame();
+    desk.ui.focus(desk.field);
+    desk.frame();
     // the list is back with the field
     assert_eq!(desk.ui.overlay_count(), 1);
-    desk.ui.focus(desk.field);
     desk.types("p");
     // the field came back below the button, which has its row
     assert_eq!(desk.ui.screen().get(1, 1).unwrap().bg, lit);
+}
+
+#[test]
+fn a_list_is_open_only_while_it_has_something_to_show() {
+    let offer = |_: &Mine, text: &str| match text {
+        "a" => vec![Suggestion::from("apple")],
+        _ => Vec::new(),
+    };
+    let mut desk = Desk::in_a_column(TextField::new().suggest(offer));
+    desk.types("a");
+    assert_eq!(desk.ui.overlay_count(), 1);
+    desk.types("b");
+    assert_eq!(desk.ui.overlay_count(), 0);
+    desk.ui.blur();
+    desk.frame();
+    assert_eq!(desk.ui.focused(), None);
+}
+
+#[test]
+fn a_list_closes_when_the_keyboard_leaves_and_opens_when_it_is_back() {
+    let offer = |_: &Mine, _: &str| vec![Suggestion::from("apple")];
+    let mut desk = Desk::in_a_column(TextField::new().suggest(offer));
+    desk.types("a");
+    desk.ui.blur();
+    desk.frame();
+    assert_eq!((desk.ui.overlay_count(), desk.ui.focused()), (0, None));
+    desk.ui.focus(desk.field);
+    desk.frame();
+    assert_eq!(desk.ui.overlay_count(), 1);
 }

@@ -91,8 +91,8 @@ pub(super) enum Ask {
 /// The most suggestions shown at once.
 const MAX_ROWS: usize = 8;
 
-/// The list under a field. It stays open, and is nothing while the field is unfocused or has
-/// no suggestions; as an overlay it has keys before Tab moves the focus, so Tab completes.
+/// The list under a field, open while the field has the keyboard and something to offer; as an
+/// overlay it has keys before Tab moves the focus, so Tab completes.
 #[derive(Debug)]
 pub(super) struct SuggestionPopup {
     field: WidgetId,

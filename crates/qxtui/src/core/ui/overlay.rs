@@ -618,7 +618,11 @@ impl<A: App> Ui<A> {
         if !matches!(kind, OverlayKind::Suggestions | OverlayKind::Hint) {
             self.reset_hover();
         }
-        Some(focus_before)
+        // the keyboard was never its own: it is for its input, and may have left that
+        match kind {
+            OverlayKind::Suggestions => Some(None),
+            _ => Some(focus_before),
+        }
     }
 
     /// Closes what widgets that are gone had opened, and with `left`, what it and the
