@@ -468,12 +468,13 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   added under a detached one.
   Test: `what_is_added_off_screen_asks_for_no_layout`. Agreed.
 - **Taken out under the pointer** (`Core/App.cs`, the unmounting's `CheckFocus`, a C# bug). A
-  widget detached or moved while hovered or pressed is forgotten by the app but keeps its own
-  `Hovered` and `Pressed`, so when it is back it looks hovered or pressed for good. The port
-  clears both. The input scripts leave out only the `attach` of such a widget, or of one with
-  such a widget under it (`parity/oracle/Screens.cs`).
-  Test: `a_widget_taken_out_under_the_pointer_comes_back_neither_hovered_nor_pressed`. Agreed
-  by the overseer.
+  widget detached, moved or in a hidden overlay while hovered or pressed is forgotten by the
+  app but keeps its own `Hovered` and `Pressed`, so when it is back it looks hovered or
+  pressed for good. The port clears both. The input scripts leave out only the `attach` of
+  such a widget, or of one with such a widget under it, and clear the two when they hide an
+  overlay (`parity/oracle/Screens.cs`). Test:
+  `a_widget_taken_out_under_the_pointer_comes_back_neither_hovered_nor_pressed`. Agreed by the
+  overseer.
 - **Closed before it was drawn** (`Core/ContextMenuPopup.cs`, `MenuRect`, a C# bug). With
   animated overlays, one closed before its first frame folds shut from a box worked out against
   an empty screen: a menu's is one cell in the top left corner, blanked for a frame. The port

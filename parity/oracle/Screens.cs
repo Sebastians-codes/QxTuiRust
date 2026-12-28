@@ -679,6 +679,7 @@ internal static class Screens
                     var w = _widgets[l.Int()];
                     if (!Overlays(App).Contains(w)) break;
                     App.PopOverlay(w, dispose: false);
+                    Unmarked(w);
                     _hidden.Add(w);
                     break;
                 }
@@ -1001,6 +1002,14 @@ internal static class Screens
         }
 
         private static bool Stale(Widget w) => w.Hovered || w.Pressed || w.Children.Any(Stale);
+
+        // as the port has it: what is hidden under the pointer keeps no hover or press
+        // (parity/DIVERGENCES.md)
+        private static void Unmarked(Widget w)
+        {
+            (w.Hovered, w.Pressed) = (false, false);
+            foreach (var child in w.Children) Unmarked(child);
+        }
 
         private void Add(Line l)
         {

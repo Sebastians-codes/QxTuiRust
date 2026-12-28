@@ -1696,6 +1696,24 @@ fn what_closes_with_a_focused_widget_hands_the_keyboard_to_nobody() {
 }
 
 #[test]
+fn what_was_under_the_pointer_in_a_hidden_overlay_comes_back_unmarked() {
+    let (mut rig, _) = Rig::new(30, 12);
+    let modal = rig.open(floating("m", "l"));
+    rig.frame();
+    rig.mouse(MouseKind::Press, 0, 15, 6);
+    rig.mouse(MouseKind::Motion, 0, 15, 6);
+    let marks = |ui: &Ui<Shell>| (ui.store.hovered, ui.store.pressed);
+    let (hovered, pressed) = marks(&rig.ui);
+    assert!(hovered.is_some() && hovered != Some(rig.under.into()));
+    assert!(pressed.is_some() && pressed != Some(rig.under.into()));
+
+    rig.ui.hide(modal);
+    rig.ui.show(modal);
+    rig.frame();
+    assert_eq!(marks(&rig.ui), (None, None));
+}
+
+#[test]
 fn an_overlay_closed_while_opening_animates_no_longer_than_its_fold() {
     let (mut rig, _) = Rig::new(20, 6);
     rig.ui.set_overlay_settings(OverlaySettings { animate: true, ..rig.ui.overlay_settings() });
