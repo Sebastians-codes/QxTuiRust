@@ -1282,6 +1282,7 @@ impl<A: App> Ui<A> {
             self.take_rects(first);
         }
         let painted = self.paint(app);
+        self.ask_for_pictures();
         let mut result = RenderResult::default();
         if settled {
             self.renderer.request_clear();

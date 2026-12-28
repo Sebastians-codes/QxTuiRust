@@ -225,6 +225,19 @@ fn an_app_without_pictures_asks_nothing() {
 }
 
 #[test]
+fn a_widget_that_wants_to_know_is_enough_to_have_the_terminal_asked() {
+    let kitty = Manner { kitty: true, ..PLAIN };
+    let mut b = Bench::new(kitty, Wall { asks: true, ..Wall::default() });
+    // one frame, for an app at rest draws no second one
+    b.turn();
+    assert!(b.ui.sleep_limit().is_some_and(|limit| limit <= GRACE));
+    let colors = |b: &Bench| b.ui.get(b.wall).unwrap().can.map(|can| can.colors);
+    assert_eq!(colors(&b), Some(Colors::Blocks));
+    b.turn();
+    assert_eq!(colors(&b), Some(Colors::Full));
+}
+
+#[test]
 fn a_picture_made_before_the_terminal_is_there_goes_to_each_one_that_comes() {
     let (size, bytes) = (Size::new(3, 3), plain([10, 20, 30, 0], Size::new(3, 3)));
     let kitty = Manner { kitty: true, ..PLAIN };
