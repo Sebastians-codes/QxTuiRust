@@ -3,7 +3,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,6 +13,7 @@ use rustix::fs::OFlags;
 use rustix::io::Errno;
 use rustix::termios::{OptionalActions, Termios, tcgetattr, tcgetwinsize, tcsetattr};
 
+use super::fatal::{self, Guard};
 use super::restore::Gate;
 use super::wake::{Answer, Wake, look};
 use super::winch::Resizes;
@@ -40,6 +41,8 @@ pub struct PosixTerminal {
     /// The entry for the panic hook, while entered.
     entered: Option<u64>,
     gate: Arc<Gate>,
+    /// While a signal that ends the process has something here to put back.
+    signalled: Option<Guard>,
 }
 
 impl PosixTerminal {
@@ -70,6 +73,7 @@ impl PosixTerminal {
             hung: false,
             entered: None,
             gate: Arc::default(),
+            signalled: None,
         };
         terminal.query_size();
         Ok(terminal)
@@ -104,9 +108,16 @@ impl Terminal for PosixTerminal {
         self.size
     }
 
+    fn is_local(&self) -> bool {
+        true
+    }
+
     fn enter(&mut self) -> io::Result<()> {
+        fatal::hold();
         self.forget();
         self.gate.open();
+        // the old guard goes after the new one is there, so that the handlers stay
+        self.signalled = fatal::guard(self.spare.clone(), self.mode.clone(), self.gate.clone());
         self.entered = Some(restore::add(self.spare.clone(), self.mode.clone(), self.gate.clone()));
         let mut raw = self.mode.clone();
         raw.make_raw();
@@ -115,6 +126,7 @@ impl Terminal for PosixTerminal {
     }
 
     fn exit(&mut self, keep_screen: bool) -> io::Result<()> {
+        fatal::hold();
         let bytes = if keep_screen { sequences::EXIT_MODES } else { sequences::EXIT };
         // never the waiting descriptor: a full or stopped terminal must not hold up an exit
         let written = self.gate.leave(&self.spare, bytes);
@@ -122,6 +134,10 @@ impl Terminal for PosixTerminal {
         // waiting for output that may never drain
         tcsetattr(&self.tty, OptionalActions::Now, &self.mode)?;
         self.forget();
+        match &self.signalled {
+            Some(guard) if keep_screen => guard.screen_only(),
+            _ => self.signalled = None,
+        }
         written
     }
 
@@ -165,6 +181,11 @@ impl Terminal for PosixTerminal {
         let [input, _] = self.wake.wait([input, Some(self.resizes.fd())], limit);
         self.ready = input == Answer::Input;
         self.hung |= input == Answer::Broken;
+    }
+
+    fn fds(&self) -> [Option<BorrowedFd<'_>>; 3] {
+        let input = (!self.paused && !self.hung).then(|| self.tty.as_fd());
+        [Some(self.wake.fd()), input, Some(self.resizes.fd())]
     }
 
     fn waker(&self) -> Waker {
@@ -219,7 +240,10 @@ impl Write for Writer {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         // out of descriptors: whoever writes is told so
         let tty = self.tty.as_mut().map_err(|error| io::Error::from(error.kind()))?;
-        self.gate.write(|| tty.write(bytes)).unwrap_or(Err(io::ErrorKind::BrokenPipe.into()))
+        let written = self.gate.write(|| tty.write(bytes));
+        // refused for a signal: the app must not take it for its terminal's end and go
+        fatal::hold();
+        written.unwrap_or(Err(io::ErrorKind::BrokenPipe.into()))
     }
 
     fn flush(&mut self) -> io::Result<()> {

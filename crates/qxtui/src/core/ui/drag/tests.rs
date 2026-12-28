@@ -5,8 +5,10 @@ use std::time::Duration;
 use super::*;
 use crate::anim::Clock;
 use crate::core::canvas::Canvas;
+use crate::core::ui::hosted::AppHost;
 use crate::core::{Cx, Flags, Styled, View, Widget};
-use crate::terminal::{Key, KeyEvent, MouseKind};
+use crate::geom::Size;
+use crate::terminal::{HeadlessTerminal, Key, KeyEvent, MouseKind};
 use crate::widgets::Container;
 
 type Log = Rc<RefCell<Vec<String>>>;
@@ -51,7 +53,12 @@ impl Widget<Quiet> for Box_ {
             MouseKind::Release => self.from = None,
             MouseKind::Motion if self.from.is_some_and(|from| from != at) => {
                 self.from = None;
-                let data = DragData { payload: Box::new(self.name), label: "one".into(), count: 1 };
+                let data = DragData {
+                    payload: Box::new(self.name),
+                    label: "one".into(),
+                    count: 1,
+                    lift: None,
+                };
                 let me = cx.ui.me();
                 assert!(cx.ui.begin_drag(me, data, at));
                 return true;
@@ -72,6 +79,11 @@ impl Widget<Quiet> for Box_ {
             (true, false) => DropEffect::Move,
             (true, true) => DropEffect::Copy,
         }
+    }
+
+    fn drag_auto_scroll(&mut self, _cx: &mut Cx<'_, Quiet, ()>, dir: i32) -> bool {
+        self.note(format!("scroll {} {dir}", self.name));
+        self.takes
     }
 
     fn drag_leave(&mut self, _cx: &mut Cx<'_, Quiet, ()>, _drag: &Drag) {
@@ -177,9 +189,213 @@ fn a_target_that_leaves_is_forgotten_and_one_drag_runs_at_a_time() {
     let mut rig = Rig::new();
     rig.pick_up();
     rig.send(MouseKind::Motion, 0, 14, false);
-    let data = DragData { payload: Box::new(()), label: String::new(), count: 1 };
+    let data = DragData { payload: Box::new(()), label: String::new(), count: 1, lift: None };
     let a = rig.a;
     assert!(!rig.ui.begin_drag(a, data, Point::new(0, 0)));
     rig.ui.remove(rig.b);
     assert_eq!(rig.ui.drag().unwrap().target(), None);
+}
+
+#[test]
+fn a_drag_cancelled_makes_room_for_the_next_at_once() {
+    let mut rig = Rig::new();
+    rig.pick_up();
+    rig.send(MouseKind::Motion, 0, 14, false);
+    let data = DragData { payload: Box::new(()), label: String::new(), count: 1, lift: None };
+    rig.ui.cancel_drag();
+    let a = rig.a;
+    assert!(rig.ui.begin_drag(a, data, Point::new(0, 0)));
+    // the next event tells of the first one's end, and the second runs on
+    let told = rig.send(MouseKind::Motion, 0, 15, false);
+    assert!(told.starts_with(&["leave b".into(), "ended None".into()]), "{told:?}");
+    assert!(rig.ui.drag().is_some());
+}
+
+#[test]
+fn the_ghost_says_how_many_more_come_with_it() {
+    let mut rig = Rig::new();
+    rig.ui.set_overlay_settings(OverlaySettings { animate: false, ..rig.ui.overlay_settings() });
+    let lift = Some(Lift { area: Rect::new(0, 0, 3, 1), grab: Point::new(0, 0) });
+    let data = DragData { payload: Box::new(()), label: "a".into(), count: 11, lift };
+    let a = rig.a;
+    assert!(rig.ui.begin_drag(a, data, Point::new(2, 1)));
+    rig.ui.frame(&mut Quiet, &mut Vec::new());
+    let screen = rig.ui.screen();
+    let row: String = (0..20).map(|x| screen.get(x, 1).expect("on screen").ch()).collect();
+    assert!(row.contains(" +10 "), "{row:?}");
+}
+
+impl Rig {
+    /// Moves a held drag to the cell.
+    fn hold(&mut self, x: i32, y: i32) {
+        let (px, py, shift, ctrl, alt) = (-1, -1, false, false, false);
+        let kind = MouseKind::Motion;
+        let event = MouseEvent { x, y, button: 0, kind, px, py, shift, ctrl, alt };
+        self.ui.dispatch_mouse(&mut Quiet, &event);
+        self.log.borrow_mut().clear();
+    }
+
+    /// Moves the clock on and runs a frame.
+    fn pass(&mut self, ms: u64) -> Vec<String> {
+        self.ui.clock_mut().advance(Duration::from_millis(ms));
+        self.ui.frame(&mut Quiet, &mut Vec::new());
+        std::mem::take(&mut self.log.borrow_mut())
+    }
+}
+
+const fn at(ms: u64) -> Option<Duration> {
+    Some(Duration::from_millis(ms))
+}
+
+#[test]
+fn a_drag_resting_at_an_edge_scrolls_every_beat_and_asks_again_what_lies_under_it() {
+    let mut rig = Rig::new();
+    rig.pick_up();
+    rig.hold(14, 3);
+    assert_eq!(rig.ui.drag_scroll_deadline(), at(70));
+    assert_eq!(rig.pass(69), Vec::<String>::new());
+    assert_eq!(rig.pass(1), ["scroll b 1", "over b 4,3"]);
+    assert_eq!(rig.ui.drag_scroll_deadline(), at(140));
+    // beats slept through are one
+    assert_eq!(rig.pass(200), ["scroll b 1", "over b 4,3"]);
+    rig.hold(14, 0);
+    assert_eq!(rig.pass(10), ["scroll b -1", "over b 4,0"]);
+    rig.send(MouseKind::Release, 0, 14, false);
+    assert_eq!(rig.ui.drag_scroll_deadline(), None);
+    assert_eq!(rig.pass(200), Vec::<String>::new());
+}
+
+#[test]
+fn one_that_does_not_scroll_is_asked_and_left() {
+    let mut rig = Rig::new();
+    rig.pick_up();
+    rig.hold(4, 3);
+    assert_eq!(rig.pass(70), ["scroll a 1"]);
+}
+
+#[test]
+fn one_taken_off_the_screen_under_a_resting_drag_is_not_scrolled() {
+    let mut rig = Rig::new();
+    rig.pick_up();
+    rig.hold(14, 3);
+    rig.ui.detach(rig.b);
+    assert_eq!(rig.pass(70), Vec::<String>::new());
+}
+
+#[test]
+fn one_collapsed_under_a_resting_drag_is_not_scrolled_before_the_next_frame() {
+    for parent in [false, true] {
+        let mut rig = Rig::new();
+        let root = rig.ui.parent(rig.b).unwrap();
+        let holder = rig.ui.add(root, Container::row());
+        rig.ui.style_mut(holder).unwrap().grow = 1.0;
+        let c = Box_ { name: 'c', log: rig.log.clone(), takes: true, from: None };
+        let c = rig.ui.add(holder, c);
+        rig.ui.style_mut(c).unwrap().grow = 1.0;
+        rig.ui.set_collapsed(rig.b, true);
+        rig.ui.frame(&mut Quiet, &mut Vec::new());
+        rig.pick_up();
+        rig.hold(14, 3);
+        assert_eq!(rig.pass(70), ["scroll c 1", "over c 4,3"]);
+        rig.ui.set_collapsed(if parent { holder.into() } else { WidgetId::from(c) }, true);
+        assert_eq!(rig.pass(70), Vec::<String>::new(), "parent {parent}");
+    }
+}
+
+#[test]
+fn the_root_which_no_collapse_hides_is_still_scrolled() {
+    let mut rig = Rig::new();
+    rig.pick_up();
+    rig.hold(14, 3);
+    let root = rig.ui.parent(rig.b).unwrap();
+    rig.ui.set_collapsed(root, true);
+    rig.ui.frame(&mut Quiet, &mut Vec::new());
+    rig.log.borrow_mut().clear();
+    assert_eq!(rig.pass(70), ["scroll b 1", "over b 4,3"]);
+}
+
+#[test]
+fn a_drag_off_every_edge_wakes_nothing_and_the_beats_it_slept_through_are_over() {
+    let mut rig = Rig::new();
+    rig.pick_up();
+    rig.hold(14, 1);
+    assert_eq!(rig.ui.drag_scroll_deadline(), None);
+    // the loop wakes for the pointer's next move, long after
+    rig.ui.clock_mut().advance(Duration::from_millis(300));
+    rig.ui.pass_drag_beats();
+    rig.hold(14, 3);
+    assert_eq!(rig.pass(0), Vec::<String>::new());
+    assert_eq!(rig.ui.drag_scroll_deadline(), at(350));
+    assert_eq!(rig.pass(50), ["scroll b 1", "over b 4,3"]);
+}
+
+#[test]
+fn a_new_interval_is_for_the_next_drag() {
+    let mut rig = Rig::new();
+    rig.pick_up();
+    rig.hold(14, 3);
+    assert_eq!(rig.pass(7000), ["scroll b 1", "over b 4,3"]);
+    rig.ui.set_drag_scroll_interval(Duration::from_millis(700));
+    assert_eq!(rig.pass(70), ["scroll b 1", "over b 4,3"]);
+    rig.send(MouseKind::Release, 0, 14, false);
+    rig.pick_up();
+    rig.hold(14, 3);
+    assert_eq!(rig.pass(699), Vec::<String>::new());
+    assert_eq!(rig.pass(1), ["scroll b 1", "over b 4,3"]);
+}
+
+#[test]
+fn the_loops_deadline_covers_a_drag_at_an_edge() {
+    let mut rig = Rig::new();
+    rig.pick_up();
+    rig.hold(14, 3);
+    assert_eq!(rig.ui.next_deadline(), at(70));
+}
+
+#[test]
+fn the_longest_interval_never_comes_due() {
+    let mut rig = Rig::new();
+    rig.ui.set_drag_scroll_interval(Duration::MAX);
+    rig.pick_up();
+    rig.hold(14, 3);
+    assert_eq!(rig.ui.next_deadline(), Some(Duration::MAX));
+    assert_eq!(rig.pass(500), Vec::<String>::new());
+}
+
+#[test]
+fn a_zero_interval_scrolls_nothing() {
+    let mut rig = Rig::new();
+    rig.ui.set_drag_scroll_interval(Duration::ZERO);
+    rig.pick_up();
+    rig.hold(14, 3);
+    assert_eq!(rig.ui.drag_scroll_deadline(), None);
+    assert_eq!(rig.pass(500), Vec::<String>::new());
+}
+
+#[test]
+fn a_hosted_drag_put_back_on_an_edge_waits_for_the_next_beat() {
+    let Rig { mut ui, log, .. } = Rig::new();
+    ui.set_clock(Clock::Virtual(Duration::ZERO));
+    let terminal = HeadlessTerminal::new(Size { w: 20, h: 4 }).unwrap();
+    let handle = terminal.handle();
+    let mut host = AppHost::new().unwrap();
+    host.set_clock(Clock::Virtual(Duration::ZERO));
+    let id = host.add(ui, Quiet, terminal).unwrap();
+    host.run_once();
+    let advance = |host: &mut AppHost<Quiet>, ms| {
+        host.clock_mut().advance(Duration::from_millis(ms));
+        host.view_mut(id).unwrap().0.clock_mut().advance(Duration::from_millis(ms));
+    };
+    // picked up on `a` and left off every edge
+    handle.input(b"\x1b[<0;3;2M\x1b[<32;4;2M\x1b[<32;15;2M");
+    host.run_once();
+    log.borrow_mut().clear();
+    advance(&mut host, 300);
+    handle.input(b"\x1b[<32;15;4M");
+    host.run_once();
+    assert_eq!(*log.borrow(), ["over b 4,3"]);
+    log.borrow_mut().clear();
+    advance(&mut host, 50);
+    host.run_once();
+    assert_eq!(*log.borrow(), ["scroll b 1", "over b 4,3"]);
 }

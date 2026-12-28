@@ -1,7 +1,6 @@
-# Shared pictures for terminals
+# Zemes: shared pictures for terminals
 
-Version 1, **draft**: nothing implements it yet, and anything here may still change. `framelink` is
-a working name.
+Version 1, **draft**: anything here may still change.
 
 A program in a terminal shows pictures, video or a game without sending pixels through the
 terminal's text stream. The terminal makes a few buffers and hands them to the program; the program
@@ -38,13 +37,13 @@ It decides by the terminal's answers only, never by the terminal's name or versi
 The program asks through the terminal with XTGETTCAP, the name in hexadecimal:
 
 ```
-ESC P + q 6672616d656c696e6b ESC \            "framelink"
+ESC P + q 7a656d6573 ESC \            "zemes"
 ```
 
 A terminal that has the protocol answers with name and value in hexadecimal, separated by `=`:
 
 ```
-ESC P 1 + r 6672616d656c696e6b = <value> ESC \
+ESC P 1 + r 7a656d6573 = <value> ESC \
 ```
 
 (The spaces are for reading; none are sent.) Before it is turned into hexadecimal, the value is
@@ -82,7 +81,9 @@ one packet, and buffers travel as descriptors beside it (`SCM_RIGHTS`). Other sy
   the other runs as the same user (`SO_PEERCRED`).
 - The program speaks first, with `Hello` and the token. The terminal answers `Hello`, or `End` and
   hangs up.
-- **T4.** Nothing before a good `Hello` may cost the terminal more than reading one message.
+- **T4.** Until a good `Hello` the terminal only reads, one message at a time, and keeps nothing
+  of them. It skips messages it doesn't know, as everywhere, and SHOULD hang up when no `Hello`
+  has come within a second.
 - **P5.** Until `Hello` has come, and for good if it hasn't within a second, the program uses its
   other ways.
 
@@ -102,7 +103,11 @@ process never needs this.
 - **T5.** A terminal MUST NOT let two of its processes read the same connection: they would take
   each other's messages.
 - **T6.** A terminal that will only take pictures after a `Move` sets `ELSEWHERE` in its first
-  `Hello`. It then MUST send `Move`, or `Hidden` for picture 0 while nobody looks, or `End`.
+  `Hello`. It then MUST send `Move`, or `Hidden` for picture 0 while nobody looks, or `End`. The
+  limits in that `Hello` are 0 and say nothing: the one behind the `Move` has them.
+- When a moved connection hangs up and the first is still open, the part that drew is gone, not the
+  screen. The program waits for the next word on the first one (`Move`, `Hidden` or `End`), and uses
+  another way if none has come within a second.
 
 Several windows on one screen are the terminal's own affair. The program sees one: a buffer is free
 when the last window is done with it, and the next frame is wanted when any window wants it.
@@ -182,9 +187,10 @@ Sent again with a new generation when the size or anything else changes.
 | 32 | 8 | when the program began the frame, in nanoseconds (§5.4); 0: not said |
 | 40 | 4 | n: rectangles that follow, 0 to 16 |
 | 44 | 4 | zero |
-| 48 | 16 n | what changed since the frame sent before: x, y, width, height, 4 bytes each. None: all of it |
+| 48 | 16 n | what changed since the frame sent before: x, y, width, height, 4 bytes each. None: all of it (T14) |
 
-**`Drop`, 0x0004**, 16 bytes: the picture is over, its buffers and its last frame can go.
+**`Drop`, 0x0004**, 16 bytes: the picture is over, its buffers and its last frame can go. A picture
+told later under the same number is a new one, its generations and frames start anew.
 
 | Offset | Size | |
 |---|---|---|
@@ -334,10 +340,14 @@ to the terminal, `Free` gives it back.
   a larger ring to get around it.
 - **T13.** `Ready` for a generation older than the current one (§4.2), or for one that `Gone` took
   back, is ignored: the two crossed, and its buffers went with it. `Ready` for the current one
-  counts, also while a newer `Picture` waits for its answer. `Ready` for a buffer that doesn't exist
-  or isn't the program's is answered with `End`.
+  counts, also while a newer `Picture` waits for its answer. What can't come from two messages
+  crossing is answered with `End`, why 4: `Ready` for a picture the terminal wasn't told of, for a
+  generation newer than the current one, for a buffer that doesn't exist or isn't the program's, or
+  with a frame number not larger than the last; `Picture` with the number 0, a width or height of 0,
+  or a generation not larger than the last one asked for.
 - **T14.** Rectangles are a hint. One that reaches outside the picture makes the whole frame count
-  as changed.
+  as changed. So does being the first frame of a generation, whatever it says: there is none before
+  it that its rectangles could be told against, and a program SHOULD name none.
 - **T15.** When a new generation becomes current, the terminal shows the last frame of the old one,
   scaled into the same cells, until the first of the new one is done. Nothing flickers.
 - **T16.** No picture may hold up another one, or the terminal's text, keys and other screens. That

@@ -1,7 +1,9 @@
 //! A widget's own surface, in its own coordinates.
 
+use crate::core::pictures::{Brush, PictureId};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::render::frame::{self, BoxStyle};
+use crate::render::key_hints::{self, HintColors};
 use crate::render::{Cell, CellBuffer, Style, TextStyle, text, width, wrap};
 use crate::{Color, Rect, Size};
 
@@ -12,14 +14,50 @@ pub struct Canvas<'a> {
     rect: Rect,
     clip: Rect,
     theme: &'a Theme,
+    hint: &'a mut Option<(Rect, i32)>,
+    /// `None` where there are no pictures.
+    brush: Option<Brush<'a>>,
+    /// In an overlay, whose ground a field has to stand out from.
+    pub(crate) overlaid: bool,
 }
 
 impl<'a> Canvas<'a> {
     /// `rect` is the widget's place in the buffer and `clip` what of it shows, less when a
     /// parent cuts it off. Text keeps to `clip`; the rest is held by the buffer's own clip,
     /// which whoever paints a widget sets to the same.
-    pub fn new(buf: &'a mut CellBuffer, rect: Rect, clip: Rect, theme: &'a Theme) -> Self {
-        Self { buf, rect, clip, theme }
+    /// What [`Canvas::scroll_hint`] says is left in `hint`, for the renderer.
+    pub fn new(
+        buf: &'a mut CellBuffer,
+        rect: Rect,
+        clip: Rect,
+        theme: &'a Theme,
+        hint: &'a mut Option<(Rect, i32)>,
+    ) -> Self {
+        Self { buf, rect, clip, theme, hint, brush: None, overlaid: false }
+    }
+
+    pub(super) fn with_pictures(mut self, brush: Option<Brush<'a>>) -> Self {
+        self.brush = brush;
+        self
+    }
+
+    /// This canvas with text and pictures also kept inside `area`: a widget's inside, when it
+    /// has a margin.
+    pub fn clipped(&mut self, area: Rect) -> Canvas<'_> {
+        let at = Rect::new(self.screen_x(area.x), self.screen_y(area.y), area.w, area.h);
+        let clip = self.clip.intersect(at);
+        let (buf, hint) = (&mut *self.buf, &mut *self.hint);
+        let brush = self.brush.as_mut().map(Brush::again);
+        let (rect, theme, overlaid) = (self.rect, self.theme, self.overlaid);
+        Canvas { buf, rect, clip, theme, hint, brush, overlaid }
+    }
+
+    /// Says that the widget holds what it held at its last paint, moved `delta` rows
+    /// (positive: up), so that the terminal may scroll it rather than be sent it again.
+    pub fn scroll_hint(&mut self, delta: i32) {
+        if delta != 0 {
+            *self.hint = Some((self.rect, delta));
+        }
     }
 
     pub fn width(&self) -> i32 {
@@ -44,7 +82,10 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn color(&self, role: ThemeRole) -> Color {
-        self.theme.get(role)
+        match role {
+            ThemeRole::Field if self.overlaid => self.theme.overlay_field(),
+            _ => self.theme.get(role),
+        }
     }
 
     /// Blanks the whole widget on `bg`; what most painting starts with.
@@ -62,6 +103,22 @@ impl<'a> Canvas<'a> {
         }
         let at = Rect::new(self.screen_x(x0), self.screen_y(y0), x1 - x0, y1 - y0);
         self.buf.fill_rect(at, Cell::new(' ', Color::DEFAULT, bg));
+    }
+
+    /// Paints the picture `id` over `area`, squeezed or stretched to it, and of that only what
+    /// lies in `clip`. What it lets through is `bg`, and so is all of it until the terminal has
+    /// it.
+    pub fn picture(&mut self, area: Rect, id: PictureId, clip: Rect, bg: Color) {
+        let clip = clip.intersect(self.bounds());
+        let at = |r: Rect| Rect::new(self.screen_x(r.x), self.screen_y(r.y), r.w, r.h);
+        let (area, clip) = (at(area), at(clip).intersect(self.clip));
+        match &mut self.brush {
+            Some(brush) => {
+                brush.pictures.paint(self.buf, area, id.0, clip, bg);
+                brush.painted.push(id.0);
+            }
+            None => self.buf.fill_rect(area.intersect(clip), Cell::new(' ', Color::DEFAULT, bg)),
+        }
     }
 
     /// Writes one line from (x, y), cut at the widget's edge. Answers the columns it took.
@@ -129,14 +186,34 @@ impl<'a> Canvas<'a> {
             && y >= 0
             && x.saturating_add(w) <= self.rect.w
             && y.saturating_add(h) <= self.rect.h;
-        if w < 2 || h < 2 || !inside {
-            return;
+        if inside {
+            self.frame_clipped(area, style, border, title, title_fg);
         }
+    }
+
+    /// [`Canvas::frame`] for a popup's box, which a small screen may cut: what shows is drawn.
+    pub(crate) fn frame_clipped(
+        &mut self,
+        area: Rect,
+        style: &BoxStyle,
+        border: Option<Color>,
+        title: Option<&str>,
+        title_fg: Option<Color>,
+    ) {
         let look =
             TextStyle { fg: title_fg.unwrap_or(self.theme.title), bg: Color::DEFAULT, bold: true };
-        let at = Rect::new(self.screen_x(x), self.screen_y(y), w, h);
+        let at = Rect::new(self.screen_x(area.x), self.screen_y(area.y), area.w, area.h);
         let border = border.unwrap_or(self.theme.border);
         frame::draw(self.buf, at, style, border, title.map(|t| (t, look)));
+    }
+
+    /// A shortcut, as written or as key caps (see [`Theme::key_hints`]); answers its width.
+    pub fn key_hint(&mut self, x: i32, y: i32, hint: &str, colors: HintColors) -> i32 {
+        if y < 0 || y >= self.rect.h {
+            return 0;
+        }
+        let (x, y) = (self.screen_x(x), self.screen_y(y));
+        key_hints::draw(self.buf, self.clip, x, y, hint, self.theme.key_hints, colors)
     }
 
     /// A horizontal rule of `glyph`.
@@ -168,6 +245,26 @@ impl<'a> Canvas<'a> {
         }
         let (x, y) = (self.screen_x(x), self.screen_y(y));
         self.buf.get_mut(x, y)
+    }
+
+    /// Softly lights the cells of `area`: a backdrop on the plain ones, and those with a colour
+    /// of their own a step toward the text's, so that the colour shows through.
+    pub fn hover_band(&mut self, area: Rect) {
+        const LIFT: f32 = 0.1;
+        let bg = self.color(ThemeRole::Faint);
+        let text = self.color(ThemeRole::Text);
+        let toward = if text.is_rgb() { text } else { Color::rgb(255, 255, 255) };
+        for y in area.y.max(0)..area.bottom().min(self.rect.h) {
+            for x in area.x.max(0)..area.right().min(self.rect.w) {
+                if let Some(cell) = self.cell(x, y) {
+                    if cell.bg.is_default() {
+                        cell.bg = bg;
+                    } else if cell.bg.is_rgb() {
+                        cell.bg = cell.bg.mix(toward, LIFT);
+                    }
+                }
+            }
+        }
     }
 
     /// Adds `style` to a run of cells already written.

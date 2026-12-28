@@ -79,8 +79,13 @@ impl Widget<Pointing> for Pad {
     }
 }
 
-const GRAB: Flags =
-    Flags { focusable: false, clickable: true, captures_mouse: true, takes_right_button: false };
+const GRAB: Flags = Flags {
+    focusable: false,
+    clickable: true,
+    captures_mouse: true,
+    takes_right_button: false,
+    rests: false,
+};
 
 struct Rig {
     app: Pointing,
@@ -352,6 +357,20 @@ fn an_axis_that_may_not_be_resized_keeps_stretching() {
 }
 
 #[test]
+fn what_may_be_resized_is_read_as_it_is_at_the_release() {
+    let (mut rig, a, _) = Rig::two(Flags::default());
+    rig.ui.set_resizable(a, Resizable::Both);
+    rig.press(2, 8, 1);
+    rig.motion(2, 6, 1);
+    rig.frame();
+    assert_eq!(rig.ui.rect(a).w, 8);
+    rig.ui.set_resizable(a, Resizable::Height);
+    rig.release(2, 6, 1);
+    rig.frame();
+    assert_eq!(rig.ui.style(a).unwrap().width, None);
+}
+
+#[test]
 fn the_resize_is_the_nearest_resizable_widgets_and_a_fixed_neighbour_gives_way() {
     let (mut rig, a, b) = Rig::two(Flags::default());
     let style = rig.ui.style_mut(b).unwrap();
@@ -366,6 +385,36 @@ fn the_resize_is_the_nearest_resizable_widgets_and_a_fixed_neighbour_gives_way()
     rig.ui.set_resizable(a, Resizable::Width);
     drag(&mut rig, (8, 1), (11, 1));
     assert_eq!((rig.ui.rect(a).w, rig.ui.rect(b).w), (13, 7));
+}
+
+#[test]
+fn a_resize_depends_on_where_the_pointer_is_not_on_how_it_got_there() {
+    let sizes = |path: &[i32], frames: bool| {
+        let (mut rig, a, b) = Rig::two(Flags::default());
+        for (id, width) in [(a, 10), (b, 10)] {
+            let style = rig.ui.style_mut(id).unwrap();
+            (style.grow, style.width) = (0.0, Some(width));
+        }
+        rig.frame();
+        rig.ui.set_resizable(a, Resizable::Width);
+        rig.press(2, 8, 1);
+        for &x in path {
+            rig.motion(2, x, 1);
+            if frames {
+                rig.frame();
+            }
+        }
+        rig.release(2, path[path.len() - 1], 1);
+        rig.frame();
+        (rig.ui.rect(a).w, rig.ui.rect(b).w)
+    };
+    let steps = [9, 10, 11, 12, 13];
+    assert_eq!(sizes(&[13], false), (15, 5));
+    assert_eq!(sizes(&steps, false), (15, 5));
+    assert_eq!(sizes(&steps, true), (15, 5));
+    // the neighbour crushed to a column gets its size again on the way back
+    assert_eq!(sizes(&[19, 25, 8], false), (10, 10));
+    assert_eq!(sizes(&[19, 25, 11], true), (13, 7));
 }
 
 #[test]
@@ -393,4 +442,47 @@ fn a_widget_taken_out_under_the_pointer_comes_back_neither_hovered_nor_pressed()
     rig.frame();
 
     assert_eq!((rig.ui.store.hovered, rig.pressed()), (None, None));
+}
+
+/// Lets its child show in its first five columns only.
+struct Window;
+
+impl Styled for Window {}
+
+impl Widget<Pointing> for Window {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, Pointing>, _canvas: &mut Canvas<'_>) {}
+
+    fn child_clip(&self, rect: Rect) -> Option<Rect> {
+        Some(Rect::new(rect.x, rect.y, 5, rect.h))
+    }
+}
+
+#[test]
+fn what_an_ancestor_clips_away_cannot_be_hit() {
+    let app = Pointing::default();
+    let mut ui = Ui::new(20, 4);
+    let root = ui.root(Window);
+    // a grandchild: the clip is not its parent's
+    let middle = ui.add(root, Container::row());
+    ui.style_mut(middle).unwrap().grow = 1.0;
+    let pad = Pad { name: 'a', log: app.log.clone(), flags: GRAB, takes: false };
+    let a = ui.add(middle, pad);
+    ui.style_mut(a).unwrap().grow = 1.0;
+    let mut rig = Rig { app, ui, now: Duration::ZERO };
+    rig.frame();
+    assert_eq!(rig.ui.widget_at(&rig.app, 4, 1), Some(a.into()));
+    assert_ne!(rig.ui.widget_at(&rig.app, 5, 1), Some(a.into()));
+    assert!(rig.press(0, 5, 1).is_empty());
+    assert_eq!(rig.press(0, 4, 1), ["Press0 a"]);
+}
+
+#[test]
+fn widget_at_answers_what_is_on_screen_whoever_holds_the_mouse() {
+    let (mut rig, a, b) = Rig::two(GRAB);
+    rig.press(0, 2, 1);
+    assert_eq!(rig.ui.widget_at(&rig.app, 14, 1), Some(b.into()));
+    assert_eq!(rig.motion(0, 14, 1), ["Motion0 a"]);
+    assert_eq!(rig.pressed(), Some(a.into()));
 }

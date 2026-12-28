@@ -182,11 +182,12 @@ another frame asks for it by what changes: a timer, an animation, work or `watch
 *another* widget from `prepare` is seen: in this frame if that one is painted later, else in the
 next. Two widgets that ask for each other every time never go idle, as in the C#.
 
-Pictures need no subscriptions. `View` and `Cx` have `graphics()`: whether the terminal can
-draw them (it answers a moment after the start), the cell's size in pixels, and a count of how
-often the terminal forgot what it was sent. A picture widget returns those from `watch`, so a
-change repaints it, and its `prepare` sends again when the count differs from the one it sent
-under. One that is hidden at the time finds that out when it is next painted.
+Pictures need no subscriptions (docs/PICTURES.md). `ui.picture` and `ui.video` answer a handle,
+`canvas.picture` paints it, and the library sends the pixels, again when the terminal forgot
+them; a widget that shows a picture is painted anew by itself when that needs other cells.
+`View` has `graphics()`: how true pictures look in this terminal (it answers a moment after the
+start) and the cell's size in pixels. A widget that lays itself out by those returns them from
+`watch`. `crates/qxtui/examples/video.rs` is a whole player.
 
 ### Settings on a widget, and widgets of unknown type
 
@@ -252,22 +253,33 @@ All ported from `App.cs` as it is, rule for rule, since parity is whole screens:
   the app turns that off. Ancestors on both ends repaint and hear `descendant_focused`.
 - **Keys** go: the app's `key_preview`, overlays top down, Tab, the focused widget (not its
   parents, as in the C#), selection copy, the app's `on_key`.
+- **A tab strip** takes no focus of its own accord. An app that wants its tabs worked by keyboard
+  sets `focusable`; focused, it takes Left and Right (the tab beside, stopping at the ends), Home
+  and End, and Delete to close the selected tab where tabs are closable.
 - **Mouse**: a widget flagged `captures_mouse` gets every event from its press to the release;
   a release that never comes is ended by the next press or a plain hover; right drag resizes
   and right release opens the menu unless a widget takes the right button; wheel climbs to the
   first scrollable; double click is the same widget and element within the window, timed by
   the `Ui`'s clock; drag and drop carries a `Box<dyn Any>`.
-- **Overlays** are extra roots, each with its own cell buffer: `ui.open(widget, Overlay {
-  modal, backdrop, outside_closes, shadow, place }) -> Id<W>`, then `ui.close(id)` (destroy)
-  or `ui.hide(id)` (keep, to open again). Closing puts focus back where it was. A dimming or
-  clearing modal takes every key and freezes the painting below; a floating card passes on the
-  keys it has no use for. A click beside an overlay's box reaches what is under it. Entrance
-  and exit animate as in the C#. `ui.is_open(id)` is true from `open` to `close` or `hide`.
+- **Overlays** are extra roots, each with its own cell buffer: `ui.open(widget) -> Id<W>`, then
+  `ui.close(id)` (destroy) or `ui.hide(id)` (keep, `ui.show(id)` opens it again). What it does
+  as an overlay (hides the base, closes on a press beside it, shadow, entrance, raising) the
+  widget says in `overlay()`, its box in `overlay_box`, its body's place in `body_rect`.
+  Closing puts focus back where it was. A focused widget inside an overlay hears a key before
+  that overlay does; a dimming or clearing modal takes all that is left, so nothing behind it
+  hears one. A clearing one freezes the painting below; under a dimming one the page goes on
+  painting, faint; a floating card passes on the keys it has no use
+  for. A click beside an
+  overlay's box reaches what is under it. Entrance and exit animate as in the C#. `ui.is_open(id)`
+  is true from `open` to `close` or `hide`. A default
+  background inside an overlay's box is the theme's overlay ground (`Theme::overlay`, key
+  "overlay"; "none" leaves it see-through).
 - **An overlay opened by a widget** (`cx.ui.open`: a text field's suggestions, a menu bar's
   menu, a submenu, a dropdown) belongs to it. What the overlay says is offered to the owner's
   `child` first and climbs from the owner, and it is closed when the owner leaves. One opened
   by the app (`ui.open`) has no owner; a widget that wants a dialog to outlive it says so in a
-  message and lets the app open it.
+  message and lets the app open it. Hiding keeps the owner: `show` answers false while the
+  owner is off screen, and destroying the owner destroys what it opened.
 - **Tooltips, context menus and toasts** are overlays the `Ui` opens itself.
 
 ## Layout and repaint
@@ -465,7 +477,7 @@ fn child(&mut self, cx: &mut Cx<Edi, FindEvent>, from: WidgetId, e: &dyn Any) ->
 
 ```rust
 fn ask_delete(&self, ui: &mut Ui<Self>, path: PathBuf) {
-    let modal = ui.open_modal(
+    let modal = ui.open(
         Modal::new("Delete note")
             .line(format!("{} goes to the trash", path.display()))
             .chip("delete")
@@ -480,12 +492,17 @@ fn ask_delete(&self, ui: &mut Ui<Self>, path: PathBuf) {
 ```
 
 As in the C#, a chip (a click or its number) does not close the modal: the app does. Esc
-closes it and says `ModalEvent::Dismissed`. `open_modal` is `open` with a modal's options. A
-widget inside is added as its body, which gives the app its id to read when a chip is pressed:
+closes it and says `ModalEvent::Dismissed`. A
+widget inside is added as its body, which gives the app its id to read when a chip is pressed.
+Give it the rows (`body_rows`) and the focus: what it takes (a field's digits, say) presses no
+chip, and Esc still closes the modal unless the widget has its own use for it:
 
 ```rust
-let modal = ui.open_modal(Modal::new("Rename").chip("rename").chip("cancel"));
+let mut rename = Modal::new("Rename").chip("rename").chip("cancel");
+rename.body_rows = 1;
+let modal = ui.open(rename);
 let name = ui.add(modal, TextField::new());
+ui.focus(name);
 // Msg::Rename: let text = ui.get(name)?.text().to_owned();
 ```
 
@@ -604,14 +621,14 @@ What the two apps do with `App`, and where it is:
 | --- | --- |
 | `Focus`, `Focused`, `PushOverlay`, `PopOverlay`, `OverlayCount`, `SetRoot` | the same names on `Ui` and `cx.ui` (`open`, `close`) |
 | `Post`, `Invoke`, `Effect`, `OnMessage` | `sender`, `spawn`, `update` |
-| `KeyPreview`, `OnKey`, `OnKeyRelease`, `MousePreview`, `OnPaste`, `WidgetError`, `FocusChanged`, `CellSizeChanged`, `GraphicsAvailableChanged`, `GraphicsReset` | methods of `App`; a widget watches `graphics()` |
+| `KeyPreview`, `OnKey`, `OnKeyRelease`, `MousePreview`, `OnPaste`, `WidgetError`, `FocusChanged`, `CellSizeChanged`, `GraphicsAvailableChanged`, `GraphicsReset` | methods of `App`; a widget watches `graphics()`; nobody hears of a reset |
 | `IsOpen`, `OverlayAt` | `is_open`, `overlay_at` |
 | `InvalidateAll`, `RequestLayout`, `PasteIntoFocusedInput`, `Stats` | on `Ui` |
 | `ClipboardReader`, `ClipboardWriter`, `ExternalRunner` | `set_clipboard`, `set_runner`, per `Ui` |
-| `ToastPlacement`, `OverlayShadows`, `AnimateOverlays`, `KittyKeyboard`, `KittyGraphics`, target frame rate | settings on `Ui` |
+| `ToastPlacement`, `OverlayShadows`, `AnimateOverlays`, `KittyKeyboard`, `KittyGraphics` (`allow_pictures`), target frame rate | settings on `Ui` |
 | `Scheduler` | `after`, `every`, `animate` |
 | `Copy`, clipboard read and write, `Toast`, `BeginDrag`, `ScrollHint` | on `Ui` and `cx.ui` |
-| `SendGraphics`, `GraphicsAvailable`, cell pixel size | `send_graphics`, `graphics()` |
+| `SendGraphics`, `GraphicsAvailable`, cell pixel size | `ui.picture`, `ui.video`, `graphics()` |
 | `TryReadScreen`, `AfterFrame`, `BackWidth/Height`, `Pointer` | `screen_cell`, `after_frame`, `size`, `pointer` |
 | `RunExternal`, `Quit`, `Run`, `Wake` | the same |
 | xidian's `ITerminal` wrapper for Alt keys | wrap the `Terminal` trait |

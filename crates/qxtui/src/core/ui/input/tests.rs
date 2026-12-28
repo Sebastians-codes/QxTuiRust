@@ -230,6 +230,11 @@ fn a_disabled_widget_hears_nothing_is_passed_over_and_loses_the_focus() {
     rig.ui.focus(b);
     assert_eq!(rig.press(typed('x')).last().map(String::as_str), Some("app Char"));
     assert!(!rig.ui.send_key(&mut rig.app, b, &typed('x')));
+    // nor does switching something else on take it away
+    rig.ui.set_enabled(c, false);
+    rig.ui.focus(b);
+    rig.ui.set_enabled(c, true);
+    assert_eq!(rig.ui.focused(), Some(b.into()));
 }
 
 #[test]

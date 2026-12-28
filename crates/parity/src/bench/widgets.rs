@@ -4,14 +4,46 @@
 
 use qxtui::core::{App, Id, Node, Styled, Ui};
 use qxtui::layout::Direction;
-use qxtui::widgets::{Container, LabelText, LiveLabel};
+use qxtui::widgets::{Container, LabelText, LiveLabel, Split};
 
 use super::{Build, Scene};
 
 const WORDS: [&str; 7] = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta"];
 
-struct State {
+pub(super) struct State {
     texts: Vec<&'static str>,
+}
+
+impl State {
+    /// The change of the `one` scenes, on the wide tree.
+    pub(super) fn change_one(&mut self, frame: usize) {
+        self.texts[137] = WORDS[frame % WORDS.len()];
+    }
+}
+
+/// The wide tree, not yet framed.
+pub(super) fn wide(size: (i32, i32)) -> (State, Ui<State>) {
+    let (state, ui, _) = rooted(size);
+    (state, ui)
+}
+
+/// The wide tree and the column it stands in.
+pub(super) fn rooted((width, height): (i32, i32)) -> (State, Ui<State>, Id<Container>) {
+    let mut ui: Ui<State> = Ui::new(width, height);
+    let root = ui.root(Container::column());
+    let tree = ui.add(root, Container::column().grow(1.0));
+    rows(&mut ui, tree, height);
+    (State { texts: (0..1000).map(|i| WORDS[i % WORDS.len()]).collect() }, ui, root)
+}
+
+/// 50 rows of 20 labels, growing in height with the screen to cover it.
+fn rows(ui: &mut Ui<State>, tree: Id<Container>, height: i32) {
+    for r in 0..50 {
+        let row = ui.add(tree, Container::row().height(height / 50));
+        for c in 0..20 {
+            ui.add(row, label(r * 20 + c).grow(1.0));
+        }
+    }
 }
 
 impl App for State {
@@ -66,12 +98,7 @@ fn build(deep: bool, (width, height): (i32, i32), change: Change) -> Box<dyn Sce
             at = ui.add(at, next);
         }
     } else {
-        for r in 0..50 {
-            let row = ui.add(tree, Container::row().height(height / 50));
-            for c in 0..20 {
-                ui.add(row, label(r * 20 + c).grow(1.0));
-            }
-        }
+        rows(&mut ui, tree, height);
     }
     let mut app = State { texts: (0..count).map(|i| WORDS[i % WORDS.len()]).collect() };
     let mut out = Vec::with_capacity(1 << 20);
@@ -126,5 +153,47 @@ pub fn scenes() -> Vec<(String, Build)> {
             }
         }
     }
+    for (size, suffix) in [((200, 60), ""), ((600, 180), "-600x180")] {
+        for (what, drag) in [("steady", false), ("drag", true)] {
+            let build: Build = Box::new(move || split(size, drag));
+            scenes.push((format!("app-split-{what}{suffix}"), build));
+        }
+    }
     scenes
+}
+
+struct Parted {
+    app: State,
+    ui: Ui<State>,
+    out: Vec<u8>,
+    split: Id<Split>,
+    drag: bool,
+}
+
+impl Scene for Parted {
+    fn step(&mut self, frame: i32) -> &[u8] {
+        self.out.clear();
+        if self.drag {
+            Split::set_ratio(&mut self.ui, self.split, (20 + frame % 60) as f32 / 100.0);
+        }
+        self.ui.frame(&mut self.app, &mut self.out);
+        &self.out
+    }
+}
+
+/// Two panes of labels in rows, the line between them still or moving every frame.
+fn split((width, height): (i32, i32), drag: bool) -> Box<dyn Scene> {
+    let mut ui: Ui<State> = Ui::new(width, height);
+    let root = ui.root(Container::column());
+    let split = ui.add(root, Split::new(0.5).grow(1.0));
+    let (first, second) = Split::panes(&mut ui, split, Container::column(), Container::column());
+    for (p, pane) in [first, second].into_iter().enumerate() {
+        for i in 0..30 {
+            ui.add(pane, label(p * 30 + i).height(1));
+        }
+    }
+    let mut app = State { texts: (0..60).map(|i| WORDS[i % WORDS.len()]).collect() };
+    let mut out = Vec::with_capacity(1 << 20);
+    ui.frame(&mut app, &mut out);
+    Box::new(Parted { app, ui, out, split, drag })
 }

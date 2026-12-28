@@ -228,3 +228,50 @@ fn cutting_takes_the_selection_and_nothing_from_a_masked_field() {
     assert_eq!(field.cut(), Edit::Ignored);
     assert_eq!(field.text(), "hello world");
 }
+
+/// Wrapping one character at a time, for ASCII and characters a column or two wide.
+fn wrapped(text: &str, width: usize) -> Vec<std::ops::Range<usize>> {
+    let mut rows = Vec::new();
+    let (mut start, mut columns, mut blank) = (0, 0, None);
+    for (at, c) in text.char_indices() {
+        if c == '\n' {
+            rows.push(start..at);
+            (start, columns, blank) = (at + 1, 0, None);
+            continue;
+        }
+        let wide = |s: &str| s.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum::<usize>();
+        let w = wide(&text[at..at + c.len_utf8()]);
+        if columns + w > width && at > start {
+            let cut = match blank {
+                Some(blank) if blank > start && c != ' ' => blank,
+                _ => at,
+            };
+            rows.push(start..cut);
+            (start, columns, blank) = (cut, wide(&text[cut..at]), None);
+        }
+        columns += w;
+        if c == ' ' {
+            blank = Some(at + 1);
+        }
+    }
+    rows.push(start..text.len());
+    rows
+}
+
+#[test]
+fn long_texts_wrap_as_they_would_a_character_at_a_time() {
+    let pieces =
+        ["a", "word ", "a-much-longer-run-of-letters", " ", "  ", "中", "\n", "plain text "];
+    let mut seed = 7u32;
+    for round in 0..3000 {
+        let mut text = String::new();
+        for _ in 0..round % 23 {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            text.push_str(pieces[(seed >> 16) as usize % pieces.len()]);
+        }
+        let width = 2 + (seed >> 8) % 60;
+        let mut field = LineEdit::new(text.as_str());
+        let expected = wrapped(&text, width as usize);
+        assert_eq!(field.rows(width as i32), expected, "{text:?} at {width}");
+    }
+}

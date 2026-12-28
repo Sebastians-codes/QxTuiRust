@@ -17,6 +17,7 @@ const MOUSE: i32 = 32;
 const SOURCE: i32 = 64;
 const TAKES: i32 = 128;
 const SELECTS: i32 = 256;
+const SCROLLS: i32 = 512;
 
 pub fn told_key(k: &KeyEvent) -> String {
     format!(
@@ -91,6 +92,7 @@ impl Widget<Texts> for Control {
             clickable: self.bits & CLICK != 0,
             captures_mouse: self.bits & CAPTURES != 0,
             takes_right_button: self.bits & RIGHT_BUTTON != 0,
+            rests: false,
         }
     }
 
@@ -128,7 +130,12 @@ impl Widget<Texts> for Control {
                 if self.bits & SOURCE != 0 && self.from.is_some_and(|from| from != at) =>
             {
                 self.from = None;
-                let data = DragData { payload: Box::new(self.number), label: "d".into(), count: 1 };
+                let data = DragData {
+                    payload: Box::new(self.number),
+                    label: "d".into(),
+                    count: 1,
+                    lift: None,
+                };
                 let me = cx.ui.me();
                 cx.ui.begin_drag(me, data, at);
                 return true;
@@ -154,6 +161,11 @@ impl Widget<Texts> for Control {
             (true, false) => DropEffect::Move,
             (true, true) => DropEffect::Copy,
         }
+    }
+
+    fn drag_auto_scroll(&mut self, cx: &mut Heard<'_>, dir: i32) -> bool {
+        cx.app.say(format_args!("scroll {} {dir}", self.number));
+        self.take(SCROLLS)
     }
 
     fn drag_leave(&mut self, cx: &mut Heard<'_>, _drag: &Drag) {

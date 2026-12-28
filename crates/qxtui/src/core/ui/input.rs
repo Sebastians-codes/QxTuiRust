@@ -1,7 +1,11 @@
 //! Keys and focus: who has the keyboard, and who is offered a key.
 
+use super::menu::BarAsk;
 use super::*;
 use crate::terminal::{Key, KeyEvent, KeyKind};
+
+pub(super) const PASTE_ON: &[u8] = b"\x1b[?2004h";
+const PASTE_OFF: &[u8] = b"\x1b[?2004l";
 
 impl<A: App> Ui<A> {
     /// The widget with the keyboard.
@@ -17,6 +21,11 @@ impl<A: App> Ui<A> {
         }
     }
 
+    /// Has `id` give the keyboard up, if it has it by then, once what was said has been heard.
+    pub(crate) fn let_go(&mut self, id: WidgetId) {
+        self.let_go = Some(id);
+    }
+
     /// Takes the keyboard from whoever has it.
     pub fn blur(&mut self) {
         self.set_focus(None);
@@ -26,6 +35,17 @@ impl<A: App> Ui<A> {
     /// focused widget as any key does.
     pub fn tab_cycles_focus(&mut self, cycles: bool) {
         self.tab_cycles = cycles;
+    }
+
+    /// The keyboard goes back to where it was before an overlay or a drag, when nothing has
+    /// taken it since.
+    pub(super) fn give_focus_back(&mut self, before: Option<WidgetId>) {
+        if let Some(before) = before
+            && self.focused().is_none()
+            && self.store.find(before).is_some_and(|i| self.store.slots[i].flags & MOUNTED != 0)
+        {
+            self.set_focus(Some(before));
+        }
     }
 
     pub(super) fn set_focus(&mut self, to: Option<WidgetId>) {
@@ -117,33 +137,95 @@ impl<A: App> Ui<A> {
             self.hand_out_release(app, key);
             return;
         }
+        self.cancel_tooltip();
+        self.settle(app);
         if key.key == Key::Escape && self.dragging {
             self.end_cancelled(app);
             return;
         }
+        let mut at = self.previews.len();
+        while at > 0 {
+            at -= 1;
+            // one that used the key may have taken others off the screen
+            let Some(&id) = self.previews.get(at) else { continue };
+            if self.is_mounted(id) && self.ask(app, id, &mut BarAsk::Key(*key)) {
+                return;
+            }
+        }
         if self.with_app(app, |app, ui| app.key_preview(ui, key)) {
             return;
+        }
+        // The overlays hear it first, from the front. The one the focus is inside lets the
+        // focused widget have it before itself: a modal would swallow what a field types.
+        let inside = self.focused().and_then(|id| Some((id, self.overlay_around(id)?)));
+        let mut offered = None;
+        let mut layer = self.overlays.len();
+        while layer > 0 {
+            layer -= 1;
+            // one that took the key may have closed itself and others
+            if layer >= self.overlays.len() {
+                continue;
+            }
+            let root = self.store.id(self.overlays.root(layer));
+            if let Some((focused, around)) = inside
+                && around == root
+            {
+                // copying is the focused widget's too, before what would swallow the key
+                if self.key_to(app, focused, key) || self.edit_key(app, focused, key) {
+                    return;
+                }
+                offered = Some(focused);
+                if layer >= self.overlays.len() || self.store.id(self.overlays.root(layer)) != root
+                {
+                    continue;
+                }
+            }
+            if self.key_to(app, root, key) {
+                return;
+            }
         }
         if matches!(key.key, Key::Tab | Key::BackTab) && self.tab_cycles {
             self.cycle_focus(key.key == Key::BackTab);
             return;
         }
         if let Some(id) = self.focused()
-            && self.key_to(app, id, key)
+            && offered != Some(id)
+            && (self.key_to(app, id, key) || self.edit_key(app, id, key))
         {
-            return;
-        }
-        // select-all, as a control character or as a letter with Ctrl
-        let all =
-            key.key == Key::Char && (key.ch == '\u{1}' || key.ctrl && matches!(key.ch, 'a' | 'A'));
-        if all
-            && let Some(id) = self.focused()
-            && self.call(id, |w, ui| w.select_all(app, ui, id)) == Some(true)
-        {
-            self.invalidate(id);
             return;
         }
         self.with_app(app, |app, ui| app.on_key(ui, key));
+    }
+
+    /// Copy and select-all, as control characters or as letters with Ctrl, for what `id` left.
+    fn edit_key(&mut self, app: &mut A, id: WidgetId, key: &KeyEvent) -> bool {
+        if key.key != Key::Char {
+            return false;
+        }
+        let is = |control: char, letter: char| {
+            key.ch == control || key.ctrl && key.ch.eq_ignore_ascii_case(&letter)
+        };
+        if is('\u{3}', 'c') {
+            return self.copy_selection(app, id);
+        }
+        if is('\u{1}', 'a') && self.call(id, |w, ui| w.select_all(app, ui, id)) == Some(true) {
+            self.invalidate(id);
+            return true;
+        }
+        false
+    }
+
+    /// The root of the overlay `id` lies in, unless it is that root itself or in none.
+    fn overlay_around(&self, id: WidgetId) -> Option<WidgetId> {
+        let mut at = id;
+        while let Some(above) = self.parent(at) {
+            at = above;
+            let slot = self.store.find(at)?;
+            if self.overlays.layer_of(slot as u32).is_some() {
+                return Some(at);
+            }
+        }
+        None
     }
 
     /// To the focused widget, disabled or not, and past it to the app.
@@ -176,9 +258,33 @@ impl<A: App> Ui<A> {
     /// typed as keys.
     pub fn dispatch_paste(&mut self, app: &mut A, text: &str) -> bool {
         self.settle(app);
-        let taken = self.with_app(app, |app, ui| app.on_paste(ui, text));
+        let mut taken = self.with_app(app, |app, ui| app.on_paste(ui, text));
         self.settle(app);
+        if !taken && self.paste_into_inputs {
+            taken = self.paste_into_focused(app, text);
+        }
         taken
+    }
+
+    /// Pasted text for the focused widget; `false` when none has the keyboard or it takes no
+    /// pastes, so that [`App::on_paste`] can try this first and keep what is left.
+    pub fn paste_into_focused(&mut self, app: &mut A, text: &str) -> bool {
+        self.focused().is_some_and(|id| self.send_paste(app, id, text))
+    }
+
+    /// Has pastes arrive whole in the focused input, so that their line ends submit nothing.
+    /// Off from the start: a paste is then typed as keys.
+    pub fn paste_into_inputs(&mut self, on: bool) {
+        if self.paste_into_inputs == on {
+            return;
+        }
+        self.paste_into_inputs = on;
+        // an app that asked for pastes itself keeps getting them
+        if !self.modes.contains(&PASTE_ON)
+            && let Some(host) = &mut self.host
+        {
+            host.presenter.submit_control(if on { PASTE_ON } else { PASTE_OFF });
+        }
     }
 
     /// Pasted text for one widget; `true` when it takes pastes and used this one.

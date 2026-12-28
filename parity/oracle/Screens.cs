@@ -1,5 +1,9 @@
+using QxTui.Reactive;
 using QxTui.Terminal;
+using System.Collections;
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 using QxTui.Animation;
@@ -15,6 +19,14 @@ namespace Oracle;
 /// <code>
 /// add ID PARENT KIND W H GROW GAP PAD FG BG INSET "text"   KIND 0 row, 1 column, 2 label,
 ///     3 probe (paints nothing, owns timers, hears messages); W, H, BG -1 for none
+/// field ID PARENT W H GROW MULTI MASK "placeholder"   a text field; MASK "" for none
+/// value ID "text" | range ID START LENGTH
+/// tree ID PARENT W H GROW ROOT DESCEND BAR UNFOCUSED SCROLLOFF "empty" NODES
+///     NODES is a count and then, in preorder, each node's
+///     DEPTH KEY OPEN ROLE "glyph" GLYPHROLE "label" "detail"; -1 and "" for none
+/// kids ID KEY NODES (depths from 1) | open ID KEY 0|1 | label ID KEY "text"
+/// top ID                 the first row alone selected, and in view
+/// pick ID N KEY... | mark ID KEY 0|1 | clear ID | goto ID KEY | scroll ID N | move ID N
 /// remove ID | detach ID | attach PARENT ID | text ID "text"
 /// style ID W H GROW GAP | collapse ID 0|1 | enable ID 0|1
 /// resize W H            the terminal has a new size
@@ -34,6 +46,12 @@ namespace Oracle;
 /// resizable ID 0..3     no, width, height, both
 /// focus ID | blur | tabs 0|1
 /// input "bytes"         what the terminal sends, read by the next frame
+/// modal ID BACKDROP BODYROWS OUTSIDE PASS MAX OX OY FW FH FITW FITH "title" "lines" "chips"
+///     opens one; FW, FH, FITW -1 for none; lines apart by newlines, chips by '|'
+/// menu X Y "title" MAXROWS CENTERED SELECTABLE "items"   opens one, see Items
+/// menuof ID "items" | tooltip ID "text" | tipdelay MS
+/// close ID | hide ID | show ID | front ID            of an overlay
+/// overlays ANIMATE SHADOWS ATTOP
 /// frame                 runs one
 /// </code>
 /// A frame answers three parts: what happened since the last one, one line each, ending with the
@@ -43,6 +61,24 @@ internal static class Screens
 {
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_inbox")]
     private static extern ref ConcurrentQueue<object> Inbox(App app);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_Pointer")]
+    private static extern void SetPointer(App app, Point at);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_overlays")]
+    private static extern ref List<Widget> Overlays(App app);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "CycleFocus")]
+    private static extern void CycleFocus(App app, int dir);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "HandleSelectionKey")]
+    private static extern bool SelectionKey(App app, KeyEvent key, Widget focused);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_entering")]
+    private static extern ref Dictionary<Widget, float> Entering(App app);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_resizeSettleAt")]
+    private static extern ref TimeSpan? ResizeSettleAt(App app);
 
     private sealed record Do(string Line);
 
@@ -58,6 +94,34 @@ internal static class Screens
         }
     }
 
+    /// <summary>Opens a menu where it is clicked, as an app's own widget would.</summary>
+    private sealed class Opener : Widget
+    {
+        private readonly Func<MenuItem[]> _items;
+
+        public Opener(Func<MenuItem[]> items)
+        {
+            _items = items;
+            Clickable = true;
+        }
+
+        private ContextMenuPopup? _menu;
+
+        public override void OnClick(Point local)
+        {
+            _menu = new ContextMenuPopup(_items(), Rect.X + local.X, Rect.Y + local.Y, "");
+            App?.PushOverlay(_menu);
+        }
+
+        // as the port has it: what a widget opened goes when the widget does
+        public override void OnDetach()
+        {
+            if (_menu is { } menu) App?.PopOverlay(menu);
+        }
+
+        public override void Render(CellBuffer buffer) { }
+    }
+
     private sealed class World : IDisposable
     {
         private readonly Desk _desk;
@@ -67,6 +131,16 @@ internal static class Screens
         private readonly Dictionary<int, IDisposable> _timers = [];
         private readonly Dictionary<int, TaskCompletionSource<string>> _jobs = [];
         private readonly StringBuilder _log = new();
+        // what fields and trees said, apart from the rest: the port's are delivered later
+        private readonly List<string> _events = [];
+        private bool _unlit;
+        private static readonly FieldInfo HoverRow =
+            typeof(Widget).GetField("_hoverRowY", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        private readonly Dictionary<TreeNode, int> _keys = [];
+        private readonly Dictionary<int, TreeNode> _nodes = [];
+        private readonly Dictionary<int, string> _labels = [];
+        private readonly Dictionary<TreeNode, string> _details = [];
+        private readonly HashSet<Widget> _hidden = [];
         private int _attaches;
 
         public World(int width, int height)
@@ -76,6 +150,9 @@ internal static class Screens
             _widgets[0] = root;
             _desk = new Desk(width, height, root.Node);
             _desk.Terminal.Said = Say;
+            App.ClipboardWriter = text => _events.Add($"copy {Hex(text)}");
+            // no mouse has moved, so it is nowhere (parity/DIVERGENCES.md)
+            SetPointer(App, new Point(-1, -1));
             App.OnMessage<Do>(m =>
             {
                 Say($"update {m.Line}");
@@ -86,7 +163,7 @@ internal static class Screens
             App.KeyPreview = k =>
             {
                 Say($"preview {Control.Told(k)} {Held()}");
-                return k.Char == 'q';
+                return k.Char == 'q' || FocusedFirst(k);
             };
             App.OnKey = k =>
             {
@@ -112,6 +189,52 @@ internal static class Screens
 
         private App App => _desk.App;
 
+        /// <summary>The port lets a focused widget inside an overlay hear a key before that
+        /// overlay does (parity/DIVERGENCES.md). The original cannot be told to, so this does
+        /// the rest of its key routing in that order.</summary>
+        private bool FocusedFirst(KeyEvent key)
+        {
+            if (App.Focused is not { } focused) return false;
+            var stack = Overlays(App);
+            Widget? around = focused.Parent;
+            while (around is not null && !stack.Contains(around)) around = around.Parent;
+            if (around is null) return false;
+            var offered = false;
+            for (int i = stack.Count - 1; i >= 0; i--)
+            {
+                if (i >= stack.Count) continue;
+                var overlay = stack[i];
+                if (overlay == around)
+                {
+                    if (To(focused, key) || SelectionKey(App, key, focused)) return true;
+                    offered = true;
+                    if (i >= stack.Count || stack[i] != overlay) continue;
+                }
+                if (To(overlay, key)) return true;
+            }
+            if (key.Key is Key.Tab or Key.BackTab && App.TabCyclesFocus)
+            {
+                CycleFocus(App, key.Key == Key.Tab ? 1 : -1);
+                return true;
+            }
+            if (App.Focused is { } now && !(offered && now == focused) && To(now, key)) return true;
+            if (App.Focused is { } selectable && !(offered && selectable == focused)
+                && SelectionKey(App, key, selectable)) return true;
+            App.OnKey!(key);
+            return true;
+        }
+
+        private bool To(Widget widget, KeyEvent key)
+        {
+            if (!widget.IsEnabled) return false;
+            try { return widget.HandleKey(key); }
+            catch (Exception e)
+            {
+                App.WidgetError!(widget, e);
+                return true;
+            }
+        }
+
         private string Held()
         {
             var k = App.Keys;
@@ -126,6 +249,9 @@ internal static class Screens
         }
 
         private void Say(string what) => _log.Append(what).Append('\n');
+
+        private static string Hex(string text) =>
+            Convert.ToHexStringLower(Encoding.UTF8.GetBytes(text));
 
         private int Id(Widget widget) => _widgets.First(p => p.Value == widget).Key;
 
@@ -286,7 +412,14 @@ internal static class Screens
                 case "focus": App.Focus(_widgets[l.Int()]); break;
                 case "blur": App.Focus(null); break;
                 case "tabs": App.TabCyclesFocus = l.Bool(); break;
-                case "input": _desk.Terminal.Input(Encoding.UTF8.GetBytes(l.Text())); break;
+                case "input":
+                    // the original paints a tree for the pointer only when its row number
+                    // changes (parity/DIVERGENCES.md, "Tree view")
+                    if (!_unlit)
+                        foreach (var tree in _widgets.Values.OfType<TreeView>())
+                            HoverRow.SetValue(tree, int.MinValue);
+                    _desk.Terminal.Input(Encoding.UTF8.GetBytes(l.Text()));
+                    break;
                 case "break":
                 {
                     var probe = (Probe)_widgets[l.Int()];
@@ -294,8 +427,297 @@ internal static class Screens
                     probe.Invalidate();
                     break;
                 }
+                case "unlit": _unlit = true; break;
+                case "clipboard": _desk.Clipboard = l.Text(); break;
+                case "field": Field(l); break;
+                case "split": Split(l); break;
+                case "strip": Strip(l); break;
+                case "mbar": Bar(l); break;
+                case "mopen":
+                {
+                    int id = l.Int();
+                    ((MenuBar)_widgets[id]).Open(l.Int());
+                    break;
+                }
+                case "mmenus":
+                {
+                    int id = l.Int();
+                    ((MenuBar)_widgets[id]).SetMenus(Menus(l, _bars[id]));
+                    break;
+                }
+                case "mtitle":
+                {
+                    int id = l.Int(), menu = l.Int();
+                    _bars[id].Titles[menu] = l.Text();
+                    _widgets[id].Invalidate();
+                    break;
+                }
+                case "mbutton":
+                {
+                    int id = l.Int(), side = l.Int(), at = l.Int();
+                    var states = side == 0 ? _bars[id].Leading : _bars[id].Trailing;
+                    states[at][0] = (l.Int(), l.Bool());
+                    _widgets[id].Invalidate();
+                    break;
+                }
+                case "mstate":
+                {
+                    int id = l.Int();
+                    var bar = (MenuBar)_widgets[id];
+                    Say($"bar {id} open {bar.OpenIndex} tip {bar.HoveredTooltip}");
+                    break;
+                }
+                case "tabsel":
+                {
+                    int id = l.Int();
+                    _setting = true;
+                    _selected[id].Set(l.Int());
+                    _setting = false;
+                    break;
+                }
+                case "titles":
+                {
+                    int id = l.Int();
+                    var titles = _titles[id];
+                    titles.Clear();
+                    for (int n = l.Int(); n > 0; n--) titles.Add(l.Text());
+                    _widgets[id].Invalidate();
+                    break;
+                }
+                case "tabat":
+                {
+                    int id = l.Int(), x = l.Int();
+                    Say($"tab at {id} {x} {((TabStrip)_widgets[id]).TabAt(x)}");
+                    break;
+                }
+                case "ratio": ((Split)_widgets[l.Int()]).Ratio.Value = l.Int() / 100f; break;
+                case "mins":
+                {
+                    var split = (Split)_widgets[l.Int()];
+                    (split.MinFirst, split.MinSecond) = (l.Int(), l.Int());
+                    split.Invalidate();
+                    break;
+                }
+                case "dirty": _widgets[l.Int()].Invalidate(); break;
+                case "share":
+                {
+                    int at = l.Int();
+                    Say($"share {at} {BitConverter.SingleToInt32Bits(((Split)_widgets[at]).Ratio.Value)}");
+                    break;
+                }
+                case "at":
+                {
+                    // the mouse on a split's line, or `off` cells from it
+                    var split = (Split)_widgets[l.Int()];
+                    int along = l.Int(), off = l.Int(), code = l.Int();
+                    var first = split.Children[0].Rect;
+                    int x = split.Stacked ? split.Rect.X + along : first.Right + off;
+                    int y = split.Stacked ? first.Bottom + off : split.Rect.Y + along;
+                    _desk.Terminal.Input(Encoding.ASCII.GetBytes($"\e[<{code};{Math.Max(x, 0) + 1};{Math.Max(y, 0) + 1}M"));
+                    break;
+                }
+                case "value": ((TextField)_widgets[l.Int()]).SetText(l.Text()); break;
+                case "range":
+                {
+                    var field = (TextField)_widgets[l.Int()];
+                    field.Select(l.Int(), l.Int());
+                    break;
+                }
+                case "tree": Tree(l); break;
+                case "kids":
+                {
+                    var tree = (TreeView)_widgets[l.Int()];
+                    var node = _nodes[l.Int()];
+                    node.ClearChildren();
+                    Nodes(l, node);
+                    tree.Invalidate();
+                    break;
+                }
+                case "open":
+                {
+                    var tree = (TreeView)_widgets[l.Int()];
+                    _nodes[l.Int()].Expanded = l.Bool();
+                    tree.Invalidate();
+                    break;
+                }
+                case "label":
+                {
+                    var tree = (TreeView)_widgets[l.Int()];
+                    int key = l.Int();
+                    _labels[key] = l.Text();
+                    tree.Invalidate();
+                    break;
+                }
+                case "top":
+                {
+                    var tree = (TreeView)_widgets[l.Int()];
+                    var rows = tree.VisibleNodes;
+                    if (rows.Count == 0) tree.ClearSelection();
+                    else tree.SelectNodes([rows[0]]);
+                    tree.ScrollTo(0);
+                    break;
+                }
+                case "pick":
+                {
+                    var tree = (TreeView)_widgets[l.Int()];
+                    var nodes = new TreeNode[l.Int()];
+                    for (int i = 0; i < nodes.Length; i++) nodes[i] = _nodes[l.Int()];
+                    tree.SelectNodes(nodes);
+                    break;
+                }
+                case "mark":
+                {
+                    var tree = (TreeView)_widgets[l.Int()];
+                    tree.SetMarked(_nodes[l.Int()], l.Bool());
+                    break;
+                }
+                case "clear": ((TreeView)_widgets[l.Int()]).ClearSelection(); break;
+                case "goto":
+                {
+                    var tree = (TreeView)_widgets[l.Int()];
+                    tree.ScrollToNode(_nodes[l.Int()]);
+                    break;
+                }
+                case "scroll":
+                {
+                    var tree = (TreeView)_widgets[l.Int()];
+                    tree.ScrollBy(l.Int());
+                    break;
+                }
+                case "move":
+                {
+                    var tree = (TreeView)_widgets[l.Int()];
+                    tree.MoveCursorBy(l.Int());
+                    break;
+                }
+                case "modal": OpenModal(l); break;
+                case "menu":
+                {
+                    int x = l.Int(), y = l.Int();
+                    string title = l.Text();
+                    int most = l.Int();
+                    bool centered = l.Bool(), selectable = l.Bool();
+                    App.PushOverlay(new ContextMenuPopup(Items(l.Text()), x, y, title)
+                    {
+                        MaxRows = most < 0 ? null : most,
+                        Centered = centered,
+                        Selectable = selectable,
+                    });
+                    break;
+                }
+                case "menuof":
+                {
+                    var w = _widgets[l.Int()];
+                    string items = l.Text();
+                    w.MenuAt = at => [new MenuItem($"{at.X},{at.Y}", Act: () => Say("picked at")), .. Items(items)];
+                    break;
+                }
+                case "tooltip":
+                {
+                    var w = _widgets[l.Int()];
+                    string text = l.Text();
+                    w.Tooltip = text.Length == 0 ? null : text;
+                    break;
+                }
+                case "tipdelay": App.TooltipDelayMs = l.Int(); break;
+                case "close":
+                {
+                    var w = _widgets[l.Int()];
+                    if (Overlays(App).Contains(w) || _hidden.Remove(w))
+                    {
+                        Forget(w);
+                        if (Overlays(App).Contains(w)) App.PopOverlay(w);
+                    }
+                    break;
+                }
+                case "hide":
+                {
+                    var w = _widgets[l.Int()];
+                    if (!Overlays(App).Contains(w)) break;
+                    App.PopOverlay(w, dispose: false);
+                    _hidden.Add(w);
+                    break;
+                }
+                case "show":
+                {
+                    var w = _widgets[l.Int()];
+                    if (_hidden.Remove(w)) App.PushOverlay(w);
+                    break;
+                }
+                case "front": App.BringToFront(_widgets[l.Int()]); break;
+                case "overlays":
+                    App.AnimateOverlays = l.Bool();
+                    App.OverlayShadows = l.Bool();
+                    App.OverlaysAtTop = l.Bool();
+                    App.RequestLayout();
+                    break;
+                case "shading":
+                {
+                    bool soft = l.Bool(), tinted = l.Bool();
+                    App.Theme = App.Theme with
+                    {
+                        ShadowStyle = soft ? ShadowStyle.Soft : ShadowStyle.Block,
+                        Shadow = tinted ? App.Theme.Border : null,
+                    };
+                    break;
+                }
                 default: throw new ArgumentException(l.Verb);
             }
+        }
+
+        private MenuItem[] Items(string spec) => [.. spec.Split('|').Select(Item)];
+
+        /// <summary>"-" a separator; else the label, with '!' before it when disabled, '>' after
+        /// it for a submenu of two, ";hint" and "*k" for a key.</summary>
+        private MenuItem Item(string spec)
+        {
+            if (spec == "-") return MenuItem.Separator;
+            char? key = null;
+            string? hint = null;
+            if (spec.IndexOf('*') is var star and >= 0) (spec, key) = (spec[..star], spec[star + 1]);
+            if (spec.IndexOf(';') is var semi and >= 0) (spec, hint) = (spec[..semi], spec[(semi + 1)..]);
+            bool enabled = !spec.StartsWith('!');
+            if (!enabled) spec = spec[1..];
+            if (spec.EndsWith('>'))
+            {
+                string label = spec[..^1];
+                return new MenuItem(label, Enabled: enabled, Hint: hint, Key: key)
+                {
+                    Submenu = [Item($"{label}a"), Item($"{label}b longer")],
+                };
+            }
+            string picked = spec;
+            return new MenuItem(spec, Act: () => Say($"picked {picked}"), Enabled: enabled, Hint: hint, Key: key);
+        }
+
+        private void OpenModal(Line l)
+        {
+            int id = l.Int();
+            var backdrop = (ModalBackdrop)l.Int();
+            int rows = l.Int();
+            bool outside = l.Bool(), pass = l.Bool(), max = l.Bool();
+            int ox = l.Int(), oy = l.Int(), fw = l.Int(), fh = l.Int(), fitW = l.Int(), fitH = l.Int();
+            string title = l.Text(), text = l.Text(), labels = l.Text();
+            string[] lines = text.Length == 0 ? [] : text.Split('\n');
+            var chips = labels.Length == 0
+                ? []
+                : labels.Split('|').Select((label, i) => new ChipAction(label, Act: () => Say($"chip {id} {i}"))).ToArray();
+            var modal = new Modal(title, () => lines, dim: backdrop != ModalBackdrop.None, chips: chips, backdrop: backdrop)
+            {
+                BodyRows = rows,
+                OutsideClickCloses = outside,
+                PassKeys = pass,
+                Maximized = max,
+                OffsetX = ox,
+                OffsetY = oy,
+                ForceW = fw < 0 ? null : fw,
+                ForceH = fh < 0 ? null : fh,
+            };
+            if (fitW >= 0) modal.FitBody = () => (fitW, fitH);
+            modal.Moved += () => Say($"modal moved {id}");
+            _widgets[id] = modal;
+            _texts[id] = "";
+            App.PushOverlay(modal);
         }
 
         /// <summary>Ends a job and waits for what it posts, which may come from its thread:
@@ -323,13 +745,277 @@ internal static class Screens
                 2 => new Label(() => _texts[id], fg, bg < 0 ? null : (ThemeRole)bg) { Inset = inset },
                 3 => new Probe(),
                 4 => new Control(id, Say, Id),
+                5 => new Opener(() => Items(_texts[id])),
                 _ => new Container(),
             };
             if (kind != 2) w.Node.Direction = kind == 1 ? FlexDirection.Column : FlexDirection.Row;
             Size(w, width, height, grow, gap);
             w.Node.PadX = pad;
             _widgets[id] = w;
-            _widgets[parent].AddChild(w);
+            if (_widgets[parent] is Modal modal) modal.Body = w;
+            else _widgets[parent].AddChild(w);
+        }
+
+        private readonly Dictionary<int, List<string>> _titles = [];
+        private readonly Dictionary<int, BarState> _bars = [];
+        private readonly Dictionary<int, Signal<int>> _selected = [];
+        // the script's own selecting is no news
+        private bool _setting;
+
+        private void Strip(Line l)
+        {
+            int id = l.Int(), parent = l.Int();
+            int width = l.Int(), height = l.Int(), grow = l.Int();
+            bool closable = l.Bool(), addable = l.Bool(), movable = l.Bool(), dragOut = l.Bool();
+            bool focusable = l.Bool(), tips = l.Bool(), accepts = l.Bool();
+            var titles = new List<string>();
+            for (int n = l.Int(); n > 0; n--) titles.Add(l.Text());
+            var selected = new Signal<int>(0);
+            int was = 0;
+            selected.Subscribe(i =>
+            {
+                // the wheel over a strip with no tabs selects -1 here, and nothing in the port
+                // (parity/DIVERGENCES.md)
+                if (i < 0)
+                {
+                    selected.Set(was);
+                    return;
+                }
+                if (!_setting && i != was) _events.Add($"tab selected {id} {i}");
+                was = i;
+            });
+            var strip = new TabStrip(selected, () => titles) { DragOut = dragOut, Focusable = focusable };
+            if (closable)
+                strip.Closed = i =>
+                {
+                    if ((uint)i >= (uint)titles.Count) return;
+                    _events.Add($"tab closed {id} {i}");
+                    titles.RemoveAt(i);
+                };
+            if (addable) strip.Added = () => _events.Add($"tab added {id}");
+            if (movable)
+                strip.Moved = (from, to) =>
+                {
+                    _events.Add($"tab moved {id} {from} {to}");
+                    var title = titles[from];
+                    titles.RemoveAt(from);
+                    titles.Insert(to, title);
+                };
+            if (tips)
+                strip.TooltipOf = item => (int)item < titles.Count ? $"tip {titles[(int)item]}" : null;
+            if (accepts)
+            {
+                strip.Accepts = s => s.Payload is TabDrag ? DropEffect.Copy : DropEffect.None;
+                strip.DroppedAt = (s, slot) => _events.Add($"tab dropped {id} {slot}");
+            }
+            Size(strip, width, height, grow, 0);
+            _texts[id] = "";
+            _titles[id] = titles;
+            _selected[id] = selected;
+            _widgets[id] = strip;
+            _widgets[parent].AddChild(strip);
+        }
+
+        private void Bar(Line l)
+        {
+            int id = l.Int(), parent = l.Int();
+            int width = l.Int(), height = l.Int(), grow = l.Int();
+            bool hover = l.Bool(), shortcuts = l.Bool(), search = l.Bool();
+            string text = l.Text();
+            var state = new BarState();
+            var leading = Buttons(l, id, "lead", state.Leading);
+            var trailing = Buttons(l, id, "trail", state.Trailing);
+            var bar = new MenuBar(Menus(l, state))
+            {
+                OpenOnHover = hover,
+                Shortcuts = shortcuts,
+                Leading = leading,
+                Trailing = trailing,
+            };
+            if (search)
+            {
+                bar.Search = () => text;
+                bar.SearchClicked = () => _events.Add($"bar search {id}");
+            }
+            Size(bar, width, height, grow, 0);
+            _texts[id] = "";
+            _bars[id] = state;
+            _widgets[id] = bar;
+            _widgets[parent].AddChild(bar);
+        }
+
+        private sealed class BarState
+        {
+            public readonly List<string> Titles = [];
+            public readonly List<(int On, bool Enabled)[]> Leading = [], Trailing = [];
+        }
+
+        private BarButton[] Buttons(Line l, int id, string side, List<(int On, bool Enabled)[]> states)
+        {
+            var buttons = new BarButton[l.Int()];
+            for (int i = 0; i < buttons.Length; i++)
+            {
+                string icon = l.Text(), off = l.Text(), tip = l.Text();
+                int at = i;
+                (int On, bool Enabled)[] state = [(l.Int(), l.Bool())];
+                states.Add(state);
+                buttons[i] = new BarButton(icon, () => _events.Add($"bar {side} {id} {at}"), tip.Length > 0 ? tip : null)
+                {
+                    IconOff = off.Length > 0 ? off : null,
+                    IsOn = state[0].On < 0 ? null : () => state[0].On > 0,
+                    IsEnabled = () => state[0].Enabled,
+                };
+            }
+            return buttons;
+        }
+
+        /// <summary>A menu whose title changes is the one Alt and a letter do not open: it has
+        /// its title from a function.</summary>
+        private Menu[] Menus(Line l, BarState state)
+        {
+            var menus = new Menu[l.Int()];
+            state.Titles.Clear();
+            for (int i = 0; i < menus.Length; i++)
+            {
+                string title = l.Text();
+                bool tag = l.Bool(), letter = l.Bool();
+                string items = l.Text();
+                int at = i;
+                state.Titles.Add(title);
+                menus[i] = new Menu(title)
+                {
+                    Tag = tag,
+                    TitleSource = letter ? null : () => state.Titles[at],
+                    ItemsSource = () => Items(items),
+                };
+            }
+            return menus;
+        }
+
+        private void Split(Line l)
+        {
+            int id = l.Int(), parent = l.Int();
+            int width = l.Int(), height = l.Int(), grow = l.Int();
+            bool stacked = l.Bool();
+            float ratio = l.Int() / 100f;
+            int minFirst = l.Int(), minSecond = l.Int();
+            bool focusable = l.Bool();
+            Widget Pane()
+            {
+                int pane = l.Int();
+                var box = new Container();
+                box.Node.Direction = l.Bool() ? FlexDirection.Column : FlexDirection.Row;
+                _texts[pane] = "";
+                _widgets[pane] = box;
+                return box;
+            }
+            var first = Pane();
+            var second = Pane();
+            var split = new Split(first, second, ratio, stacked)
+            {
+                MinFirst = minFirst,
+                MinSecond = minSecond,
+                Focusable = focusable,
+            };
+            Size(split, width, height, grow, 1);
+            _texts[id] = "";
+            _widgets[id] = split;
+            _widgets[parent].AddChild(split);
+        }
+
+        private void Field(Line l)
+        {
+            int id = l.Int(), parent = l.Int();
+            int width = l.Int(), height = l.Int(), grow = l.Int();
+            var field = new TextField { Multiline = l.Bool() };
+            string mask = l.Text();
+            if (mask.Length > 0) field.Mask = mask[0];
+            string hint = l.Text();
+            if (hint.Length > 0) field.Placeholder = hint;
+            // the port's field has no edit menu yet
+            field.MenuAt = null;
+            field.Changed += text => _events.Add($"changed {id} {Hex(text)}");
+            field.Submitted += text => _events.Add($"submitted {id} {Hex(text)}");
+            Size(field, width, height, grow, 0);
+            _widgets[id] = field;
+            _widgets[parent].AddChild(field);
+        }
+
+        private void Tree(Line l)
+        {
+            int id = l.Int(), parent = l.Int();
+            int width = l.Int(), height = l.Int(), grow = l.Int();
+            bool showRoot = l.Bool(), descend = l.Bool(), bar = l.Bool(), unfocused = l.Bool();
+            int scrollOff = l.Int();
+            string empty = l.Text();
+            int count = l.Int();
+            var root = Node(l);
+            var tree = new TreeView(root)
+            {
+                ShowRoot = showRoot,
+                MarkDescendants = descend,
+                ShowScrollbar = bar,
+                CursorVisibleUnfocused = unfocused,
+                ScrollOff = scrollOff,
+                EmptyText = empty.Length > 0 ? empty : null,
+                Detail = n => _details.GetValueOrDefault(n),
+                HighlightHoverRow = !_unlit,
+                // the port's tree opens no folder under a drag yet
+                DragExpandDelay = TimeSpan.Zero,
+                NodeDragOver = (_, node) =>
+                    node is not null && _keys[node] % 2 == 0 ? DropEffect.Move : DropEffect.None,
+            };
+            tree.NodeDropped = (_, node, effect) =>
+                _events.Add($"dropped {id} {(node is null ? -1 : _keys[node])} {(int)effect}");
+            tree.Activated += node => _events.Add($"activated {id} {_keys[node]}");
+            tree.DoubleClicked += node => _events.Add($"double clicked {id} {_keys[node]}");
+            tree.Toggled += node => _events.Add($"toggled {id} {_keys[node]}");
+            tree.SelectionChanged += node => _events.Add($"selection {id} {_keys[node]}");
+            Under(l, root, count - 1);
+            Size(tree, width, height, grow, 0);
+            _widgets[id] = tree;
+            _widgets[parent].AddChild(tree);
+        }
+
+        private void Nodes(Line l, TreeNode top) => Under(l, top, l.Int());
+
+        /// <summary><paramref name="count"/> nodes under <paramref name="top"/>, each a
+        /// child of the last one a level up.</summary>
+        private void Under(Line l, TreeNode top, int count)
+        {
+            var path = new List<TreeNode> { top };
+            for (int i = 0; i < count; i++)
+            {
+                var node = Node(l, out int depth);
+                path.RemoveRange(depth, path.Count - depth);
+                path[^1].Add(node);
+                path.Add(node);
+            }
+        }
+
+        private TreeNode Node(Line l) => Node(l, out _);
+
+        private TreeNode Node(Line l, out int depth)
+        {
+            depth = l.Int();
+            int key = l.Int();
+            bool open = l.Bool();
+            int role = l.Int();
+            string glyph = l.Text();
+            int glyphRole = l.Int();
+            _labels[key] = l.Text();
+            string detail = l.Text();
+            var node = new TreeNode(() => _labels[key])
+            {
+                Expanded = open,
+                Role = role < 0 ? null : (ThemeRole)role,
+                Glyph = glyph.Length > 0 ? glyph : null,
+                GlyphRole = glyphRole < 0 ? null : (ThemeRole)glyphRole,
+            };
+            _nodes[key] = node;
+            _keys[node] = key;
+            if (detail.Length > 0) _details[node] = detail;
+            return node;
         }
 
         private static void Size(Widget w, int width, int height, int grow, int gap)
@@ -346,11 +1032,58 @@ internal static class Screens
             foreach (var child in _widgets.Values.Where(c => c.Parent == w).ToArray()) Forget(child);
         }
 
+        /// <summary>Whether anything animates as the port has it: the original also runs out,
+        /// with nothing left to draw, the entrance of an overlay closed while opening, the fold
+        /// of one a resize dropped, and the flash of a widget a click destroyed.</summary>
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, "QxTui.Animation.AnimationScheduler", "QxTui")]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.All, "QxTui.Animation.AnimationScheduler.Running", "QxTui")]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.NonPublicFields, typeof(App))]
+        private bool Animating()
+        {
+            const BindingFlags any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            var ghosts = (ICollection)typeof(App).GetField("_ghosts", any)!.GetValue(App)!;
+            // entrances and folds are counted by what they still draw
+            if (Entering(App).Count > 0 || ghosts.Count > 0) return true;
+            var running = typeof(AnimationScheduler).GetField("_running", any)!.GetValue(App.Scheduler)!;
+            foreach (var run in (IEnumerable)running)
+            {
+                var type = run.GetType();
+                T Read<T>(string name) => type.GetProperty(name, any) is { } property
+                    ? (T)property.GetValue(run)!
+                    : (T)type.GetField(name, any)!.GetValue(run)!;
+                if (Read<bool>("Discrete") || Read<bool>("Cancelled")) continue;
+                var target = Read<Action<float>>("Write").Target;
+                var lasts = Read<TimeSpan>("Duration");
+                var easing = Read<Easing>("Easing");
+                // the app's own tweens, not a widget's
+                if (target is not Widget && (lasts == App.OverlayEntrance && easing == Easing.OutCubic
+                    || lasts == App.OverlayExit && easing == Easing.InQuad)) continue;
+                if (target is Widget widget && lasts == TimeSpan.FromMilliseconds(120)
+                    && Destroyed(widget)) continue;
+                return true;
+            }
+            return false;
+        }
+
+        private bool Destroyed(Widget widget)
+        {
+            if (_removed.Contains(widget)) return true;
+            while (widget.Parent is { } parent) widget = parent;
+            return widget is Modal or ContextMenuPopup
+                && !Overlays(App).Contains(widget) && !_hidden.Contains(widget);
+        }
+
         public void Frame(Reply r)
         {
             App.RunFrame();
-            var next = App.Scheduler.NextDiscreteDeadline() is { } at ? $"{(long)at.TotalMilliseconds}" : "-";
-            Say($"next {next} animating {(App.Scheduler.HasContinuousActive ? 1 : 0)}");
+            foreach (var said in _events) Say(said);
+            _events.Clear();
+            // the drag's timer runs all along here, in the port only at an edge
+            // a resize settling is a frame due too, which the original keeps apart from its timers
+            var due = new[] { App.Scheduler.NextDiscreteDeadline(), ResizeSettleAt(App) }.Min();
+            var next = App.Drag is not null ? "drag"
+                : due is { } at ? $"{(long)at.TotalMilliseconds}" : "-";
+            Say($"next {next} animating {(Animating() ? 1 : 0)}");
             r.Add(_log.ToString());
             r.Add(_desk.Terminal.Written.WrittenSpan);
             r.Add(Buffers.Dump(App.Back));

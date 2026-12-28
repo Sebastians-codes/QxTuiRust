@@ -1,4 +1,5 @@
 using System.Buffers;
+using QxTui.Animation;
 using QxTui.Core;
 using QxTui.Layout;
 using QxTui.Terminal;
@@ -38,7 +39,42 @@ internal static class BenchWidgets
                 scenes[$"app-{name}-churn{suffix}"] = () => Run(Churn);
             }
         }
+        foreach (var (width, height, suffix) in new[] { (200, 60, ""), (600, 180, "-600x180") })
+        {
+            scenes[$"app-split-steady{suffix}"] = () => OfSplit(width, height, drag: false);
+            scenes[$"app-split-drag{suffix}"] = () => OfSplit(width, height, drag: true);
+        }
         return scenes;
+    }
+
+    /// <summary>Two panes of labels in rows, the line between them still or moving every
+    /// frame.</summary>
+    private static Step OfSplit(int width, int height, bool drag)
+    {
+        var s = new State { Root = Column(), Texts = new string[60] };
+        for (int i = 0; i < s.Texts.Length; i++) s.Texts[i] = Words[i % Words.Length];
+        var panes = new[] { Column(), Column() };
+        for (int p = 0; p < 2; p++)
+            for (int i = 0; i < 30; i++)
+            {
+                var label = Reads(s, p * 30 + i);
+                label.Node.Height = 1;
+                panes[p].AddChild(label);
+            }
+        var split = new Split(panes[0], panes[1]);
+        split.Node.Grow = 1;
+        s.Root.AddChild(split);
+        s.Term.Resize(width, height);
+        s.Term.ConsumeResize();
+        s.App = new App(s.Term, s.Root.Node, targetFps: 60, time: s.Clock, asyncPresenting: false);
+        Settle(s.App, s.Clock);
+        return frame =>
+        {
+            s.Term.Written.ResetWrittenCount();
+            if (drag) split.Ratio.Value = (20 + frame % 60) / 100f;
+            s.App.RunFrame();
+            return s.Term.Written.WrittenSpan;
+        };
     }
 
     private static readonly string[] Words = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta"];
@@ -63,16 +99,18 @@ internal static class BenchWidgets
             return resized;
         }
 
-        public bool TryReadInput(out byte b) { b = 0; return false; }
+        public readonly Queue<byte> Input = new();
+        public bool TryReadInput(out byte b) => Input.TryDequeue(out b);
         public void Write(ReadOnlySpan<byte> bytes) => Written.Write(bytes);
         public void Enter() { }
         public void Exit() { }
         public void Dispose() { }
     }
 
-    private sealed class State
+    internal sealed class State
     {
         public readonly Sink Term = new();
+        public readonly VirtualTimeSource Clock = new();
         public string[] Texts = [];
         public int One;
         public Container Root = null!;
@@ -96,7 +134,7 @@ internal static class BenchWidgets
 
     private static Label Reads(State s, int i) => new(() => s.Texts[i]);
 
-    private static State Build(bool deep, int width, int height)
+    internal static State Build(bool deep, int width, int height)
     {
         var s = new State { Root = Column() };
         var tree = Column();
@@ -140,7 +178,7 @@ internal static class BenchWidgets
         for (int i = 0; i < s.Texts.Length; i++) s.Texts[i] = Words[i % Words.Length];
         s.Term.Resize(width, height);
         s.Term.ConsumeResize();
-        s.App = new App(s.Term, s.Root.Node, targetFps: 60, asyncPresenting: false);
+        s.App = new App(s.Term, s.Root.Node, targetFps: 60, time: s.Clock, asyncPresenting: false);
         return s;
     }
 
@@ -171,10 +209,19 @@ internal static class BenchWidgets
         s.Extra = panel;
     }
 
+    /// <summary>The first frame, and the repaint it owes a moment after the first size, which
+    /// would else fall among the timed frames of a slow scene.</summary>
+    internal static void Settle(App app, VirtualTimeSource clock)
+    {
+        app.RunFrame();
+        clock.Advance(TimeSpan.FromSeconds(1));
+        app.RunFrame();
+    }
+
     private static Step Of(bool deep, int width, int height, Action<State, int> change)
     {
         var s = Build(deep, width, height);
-        s.App.RunFrame();
+        Settle(s.App, s.Clock);
         return frame =>
         {
             s.Term.Written.ResetWrittenCount();

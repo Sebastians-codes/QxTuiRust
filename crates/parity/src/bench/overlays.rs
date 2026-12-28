@@ -1,0 +1,162 @@
+//! Frames with an overlay over the wide tree of the whole-app scenes:
+//! parity/oracle/BenchOverlays.cs. Each runs at 200x60, 600x180 and 1920x540.
+//!
+//! The `look-` scenes are `overlay-` scenes in the port's own look. The original has another,
+//! so they have no twin and no hash to agree on: they are read against earlier runs of the
+//! port, with the original's time for its `overlay-` scene beside them.
+
+use qxtui::Point;
+use qxtui::core::{ContextMenu, Id, MenuItem, OverlaySettings, Ui};
+use qxtui::terminal::KeyParser;
+use qxtui::widgets::{Backdrop, Modal};
+
+use super::widgets::{State, wide};
+use super::{Build, Scene};
+
+struct Frames<F> {
+    app: State,
+    ui: Ui<State>,
+    out: Vec<u8>,
+    change: F,
+}
+
+impl<F: FnMut(&mut State, &mut Ui<State>, usize)> Scene for Frames<F> {
+    fn step(&mut self, frame: i32) -> &[u8] {
+        self.out.clear();
+        (self.change)(&mut self.app, &mut self.ui, frame as usize);
+        self.ui.frame(&mut self.app, &mut self.out);
+        &self.out
+    }
+}
+
+fn scene<F>(size: (i32, i32), open: fn(&mut Ui<State>) -> F) -> Box<dyn Scene>
+where
+    F: FnMut(&mut State, &mut Ui<State>, usize) + 'static,
+{
+    // the hashes are compared with a program that has the plain look only
+    scene_in(size, true, open)
+}
+
+fn scene_in<F>(
+    size: (i32, i32),
+    original_look: bool,
+    open: fn(&mut Ui<State>) -> F,
+) -> Box<dyn Scene>
+where
+    F: FnMut(&mut State, &mut Ui<State>, usize) + 'static,
+{
+    let (mut app, mut ui) = wide(size);
+    ui.set_overlay_settings(OverlaySettings { original_look, ..ui.overlay_settings() });
+    let change = open(&mut ui);
+    let mut out = Vec::with_capacity(1 << 20);
+    ui.frame(&mut app, &mut out);
+    Box::new(Frames { app, ui, out, change })
+}
+
+fn modal(backdrop: Backdrop) -> Modal<State> {
+    Modal::new("confirm")
+        .backdrop(backdrop)
+        .line("Delete the three files you selected?")
+        .line("They go to the trash and can be taken back.")
+        .chip("delete")
+        .chip("cancel")
+}
+
+fn float(ui: &mut Ui<State>) -> Id<Modal<State>> {
+    ui.open(modal(Backdrop::None))
+}
+
+pub fn scenes() -> Vec<(String, Build)> {
+    let mut scenes = Vec::new();
+    for (size, suffix) in [((200, 60), ""), ((600, 180), "-600x180"), ((1920, 540), "-1920x540")] {
+        let mut add = |what: &str, build: fn((i32, i32)) -> Box<dyn Scene>| {
+            let build: Build = Box::new(move || build(size));
+            scenes.push((format!("overlay-{what}{suffix}"), build));
+        };
+        add("still", |size| {
+            scene(size, |ui| {
+                ui.open(modal(Backdrop::Dim));
+                |_: &mut State, _: &mut Ui<State>, _| {}
+            })
+        });
+        // a floating window over a screen that changes
+        add("over", |size| {
+            scene(size, |ui| {
+                float(ui);
+                change_one
+            })
+        });
+        // a modal hides what changes
+        add("under", |size| {
+            scene(size, |ui| {
+                ui.open(modal(Backdrop::Dim));
+                change_one
+            })
+        });
+        let mut look = |what: &str, build: fn((i32, i32)) -> Box<dyn Scene>| {
+            let build: Build = Box::new(move || build(size));
+            scenes.push((format!("look-{what}{suffix}"), build));
+        };
+        look("still", |size| {
+            scene_in(size, false, |ui| {
+                ui.open(modal(Backdrop::Dim));
+                |_: &mut State, _: &mut Ui<State>, _| {}
+            })
+        });
+        look("under", |size| {
+            scene_in(size, false, |ui| {
+                ui.open(modal(Backdrop::Dim));
+                change_one
+            })
+        });
+        let mut add = |what: &str, build: fn((i32, i32)) -> Box<dyn Scene>| {
+            let build: Build = Box::new(move || build(size));
+            scenes.push((format!("overlay-{what}{suffix}"), build));
+        };
+        add("move", |size| {
+            scene(size, |ui| {
+                let open = float(ui);
+                move |_: &mut State, ui: &mut Ui<State>, frame: usize| {
+                    ui.get_mut(open).expect("open").offset.x = frame as i32 % 40 - 20;
+                    ui.invalidate(open);
+                }
+            })
+        });
+        add("open", |size| {
+            scene(size, |ui| {
+                let mut settings = ui.overlay_settings();
+                settings.shadows = true;
+                ui.set_overlay_settings(settings);
+                let mut open = None;
+                move |_: &mut State, ui: &mut Ui<State>, _| match open.take() {
+                    None => open = Some(float(ui)),
+                    Some(open) => ui.close(open),
+                }
+            })
+        });
+        add("menu", |size| {
+            scene(size, |ui| {
+                let items = (0..30)
+                    .map(|i| {
+                        let mut item = MenuItem::new(format!("item {i}"), ());
+                        item.hint = Some("ctrl+x".into());
+                        item
+                    })
+                    .collect();
+                ui.open(ContextMenu::new(items, Point::new(10, 5)));
+                let mut parser = KeyParser::new();
+                move |app: &mut State, ui: &mut Ui<State>, _| {
+                    parser.feed(b"\x1b[B", 0);
+                    while let Some(key) = parser.read_key() {
+                        ui.dispatch_key(app, &key);
+                    }
+                }
+            })
+        });
+    }
+    scenes
+}
+
+fn change_one(app: &mut State, _ui: &mut Ui<State>, frame: usize) {
+    app.change_one(frame);
+}

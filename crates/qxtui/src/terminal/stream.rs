@@ -3,7 +3,7 @@
 //! whoever is on the far end, through a [`StreamHandle`].
 
 use std::io::{self, Write};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -224,6 +224,11 @@ impl Terminal for StreamTerminal {
         if input == Answer::Broken {
             self.shared.close(&self.shared.input_closed);
         }
+    }
+
+    fn fds(&self) -> [Option<BorrowedFd<'_>>; 3] {
+        let open = !self.suspended && !self.shared.input_closed.load(Ordering::SeqCst);
+        [Some(self.wake.fd()), open.then(|| self.input.as_fd()), None]
     }
 
     fn waker(&self) -> Waker {

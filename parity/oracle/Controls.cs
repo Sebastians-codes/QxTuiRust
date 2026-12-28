@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using QxTui.Core;
 using QxTui.Layout;
 using QxTui.Render;
@@ -11,7 +10,7 @@ namespace Oracle;
 internal sealed class Control(int id, Action<string> say, Func<Widget, int> number) : Widget
 {
     public const int Focus = 1, Click = 2, Captures = 4, RightButton = 8, Keys = 16, Mouse = 32,
-        Source = 64, Takes = 128, Selects = 256;
+        Source = 64, Takes = 128, Selects = 256, Scrolls = 512;
 
     public readonly int Number = id;
     private int _bits, _used;
@@ -26,12 +25,6 @@ internal sealed class Control(int id, Action<string> say, Func<Widget, int> numb
         TakesRightButton = (bits & RightButton) != 0;
     }
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_dragGhost")]
-    private static extern ref DragGhost? Ghost(App app);
-
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_needsLayout")]
-    private static extern ref bool NeedsLayout(App app);
-
     public static string Told(KeyEvent k) =>
         $"{(int)k.Key},{(int)k.Char},{B(k.Shift)},{B(k.Ctrl)},{B(k.Alt)},{(int)k.Kind}";
 
@@ -44,7 +37,7 @@ internal sealed class Control(int id, Action<string> say, Func<Widget, int> numb
     {
         var r = Rect;
         buffer.FillRect(r.X, r.Y, r.W, r.H, new Cell { Char = ' ', Fg = -1, Bg = -1 });
-        string state = $"{Number}{(Hovered ? 'h' : '-')}{(Pressed ? 'p' : '-')}{(Focused ? 'f' : '-')}{_used % 10}";
+        string state = $"{Number}{(Hovered ? 'h' : '-')}{(Pressed || FlashActive ? 'p' : '-')}{(Focused ? 'f' : '-')}{_used % 10}";
         buffer.WriteTextClipped(Clip, r.X, r.Y, state, fg: -1, bg: -1);
     }
 
@@ -88,16 +81,7 @@ internal sealed class Control(int id, Action<string> say, Func<Widget, int> numb
             _from = null;
             Invalidate();
             var app = App!;
-            bool laidOut = !NeedsLayout(app);
             if (app.BeginDrag(this, new DragData(Number, "d"), ev.X, ev.Y) is { } session) Follow(session);
-            // the ghost is not ported yet
-            if (Ghost(app) is { } ghost)
-            {
-                Ghost(app) = null;
-                app.PopOverlay(ghost);
-            }
-            // nor may its coming and going lay the screen out again
-            if (laidOut) NeedsLayout(app) = false;
             return true;
         }
         return Use(Mouse);
@@ -118,6 +102,12 @@ internal sealed class Control(int id, Action<string> say, Func<Widget, int> numb
 
     public override void Drop(DragSession session, Point local, DropEffect effect) =>
         say($"drop {Number} {session.Payload} {local.X},{local.Y} {(int)effect}");
+
+    public override bool DragAutoScroll(int dir)
+    {
+        say($"scroll {Number} {dir}");
+        return Use(Scrolls);
+    }
 
     /// <summary>The port tells a source through its own methods what the original tells the
     /// session.</summary>

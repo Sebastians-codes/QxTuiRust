@@ -14,6 +14,20 @@ pub use placement::near;
 
 use crate::geom::{Rect, Size};
 
+/// Removes the one `item` of `list`, looking from both ends at once: who empties a long list
+/// takes it from one of them, and must not walk past all the others for each.
+pub(crate) fn take_out<T: PartialEq>(list: &mut Vec<T>, item: T) {
+    let len = list.len();
+    for near in 0..len.div_ceil(2) {
+        for at in [near, len - 1 - near] {
+            if list[at] == item {
+                list.remove(at);
+                return;
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Direction {
     Row,
@@ -257,22 +271,56 @@ impl Layout {
         if let Some(parent) = self.node_mut(id).parent.take() {
             let children = &mut self.node_mut(parent).children;
             // a node is under its parent once
-            if let Some(at) = children.iter().position(|&c| c == id) {
-                children.remove(at);
-            }
+            take_out(children, id);
         }
     }
 
     /// Frees a node and everything under it.
     pub fn remove(&mut self, id: NodeId) {
         self.detach(id);
+        self.free_subtree(id);
+    }
+
+    /// [`Layout::remove`] that leaves the node's name in its parent's child list, so that many
+    /// can go for one walk of the list each: the parent answered is owed a [`Layout::sweep`]
+    /// before anything reads its children.
+    pub(crate) fn remove_unswept(&mut self, id: NodeId) -> Option<NodeId> {
+        let parent = self.node_mut(id).parent.take();
+        self.free_subtree(id);
+        parent
+    }
+
+    /// Drops the freed nodes from a child list. Nothing happens when `parent` is freed itself.
+    pub(crate) fn sweep(&mut self, parent: NodeId) {
+        if !self.alive(parent) {
+            return;
+        }
+        let mut children = std::mem::take(&mut self.node_mut(parent).children);
+        children.retain(|&child| self.alive(child));
+        self.node_mut(parent).children = children;
+    }
+
+    fn alive(&self, id: NodeId) -> bool {
+        self.nodes[id.index()].generation == id.generation
+    }
+
+    fn free_subtree(&mut self, id: NodeId) {
         let mut doomed = vec![id];
         while let Some(id) = doomed.pop() {
+            // one removed unswept is still listed
+            if !self.alive(id) {
+                continue;
+            }
             let node = self.node_mut(id);
             doomed.append(&mut node.children);
             *node = Node { generation: node.generation.wrapping_add(1), ..Node::default() };
             self.free.push(id.index);
         }
+    }
+
+    /// Whether the node is still there.
+    pub(crate) fn has(&self, id: NodeId) -> bool {
+        self.nodes[id.index as usize].generation == id.generation
     }
 
     pub fn style(&self, id: NodeId) -> &Style {
@@ -381,6 +429,22 @@ impl Layout {
         let at = id.index as usize;
         self.set_rect(at, rect);
         self.layout_children(at, content);
+    }
+
+    /// [`Layout::place`] even when the rect is the one it had: for when what is under it may
+    /// have changed.
+    pub fn fill(&mut self, id: NodeId, rect: Rect, content: &mut impl Content) {
+        self.stalled = false;
+        self.node(id);
+        let at = id.index as usize;
+        self.set_rect(at, rect);
+        self.layout_children(at, content);
+    }
+
+    /// Puts a node at a rect and leaves its children to be placed one by one.
+    pub fn pin(&mut self, id: NodeId, rect: Rect) {
+        self.node(id);
+        self.set_rect(id.index as usize, rect);
     }
 
     /// How tall the node wants to be at a width: its own height, else what its children add up
