@@ -67,14 +67,24 @@ pub fn draw(
             look.fg = fg;
         }
         let edge = Rect::new(x, y, w, 1);
-        buf.write_text_clipped(
-            edge,
-            x.saturating_add(2),
-            y,
-            &format!(" {} ", one_line(title)),
-            look,
-        );
+        padded(&one_line(title), |text| {
+            buf.write_text_clipped(edge, x.saturating_add(2), y, text, look)
+        });
     }
+}
+
+/// Gives `write` the text between two blanks, as one string: a mark at its start joins the
+/// blank. Titles are short, and one drawn every frame must not allocate.
+fn padded(text: &str, write: impl FnOnce(&str) -> i32) {
+    let mut short = [b' '; 256];
+    if let Some(room) = short.get_mut(1..text.len() + 1) {
+        room.copy_from_slice(text.as_bytes());
+        if let Some(Ok(padded)) = short.get(..text.len() + 2).map(std::str::from_utf8) {
+            write(padded);
+            return;
+        }
+    }
+    write(&format!(" {text} "));
 }
 
 #[cfg(test)]

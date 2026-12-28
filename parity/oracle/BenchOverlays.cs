@@ -63,8 +63,56 @@ internal static class BenchOverlays
                     foreach (byte b in "\x1b[B"u8) s.Term.Input.Enqueue(b);
                 };
             });
+            // a list of 100,000 lines: at rest, and searched again for each letter
+            Add("pick-still", s =>
+            {
+                s.App.PushOverlay(LongList());
+                return _ => { };
+            });
+            Add("pick-type", s =>
+            {
+                s.App.PushOverlay(LongList());
+                return frame => Type(s, frame);
+            });
+            Add("finder-still", s =>
+            {
+                s.App.PushOverlay(LongFinder());
+                return _ => { };
+            });
+            Add("finder-type", s =>
+            {
+                s.App.PushOverlay(LongFinder());
+                return frame => Type(s, frame);
+            });
+            Add("prompt-type", s =>
+            {
+                s.App.PushOverlay(new Prompt("commit message", "message", _ => { }));
+                return frame => Type(s, frame);
+            });
         }
         return scenes;
+    }
+
+    private static Picker LongList()
+    {
+        string[] items = [.. Enumerable.Range(0, 100_000).Select(i => $"item {i}")];
+        return new Picker("pick", () => items, (_, _) => { },
+            search: query => [.. items.Where(item => item.Contains(query, StringComparison.Ordinal))]);
+    }
+
+    /// <summary>Ranked on the frame thread, so that each frame does its own ranking and both sides draw
+    /// the same.</summary>
+    private static Finder LongFinder()
+    {
+        var finder = new Finder("Files") { RankInPlaceLimit = int.MaxValue };
+        finder.SetItems([.. Enumerable.Range(0, 100_000).Select(i => new FinderItem($"item {i}"))]);
+        return finder;
+    }
+
+    /// <summary>A letter typed, and in the next frame taken back.</summary>
+    private static void Type(BenchWidgets.State s, int frame)
+    {
+        foreach (byte b in frame % 2 == 0 ? "7"u8 : "\x7f"u8) s.Term.Input.Enqueue(b);
     }
 
     private static Modal Box(bool dim)

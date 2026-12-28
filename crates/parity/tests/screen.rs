@@ -28,8 +28,10 @@ use qxtui::terminal::{
     HeadlessHandle, HeadlessTerminal, Key, KeyEvent, MouseEvent, Terminal, Waker,
 };
 use qxtui::widgets::{
-    Backdrop, BarButton, BarEvent, Container, LiveLabel, Menu, MenuBar, Modal, ModalEvent, Split,
-    TabDrag, TabStrip, TabsEvent, TextEvent, TextField, TreeEvent, TreeItem, TreeView,
+    Backdrop, BarButton, BarEvent, Container, Finder, FinderEvent, FinderFeed, FinderItem,
+    FinderPreview, FinderSink, LiveLabel, Menu, MenuBar, Modal, ModalEvent, Picker, PickerEvent,
+    Prompt, PromptEvent, Split, TabDrag, TabStrip, TabsEvent, TextEvent, TextField, TreeEvent,
+    TreeItem, TreeView,
 };
 
 use controls::{Control, told_key, told_mouse};
@@ -116,6 +118,8 @@ struct Typed {
     unlit: bool,
     trees: HashMap<usize, Id<TreeView<i32>>>,
     fields: HashMap<usize, Id<TextField>>,
+    pickers: HashMap<usize, Id<Picker>>,
+    finders: HashMap<usize, Id<Finder>>,
 }
 
 /// Opens a menu where it is clicked, as an app's own widget would.
@@ -246,10 +250,15 @@ impl App for Texts {
         true
     }
 
-    fn focus_changed(&mut self, _ui: &mut Ui<Self>, to: Option<WidgetId>) {
+    fn focus_changed(&mut self, ui: &mut Ui<Self>, to: Option<WidgetId>) {
         match to {
             Some(to) => {
-                let to = self.numbers[&to];
+                // one the script did not make, as a prompt's field, goes by what it lies in
+                let mut at = to;
+                while !self.numbers.contains_key(&at) {
+                    at = ui.parent(at).expect("a widget of the script's around it");
+                }
+                let to = self.numbers[&at];
                 self.say(format_args!("focus {to}"));
             }
             None => self.say(format_args!("focus -")),
@@ -828,6 +837,179 @@ fn modal(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
     app.numbers.insert(open.raw(), number);
 }
 
+/// The items a `picker` or `items` line lists.
+fn listed(spec: &str) -> Vec<String> {
+    if spec.is_empty() { Vec::new() } else { spec.split('|').map(str::to_owned).collect() }
+}
+
+fn picker(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
+    let number = id(l);
+    let (search, creates, commands) = (l.bool(), l.bool(), l.bool());
+    let stays = l.bool();
+    let title = l.text().to_owned();
+    let mut picker = Picker::new(title, listed(l.text()));
+    if search {
+        picker = picker.search(|query, items: &[String], out| {
+            let held = items.iter().enumerate().filter(|(_, item)| item.contains(query));
+            out.extend(held.map(|(i, _)| i as u32));
+        });
+    }
+    picker.creates = creates;
+    picker.commands = commands;
+    picker.stays_open = stays;
+    assert_eq!((number, app.texts.len()), (app.ids.len(), app.ids.len()));
+    let open = ui.open(picker);
+    ui.on(open, move |event| {
+        Some(Msg::Say(match event {
+            PickerEvent::Picked { row, query, .. } => format!("picked {number} {row} {query}"),
+            PickerEvent::Created(name) => format!("created {number} {name}"),
+            PickerEvent::Key { ch, row, query } => {
+                format!("key {number} {} {row} {query}", u32::from(ch))
+            }
+        }))
+    });
+    app.texts.push(String::new());
+    app.ids.push(open.raw());
+    app.numbers.insert(open.raw(), number);
+    app.typed.pickers.insert(number, open);
+}
+
+fn prompt(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
+    let number = id(l);
+    let secret = l.bool();
+    let title = l.text().to_owned();
+    let placeholder = l.text().to_owned();
+    let mut prompt = Prompt::new(title, placeholder).text(l.text());
+    if secret {
+        prompt = prompt.secret();
+    }
+    assert_eq!((number, app.texts.len()), (app.ids.len(), app.ids.len()));
+    let open = ui.open(prompt);
+    ui.on(open, move |event| {
+        Some(Msg::Say(match event {
+            PromptEvent::Changed(now) => format!("changed {number} {now}"),
+            PromptEvent::Submitted(answer) => format!("submit {number} {answer}"),
+            PromptEvent::Cancelled => format!("cancel {number}"),
+        }))
+    });
+    app.texts.push(String::new());
+    app.ids.push(open.raw());
+    app.numbers.insert(open.raw(), number);
+}
+
+fn rows(spec: &str) -> Vec<FinderItem> {
+    listed(spec).iter().map(|text| row(text)).collect()
+}
+
+/// A row with the trimmings its text asks for.
+fn row(text: &str) -> FinderItem {
+    let mark = text.find('^').map(|at| {
+        let next = text[at + 1..].chars().next().map_or(0, char::len_utf8);
+        at..at + 1 + next
+    });
+    FinderItem {
+        detail: text.split_once('#').map(|(_, detail)| detail.to_owned()),
+        icon: text.starts_with('*').then(|| "◆".to_owned()),
+        icon_color: text.starts_with("**").then(|| qxtui::Color::palette(9)),
+        emphasis_from: text.rfind('/').map_or(0, |at| at + 1),
+        completion: text.ends_with('/').then(|| text.to_owned()),
+        marks: mark.into_iter().collect(),
+        ..FinderItem::new(text)
+    }
+}
+
+fn preview_of(item: &FinderItem) -> Option<FinderPreview> {
+    let text = item.text.as_str();
+    if text.starts_with('z') {
+        return None;
+    }
+    assert!(!text.starts_with('y'), "no preview of {text}");
+    let units = text.encode_utf16().count();
+    let lines = 3 + units * 3;
+    let code: Vec<String> = (0..lines)
+        .map(|i| match i % 5 {
+            4 => format!("\t/* {text} */\r"),
+            _ => format!("var s{i} = \"{text}\" + {i}; // {text}"),
+        })
+        .collect();
+    let language = match () {
+        () if text.contains('c') => Some("x.cs"),
+        () if text.contains('a') => Some("markdown"),
+        () => None,
+    };
+    Some(FinderPreview {
+        language: language.map(str::to_owned),
+        line: (!units.is_multiple_of(4)).then(|| units * 2 % lines),
+        column: units % 3 * 2,
+        length: units % 5,
+        first_line_number: if units.is_multiple_of(2) { 1 } else { 97 },
+        title: text.contains('#').then(|| format!("of {text}")),
+        ..FinderPreview::new(code.join("\n"))
+    })
+}
+
+fn search(query: &str, sink: &mut FinderSink<'_>) -> Result<(), String> {
+    if query.starts_with('x') {
+        return Err(format!("cannot search {query}"));
+    }
+    for i in 0..=query.encode_utf16().count() % 5 {
+        let prefix = if i % 2 == 0 {
+            format!("src/a{i}.cs:{}: ", i + 1)
+        } else {
+            format!("tests/Edq.Tests/EditorBatteriesTests.cs:{i}: ")
+        };
+        let words = if i % 3 == 0 { "" } else { "// some words that run on before " };
+        let text = format!("{prefix}{words}{query} and after it");
+        let at = prefix.len() + text[prefix.len()..].find(query).expect("put there");
+        sink.add(vec![FinderItem {
+            emphasis_from: prefix.len(),
+            marks: std::iter::once(at..at + query.len()).collect(),
+            ..FinderItem::new(text)
+        }]);
+    }
+    Ok(())
+}
+
+fn finder(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
+    let number = id(l);
+    let (searches, when, preview) = (l.bool(), l.bool(), l.bool());
+    let (limit, most, least) = (l.int(), l.int(), l.int());
+    let mut finder = Finder::new(l.text());
+    finder.rank_in_place_limit = limit as usize;
+    finder.max_results = most as usize;
+    finder.min_search_length = least as usize;
+    finder.search_delay = Duration::ZERO;
+    if searches {
+        finder = finder.search(search);
+    }
+    if when {
+        finder = finder.search_when(|query| query.starts_with('a'));
+    }
+    if preview {
+        finder = finder.preview(|item, _| preview_of(item));
+    }
+    finder.set_items(rows(l.text()));
+    assert_eq!((number, app.texts.len()), (app.ids.len(), app.ids.len()));
+    let open = ui.open(finder);
+    let events = app.events.clone();
+    ui.on(open, move |event| match event {
+        FinderEvent::Picked { item, query } => {
+            Some(Msg::Say(format!("picked {number} {} {query}", item.text)))
+        }
+        FinderEvent::Cancelled => Some(Msg::Say(format!("cancel {number}"))),
+        FinderEvent::Selected(item) => {
+            let text = item.as_ref().map_or("-", |item| &item.text);
+            // writing to a String cannot fail
+            _ = writeln!(events.borrow_mut(), "selected {number} {text}");
+            None
+        }
+    });
+    app.texts.push(String::new());
+    app.ids.push(open.raw());
+    app.numbers.insert(open.raw(), number);
+    app.typed.finders.insert(number, open);
+}
+
 /// Tells the app what a call without it owes: the original calls back inside the call, the
 /// port once it has the app and no handler runs.
 fn deliver(app: &mut Texts, ui: &mut Ui<Texts>) {
@@ -842,6 +1024,45 @@ fn run(app: &mut Texts, ui: &mut Ui<Texts>, l: &mut Line) {
     let ms = |l: &mut Line| Duration::from_millis(l.int() as u64);
     match verb.as_str() {
         "add" => add(ui, app, l),
+        "picker" => picker(ui, app, l),
+        "prompt" => prompt(ui, app, l),
+        "finder" => {
+            finder(ui, app, l);
+            // the original asks for its preview as it opens
+            deliver(app, ui);
+        }
+        "fitems" => {
+            let at = id(l);
+            let rows = rows(l.text());
+            let finder = app.typed.finders[&at];
+            if ui.is_open(finder)
+                && let Some(finder) = ui.get_mut(finder)
+            {
+                finder.set_items(rows);
+            }
+        }
+        "fadd" => {
+            let at = id(l);
+            let finder = app.typed.finders[&at];
+            if ui.is_open(finder) {
+                ui.sender().to(finder, FinderFeed::Rows(rows(l.text())));
+            }
+        }
+        "floading" => {
+            let at = id(l);
+            let finder = app.typed.finders[&at];
+            if ui.is_open(finder) {
+                ui.sender().to(finder, FinderFeed::Loading(l.bool()));
+            }
+        }
+        "work" => ui.run_held_jobs(),
+        "items" => {
+            let at = id(l);
+            let items = listed(l.text());
+            if let Some(picker) = ui.get_mut(app.typed.pickers[&at]) {
+                picker.set_items(items);
+            }
+        }
         "remove" => ui.remove(widget(app, l)),
         "detach" => ui.detach(widget(app, l)),
         "attach" => {
@@ -996,8 +1217,15 @@ fn run(app: &mut Texts, ui: &mut Ui<Texts>, l: &mut Line) {
             ui.set_tooltip(at, l.text());
         }
         "tipdelay" => ui.set_default_tooltip_delay(ms(l)),
-        "close" => ui.close(widget(app, l)),
-        "hide" => ui.hide(widget(app, l)),
+        "close" => {
+            ui.close(widget(app, l));
+            // a cancelled prompt says so inside the call
+            deliver(app, ui);
+        }
+        "hide" => {
+            ui.hide(widget(app, l));
+            deliver(app, ui);
+        }
         "show" => _ = ui.show(widget(app, l)),
         "front" => ui.bring_to_front(widget(app, l)),
         "overlays" => ui.set_overlay_settings(OverlaySettings {
@@ -2323,6 +2551,368 @@ fn modals_menus_and_tooltips_look_and_answer_as_the_csharp_ones_do() {
                 }
             }
         }
+        script.push("frame");
+        let mut want: Reply = oracle.ask(&script);
+        for bytes in want.iter_mut().skip(1).step_by(3) {
+            *bytes = unparked(std::mem::take(bytes));
+        }
+        let (script, want) = without_refused(&script, want);
+        assert_replies(&script, &want, &port(&script));
+    }
+}
+
+impl Gen {
+    /// A list or a question, and what is done with them.
+    fn asking_step(&mut self) -> Option<String> {
+        const KEYS: &[&str] = &[
+            "\x1b[A", "\x1b[B", "\x1b[B", "\x1b[D", "\r", "\r", "\x1b[27u", "a", "b", "é", " ",
+            "\x7f", "\n", "\x0b", "\x04", "\x16",
+        ];
+        Some(match self.rng.below(10) {
+            0 => {
+                let id = self.made.len();
+                self.made.push(Made::new(None, LABEL).in_overlay());
+                let flag = |g: &mut Self| u8::from(g.rng.one_in(2));
+                let (search, creates, commands) = (flag(self), flag(self), flag(self));
+                let stays = u8::from(!self.rng.one_in(4));
+                let title = self.title();
+                let items = if self.rng.one_in(6) { String::new() } else { self.items() };
+                format!(
+                    "picker {id} {search} {creates} {commands} {stays} {} {}\nframe",
+                    Script::quote(&title),
+                    Script::quote(&items)
+                )
+            }
+            1 => {
+                let id = self.made.len();
+                self.made.push(Made::new(None, LABEL).in_overlay());
+                let secret = u8::from(self.rng.one_in(4));
+                let (title, hint, text) = (self.title(), self.title(), self.title());
+                format!(
+                    "prompt {id} {secret} {} {} {}\nframe",
+                    Script::quote(&title),
+                    Script::quote(&hint),
+                    Script::quote(&text)
+                )
+            }
+            2..=5 => {
+                let mut bytes = String::new();
+                for _ in 0..self.rng.range(1, 4) {
+                    bytes.push_str(self.rng.pick(KEYS));
+                    // an Escape and what follows it must not read as one key
+                    if bytes.ends_with("\x1b[27u") {
+                        break;
+                    }
+                }
+                Self::said(&bytes) + "\nframe"
+            }
+            6 => {
+                // the pointer over a box in the middle: moved, or pressed and let go
+                let at = (
+                    self.size.0 / 2 + self.rng.range(-6, 7),
+                    self.size.1 / 2 + self.rng.range(-5, 6),
+                );
+                let at = (at.0.max(1), at.1.max(1));
+                if self.rng.one_in(3) {
+                    Self::said(&Self::report(at, 35, false)) + "\nframe"
+                } else {
+                    let press = Self::said(&Self::report(at, 0, false));
+                    format!("{press}\n{}\nframe", Self::said(&Self::report(at, 0, true)))
+                }
+            }
+            7 if self.rng.one_in(3) => format!("clipboard {}", Script::quote(&self.value())),
+            _ => self.overlay_step()?,
+        })
+    }
+}
+
+/// The line with a mouse report's right button turned into the left one.
+fn left_only(line: &str) -> String {
+    let mut parts = line.split("[<");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let (code, rest) = part.split_once(';').expect("a report");
+        let code: u32 = code.parse().expect("its button");
+        let code = if code < 64 && code & 3 == 2 { code - 2 } else { code };
+        write!(out, "[<{code};{rest}").expect("to a string");
+    }
+    out
+}
+
+#[test]
+fn lists_and_prompts_look_and_answer_as_the_csharp_ones_do() {
+    let mut oracle = Oracle::start();
+    let mut g = generator(0x0c4);
+    for _ in 0..1500 {
+        g.made = vec![Made::new(None, 1)];
+        (g.keys, g.jobs) = (0, Vec::new());
+        g.size = (g.rng.range(14, 60), g.rng.range(5, 20));
+        let mut script = Script::new("screen");
+        script.push(format!("new {} {}", g.size.0, g.size.1));
+        g.animate = false;
+        if g.rng.one_in(4) {
+            script.push(format!("overlays 0 0 {}", u8::from(g.rng.one_in(3))));
+        }
+        for _ in 0..g.rng.range(1, 3) {
+            for line in g.control().split('\n') {
+                script.push(line);
+            }
+        }
+        script.push("frame");
+        // the port's text field has no menu of its own to show on a right click
+        let mut asked = false;
+        for _ in 0..24 {
+            let Some(lines) = g.asking_step() else { continue };
+            for line in lines.split('\n') {
+                asked |= line.starts_with("prompt ");
+                if asked {
+                    script.push(left_only(line));
+                } else {
+                    script.push(line);
+                }
+                if line.starts_with("input ") {
+                    script.push("frame");
+                }
+            }
+        }
+        script.push("frame");
+        let mut want: Reply = oracle.ask(&script);
+        for bytes in want.iter_mut().skip(1).step_by(3) {
+            *bytes = unparked(std::mem::take(bytes));
+        }
+        let (script, want) = without_refused(&script, want);
+        assert_replies(&script, &want, &port(&script));
+    }
+}
+
+/// A finder of a script, and what may be done to it from outside.
+#[derive(Clone, Copy)]
+struct Finding {
+    id: usize,
+    settable: bool,
+    adds: bool,
+    loads: bool,
+}
+
+impl Gen {
+    fn rows(&mut self) -> String {
+        const ROWS: &[&str] = &[
+            "a",
+            "ab",
+            "src/App/EdqApp.cs",
+            "src/UI/EditorView.cs",
+            "docs/",
+            "src/abc/",
+            "*star.cs",
+            "**bright/b.md#heading",
+            "read me#12",
+            "mar^ked b",
+            "^",
+            "z no preview.cs",
+            "y fails",
+            // a long one with its letters close together: the original takes a match with wide
+            // gaps for none (parity/DIVERGENCES.md)
+            "src/abc.r src/abc.r src/abc.r src/abc.r src/abc.r src/abc.r src/abc.r src/abc.cs",
+            "tests/Edq.Tests/Some/Deep/Folder/EditorBatteriesTests.cs",
+            "你好/世界.cs",
+            "é…b",
+            "c#c",
+        ];
+        let count = *self.rng.pick(&[0, 1, 3, 6, 25]);
+        (0..count).map(|_| *self.rng.pick(ROWS)).collect::<Vec<_>>().join("|")
+    }
+
+    /// A finder, and what is done with it.
+    /// `grep`: the finders search and preview at once. A search and a preview let go together
+    /// end in either order, so those are sent one key at a time and never have both pending.
+    fn finding_step(&mut self, finders: &mut Vec<Finding>, grep: bool) -> Option<String> {
+        const KEYS: &[&str] = &[
+            "a",
+            "a",
+            "b",
+            "c",
+            "s",
+            "r",
+            "/",
+            ".",
+            "x",
+            "é",
+            " ",
+            "\x1b[A",
+            "\x1b[B",
+            "\x1b[B",
+            "\x1b[C",
+            "\x1b[D",
+            "\x1b[H",
+            "\x1b[F",
+            "\x1b[5~",
+            "\x1b[6~",
+            "\x1b[3~",
+            "\x1b[1;2A",
+            "\x1b[1;2B",
+            "\x1b[1;5C",
+            "\x1b[1;5D",
+            "\x7f",
+            "\x7f",
+            "\x1b\x7f",
+            "\t",
+            "\r",
+            "\n",
+            "\x01",
+            "\x05",
+            "\x0b",
+            "\x0e",
+            "\x10",
+            "\x15",
+            "\x17",
+            "\x16",
+            "\x07",
+            "\x1b[27u",
+        ];
+        let some = (!finders.is_empty()).then(|| *self.rng.pick(finders));
+        Some(match (self.rng.below(14), some) {
+            (0, _) | (_, None) => {
+                let id = self.made.len();
+                self.made.push(Made::new(None, LABEL).in_overlay());
+                let search = grep || self.rng.one_in(3);
+                let when = u8::from(search && self.rng.one_in(3));
+                let preview = grep || (!search && self.rng.one_in(2));
+                let mut limit = *self.rng.pick(&[2, 8000, 8000]);
+                // a ranking off the frame thread and a preview that end at the same time
+                // may land in either order: only finders without a preview rank there
+                if preview {
+                    limit = 8000;
+                }
+                finders.push(Finding {
+                    id,
+                    // rows set from outside are asked about at the port's next frame, the
+                    // original's at once: only where that shows nothing are they set
+                    settable: !preview && limit > 2,
+                    // rows added are taken by the original as a frame begins, and a ranking
+                    // they start off its frame thread may or may not end within that frame
+                    adds: limit > 2,
+                    // closed, one of the original's that loads spins again as soon as
+                    // anything it left running comes back (parity/DIVERGENCES.md)
+                    loads: !search && limit > 2,
+                });
+                let most = *self.rng.pick(&[3, 7, 20_000]);
+                let least = *self.rng.pick(&[1, 1, 2]);
+                let title = self.title();
+                let rows = self.rows();
+                format!(
+                    "finder {id} {} {when} {} {limit} {most} {least} {} {}\nframe",
+                    u8::from(search),
+                    u8::from(preview),
+                    Script::quote(&title),
+                    Script::quote(&rows)
+                )
+            }
+            (1..=6, _) => {
+                let mut bytes = String::new();
+                for _ in 0..if grep { 1 } else { self.rng.range(1, 4) } {
+                    bytes.push_str(self.rng.pick(KEYS));
+                    // an Escape and what follows it must not read as one key
+                    if bytes.ends_with("\x1b[27u") {
+                        break;
+                    }
+                }
+                Self::said(&bytes) + "\nframe"
+            }
+            (7 | 8, _) => {
+                // the pointer: moved, pressed and let go, or the wheel
+                let at = (self.rng.range(1, self.size.0 + 1), self.rng.range(1, self.size.1 + 1));
+                match self.rng.below(4) {
+                    0 => Self::said(&Self::report(at, 35, false)) + "\nframe",
+                    1 => {
+                        let wheel = *self.rng.pick(&[64, 65]);
+                        Self::said(&Self::report(at, wheel, false)) + "\nframe"
+                    }
+                    _ => {
+                        let press = Self::said(&Self::report(at, 0, false));
+                        format!("{press}\n{}\nframe", Self::said(&Self::report(at, 0, true)))
+                    }
+                }
+            }
+            (9, Some(Finding { id, settable: true, .. })) => {
+                let rows = self.rows();
+                format!("fitems {id} {}\nframe", Script::quote(&rows))
+            }
+            (9 | 10, Some(Finding { id, adds: true, .. })) => {
+                let rows = self.rows();
+                format!("fadd {id} {}\nframe", Script::quote(&rows))
+            }
+            (11, Some(Finding { id, loads: true, .. })) => {
+                format!("floading {id} {}\nframe", u8::from(self.rng.one_in(2)))
+            }
+            (12, _) if self.rng.one_in(2) => {
+                format!("clipboard {}", Script::quote(&self.value()))
+            }
+            _ if grep => return None,
+            _ => self.overlay_step()?,
+        })
+    }
+}
+
+#[test]
+fn finders_look_and_answer_as_the_csharp_ones_do() {
+    finder_scripts(0x0c5, 1200, false);
+}
+
+#[test]
+fn finders_that_search_and_preview_answer_as_the_csharp_ones_do() {
+    finder_scripts(0x1c5, 300, true);
+}
+
+#[track_caller]
+fn finder_scripts(seed: u64, scripts: usize, grep: bool) {
+    let mut oracle = Oracle::start();
+    let mut g = generator(seed);
+    for _ in 0..scripts {
+        g.made = vec![Made::new(None, 1)];
+        (g.keys, g.jobs) = (0, Vec::new());
+        g.size = (g.rng.range(14, 120), g.rng.range(5, 24));
+        let mut script = Script::new("screen");
+        script.push(format!("new {} {}", g.size.0, g.size.1));
+        g.animate = false;
+        if g.rng.one_in(4) {
+            script.push(format!("overlays 0 0 {}", u8::from(g.rng.one_in(3))));
+        }
+        for _ in 0..g.rng.range(1, 3) {
+            for line in g.control().split('\n') {
+                script.push(line);
+            }
+        }
+        script.push("frame");
+        let mut finders = Vec::new();
+        for _ in 0..24 {
+            let Some(lines) = g.finding_step(&mut finders, grep) else { continue };
+            let mut opening = false;
+            for line in lines.split('\n') {
+                // what runs off the frame thread ends before the frame that shows it, but for
+                // the frame that opens a finder: the original's box is nowhere until then
+                if line == "frame" && !opening {
+                    script.push("work");
+                }
+                opening = line.starts_with("finder ");
+                script.push(line);
+                // one shown again has no box in the port until a frame draws it
+                // (parity/DIVERGENCES.md)
+                if line.starts_with("show ") {
+                    script.push("frame");
+                    script.push("work");
+                }
+                // and what a frame started ends before anything else is done
+                if line == "frame" {
+                    script.push("work");
+                }
+                if line.starts_with("input ") {
+                    script.push("work");
+                    script.push("frame");
+                    script.push("work");
+                }
+            }
+        }
+        script.push("work");
         script.push("frame");
         let mut want: Reply = oracle.ask(&script);
         for bytes in want.iter_mut().skip(1).step_by(3) {

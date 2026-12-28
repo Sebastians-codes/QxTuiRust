@@ -21,6 +21,8 @@ pub struct Overlay {
     pub animates: bool,
     /// A press in it brings it in front of the other overlays.
     pub raises: bool,
+    /// Pastes for [`Ui::paste_into_focused`] go to it, though the keyboard is elsewhere.
+    pub takes_paste: bool,
 }
 
 impl Default for Overlay {
@@ -32,6 +34,7 @@ impl Default for Overlay {
             shadow: true,
             animates: true,
             raises: true,
+            takes_paste: false,
         }
     }
 }
