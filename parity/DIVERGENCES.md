@@ -481,12 +481,20 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   added under a detached one.
   Test: `what_is_added_off_screen_asks_for_no_layout`. Agreed.
 - **Taken out under the pointer** (`Core/App.cs`, the unmounting's `CheckFocus`, a C# bug). A
-  widget detached or moved while hovered or pressed is forgotten by the app but keeps its own
-  `Hovered` and `Pressed`, so when it is back it looks hovered or pressed for good. The port
-  clears both. The input scripts leave out only the `attach` of such a widget, or of one with
-  such a widget under it (`parity/oracle/Screens.cs`).
-  Test: `a_widget_taken_out_under_the_pointer_comes_back_neither_hovered_nor_pressed`. Agreed
-  by the overseer.
+  widget detached, moved or in a hidden overlay while hovered or pressed is forgotten by the
+  app but keeps its own `Hovered` and `Pressed`, so when it is back it looks hovered or
+  pressed for good. The port clears both. The input scripts leave out only the `attach` of
+  such a widget, or of one with such a widget under it, and clear the two when they hide an
+  overlay (`parity/oracle/Screens.cs`). Test:
+  `a_widget_taken_out_under_the_pointer_comes_back_neither_hovered_nor_pressed`. Agreed by the
+  overseer.
+- **The keyboard is told of after the terminal** (`Core/App.cs`, `Reattach`). Taking away a
+  shown hint gives the keyboard back to what had it when the hint came up, if nothing has it
+  now. The original tells the app at once, before it has entered the terminal again; the port
+  hands on what widgets say after the call has returned, so the app hears of it after the
+  terminal was entered. The screen is the same. Two seeds of the tough modal scripts show it,
+  and nothing else of theirs differs. Test:
+  `a_reattach_that_takes_a_hint_away_gives_the_keyboard_back`. Not yet agreed by the overseer.
 - **Closed before it was drawn** (`Core/ContextMenuPopup.cs`, `MenuRect`, a C# bug). With
   animated overlays, one closed before its first frame folds shut from a box worked out against
   an empty screen: a menu's is one cell in the top left corner, blanked for a frame. The port
@@ -674,8 +682,10 @@ selected throughout, wider than the fault needs; flat trees cover several.
   whose reload takes the selected node away selects the first row again. Test:
   `a_node_that_goes_hands_the_cursor_to_the_next_then_the_one_before_then_its_parent`. Agreed by the overseer.
 - **The mark on what a selected folder holds** is there when the folder is scrolled above the
-  view, and under a selected folder inside a selected folder. The C# drops it in both. Test:
-  `a_selected_folder_above_the_view_marks_the_rows_under_it`. Agreed by the overseer.
+  view, under a selected folder inside a selected folder, and behind a selected row inside one.
+  The C# drops it in all three (`Widgets/TreeView.cs:740`). Tests:
+  `a_selected_folder_above_the_view_marks_the_rows_under_it`,
+  `a_selected_row_inside_a_selected_folder_does_not_end_its_mark`. Agreed by the overseer.
 - **The row under the pointer lights up however the pointer got there.** The C# paints again
   only when the pointer's row number changes (`Core/Widget.cs:615`, a C# bug), so a pointer that
   comes onto a row from the scrollbar beside it, or moves along it after a resize, lights
