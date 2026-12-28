@@ -595,4 +595,4 @@ selected throughout, wider than the fault needs; flat trees cover several.
 - **The wheel over a strip with no tabs** (`Widgets/TabStrip.cs`, a C# bug). A turn down sets
   `Selected` to -1, and tells whoever listens. The port leaves the selection; the oracle script
   puts the C#'s back. Test: `the_wheel_over_a_strip_with_no_tabs_leaves_the_selection`.
-  Put to the overseer.
+  Agreed by the overseer.
