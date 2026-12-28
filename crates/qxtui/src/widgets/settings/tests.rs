@@ -1,0 +1,386 @@
+//! The settings page: drawn with its controls, worked by keys and mouse, narrowed by the
+//! search, closed by Esc.
+
+use std::time::Duration;
+
+use crate::anim::Clock;
+use crate::core::{App, Id, OverlaySettings, Ui};
+use crate::terminal::{KeyParser, MouseEvent, MouseKind};
+use crate::widgets::{Container, Setting, SettingsEvent, SettingsSection, SettingsView};
+
+#[derive(Default)]
+struct Editor {
+    wrap: bool,
+    vim: bool,
+    status: usize,
+    delay: i32,
+    ran: u32,
+    /// The settings changed, as said, with the delay the app held on hearing it.
+    changed: Vec<(usize, usize, i32)>,
+    closed: u32,
+    /// The app takes no new delay.
+    fixed: bool,
+}
+
+enum Msg {
+    Wrap(bool),
+    Vim(bool),
+    Status(usize),
+    Delay(i32),
+    Run,
+    Said(SettingsEvent),
+}
+
+impl App for Editor {
+    type Msg = Msg;
+
+    fn update(&mut self, _ui: &mut Ui<Self>, msg: Msg) {
+        match msg {
+            Msg::Wrap(on) => self.wrap = on,
+            Msg::Vim(on) => self.vim = on,
+            Msg::Status(at) => self.status = at,
+            Msg::Delay(ms) if !self.fixed => self.delay = ms,
+            Msg::Delay(_) => {}
+            Msg::Run => self.ran += 1,
+            Msg::Said(SettingsEvent::Closed) => self.closed += 1,
+            Msg::Said(SettingsEvent::Changed { section, item }) => {
+                self.changed.push((section, item, self.delay));
+            }
+        }
+    }
+}
+
+fn sections() -> Vec<SettingsSection<Editor>> {
+    let delay = Setting::number("Hover delay", 100..=2000, |a: &Editor| a.delay, Msg::Delay);
+    vec![
+        SettingsSection::new(
+            "Editor",
+            vec![
+                Setting::toggle("Word wrap", |a: &Editor| a.wrap, Msg::Wrap)
+                    .description("Long lines wrap onto the rows below."),
+                Setting::toggle("Vim keys", |a: &Editor| a.vim, Msg::Vim)
+                    .description("Modal editing as in vim.")
+                    .keywords("modal"),
+                delay.description("How long the mouse rests.").step(100).unit("ms"),
+            ],
+        ),
+        SettingsSection::new(
+            "Appearance",
+            vec![
+                Setting::choice(
+                    "Status bar",
+                    ["Top", "Bottom", "Off"],
+                    |a: &Editor| a.status,
+                    Msg::Status,
+                ),
+                Setting::action("Theme file", "Edit…", || Msg::Run)
+                    .description("Opens the theme's file."),
+            ],
+        ),
+    ]
+}
+
+struct Rig {
+    app: Editor,
+    ui: Ui<Editor>,
+    now: Duration,
+    page: Id<SettingsView<Editor>>,
+}
+
+impl Rig {
+    fn blank(width: i32, height: i32) -> Ui<Editor> {
+        let mut ui = Ui::new(width, height);
+        ui.set_clock(Clock::Virtual(Duration::ZERO));
+        ui.set_overlay_settings(OverlaySettings { animate: false, ..ui.overlay_settings() });
+        ui
+    }
+
+    /// The page over the screen.
+    fn open(width: i32, height: i32, page: SettingsView<Editor>) -> Self {
+        let mut ui = Self::blank(width, height);
+        ui.root(Container::column());
+        let page = ui.open(page);
+        Self::wired(ui, page)
+    }
+
+    fn wired(mut ui: Ui<Editor>, page: Id<SettingsView<Editor>>) -> Self {
+        ui.on(page, |event| Some(Msg::Said(event)));
+        let app = Editor { vim: true, status: 1, delay: 500, ..Editor::default() };
+        let mut rig = Self { app, ui, now: Duration::ZERO, page };
+        rig.frame();
+        rig
+    }
+
+    fn new() -> Self {
+        Self::open(100, 30, SettingsView::new("Settings", sections()))
+    }
+
+    fn frame(&mut self) {
+        self.now += Duration::from_secs(1);
+        self.ui.set_clock(Clock::Virtual(self.now));
+        self.ui.frame(&mut self.app, &mut Vec::new());
+    }
+
+    /// What a terminal would send.
+    fn send(&mut self, bytes: &[u8]) {
+        let mut parser = KeyParser::new();
+        parser.feed(bytes, 0);
+        while let Some(key) = parser.read_key() {
+            self.ui.dispatch_key(&mut self.app, &key);
+        }
+        self.frame();
+    }
+
+    fn mouse(&mut self, kind: MouseKind, button: i32, (x, y): (i32, i32)) {
+        let event = MouseEvent {
+            x,
+            y,
+            button,
+            kind,
+            px: -1,
+            py: -1,
+            shift: false,
+            ctrl: false,
+            alt: false,
+        };
+        self.ui.dispatch_mouse(&mut self.app, &event);
+        self.frame();
+    }
+
+    fn click(&mut self, at: (i32, i32)) {
+        self.mouse(MouseKind::Press, 0, at);
+        self.mouse(MouseKind::Release, 0, at);
+    }
+
+    fn row(&self, y: i32) -> String {
+        let cells = (0..self.ui.size().w).map(|x| self.ui.screen().get(x, y).expect("on screen"));
+        cells.map(|cell| cell.ch()).collect()
+    }
+
+    /// Where `text` first starts, by column and row.
+    fn find(&self, text: &str) -> Option<(i32, i32)> {
+        (0..self.ui.size().h).find_map(|y| {
+            let row = self.row(y);
+            let at = row.find(text)?;
+            Some((row[..at].chars().count() as i32, y))
+        })
+    }
+
+    fn at(&self, text: &str) -> (i32, i32) {
+        self.find(text).unwrap_or_else(|| panic!("no {text:?} on screen"))
+    }
+
+    fn shows(&self, text: &str) -> bool {
+        self.find(text).is_some()
+    }
+
+    fn page(&self) -> &SettingsView<Editor> {
+        self.ui.get(self.page).expect("open")
+    }
+
+    fn selected(&self) -> &str {
+        &self.page().selected().expect("a setting").title
+    }
+}
+
+const UP: &[u8] = b"\x1b[A";
+const DOWN: &[u8] = b"\x1b[B";
+const RIGHT: &[u8] = b"\x1b[C";
+const LEFT: &[u8] = b"\x1b[D";
+const ENTER: &[u8] = b"\r";
+const ESCAPE: &[u8] = b"\x1b[27u";
+const BACKSPACE: &[u8] = b"\x7f";
+
+#[test]
+fn it_shows_the_sections_each_setting_and_what_it_does() {
+    let rig = Rig::new();
+    for text in [
+        " Settings ",
+        "Search settings",
+        "Editor",
+        "Appearance",
+        "Long lines wrap onto the rows below.",
+        "500 ms",
+        " Top   Bottom   Off ",
+        " Edit… ",
+    ] {
+        assert!(rig.shows(text), "{text:?}");
+    }
+}
+
+#[test]
+fn keys_move_and_change_the_chosen_setting() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.selected(), "Word wrap");
+    rig.send(b" ");
+    assert!(rig.app.wrap);
+    rig.send(DOWN);
+    rig.send(LEFT);
+    assert!(!rig.app.vim);
+    rig.send(DOWN);
+    rig.send(RIGHT);
+    rig.send(RIGHT);
+    assert_eq!(rig.app.delay, 700);
+    rig.send(DOWN);
+    rig.send(LEFT);
+    assert_eq!(rig.app.status, 0);
+    rig.send(DOWN);
+    rig.send(ENTER);
+    assert_eq!(rig.app.ran, 1);
+    rig.send(UP);
+    assert_eq!(rig.selected(), "Status bar");
+}
+
+#[test]
+fn a_change_is_said_after_the_app_has_it_and_not_when_nothing_changes() {
+    let mut rig = Rig::new();
+    rig.send(DOWN);
+    rig.send(DOWN);
+    rig.send(RIGHT);
+    assert_eq!(rig.app.changed, [(0, 2, 600)]);
+    rig.send(ENTER);
+    rig.send(DOWN);
+    rig.send(DOWN);
+    rig.send(ENTER);
+    assert_eq!(rig.app.ran, 1);
+    assert_eq!(rig.app.changed.len(), 1, "neither a number's Enter nor an action is a change");
+}
+
+#[test]
+fn a_value_the_app_does_not_take_springs_back() {
+    let mut rig = Rig::new();
+    rig.app.fixed = true;
+    rig.send(DOWN);
+    rig.send(DOWN);
+    rig.send(RIGHT);
+    assert!(rig.shows("500 ms"));
+}
+
+#[test]
+fn the_mouse_works_each_control() {
+    let mut rig = Rig::new();
+    // the switch on Word wrap's row: the knob sits at the left while off
+    let row = rig.at("Word wrap");
+    let knob = rig.at(" ●   ");
+    assert_eq!(row.1, knob.1);
+    rig.click((knob.0 + 1, knob.1));
+    assert!(rig.app.wrap);
+
+    let off = rig.at(" Off ");
+    rig.click((off.0 + 1, off.1));
+    assert_eq!(rig.app.status, 2);
+
+    let ms = rig.at("500 ms");
+    rig.click((ms.0 + 7, ms.1)); // the › after it
+    assert_eq!(rig.app.delay, 600);
+
+    let edit = rig.at(" Edit… ");
+    rig.click((edit.0 + 1, edit.1));
+    assert_eq!(rig.app.ran, 1);
+
+    // the first, in the list on the left
+    let section = rig.at("Appearance");
+    rig.click(section);
+    assert_eq!(rig.selected(), "Status bar");
+
+    let text = rig.at("Modal editing");
+    rig.click(text);
+    assert_eq!(rig.selected(), "Vim keys");
+}
+
+#[test]
+fn typing_searches_and_esc_clears_then_closes() {
+    let mut rig = Rig::new();
+    rig.send(b"modal");
+    assert_eq!(rig.selected(), "Vim keys", "by its keywords");
+    assert!(!rig.shows("Word wrap"));
+    rig.send(b"zzz");
+    assert!(rig.shows("No settings match \"modalzzz\""));
+    rig.send(ESCAPE);
+    assert_eq!(rig.page().filter(), "");
+    assert!(rig.shows("Word wrap"));
+    rig.send(ESCAPE);
+    assert_eq!(rig.app.closed, 1);
+    assert!(!rig.ui.is_open(rig.page));
+    assert!(!rig.shows("Search settings"));
+}
+
+#[test]
+fn every_word_must_be_found_in_any_case() {
+    let mut rig = Rig::new();
+    // a number takes no space of its own, so it goes into the search
+    rig.ui.with(&mut rig.app, rig.page, |page, _| page.set_filter("APPEARANCE theme"));
+    rig.frame();
+    assert_eq!(rig.selected(), "Theme file");
+    assert!(!rig.shows("Status bar"));
+    rig.send(BACKSPACE);
+    assert_eq!(rig.page().filter(), "APPEARANCE them");
+    rig.send(b"\x1b[127;5u");
+    assert_eq!(rig.page().filter(), "APPEARANCE ");
+    assert!(rig.shows("Status bar"));
+}
+
+#[test]
+fn a_press_beside_the_box_closes_it_and_only_with_the_left_button() {
+    let mut rig = Rig::new();
+    rig.mouse(MouseKind::Press, 2, (0, 0));
+    assert!(rig.ui.is_open(rig.page));
+    rig.mouse(MouseKind::Press, 0, (0, 0));
+    assert_eq!(rig.app.closed, 1);
+    assert!(!rig.ui.is_open(rig.page));
+}
+
+#[test]
+fn the_cross_closes_it() {
+    let mut rig = Rig::new();
+    let cross = rig.at(" × ");
+    rig.click((cross.0 + 1, cross.1));
+    assert_eq!(rig.app.closed, 1);
+    assert!(!rig.ui.is_open(rig.page));
+}
+
+#[test]
+fn a_long_page_scrolls_to_keep_the_chosen_setting_in_view() {
+    let items = (1..=30)
+        .map(|i| {
+            Setting::toggle(format!("Option {i}"), |_: &Editor| false, Msg::Wrap)
+                .description(format!("What option {i} does."))
+        })
+        .collect();
+    let page = SettingsView::new("Long", vec![SettingsSection::new("All", items)]);
+    let mut rig = Rig::open(80, 14, page);
+    assert!(!rig.shows("Option 20"));
+    for _ in 0..19 {
+        rig.send(DOWN);
+    }
+    assert!(rig.shows("Option 20"));
+    assert!(!rig.shows("Option 1 "));
+
+    // the wheel leaves the chosen setting behind, until a key moves it
+    let inside = rig.at("Option 20");
+    for _ in 0..40 {
+        rig.mouse(MouseKind::WheelUp, 0, inside);
+    }
+    assert!(rig.shows("Option 1 "));
+    assert_eq!(rig.selected(), "Option 20");
+    rig.send(DOWN);
+    assert!(rig.shows("Option 21"));
+}
+
+#[test]
+fn a_page_in_a_layout_fills_its_place_and_stays_on_esc() {
+    let mut ui = Rig::blank(70, 20);
+    let root = ui.root(Container::column());
+    let page = ui.add(root, SettingsView::new("Settings", sections()));
+    ui.style_mut(page).expect("added").grow = 1.0;
+    let mut rig = Rig::wired(ui, page);
+    assert!(rig.shows("Search settings"));
+    assert!(!rig.shows("╭"), "no box of its own");
+    assert_eq!(rig.ui.focused(), Some(rig.page.into()));
+    let knob = rig.at(" ●   ");
+    rig.click((knob.0 + 1, knob.1));
+    assert!(rig.app.wrap);
+    rig.send(ESCAPE);
+    assert_eq!(rig.app.closed, 1);
+    assert!(rig.shows("Search settings"));
+}

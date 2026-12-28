@@ -8,7 +8,9 @@
 use qxtui::Point;
 use qxtui::core::{ContextMenu, Id, MenuItem, OverlaySettings, Ui};
 use qxtui::terminal::KeyParser;
-use qxtui::widgets::{Backdrop, Finder, FinderItem, Modal, Picker, Prompt};
+use qxtui::widgets::{
+    Backdrop, Finder, FinderItem, Modal, Picker, Prompt, Setting, SettingsSection, SettingsView,
+};
 
 use super::widgets::{State, wide};
 use super::{Build, Scene};
@@ -184,6 +186,25 @@ pub fn scenes() -> Vec<(String, Build)> {
                 typing()
             })
         });
+        // a settings page: gone down and back up, and searched
+        add("settings-move", |size| {
+            scene(size, |ui| {
+                ui.open(settings());
+                let mut parser = KeyParser::new();
+                move |app: &mut State, ui: &mut Ui<State>, frame: usize| {
+                    parser.feed(if frame % 80 < 40 { b"\x1b[B" } else { b"\x1b[A" }, 0);
+                    while let Some(key) = parser.read_key() {
+                        ui.dispatch_key(app, &key);
+                    }
+                }
+            })
+        });
+        add("settings-type", |size| {
+            scene(size, |ui| {
+                ui.open(settings());
+                typing()
+            })
+        });
     }
     scenes
 }
@@ -203,6 +224,32 @@ fn long_finder() -> Finder {
     finder.rank_in_place_limit = usize::MAX;
     finder.set_items((0..100_000).map(|i| FinderItem::new(format!("item {i}"))).collect());
     finder
+}
+
+/// A hundred settings in four sections, a kind after another.
+fn settings() -> SettingsView<State> {
+    let setting = |i: i32| {
+        let title = format!("Setting {i}");
+        let setting = match i % 4 {
+            0 => Setting::toggle(title, move |_: &State| i % 8 == 0, |_| ()),
+            1 => {
+                let options = ["Top", "Bottom", "Off"];
+                Setting::choice(title, options, move |_: &State| i as usize % 3, |_| ())
+            }
+            2 => Setting::number(title, 0..=1000, move |_: &State| i, |_| ()).unit("ms"),
+            _ => Setting::action(title, "Edit…", || ()),
+        };
+        setting.description(format!(
+            "What setting {i} does, said at some length so that a narrow box has to wrap it."
+        ))
+    };
+    let sections = (0..4)
+        .map(|section| {
+            let items = (section * 25..section * 25 + 25).map(setting).collect();
+            SettingsSection::new(format!("Section {section}"), items)
+        })
+        .collect();
+    SettingsView::new("Settings", sections)
 }
 
 /// A letter typed, and in the next frame taken back.
