@@ -495,6 +495,13 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
         self.offset != before
     }
 
+    // a hint is about one node: it starts over on the next, and there is none below the last
+    fn hover_item(&self, cx: &View<'_, A>, _x: i32, y: i32) -> Option<u64> {
+        let row = usize::try_from(y.checked_sub(cx.rect().y)?).ok()?;
+        let at = row.checked_add(usize::try_from(self.offset).ok()?)?;
+        self.model.rows().get(at).map(|&node| u64::from(self.model.node(node).serial))
+    }
+
     fn mouse(&mut self, cx: &mut Cx<'_, A, TreeEvent<K>>, event: &MouseEvent) -> bool {
         if event.kind == MouseKind::Motion
             && self.lit_by(cx.ui.rect(), Point::new(event.x, event.y)) != self.lit
