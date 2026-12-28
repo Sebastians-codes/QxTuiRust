@@ -44,6 +44,13 @@ internal static class BenchWidgets
             scenes[$"app-split-steady{suffix}"] = () => OfSplit(width, height, drag: false);
             scenes[$"app-split-drag{suffix}"] = () => OfSplit(width, height, drag: true);
         }
+        foreach (var (width, height, suffix) in new[] { (200, 60, ""), (600, 180, "-600x180") })
+        {
+            foreach (string what in new[] { "steady", "title", "fold", "drag" })
+                scenes[$"app-panels-{what}{suffix}"] = () => OfPanels(width, height, what);
+            scenes[$"app-guide-steady{suffix}"] = () => OfGuide(width, height, change: false);
+            scenes[$"app-guide-change{suffix}"] = () => OfGuide(width, height, change: true);
+        }
         return scenes;
     }
 
@@ -75,6 +82,101 @@ internal static class BenchWidgets
             s.App.RunFrame();
             return s.Term.Written.WrittenSpan;
         };
+    }
+
+    /// <summary>A boxed panel that folds, a divider and a panel under a header, each with 30
+    /// labels.</summary>
+    private static Step OfPanels(int width, int height, string what)
+    {
+        var s = new State { Root = Column(), Texts = new string[62] };
+        for (int i = 0; i < s.Texts.Length; i++) s.Texts[i] = Words[i % Words.Length];
+        var row = new Container();
+        row.Node.Direction = FlexDirection.Row;
+        row.Node.Grow = 1;
+        var panels = new[]
+        {
+            new Panel(() => s.Texts[60]) { Collapsible = true },
+            new Panel(() => s.Texts[61]) { Frame = PanelFrame.Header },
+        };
+        panels[1].Node.Grow = 1;
+        for (int p = 0; p < 2; p++)
+        {
+            panels[p].Node.Direction = FlexDirection.Column;
+            for (int i = 0; i < 30; i++)
+            {
+                var label = Reads(s, p * 30 + i);
+                label.Node.Height = 1;
+                panels[p].AddChild(label);
+            }
+        }
+        var line = new Divider(panels[0], 40);
+        row.AddChild(panels[0]);
+        row.AddChild(line);
+        row.AddChild(panels[1]);
+        s.Root.AddChild(row);
+        s.Term.Resize(width, height);
+        s.Term.ConsumeResize();
+        s.App = new App(s.Term, s.Root.Node, targetFps: 60, time: s.Clock, asyncPresenting: false);
+        s.App.Theme = Theme.Night;
+        Settle(s.App, s.Clock);
+        return frame =>
+        {
+            s.Term.Written.ResetWrittenCount();
+            if (what == "title") s.Texts[60] = s.Texts[61] = Words[frame % Words.Length];
+            else if (what == "fold") panels[0].IsCollapsed = frame % 2 == 0;
+            else if (what == "drag") line.Size.Set(20 + frame % 60);
+            s.App.RunFrame();
+            return s.Term.Written.WrittenSpan;
+        };
+    }
+
+    /// <summary>Forty labels in a column, for an overlay to cover.</summary>
+    private static State Covered(int width, int height)
+    {
+        var s = new State { Root = Column(), Texts = new string[40] };
+        for (int i = 0; i < s.Texts.Length; i++) s.Texts[i] = Words[i % Words.Length];
+        for (int i = 0; i < 40; i++)
+        {
+            var label = Reads(s, i);
+            label.Node.Height = 1;
+            s.Root.AddChild(label);
+        }
+        s.Term.Resize(width, height);
+        s.Term.ConsumeResize();
+        s.App = new App(s.Term, s.Root.Node, targetFps: 60, time: s.Clock, asyncPresenting: false);
+        s.App.Theme = Theme.Night;
+        return s;
+    }
+
+    private static Step Frames(State s, Action<int> change)
+    {
+        Settle(s.App, s.Clock);
+        return frame =>
+        {
+            s.Term.Written.ResetWrittenCount();
+            change(frame);
+            s.App.RunFrame();
+            return s.Term.Written.WrittenSpan;
+        };
+    }
+
+    /// <summary>A key guide of 40 keys, still or listing others every frame.</summary>
+    private static Step OfGuide(int width, int height, bool change)
+    {
+        var s = Covered(width, height);
+        KeyGuide.Entry[] Entries(int from) =>
+        [
+            .. Enumerable.Range(0, 40).Select(i =>
+                new KeyGuide.Entry(Words[i % 7][..1], Words[(i + from) % 7], i % 5 == 0)),
+        ];
+        KeyGuide.Entry[] first = Entries(0), second = Entries(1);
+        var guide = new KeyGuide("Space", first);
+        s.App.PushOverlay(guide);
+        // the port swaps the two lists, starting with the second
+        return Frames(s, frame =>
+        {
+            if (change) guide.Show("Space", frame % 2 == 0 ? second : first);
+        });
     }
 
     private static readonly string[] Words = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta"];

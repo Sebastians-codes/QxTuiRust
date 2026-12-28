@@ -17,8 +17,7 @@ use parity::dump;
 use parity::{Line, Oracle, Reply, Rng, Script, assert_replies};
 use qxtui::anim::{AnimId, Easing, Repeat, Transition};
 use qxtui::core::canvas::Canvas;
-use qxtui::core::theme::Theme;
-use qxtui::core::theme::{ShadowStyle, ThemeRole};
+use qxtui::core::theme::{ShadowStyle, Theme, ThemeRole};
 use qxtui::core::{
     App, ContextMenu, Cx, Drag, DropEffect, Flags, Id, MenuItem, Node, OverlaySettings, Resizable,
     Styled, Ui, View, Widget, WidgetId,
@@ -29,10 +28,11 @@ use qxtui::terminal::{
     HeadlessHandle, HeadlessTerminal, Key, KeyEvent, MouseEvent, Terminal, Waker,
 };
 use qxtui::widgets::{
-    Backdrop, BarButton, BarEvent, Container, Finder, FinderEvent, FinderFeed, FinderItem,
-    FinderPreview, FinderSink, LiveLabel, Menu, MenuBar, Modal, ModalEvent, Picker, PickerEvent,
-    Prompt, PromptEvent, Setting, SettingsEvent, SettingsSection, SettingsView, Split, Suggestion,
-    TabDrag, TabStrip, TabsEvent, TextEvent, TextField, TreeEvent, TreeItem, TreeView,
+    Backdrop, BarButton, BarEvent, CollapseDirection, Container, Divider, Finder, FinderEvent,
+    FinderFeed, FinderItem, FinderPreview, FinderSink, KeyEntry, KeyGuide, LiveLabel, Menu,
+    MenuBar, Modal, ModalEvent, Panel, PanelEvent, PanelFrame, Picker, PickerEvent, Prompt,
+    PromptEvent, Setting, SettingsEvent, SettingsSection, SettingsView, Split, Suggestion, TabDrag,
+    TabStrip, TabsEvent, TextEvent, TextField, TreeEvent, TreeItem, TreeView,
 };
 
 use controls::{Control, told_key, told_mouse};
@@ -79,6 +79,8 @@ struct Texts {
     numbers: HashMap<WidgetId, usize>,
     controls: HashMap<usize, Id<Control>>,
     splits: HashMap<usize, Id<Split>>,
+    panels: HashMap<usize, Id<Panel>>,
+    dividers: HashMap<usize, Id<Divider>>,
     strips: HashMap<usize, Id<TabStrip>>,
     bars: HashMap<usize, Id<MenuBar<Texts>>>,
     /// The strips whose tabs have hints, kept up with their titles.
@@ -558,6 +560,97 @@ fn add_typed(ui: &mut Ui<Texts>, app: &mut Texts, verb: &str, l: &mut Line) {
     app.numbers.insert(added.raw(), new);
 }
 
+fn add_panel(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
+    let (new, parent) = (id(l), id(l));
+    let given = |v: i32| (v >= 0).then_some(v);
+    let (width, height, grow, min) =
+        (given(l.int()), given(l.int()), l.int() as f32, given(l.int()));
+    let frame = if l.bool() { PanelFrame::Header } else { PanelFrame::Box };
+    let direction = [
+        CollapseDirection::Left,
+        CollapseDirection::Right,
+        CollapseDirection::Up,
+        CollapseDirection::Down,
+    ][id(l)];
+    let (collapsible, chip_when_open, highlight_focus) = (l.bool(), l.bool(), l.bool());
+    let lead = l.text().to_owned();
+    assert_eq!((new, app.texts.len()), (app.ids.len(), app.ids.len()));
+    app.texts.push(l.text().to_owned());
+    let mut node = Panel::live(move |app: &Texts, out| out.push_str(&app.texts[new]));
+    node.widget.frame = frame;
+    node.widget.direction = direction;
+    node.widget.chip_when_open = chip_when_open;
+    node.widget.highlight_focus = highlight_focus;
+    // a script's lead chips are a handful
+    node.widget.lead_chip = (!lead.is_empty()).then(|| &*Box::leak(lead.into_boxed_str()));
+    if collapsible {
+        node = Panel::collapsible(node);
+    }
+    let style = &mut node.style;
+    (style.width, style.height, style.grow) = (width, height, grow);
+    style.direction = Direction::Column;
+    if matches!(direction, CollapseDirection::Up | CollapseDirection::Down) {
+        style.min_height = min;
+    } else {
+        style.min_width = min;
+    }
+    let parent = app.ids[parent];
+    let added = ui.add(parent, node);
+    ui.on(added, move |event| {
+        Some(Msg::Say(match event {
+            PanelEvent::Folded(folded) => format!("folded {new} {}", u8::from(folded)),
+            PanelEvent::LeadChip => format!("lead {new}"),
+        }))
+    });
+    app.panels.insert(new, added);
+    app.ids.push(added.raw());
+    app.numbers.insert(added.raw(), new);
+}
+
+fn add_divider(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
+    let (new, parent) = (id(l), id(l));
+    let (stacked, after) = (l.bool(), l.bool());
+    let (size, min, max, focusable, back) = (l.int(), l.int(), l.int(), l.bool(), l.int());
+    let pane = if l.bool() { Container::column() } else { Container::row() };
+    assert_eq!((new, app.texts.len()), (app.ids.len(), app.ids.len()));
+    app.texts.extend([String::new(), String::new()]);
+    let mut line = if stacked { Divider::stacked(size) } else { Divider::new(size) };
+    if after {
+        line = Divider::after(line);
+    }
+    if min >= 0 {
+        line.widget.min = min;
+    }
+    if max >= 0 {
+        line.widget.max = max;
+    }
+    line.widget.focusable = focusable;
+    line.widget.background = (back >= 0).then(|| ROLES[back as usize]);
+    let parent = app.ids[parent];
+    let (line, pane) = if after {
+        let line = ui.add(parent, line);
+        (line, ui.add(parent, pane))
+    } else {
+        let pane = ui.add(parent, pane);
+        (ui.add(parent, line), pane)
+    };
+    app.dividers.insert(new, line);
+    for (number, id) in [(new, line.raw()), (new + 1, pane.raw())] {
+        app.ids.push(id);
+        app.numbers.insert(id, number);
+    }
+}
+
+/// An `on` line as the bytes the terminal would send.
+fn on_widget(ui: &Ui<Texts>, app: &Texts, l: &mut Line) -> String {
+    let rect = ui.rect(app.ids[id(l)]);
+    let (dx, dy, code, up) = (l.int(), l.int(), l.int(), l.bool());
+    let x = if dx < 0 { rect.right() } else { rect.x } + dx;
+    let y = rect.y + dy;
+    let end = if up { 'm' } else { 'M' };
+    format!("\x1b[<{code};{};{}{end}", x.max(0) + 1, y.max(0) + 1)
+}
+
 fn add_split(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
     let (new, parent) = (id(l), id(l));
     let mut style = Style::default();
@@ -833,6 +926,18 @@ fn item(spec: &str) -> MenuItem<Msg> {
 
 fn menu_items(spec: &str) -> Vec<MenuItem<Msg>> {
     spec.split('|').map(item).collect()
+}
+
+/// The entries a `guide` or `gshow` line lists.
+fn keys(spec: &str) -> Vec<KeyEntry> {
+    let entries = spec.split('|').filter(|one| !one.is_empty());
+    entries
+        .map(|one| {
+            let group = one.starts_with('+');
+            let (key, label) = one[usize::from(group)..].split_once('=').expect("key=label");
+            KeyEntry { key: key.to_owned(), label: label.to_owned(), group }
+        })
+        .collect()
 }
 
 fn modal(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
@@ -1337,6 +1442,28 @@ fn run(app: &mut Texts, ui: &mut Ui<Texts>, l: &mut Line) {
             (menu.centered, menu.selectable) = (centered, selectable);
             ui.open(menu);
         }
+        "guide" => {
+            let number = id(l);
+            let (inset, widest) = (l.int(), l.int());
+            let title = l.text().to_owned();
+            let mut guide = KeyGuide::new(title, keys(l.text()));
+            guide.bottom_inset = inset;
+            guide.max_label_width = widest;
+            assert_eq!((number, app.texts.len()), (app.ids.len(), app.ids.len()));
+            let open = ui.open(guide);
+            app.texts.push(String::new());
+            app.ids.push(open.raw());
+            app.numbers.insert(open.raw(), number);
+        }
+        "gshow" => {
+            let at = widget(app, l).cast::<KeyGuide>();
+            let title = l.text().to_owned();
+            let entries = keys(l.text());
+            if let Some(guide) = ui.get_mut(at) {
+                guide.title = title;
+                guide.show(entries);
+            }
+        }
         "menuof" => {
             let at = widget(app, l);
             let spec = l.text().to_owned();
@@ -1380,6 +1507,25 @@ fn run(app: &mut Texts, ui: &mut Ui<Texts>, l: &mut Line) {
         "clipboard" => l.text().clone_into(&mut app.clipboard.borrow_mut()),
         "field" | "tree" => add_typed(ui, app, &verb, l),
         "split" => add_split(ui, app, l),
+        "panel" => add_panel(ui, app, l),
+        "divider" => add_divider(ui, app, l),
+        "fold" => {
+            let at = app.panels[&id(l)];
+            Panel::fold(ui, at, l.bool());
+        }
+        "collapsible" => {
+            let at = app.panels[&id(l)];
+            Panel::set_collapsible(ui, at, l.bool());
+        }
+        "line" => {
+            let at = app.dividers[&id(l)];
+            Divider::set_size(ui, at, l.int());
+        }
+        "sized" => {
+            let at = id(l);
+            let size = ui.get(app.dividers[&at]).expect("a live divider").size();
+            app.say(format_args!("sized {at} {size}"));
+        }
         "strip" => add_strip(ui, app, l),
         "mbar" => add_bar(ui, app, l),
         "mopen" => {
@@ -1440,7 +1586,7 @@ fn run(app: &mut Texts, ui: &mut Ui<Texts>, l: &mut Line) {
             let split = ui.get_mut(app.splits[&id(l)]).expect("a live split");
             (split.min_first, split.min_second) = (l.int(), l.int());
         }
-        "dirty" => ui.invalidate(app.splits[&id(l)]),
+        "dirty" => ui.invalidate(app.ids[id(l)]),
         "share" => {
             let at = id(l);
             let ratio = ui.get(app.splits[&at]).expect("a live split").ratio();
@@ -1519,6 +1665,11 @@ fn port(script: &Script) -> Reply {
             "at" => {
                 l.verb();
                 let bytes = at_line(&ui, &app, &mut l);
+                terminal.as_ref().expect("new comes first").input(bytes.as_bytes());
+            }
+            "on" => {
+                l.verb();
+                let bytes = on_widget(&ui, &app, &mut l);
                 terminal.as_ref().expect("new comes first").input(bytes.as_bytes());
             }
             "frame" => {
@@ -2776,7 +2927,7 @@ fn modals_menus_and_tooltips_look_and_answer_as_the_csharp_ones_do() {
         script.push("frame");
         // the script's clock, and when each widget was last opened by it
         let (mut now, mut opened) = (0, Vec::new());
-        let mut undrawn = false;
+        let (mut undrawn, mut held) = (false, false);
         for _ in 0..24 {
             // nor does a field's list hanging past the screen take a press out there
             g.held_in = g.made.iter().any(|m| m.suggests);
@@ -2799,14 +2950,16 @@ fn modals_menus_and_tooltips_look_and_answer_as_the_csharp_ones_do() {
                     }
                     // the C#'s overlays are nowhere until drawn once (DIVERGENCES, "Not there
                     // until it is drawn"): what puts one up is drawn before an input or a
-                    // timer reaches it, and one input goes to a frame
+                    // timer reaches it, and one input goes to a frame; a beat a held drag is
+                    // due is over with before
                     let verb = line.split(' ').next().unwrap_or_default();
-                    if ["input", "tick"].contains(&verb) && undrawn {
+                    let opens = ["show", "modal", "menu"].contains(&verb);
+                    held = holds(line).unwrap_or(held);
+                    if ["input", "tick"].contains(&verb) && undrawn || opens && held {
                         script.push("frame");
                     }
                     script.push(line);
-                    undrawn = (undrawn || ["show", "modal", "menu"].contains(&verb))
-                        && !["frame", "input", "tick"].contains(&verb);
+                    undrawn = (undrawn || opens) && !["frame", "input", "tick"].contains(&verb);
                     if verb == "input" {
                         script.push("frame");
                     }
@@ -2889,6 +3042,14 @@ impl Gen {
             _ => self.overlay_step()?,
         })
     }
+}
+
+/// Whether a button is held after the line's last mouse report; only a motion tells.
+fn holds(line: &str) -> Option<bool> {
+    let (_, report) = line.rsplit_once("[<")?;
+    let code: u32 = report.split(';').next()?.parse().ok()?;
+    // 3 stands for no button, unless the extra buttons' bit is set
+    (code & 32 != 0).then_some(code & 0x83 != 3)
 }
 
 /// The line with a mouse report's right button turned into the left one.
@@ -4088,4 +4249,361 @@ fn a_removed_field_takes_its_edit_menu_along_where_the_csharp_one_pastes_into_it
     };
     assert!(pasted(&oracle.ask(&script)), "the original pastes into the field that is gone");
     assert!(!pasted(&port(&script)));
+}
+
+/// A panel or a divider of a script being made.
+struct Part {
+    id: usize,
+    /// The panels it lies in, and itself: removing any takes it along.
+    under: Vec<usize>,
+}
+
+struct Folds {
+    g: Gen,
+    /// Widgets so far.
+    count: usize,
+    panels: Vec<Part>,
+    dividers: Vec<Part>,
+    labels: Vec<Part>,
+    /// Panels in a box, whose titles have no wide characters: one that covers the corner is
+    /// the C#'s alone (DIVERGENCES, "A wide title on a box").
+    boxed: Vec<usize>,
+    /// Panels with a lead chip, which keep their fold: taking it away drops the chip's click in
+    /// the C# (DIVERGENCES, "A lead chip stays clickable").
+    leads: Vec<usize>,
+}
+
+impl Folds {
+    fn title(&mut self, boxed: bool) -> String {
+        let text = self.g.text();
+        if boxed { text.replace(['你', '好'], "o") } else { text }
+    }
+
+    /// A row or column of panels, dividers with their panes, and labels.
+    fn fill(&mut self, script: &mut Script, parent: usize, under: &[usize]) {
+        for _ in 0..self.g.rng.range(1, 4) {
+            match self.g.rng.below(6) {
+                0..=2 if under.len() < 3 => self.panel(script, parent, under),
+                3 | 4 if under.len() < 3 => self.divider(script, parent, under),
+                _ => self.label(script, parent, under),
+            }
+        }
+    }
+
+    fn label(&mut self, script: &mut Script, parent: usize, under: &[usize]) {
+        let id = self.count;
+        self.count += 1;
+        let width = if self.g.rng.one_in(3) { self.g.rng.below(12) } else { -1 };
+        let height = if self.g.rng.one_in(3) { self.g.rng.below(4) } else { -1 };
+        let grow = self.g.rng.below(2);
+        let fg = self.g.rng.below(ROLES.len() as i32);
+        let text = self.g.text();
+        script.push(format!(
+            "add {id} {parent} {LABEL} {width} {height} {grow} 0 0 {fg} -1 0 {}",
+            Script::quote(&text)
+        ));
+        self.labels.push(Part { id, under: under.to_vec() });
+    }
+
+    /// The size along the way it folds is always given: a panel folded before it has one
+    /// opens wide again in the port only (DIVERGENCES, "A panel folded before it was laid
+    /// out opens again").
+    fn panel_size(&mut self, direction: i32) -> (i32, i32) {
+        let given = self.g.rng.range(2, 18);
+        let other = if self.g.rng.one_in(2) { self.g.rng.below(14) } else { -1 };
+        if direction < 2 { (given, other) } else { (other, self.g.rng.range(2, 8)) }
+    }
+
+    fn panel(&mut self, script: &mut Script, parent: usize, under: &[usize]) {
+        let id = self.count;
+        self.count += 1;
+        let mut under = under.to_vec();
+        under.push(id);
+        let direction = self.g.rng.below(4);
+        let (width, height) = self.panel_size(direction);
+        let grow = *self.g.rng.pick(&[0, 0, 1]);
+        let min = if self.g.rng.one_in(5) { self.g.rng.below(6) } else { -1 };
+        let header = u8::from(self.g.rng.one_in(2));
+        let collapsible = u8::from(!self.g.rng.one_in(4));
+        let chip = u8::from(!self.g.rng.one_in(5));
+        let highlight = u8::from(self.g.rng.one_in(2));
+        let lead = *self.g.rng.pick(&["", "", "", "<", "<>", "好"]);
+        let title = self.title(header == 0);
+        if header == 0 {
+            self.boxed.push(id);
+        }
+        if !lead.is_empty() {
+            self.leads.push(id);
+        }
+        script.push(format!(
+            "panel {id} {parent} {width} {height} {grow} {min} {header} {direction} \
+             {collapsible} {chip} {highlight} {} {}",
+            Script::quote(lead),
+            Script::quote(&title)
+        ));
+        self.panels.push(Part { id, under: under.clone() });
+        if self.g.rng.one_in(2) {
+            self.fill(script, id, &under);
+        }
+    }
+
+    fn divider(&mut self, script: &mut Script, parent: usize, under: &[usize]) {
+        let id = self.count;
+        self.count += 2;
+        let stacked = u8::from(self.g.rng.one_in(2));
+        let after = u8::from(self.g.rng.one_in(2));
+        let size = self.g.rng.range(0, 16);
+        let min = if self.g.rng.one_in(2) { self.g.rng.below(8) } else { -1 };
+        let max = if self.g.rng.one_in(2) { self.g.rng.below(20) } else { -1 };
+        let focusable = u8::from(!self.g.rng.one_in(3));
+        let back = if self.g.rng.one_in(5) { self.g.rng.below(ROLES.len() as i32) } else { -1 };
+        let column = u8::from(self.g.rng.one_in(2));
+        script.push(format!(
+            "divider {id} {parent} {stacked} {after} {size} {min} {max} {focusable} {back} \
+             {column}"
+        ));
+        self.dividers.push(Part { id, under: under.to_vec() });
+        for _ in 0..self.g.rng.below(3) {
+            if under.len() < 3 && self.g.rng.one_in(4) {
+                self.panel(script, id + 1, under);
+            } else {
+                self.label(script, id + 1, under);
+            }
+        }
+    }
+
+    fn anywhere(&mut self, code: i32, end: char) -> String {
+        let x = self.g.rng.below(self.g.size.0 + 2) + 1;
+        let y = self.g.rng.below(self.g.size.1 + 2) + 1;
+        format!("input {}", Script::quote(&format!("\x1b[<{code};{x};{y}{end}")))
+    }
+
+    fn pick(&mut self, of: fn(&Self) -> &[Part]) -> Option<usize> {
+        let many = of(self).len();
+        (many > 0).then(|| {
+            let at = self.g.rng.below(many as i32) as usize;
+            of(self)[at].id
+        })
+    }
+
+    /// A cell of a panel's top row where a chip may be, or any near it.
+    fn chip(&mut self) -> (i32, i32) {
+        let dx = *self.g.rng.pick(&[0, 1, 1, 2, -2, -2, -1, 3]);
+        let dy = if self.g.rng.one_in(6) { self.g.rng.below(3) } else { 0 };
+        (dx, dy)
+    }
+
+    /// A drag with `button`, from a press at `on` to wherever.
+    fn drag(&mut self, script: &mut Script, on: String, button: i32) {
+        press(script, format!("{on} {button} 0"));
+        script.push("frame");
+        for _ in 0..self.g.rng.below(4) {
+            let line = self.anywhere(32 + button, 'M');
+            script.push(line);
+            if !self.g.rng.one_in(3) {
+                script.push("frame");
+            }
+        }
+        if !self.g.rng.one_in(4) {
+            let line = self.anywhere(button, 'm');
+            script.push(line);
+        }
+    }
+
+    fn click(script: &mut Script, on: &str) {
+        script.push(format!("{on} 0 0"));
+        script.push(format!("{on} 0 1"));
+    }
+
+    fn step(&mut self, script: &mut Script) {
+        let panel = self.pick(|b| &b.panels);
+        let divider = self.pick(|b| &b.dividers);
+        match (self.g.rng.below(22), panel, divider) {
+            (0..=2, Some(at), _) => {
+                let (dx, dy) = self.chip();
+                script.push("tick 500");
+                Self::click(script, &format!("on {at} {dx} {dy}"));
+            }
+            (3, Some(at), _) => {
+                let (dx, dy) = self.chip();
+                script.push(format!("on {at} {dx} {dy} 35 0"));
+            }
+            (4 | 5, Some(at), _) => {
+                let fold = u8::from(self.g.rng.one_in(2));
+                script.push(format!("fold {at} {fold}"));
+            }
+            (6, Some(at), _) => {
+                let on = u8::from(self.g.rng.one_in(2) || self.leads.contains(&at));
+                script.push(format!("collapsible {at} {on}"));
+            }
+            (7, Some(at), _) => {
+                let text = self.title(self.boxed.contains(&at));
+                script.push(format!("text {at} {}", Script::quote(&text)));
+            }
+            (8, Some(at), divider) => {
+                // a panel or a pane made resizable, and dragged by its edge with the right button
+                let pane = divider.filter(|_| self.g.rng.one_in(2)).map(|line| line + 1);
+                let at = pane.unwrap_or(at);
+                let axes = self.g.rng.below(4);
+                script.push(format!("resizable {at} {axes}"));
+                let (dx, dy) = self.chip();
+                self.drag(script, format!("on {at} {dx} {}", dy + 1), 2);
+            }
+            (9..=11, _, Some(at)) => {
+                let along = self.g.rng.below(6);
+                let (x, y) = if self.g.rng.one_in(2) { (0, along) } else { (along, 0) };
+                self.drag(script, format!("on {at} {x} {y}"), 0);
+            }
+            (12, _, Some(at)) => {
+                // two clicks, soon after each other
+                script.push("tick 500");
+                Self::click(script, &format!("on {at} 0 0"));
+                script.push("frame");
+                Self::click(script, &format!("on {at} 0 0"));
+            }
+            (13, _, Some(at)) => script.push(format!("on {at} 0 0 35 0")),
+            (14 | 15, _, Some(at)) => {
+                if !self.g.rng.one_in(3) {
+                    script.push(format!("focus {at}"));
+                }
+                for _ in 0..self.g.rng.range(1, 5) {
+                    // the port paints a line again for any key it used (DIVERGENCES, "A used
+                    // key paints the tree again")
+                    for line in &self.dividers {
+                        script.push(format!("dirty {}", line.id));
+                    }
+                    let key = self.g.rng.pick(&["\x1b[D", "\x1b[C", "\x1b[A", "\x1b[B", "\x1b[H"]);
+                    let key = *key;
+                    script.push(format!("input {}", Script::quote(key)));
+                    if self.g.rng.one_in(2) {
+                        script.push("frame");
+                    }
+                }
+            }
+            (16, _, Some(at)) => {
+                let size = self.g.rng.range(-2, 24);
+                script.push(format!("line {at} {size}"));
+            }
+            (17, _, _) => {
+                self.g.size = (self.g.rng.range(1, 48), self.g.rng.range(1, 16));
+                script.push(format!("resize {} {}", self.g.size.0, self.g.size.1));
+            }
+            (18, Some(at), _) => {
+                let fold = u8::from(self.g.rng.one_in(2));
+                script.push(format!("collapse {at} {fold}"));
+            }
+            (19, Some(at), _) if self.g.rng.one_in(2) => {
+                script.push(format!("remove {at}"));
+                for parts in [&mut self.panels, &mut self.dividers, &mut self.labels] {
+                    parts.retain(|p| !p.under.contains(&at));
+                }
+            }
+            (20, _, Some(at)) => script.push(format!("sized {at}")),
+            _ => script.push("blur"),
+        }
+    }
+}
+
+#[test]
+fn panels_fold_and_dividers_size_their_panes_as_the_csharp_ones_do() {
+    let mut oracle = Oracle::start();
+    let mut folds = Folds {
+        g: generator(0x9a1),
+        count: 1,
+        panels: Vec::new(),
+        dividers: Vec::new(),
+        labels: Vec::new(),
+        boxed: Vec::new(),
+        leads: Vec::new(),
+    };
+    for _ in 0..1800 {
+        folds.boxed.clear();
+        folds.leads.clear();
+        folds.count = 1;
+        folds.panels.clear();
+        folds.dividers.clear();
+        folds.labels.clear();
+        folds.g.size = (folds.g.rng.range(4, 48), folds.g.rng.range(2, 16));
+        let mut script = Script::new("screen");
+        script.push(format!("new {} {}", folds.g.size.0, folds.g.size.1));
+        folds.fill(&mut script, 0, &[]);
+        script.push("frame");
+        for _ in 0..16 {
+            folds.step(&mut script);
+            script.push("frame");
+        }
+        script.push("frame");
+        let mut want: Reply = oracle.ask(&script);
+        for bytes in want.iter_mut().skip(1).step_by(3) {
+            *bytes = unparked(std::mem::take(bytes));
+        }
+        let (script, want) = without_refused(&script, want);
+        assert_replies(&script, &want, &port(&script));
+    }
+}
+
+#[test]
+fn key_guides_look_as_the_csharp_ones_do_and_let_everything_through() {
+    let mut oracle = Oracle::start();
+    let mut g = generator(0x9d1);
+    for _ in 0..1200 {
+        let size = (g.rng.range(8, 70), g.rng.range(2, 16));
+        let mut script = Script::new("screen");
+        script.push(format!("new {} {}", size.0, size.1));
+        let (title, entries) = (g.box_title(3), g.entries());
+        let title = if g.rng.one_in(5) { String::new() } else { title };
+        script.push(format!(
+            "guide 1 {} {} {} {}",
+            g.rng.range(-1, 5),
+            *g.rng.pick(&[0, 1, 5, 12, 28, 28, 28]),
+            Script::quote(&title),
+            Script::quote(&entries)
+        ));
+        script.push("frame");
+        for _ in 0..g.rng.below(5) {
+            if g.rng.one_in(3) {
+                let at = (g.rng.range(1, size.0 + 1), g.rng.range(1, size.1 + 1));
+                script.push(Gen::said(&Gen::report(at, 0, false)));
+                script.push("frame");
+                script.push(Gen::said(&Gen::report(at, 0, true)));
+            } else {
+                let (title, entries) = (g.box_title(3), g.entries());
+                script.push(format!(
+                    "gshow 1 {} {}",
+                    Script::quote(&title),
+                    Script::quote(&entries)
+                ));
+            }
+            script.push("frame");
+        }
+        let mut want: Reply = oracle.ask(&script);
+        for bytes in want.iter_mut().skip(1).step_by(3) {
+            *bytes = unparked(std::mem::take(bytes));
+        }
+        let (script, want) = without_refused(&script, want);
+        assert_replies(&script, &want, &port(&script));
+    }
+}
+
+impl Gen {
+    /// A phrase without wide characters: whether a title fits its box is asked of its columns
+    /// here and of its UTF-16 units there (DIVERGENCES.md).
+    fn box_title(&mut self, words: i32) -> String {
+        self.phrase(words).replace('你', "x").replace('好', "y")
+    }
+
+    /// What a key guide lists.
+    fn entries(&mut self) -> String {
+        const KEYS: &[&str] = &["a", "b", "g", "Space", "C-x", "é", "你", ""];
+        let count = *self.rng.pick(&[0, 1, 2, 5, 9, 30]);
+        (0..count)
+            .map(|_| {
+                let group = if self.rng.one_in(4) { "+" } else { "" };
+                let key = *self.rng.pick(KEYS);
+                let label = if self.rng.one_in(8) { String::new() } else { self.phrase(4) };
+                format!("{group}{key}={label}")
+            })
+            .collect::<Vec<_>>()
+            .join("|")
+    }
 }

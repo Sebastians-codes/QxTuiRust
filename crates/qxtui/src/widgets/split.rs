@@ -190,6 +190,7 @@ impl<A: App> Widget<A> for Split {
             focusable: self.focusable,
             clickable: true,
             captures_mouse: true,
+            paints_by_children: true,
             ..Flags::default()
         }
     }

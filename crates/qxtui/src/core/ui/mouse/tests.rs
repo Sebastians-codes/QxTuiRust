@@ -85,6 +85,8 @@ const GRAB: Flags = Flags {
     captures_mouse: true,
     takes_right_button: false,
     rests: false,
+    keeps_size: false,
+    paints_by_children: false,
 };
 
 struct Rig {

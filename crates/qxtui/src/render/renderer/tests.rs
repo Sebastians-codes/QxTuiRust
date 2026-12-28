@@ -1250,3 +1250,15 @@ fn content_taken_over_after_a_frame_was_taken_back_is_what_is_held() {
     // compared with "shown" again, not with what was held before it
     assert_eq!(frame(&mut r, &mut shown), "");
 }
+
+#[test]
+#[should_panic(expected = "past the right edge")]
+fn the_test_screen_excuses_late_frames_until_one_for_its_size_has_arrived() {
+    let mut screen = TerminalScreen::new(4, 2);
+    screen.resize(3, 2);
+    let late = "\x1b[?2026h\x1b[1;3H你\x1b[?2026l".as_bytes();
+    screen.feed(late);
+    screen.feed(late);
+    screen.feed("\x1b[?2026h\x1b[2J\x1b[1;1H你\x1b[?2026l".as_bytes());
+    screen.feed(late);
+}

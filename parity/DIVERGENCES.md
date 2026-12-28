@@ -516,12 +516,18 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   so a press reaches whatever lies under a modal that has just opened. The port's overlays have
   the screen's size from the moment they open, and one shown again after it was hidden is as
   new. The overlay scripts draw a frame after every input, and before an input or a timer
-  reaches an overlay just put up (`crates/parity/tests/screen.rs`). Nor has a menu rows to show
+  reaches an overlay just put up (`crates/parity/tests/screen.rs`). A held drag passes it by
+  too: when a beat of its scrolling is due in that first frame, or it is let go before it, the
+  widget under the modal is asked and may take the drop, and an older window there is raised
+  over the new modal and stays there (`ResolveDragTarget`, `RaiseUnderDrag`). The scripts draw
+  a frame before they put an overlay up while a button is held. Nor has a menu rows to show
   before then: a key read before its first frame scrolls it to the cursor as though one row
   fitted.
   Tests: `a_modal_blocks_the_mouse_before_it_is_first_drawn`,
   `a_key_before_the_menu_is_drawn_does_not_scroll_it`,
-  `a_press_beside_a_modal_shown_again_closes_it_before_a_frame_too`. Agreed by the overseer.
+  `a_press_beside_a_modal_shown_again_closes_it_before_a_frame_too`,
+  `a_held_drag_reaches_nothing_under_a_modal_before_its_first_frame`,
+  `a_held_drag_raises_no_older_window_over_one_that_just_opened`. Agreed by the overseer.
 - **Hidden while opening** (`Core/App.cs`, `PushOverlay`, a C# bug). An overlay taken away
   with its entrance under way and pushed again is still driven by the first entrance, which
   writes after the new one: it comes back part open and is whole early. The port opens it
@@ -621,6 +627,21 @@ look byte for byte; each difference is pinned by a test in `core/ui/overlay/test
   Tests: `a_press_beside_a_menu_shown_again_closes_it_before_a_frame_too`,
   `a_list_over_its_field_takes_a_second_click_only_once_drawn`. Agreed by the overseer.
 
+- **A panel folded before it was laid out opens again** (`Widgets/Panel.cs`, `ApplyCollapse`, a
+  C# bug). With no size in its style there is none to remember, and opening leaves the rail's
+  size of one cell. The port gives back what the style said, none included. The panel scripts
+  give every panel a size the way it folds. Test:
+  `one_folded_before_it_had_a_size_opens_again`. Agreed by the overseer.
+- **A lead chip stays clickable** (`Widgets/Panel.cs`, `Collapsible`, a C# bug). Taking the fold
+  away clears `Clickable`, which the lead chip needs too. The port asks for either. The panel
+  scripts take the fold from no panel with a lead chip. Test:
+  `a_lead_chip_outlives_the_fold_being_taken_away`. Agreed by the overseer.
+- **A drag of a divider is no half of a double click** (`Widgets/Divider.cs`, a C# bug). The
+  release is left to make a click, drag or not, so two quick drags put the pane back to its
+  size. The port clicks as the C# does and pairs no click with one that ended a drag. The panel
+  scripts drag no line twice within a double click. Test:
+  `two_drags_in_quick_succession_are_no_double_click`. Agreed by the overseer.
+
 ## Lists and prompts
 
 `Picker` and `Prompt`. The scripts set `original_look`.
@@ -703,11 +724,16 @@ selected throughout, wider than the fault needs; flat trees cover several.
   `a_row_lights_when_the_pointer_moves_along_it_after_a_resize`. The scripts that light rows
   have the oracle forget the C#'s row number before each input (`parity/oracle/Screens.cs`).
   Agreed by the overseer.
-- **A used key paints the tree again**, as a used key or mouse event does every widget here. The
-  C# paints only what changed, so a row lit under a pointer that the wheel has since taken
-  elsewhere stays lit there longer. The input scripts that send keys light no row; the mouse
-  scripts that send none do. Test:
-  `a_key_the_tree_uses_takes_the_light_off_a_row_the_pointer_has_left`. Agreed by the overseer.
+- **A used key or press paints the tree again**, as a used key or mouse event does every widget
+  here. The C# paints only what changed, and for its light only a motion asks
+  (`Core/Widget.cs:615`, a C# bug). So when the wheel, the right button or an extra button has
+  taken the pointer elsewhere, the row it left stays lit longer and the one it is on stays dark,
+  after a press on the scrollbar of a tree that fits too (`Widgets/TreeView.cs`, `DragTo`). The
+  input scripts that send keys light no row; the mouse scripts that send none do. The overlay
+  scripts do both, and with other seeds can differ by this, rarely (5 of 600 runs). Tests:
+  `a_key_the_tree_uses_takes_the_light_off_a_row_the_pointer_has_left`,
+  `a_press_the_tree_uses_takes_the_light_off_a_row_the_pointer_has_left`,
+  `a_key_the_tree_uses_lights_the_row_a_press_took_the_pointer_to`. Agreed by the overseer.
 - **A new root ends what a press or a drag had begun** (`Widgets/TreeView.cs:25`, a C# bug).
   Setting the root leaves `_collapseTo`, `_dragArmed` and `_dragThumb` as they were, so the
   release leaves alone selected a node of the tree that is gone, the next motion drags from it,

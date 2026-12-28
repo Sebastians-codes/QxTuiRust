@@ -174,9 +174,25 @@ pub struct LiveLabel<F> {
 
 /// What was last read.
 #[derive(Default)]
-struct Read {
+pub(super) struct Read {
     text: String,
     version: u64,
+}
+
+impl Read {
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Has `write` say what it reads now; answers a number that changes when that does.
+    pub(super) fn refresh(&mut self, write: impl FnOnce(&mut LabelText<'_>)) -> u64 {
+        let mut out = LabelText { text: &mut self.text, same: 0, changed: false };
+        write(&mut out);
+        if out.finish() {
+            self.version += 1;
+        }
+        self.version
+    }
 }
 
 impl<F> LiveLabel<F> {
@@ -195,13 +211,7 @@ impl<F> LiveLabel<F> {
     where
         F: Fn(&A, &mut LabelText<'_>),
     {
-        let read = &mut *self.read.borrow_mut();
-        let mut out = LabelText { text: &mut read.text, same: 0, changed: false };
-        (self.write)(app, &mut out);
-        if out.finish() {
-            read.version += 1;
-        }
-        read.version
+        self.read.borrow_mut().refresh(|out| (self.write)(app, out))
     }
 }
 

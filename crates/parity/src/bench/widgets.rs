@@ -3,9 +3,11 @@
 //! change also at 1920x540. The wide tree's rows grow in height with the screen to cover it.
 
 use qxtui::core::theme::Theme;
-use qxtui::core::{App, Id, Node, Styled, Ui};
+use qxtui::core::{App, Id, Node, OverlaySettings, Styled, Ui};
 use qxtui::layout::Direction;
-use qxtui::widgets::{Container, LabelText, LiveLabel, Split};
+use qxtui::widgets::{
+    Container, Divider, KeyEntry, KeyGuide, LabelText, LiveLabel, Panel, PanelFrame, Split,
+};
 
 use super::{Build, Scene};
 
@@ -165,6 +167,22 @@ pub fn scenes() -> Vec<(String, Build)> {
             scenes.push((format!("app-split-{what}{suffix}"), build));
         }
     }
+    for (size, suffix) in [((200, 60), ""), ((600, 180), "-600x180")] {
+        let changes = [
+            ("steady", Sided::Steady),
+            ("title", Sided::Title),
+            ("fold", Sided::Fold),
+            ("drag", Sided::Drag),
+        ];
+        for (what, change) in changes {
+            let build: Build = Box::new(move || sided(size, change));
+            scenes.push((format!("app-panels-{what}{suffix}"), build));
+        }
+        for (what, change) in [("steady", false), ("change", true)] {
+            let build: Build = Box::new(move || guided(size, change));
+            scenes.push((format!("app-guide-{what}{suffix}"), build));
+        }
+    }
     scenes
 }
 
@@ -203,4 +221,118 @@ fn split((width, height): (i32, i32), drag: bool) -> Box<dyn Scene> {
     let mut out = Vec::with_capacity(1 << 20);
     ui.frame(&mut app, &mut out);
     Box::new(Parted { app, ui, out, split, drag })
+}
+
+/// Forty labels in a column, with an overlay over them.
+fn covered((width, height): (i32, i32)) -> (State, Ui<State>) {
+    let mut ui: Ui<State> = Ui::new(width, height);
+    ui.set_theme(Theme::NIGHT);
+    ui.set_overlay_settings(OverlaySettings { original_look: true, ..ui.overlay_settings() });
+    let root = ui.root(Container::column());
+    for i in 0..40 {
+        ui.add(root, label(i).height(1));
+    }
+    let app = State { texts: (0..40).map(|i| WORDS[i % WORDS.len()]).collect() };
+    (app, ui)
+}
+
+struct Guided {
+    app: State,
+    ui: Ui<State>,
+    out: Vec<u8>,
+    guide: Id<KeyGuide>,
+    /// What it lists next, swapped in so that a change allocates nothing.
+    spare: Vec<KeyEntry>,
+    change: bool,
+}
+
+impl Scene for Guided {
+    fn step(&mut self, _frame: i32) -> &[u8] {
+        self.out.clear();
+        if self.change
+            && let Some(guide) = self.ui.get_mut(self.guide)
+        {
+            self.spare = guide.show(std::mem::take(&mut self.spare));
+        }
+        self.ui.frame(&mut self.app, &mut self.out);
+        &self.out
+    }
+}
+
+/// A key guide of 40 keys, still or listing others every frame.
+fn guided(size: (i32, i32), change: bool) -> Box<dyn Scene> {
+    let (mut app, mut ui) = covered(size);
+    let entries = |from: usize| {
+        (0..40)
+            .map(|i| KeyEntry {
+                key: WORDS[i % 7][..1].to_owned(),
+                label: WORDS[(i + from) % 7].to_owned(),
+                group: i % 5 == 0,
+            })
+            .collect::<Vec<_>>()
+    };
+    let guide = ui.open(KeyGuide::new("Space", entries(0)));
+    let mut out = Vec::with_capacity(1 << 20);
+    ui.frame(&mut app, &mut out);
+    Box::new(Guided { app, ui, out, guide, spare: entries(1), change })
+}
+
+/// What changes between the frames of the two panels.
+#[derive(Clone, Copy)]
+enum Sided {
+    Steady,
+    Title,
+    Fold,
+    Drag,
+}
+
+struct Panels {
+    app: State,
+    ui: Ui<State>,
+    out: Vec<u8>,
+    side: Id<Panel>,
+    line: Id<Divider>,
+    change: Sided,
+}
+
+impl Scene for Panels {
+    fn step(&mut self, frame: i32) -> &[u8] {
+        self.out.clear();
+        match self.change {
+            Sided::Steady => {}
+            Sided::Title => {
+                let word = WORDS[frame as usize % WORDS.len()];
+                (self.app.texts[60], self.app.texts[61]) = (word, word);
+            }
+            Sided::Fold => Panel::fold(&mut self.ui, self.side, frame % 2 == 0),
+            Sided::Drag => Divider::set_size(&mut self.ui, self.line, 20 + frame % 60),
+        }
+        self.ui.frame(&mut self.app, &mut self.out);
+        &self.out
+    }
+}
+
+/// A boxed panel that folds, a divider and a panel under a header, each with 30 labels.
+fn sided((width, height): (i32, i32), change: Sided) -> Box<dyn Scene> {
+    let mut ui: Ui<State> = Ui::new(width, height);
+    ui.set_theme(Theme::NIGHT);
+    let root = ui.root(Container::column());
+    let row = ui.add(root, Container::row().grow(1.0));
+    let mut side = Panel::collapsible(Panel::live(|app: &State, out| out.push_str(app.texts[60])));
+    side.style.direction = Direction::Column;
+    let side = ui.add(row, side);
+    let line = ui.add(row, Divider::new(40));
+    let mut main = Panel::live(|app: &State, out| out.push_str(app.texts[61])).grow(1.0);
+    main.style.direction = Direction::Column;
+    main.widget.frame = PanelFrame::Header;
+    let main = ui.add(row, main);
+    for (p, panel) in [side, main].into_iter().enumerate() {
+        for i in 0..30 {
+            ui.add(panel, label(p * 30 + i).height(1));
+        }
+    }
+    let mut app = State { texts: (0..62).map(|i| WORDS[i % WORDS.len()]).collect() };
+    let mut out = Vec::with_capacity(1 << 20);
+    ui.frame(&mut app, &mut out);
+    Box::new(Panels { app, ui, out, side, line, change })
 }
