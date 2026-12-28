@@ -159,7 +159,7 @@ impl<A: App> Ui<A> {
         self.arm_tooltip(app, target);
     }
 
-    pub(super) fn reset_hover(&mut self) {
+    pub(crate) fn reset_hover(&mut self) {
         if let Some(hovered) = self.store.hovered.take() {
             self.invalidate(hovered);
         }

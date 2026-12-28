@@ -67,11 +67,13 @@ impl Colors {
 
 /// The columns a setting's control takes beside its title, in a list `width` wide.
 fn control_width<A: App>(setting: &Setting<A>, width: i32) -> i32 {
-    match &setting.control {
+    // a row of its own starts two cells in and ends one short
+    let room = (width - 3).max(7);
+    let wanted = match &setting.control {
         Control::Toggle { .. } => 5,
         Control::Choice { options, .. } => {
             let strip = strip_width(options);
-            if strip <= (width / 2).max(24) {
+            if strip <= (width / 2).max(24).min(room) {
                 strip
             } else {
                 options.iter().map(|o| width::of_text(o)).max().unwrap_or(0).max(4) + 6
@@ -85,7 +87,8 @@ fn control_width<A: App>(setting: &Setting<A>, width: i32) -> i32 {
         }
         Control::Action { label, .. } => width::of_text(label) + 4,
         Control::List { .. } => 0,
-    }
+    };
+    wanted.min(room)
 }
 
 /// The options side by side, a blank at each side of each and a cap at each end.
@@ -309,7 +312,8 @@ impl<A: App> SettingsView<A> {
         let height = usize::try_from(list.h).unwrap_or(0);
         self.lay_rows(list.w, false);
         self.follow_lists(cx);
-        self.keep_in_view(height);
+        let value = self.value_line(cx);
+        self.keep_in_view(height, value);
         self.scroll = self.scroll.min(self.rows.len().saturating_sub(height));
         let mut canvas = canvas.clipped(list);
         let canvas = &mut canvas;
@@ -374,6 +378,17 @@ impl<A: App> SettingsView<A> {
                 RowKind::Head | RowKind::Gap => {}
             }
         }
+    }
+
+    /// Which of its lines in view holds the chosen list's value; `None` when the wheel has
+    /// taken the list elsewhere, or the chosen setting is no list.
+    fn value_line(&self, cx: &View<'_, A>) -> Option<usize> {
+        let entry = self.chosen()?;
+        let Control::List { options, get, top, .. } = &self.setting(entry).control else {
+            return None;
+        };
+        let now = get(cx.app).min(options.len().saturating_sub(1));
+        now.checked_sub(*top).filter(|&line| line < LINES)
     }
 
     /// Scrolls each list to show its value, when that has changed since it was last looked at.
@@ -495,7 +510,7 @@ impl<A: App> SettingsView<A> {
                     if needs_row(&self.sections[entry.section].items[entry.item], self.list.w) {
                         self.list.w - 3
                     } else {
-                        (self.list.w / 2).max(24)
+                        (self.list.w / 2).max(24).min(self.list.w - 3)
                     };
                 if strip > limit {
                     let value = options.get(current).map_or("", String::as_str);
@@ -546,7 +561,8 @@ impl<A: App> SettingsView<A> {
                     (now < *max, Press::Step(entry, true)),
                 ];
                 // a value from outside the range may be wider than the range's ends
-                let width = width.max(width::of_text(&self.number) + 6);
+                let room = (self.list.w - 3).max(7);
+                let width = width.max(width::of_text(&self.number) + 6).min(room);
                 let at = (right - width, y);
                 let value = &self.number;
                 cycler(canvas, &mut self.presses, pointer, value, at, width, under, ends, c);
@@ -564,7 +580,8 @@ impl<A: App> SettingsView<A> {
                 };
                 caps(canvas, area.x, y, width - 2, back, under);
                 let fg = if chosen { c.ink } else { c.title };
-                canvas.text(area.x + 2, y, label, TextStyle { fg, bg: back, bold: chosen });
+                let style = TextStyle { fg, bg: back, bold: chosen };
+                cut(canvas, area.x + 2, y, width - 4, label, style);
                 self.presses.push((area, Press::Run(entry)));
                 area.x
             }
@@ -589,8 +606,8 @@ fn cycler(
 ) {
     caps(canvas, x, y, width - 2, c.track, under);
     let style = TextStyle { fg: c.title, bg: c.track, bold: true };
-    let columns = width::of_text(value);
-    canvas.text(x + 3 + (width - 6 - columns + 1).max(0) / 2, y, value, style);
+    let spare = width - 6 - width::of_text(value);
+    cut(canvas, x + 3 + (spare + 1).max(0) / 2, y, width - 6, value, style);
     for ((leads, press), (at, arrow)) in ends.into_iter().zip([(x, " ‹ "), (x + width - 3, " › ")])
     {
         let area = Rect::new(at, y, 3, 1);

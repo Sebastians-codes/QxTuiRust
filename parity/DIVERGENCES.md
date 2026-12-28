@@ -593,9 +593,11 @@ look byte for byte; each difference is pinned by a test in `core/ui/overlay/test
   most. Tests: `a_lost_release_is_no_click`, `a_lost_release_narrows_no_selection`.
 
 - **No box until drawn.** An overlay shown again has no box until a frame draws it, so a press
-  before that is beside it; the C# keeps the box it had. The finder scripts draw a frame after
-  `show`. Test: `a_press_beside_a_menu_shown_again_closes_it_before_a_frame_too`. Agreed by the
-  overseer.
+  before that is beside it; the C# keeps the box it had. The same holds for a field's list that
+  lies over the field itself: a second click before a frame is the field's, not a pick. The finder
+  scripts draw a frame after `show`, the field scripts after every input where a field suggests.
+  Tests: `a_press_beside_a_menu_shown_again_closes_it_before_a_frame_too`,
+  `a_list_over_its_field_takes_a_second_click_only_once_drawn`. Agreed by the overseer.
 
 ## Lists and prompts
 

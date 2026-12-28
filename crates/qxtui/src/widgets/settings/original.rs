@@ -203,7 +203,7 @@ impl<A: App> SettingsView<A> {
         let bg = canvas.color(ThemeRole::PanelBg);
         let height = usize::try_from(list.h).unwrap_or(0);
         self.lay_rows(list.w, true);
-        self.keep_in_view(height);
+        self.keep_in_view(height, None);
         self.scroll = self.scroll.min(self.rows.len().saturating_sub(height));
         let drawn = Rect::new(list.x - 1, list.y, list.w + 2, list.h);
         let mut canvas = canvas.clipped(drawn);

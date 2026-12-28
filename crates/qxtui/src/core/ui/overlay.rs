@@ -23,8 +23,8 @@ pub struct Overlay {
     pub raises: bool,
     /// Pastes for [`Ui::paste_into_focused`] go to it, though the keyboard is elsewhere.
     pub takes_paste: bool,
-    /// Closed because the widget that opened it left, it leaves what the pointer is over as
-    /// it is: for a list that is part of its opener more than a thing of its own.
+    /// Opened or closed, it leaves what the pointer is over as it is: for a list that is part
+    /// of its opener more than a thing of its own.
     pub keeps_hover: bool,
 }
 
@@ -496,7 +496,7 @@ impl<A: App> Ui<A> {
         self.mount(index);
         self.overlays.changed = true;
         // a tooltip is about what is hovered: showing one is no reason to forget it
-        if !self.is_tip(index) {
+        if !self.is_tip(index) && !self.overlay_of(index).keeps_hover {
             self.reset_hover();
         }
     }
@@ -557,6 +557,7 @@ impl<A: App> Ui<A> {
         let shadow = rects.as_ref().is_some_and(|rects| self.casts_shadow(slot, rects));
         let is_tip = self.is_tip(slot);
         let layer = self.overlays.layers.remove(at);
+        let keeps_hover = layer.what.keeps_hover;
         let focus_before = layer.focus_before;
         let from = if layer.opened.is_some() { layer.reveal } else { 1.0 };
         let boxed = layer.boxed.unwrap_or(Rect::new(0, 0, self.size.w, self.size.h));
@@ -576,7 +577,7 @@ impl<A: App> Ui<A> {
             self.overlays.keep(buf);
         }
         self.overlays.changed = true;
-        if !is_tip {
+        if !is_tip && !keeps_hover {
             self.reset_hover();
         }
         Some(focus_before)
@@ -601,13 +602,7 @@ impl<A: App> Ui<A> {
                 hidden.filter(|h| h.1.is_some_and(gone)).map(|h| h.0).next()
             });
             let Some(root) = orphan else { return };
-            let layer = self.store.find(root).and_then(|i| self.overlays.layer_of(i as u32));
-            let keeps = layer.is_some_and(|l| self.overlays.layers[l].what.keeps_hover);
-            let hovered = self.store.hovered;
             self.remove(root);
-            if keeps {
-                self.store.hovered = hovered.filter(|&id| self.store.find(id).is_some());
-            }
         }
     }
 

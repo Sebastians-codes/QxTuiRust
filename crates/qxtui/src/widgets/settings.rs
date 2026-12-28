@@ -392,6 +392,8 @@ impl<A: App> SettingsView<A> {
                 }
             }
         }
+        // rows index into `shown`, and the wheel may come before the next frame lays them
+        self.rows.clear();
         self.rows_for = None;
     }
 
@@ -432,8 +434,9 @@ impl<A: App> SettingsView<A> {
     /// Saves or cancels the draft; a page over the screen goes away with it.
     fn answer(&mut self, cx: &mut Cx<'_, A, SettingsEvent>, keep: bool) {
         let Some(draft) = &self.draft else { return };
-        self.answered.set(true);
-        cx.ui.hand_on(if keep { (draft.save)() } else { (draft.cancel)() });
+        if !self.answered.replace(true) {
+            cx.ui.hand_on(if keep { (draft.save)() } else { (draft.cancel)() });
+        }
         let me = cx.ui.me();
         if cx.ui.is_open(me) {
             cx.ui.close(me);
@@ -603,7 +606,9 @@ impl<A: App> SettingsView<A> {
     }
 
     /// Scrolls the chosen setting into view, its section's title with it where it has it.
-    fn keep_in_view(&mut self, height: usize) {
+    /// `value` is the line of its list that holds the value: in a view too low for the whole
+    /// setting, that is the line that stays.
+    fn keep_in_view(&mut self, height: usize, value: Option<usize>) {
         if !self.follow {
             return;
         }
@@ -621,6 +626,12 @@ impl<A: App> SettingsView<A> {
             self.scroll = first;
         } else if last >= self.scroll + height {
             self.scroll = first.min((last + 1).saturating_sub(height));
+        }
+        let holds = |r: &Row| {
+            r.entry == selected && matches!(r.kind, RowKind::Choices(l) if Some(l) == value)
+        };
+        if let Some(row) = self.rows.iter().position(holds) {
+            self.scroll = self.scroll.clamp((row + 1).saturating_sub(height), row);
         }
     }
 }
@@ -704,6 +715,11 @@ impl<A: App> Widget<A> for SettingsView<A> {
         let me = cx.ui.me();
         let over = cx.ui.is_open(me);
         let chosen = self.chosen();
+        let original = cx.ui.overlay_settings().original_look;
+        // a value changed from the keys is one to see, wherever the wheel has gone
+        if !original && matches!(key.key, Key::Left | Key::Right | Key::Home | Key::End) {
+            self.follow = true;
+        }
         let page = isize::try_from((self.list.h / 3).max(1)).unwrap_or(1);
         if self.draft.is_some() {
             if key.ch == '\u{13}' || key.ctrl && (key.ch == 's' || key.base == 's') {
@@ -712,7 +728,8 @@ impl<A: App> Widget<A> for SettingsView<A> {
             }
             match key.key {
                 // the list, then Save, then Cancel, and round
-                Key::Tab | Key::BackTab => {
+                // the original's look draws no buttons to go to
+                Key::Tab | Key::BackTab if !original => {
                     let at = self.foot.map_or(0, |b| b + 1);
                     let back = key.key == Key::BackTab || key.shift;
                     let next = if back { (at + 2) % 3 } else { (at + 1) % 3 };
@@ -795,7 +812,6 @@ impl<A: App> Widget<A> for SettingsView<A> {
             }
             // a space flips the chosen setting, unless a search is being typed: then it is text
             Key::Space => {
-                let original = cx.ui.overlay_settings().original_look;
                 let flips = chosen.filter(|&e| {
                     let flips = matches!(
                         self.setting(e).control,
