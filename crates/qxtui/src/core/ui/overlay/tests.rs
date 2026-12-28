@@ -1677,6 +1677,25 @@ fn what_a_widget_opened_stays_its_own_while_hidden() {
 }
 
 #[test]
+fn what_closes_with_a_focused_widget_hands_the_keyboard_to_nobody() {
+    let (mut rig, _) = Rig::new(40, 12);
+    let top = rig.ui.parent(rig.under).unwrap();
+    let (widget, opened) = opener(true);
+    let widget = rig.ui.add(top, widget);
+    rig.ui.style_mut(widget).unwrap().height = Some(2);
+    rig.frame();
+    rig.ui.focus(rig.under);
+    let at = rig.ui.rect(widget);
+    rig.click(at.x, at.y);
+    let modal = opened.get().expect("a modal");
+    rig.ui.focus(widget);
+
+    rig.ui.detach(widget);
+    assert!(!rig.ui.is_open(modal));
+    assert_eq!(rig.ui.focused(), None);
+}
+
+#[test]
 fn an_overlay_closed_while_opening_animates_no_longer_than_its_fold() {
     let (mut rig, _) = Rig::new(20, 6);
     rig.ui.set_overlay_settings(OverlaySettings { animate: true, ..rig.ui.overlay_settings() });
