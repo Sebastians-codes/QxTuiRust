@@ -139,6 +139,13 @@ pub(super) struct AutoScroll {
     hit: Option<WidgetId>,
 }
 
+impl AutoScroll {
+    /// A widget that left the screen is not scrolled.
+    pub(super) fn forget(&mut self, leaving: WidgetId) {
+        self.hit.take_if(|held| *held == leaving);
+    }
+}
+
 impl Default for AutoScroll {
     fn default() -> Self {
         let every = Duration::from_millis(70);

@@ -18,6 +18,14 @@ namespace Oracle;
 /// <code>
 /// add ID PARENT KIND W H GROW GAP PAD FG BG INSET "text"   KIND 0 row, 1 column, 2 label,
 ///     3 probe (paints nothing, owns timers, hears messages); W, H, BG -1 for none
+/// field ID PARENT W H GROW MULTI MASK "placeholder"   a text field; MASK "" for none
+/// value ID "text" | range ID START LENGTH
+/// tree ID PARENT W H GROW ROOT DESCEND BAR UNFOCUSED SCROLLOFF "empty" NODES
+///     NODES is a count and then, in preorder, each node's
+///     DEPTH KEY OPEN ROLE "glyph" GLYPHROLE "label" "detail"; -1 and "" for none
+/// kids ID KEY NODES (depths from 1) | open ID KEY 0|1 | label ID KEY "text"
+/// top ID                 the first row alone selected, and in view
+/// pick ID N KEY... | mark ID KEY 0|1 | clear ID | goto ID KEY | scroll ID N | move ID N
 /// remove ID | detach ID | attach PARENT ID | text ID "text"
 /// style ID W H GROW GAP | collapse ID 0|1 | enable ID 0|1
 /// resize W H            the terminal has a new size
@@ -52,6 +60,9 @@ internal static class Screens
 {
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_inbox")]
     private static extern ref ConcurrentQueue<object> Inbox(App app);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_Pointer")]
+    private static extern void SetPointer(App app, Point at);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_overlays")]
     private static extern ref List<Widget> Overlays(App app);
@@ -113,6 +124,13 @@ internal static class Screens
         private readonly Dictionary<int, IDisposable> _timers = [];
         private readonly Dictionary<int, TaskCompletionSource<string>> _jobs = [];
         private readonly StringBuilder _log = new();
+        // what fields and trees said, apart from the rest: the port's are delivered later
+        private readonly List<string> _events = [];
+        private bool _unlit;
+        private readonly Dictionary<TreeNode, int> _keys = [];
+        private readonly Dictionary<int, TreeNode> _nodes = [];
+        private readonly Dictionary<int, string> _labels = [];
+        private readonly Dictionary<TreeNode, string> _details = [];
         private readonly HashSet<Widget> _hidden = [];
         private int _attaches;
 
@@ -123,6 +141,9 @@ internal static class Screens
             _widgets[0] = root;
             _desk = new Desk(width, height, root.Node);
             _desk.Terminal.Said = Say;
+            App.ClipboardWriter = text => _events.Add($"copy {Hex(text)}");
+            // no mouse has moved, so it is nowhere (parity/DIVERGENCES.md)
+            SetPointer(App, new Point(-1, -1));
             App.OnMessage<Do>(m =>
             {
                 Say($"update {m.Line}");
@@ -173,6 +194,9 @@ internal static class Screens
         }
 
         private void Say(string what) => _log.Append(what).Append('\n');
+
+        private static string Hex(string text) =>
+            Convert.ToHexStringLower(Encoding.UTF8.GetBytes(text));
 
         private int Id(Widget widget) => _widgets.First(p => p.Value == widget).Key;
 
@@ -341,6 +365,83 @@ internal static class Screens
                     probe.Invalidate();
                     break;
                 }
+                case "unlit": _unlit = true; break;
+                case "clipboard": _desk.Clipboard = l.Text(); break;
+                case "field": Field(l); break;
+                case "value": ((TextField)_widgets[l.Int()]).SetText(l.Text()); break;
+                case "range":
+                {
+                    var field = (TextField)_widgets[l.Int()];
+                    field.Select(l.Int(), l.Int());
+                    break;
+                }
+                case "tree": Tree(l); break;
+                case "kids":
+                {
+                    var tree = (TreeView)_widgets[l.Int()];
+                    var node = _nodes[l.Int()];
+                    node.ClearChildren();
+                    Nodes(l, node);
+                    tree.Invalidate();
+                    break;
+                }
+                case "open":
+                {
+                    var tree = (TreeView)_widgets[l.Int()];
+                    _nodes[l.Int()].Expanded = l.Bool();
+                    tree.Invalidate();
+                    break;
+                }
+                case "label":
+                {
+                    var tree = (TreeView)_widgets[l.Int()];
+                    int key = l.Int();
+                    _labels[key] = l.Text();
+                    tree.Invalidate();
+                    break;
+                }
+                case "top":
+                {
+                    var tree = (TreeView)_widgets[l.Int()];
+                    var rows = tree.VisibleNodes;
+                    if (rows.Count == 0) tree.ClearSelection();
+                    else tree.SelectNodes([rows[0]]);
+                    tree.ScrollTo(0);
+                    break;
+                }
+                case "pick":
+                {
+                    var tree = (TreeView)_widgets[l.Int()];
+                    var nodes = new TreeNode[l.Int()];
+                    for (int i = 0; i < nodes.Length; i++) nodes[i] = _nodes[l.Int()];
+                    tree.SelectNodes(nodes);
+                    break;
+                }
+                case "mark":
+                {
+                    var tree = (TreeView)_widgets[l.Int()];
+                    tree.SetMarked(_nodes[l.Int()], l.Bool());
+                    break;
+                }
+                case "clear": ((TreeView)_widgets[l.Int()]).ClearSelection(); break;
+                case "goto":
+                {
+                    var tree = (TreeView)_widgets[l.Int()];
+                    tree.ScrollToNode(_nodes[l.Int()]);
+                    break;
+                }
+                case "scroll":
+                {
+                    var tree = (TreeView)_widgets[l.Int()];
+                    tree.ScrollBy(l.Int());
+                    break;
+                }
+                case "move":
+                {
+                    var tree = (TreeView)_widgets[l.Int()];
+                    tree.MoveCursorBy(l.Int());
+                    break;
+                }
                 case "modal": OpenModal(l); break;
                 case "menu":
                 {
@@ -507,6 +608,101 @@ internal static class Screens
             else _widgets[parent].AddChild(w);
         }
 
+        private void Field(Line l)
+        {
+            int id = l.Int(), parent = l.Int();
+            int width = l.Int(), height = l.Int(), grow = l.Int();
+            var field = new TextField { Multiline = l.Bool() };
+            string mask = l.Text();
+            if (mask.Length > 0) field.Mask = mask[0];
+            string hint = l.Text();
+            if (hint.Length > 0) field.Placeholder = hint;
+            // the port's field has no edit menu yet
+            field.MenuAt = null;
+            field.Changed += text => _events.Add($"changed {id} {Hex(text)}");
+            field.Submitted += text => _events.Add($"submitted {id} {Hex(text)}");
+            Size(field, width, height, grow, 0);
+            _widgets[id] = field;
+            _widgets[parent].AddChild(field);
+        }
+
+        private void Tree(Line l)
+        {
+            int id = l.Int(), parent = l.Int();
+            int width = l.Int(), height = l.Int(), grow = l.Int();
+            bool showRoot = l.Bool(), descend = l.Bool(), bar = l.Bool(), unfocused = l.Bool();
+            int scrollOff = l.Int();
+            string empty = l.Text();
+            int count = l.Int();
+            var root = Node(l);
+            var tree = new TreeView(root)
+            {
+                ShowRoot = showRoot,
+                MarkDescendants = descend,
+                ShowScrollbar = bar,
+                CursorVisibleUnfocused = unfocused,
+                ScrollOff = scrollOff,
+                EmptyText = empty.Length > 0 ? empty : null,
+                Detail = n => _details.GetValueOrDefault(n),
+                HighlightHoverRow = !_unlit,
+                // the port's tree opens no folder under a drag yet
+                DragExpandDelay = TimeSpan.Zero,
+                NodeDragOver = (_, node) =>
+                    node is not null && _keys[node] % 2 == 0 ? DropEffect.Move : DropEffect.None,
+            };
+            tree.NodeDropped = (_, node, effect) =>
+                _events.Add($"dropped {id} {(node is null ? -1 : _keys[node])} {(int)effect}");
+            tree.Activated += node => _events.Add($"activated {id} {_keys[node]}");
+            tree.DoubleClicked += node => _events.Add($"double clicked {id} {_keys[node]}");
+            tree.Toggled += node => _events.Add($"toggled {id} {_keys[node]}");
+            tree.SelectionChanged += node => _events.Add($"selection {id} {_keys[node]}");
+            Under(l, root, count - 1);
+            Size(tree, width, height, grow, 0);
+            _widgets[id] = tree;
+            _widgets[parent].AddChild(tree);
+        }
+
+        private void Nodes(Line l, TreeNode top) => Under(l, top, l.Int());
+
+        /// <summary><paramref name="count"/> nodes under <paramref name="top"/>, each a
+        /// child of the last one a level up.</summary>
+        private void Under(Line l, TreeNode top, int count)
+        {
+            var path = new List<TreeNode> { top };
+            for (int i = 0; i < count; i++)
+            {
+                var node = Node(l, out int depth);
+                path.RemoveRange(depth, path.Count - depth);
+                path[^1].Add(node);
+                path.Add(node);
+            }
+        }
+
+        private TreeNode Node(Line l) => Node(l, out _);
+
+        private TreeNode Node(Line l, out int depth)
+        {
+            depth = l.Int();
+            int key = l.Int();
+            bool open = l.Bool();
+            int role = l.Int();
+            string glyph = l.Text();
+            int glyphRole = l.Int();
+            _labels[key] = l.Text();
+            string detail = l.Text();
+            var node = new TreeNode(() => _labels[key])
+            {
+                Expanded = open,
+                Role = role < 0 ? null : (ThemeRole)role,
+                Glyph = glyph.Length > 0 ? glyph : null,
+                GlyphRole = glyphRole < 0 ? null : (ThemeRole)glyphRole,
+            };
+            _nodes[key] = node;
+            _keys[node] = key;
+            if (detail.Length > 0) _details[node] = detail;
+            return node;
+        }
+
         private static void Size(Widget w, int width, int height, int grow, int gap)
         {
             w.Node.Width = width < 0 ? null : width;
@@ -565,6 +761,8 @@ internal static class Screens
         public void Frame(Reply r)
         {
             App.RunFrame();
+            foreach (var said in _events) Say(said);
+            _events.Clear();
             // the drag's timer runs all along here, in the port only at an edge
             // a resize settling is a frame due too, which the original keeps apart from its timers
             var due = new[] { App.Scheduler.NextDiscreteDeadline(), ResizeSettleAt(App) }.Min();

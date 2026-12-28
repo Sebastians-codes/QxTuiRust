@@ -17,6 +17,11 @@ impl<A: App> Ui<A> {
         }
     }
 
+    /// Has `id` give the keyboard up, if it has it by then, once what was said has been heard.
+    pub(crate) fn let_go(&mut self, id: WidgetId) {
+        self.let_go = Some(id);
+    }
+
     /// Takes the keyboard from whoever has it.
     pub fn blur(&mut self) {
         self.set_focus(None);
@@ -159,15 +164,20 @@ impl<A: App> Ui<A> {
         {
             return;
         }
-        // select-all, as a control character or as a letter with Ctrl
-        let all =
-            key.key == Key::Char && (key.ch == '\u{1}' || key.ctrl && matches!(key.ch, 'a' | 'A'));
-        if all
+        // copy and select-all, as control characters or as letters with Ctrl
+        if key.key == Key::Char
             && let Some(id) = self.focused()
-            && self.call(id, |w, ui| w.select_all(app, ui, id)) == Some(true)
         {
-            self.invalidate(id);
-            return;
+            let is = |control: char, letter: char| {
+                key.ch == control || key.ctrl && key.ch.eq_ignore_ascii_case(&letter)
+            };
+            if is('\u{3}', 'c') && self.copy_selection(id) {
+                return;
+            }
+            if is('\u{1}', 'a') && self.call(id, |w, ui| w.select_all(app, ui, id)) == Some(true) {
+                self.invalidate(id);
+                return;
+            }
         }
         self.with_app(app, |app, ui| app.on_key(ui, key));
     }

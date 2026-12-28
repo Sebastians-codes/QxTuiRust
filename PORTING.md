@@ -44,10 +44,12 @@ is designed before this starts.
 
 ## 3. Widgets (after 2)
 
-`widgets/line_edit` is the editing half of Widgets/TextField, drawn by no one yet; parity
-`lineedit`.
-
 First those xidian and Edi use, then the rest.
+
+| C# | Rust | parity | state |
+|---|---|---|---|
+| Widgets/TextField | widgets/{text_field,line_edit} | screen, lineedit | wip: edit menu, suggestions, copy toast |
+| Widgets/{VScroll, TreeView} | widgets/{vscroll,tree_view} | screen | wip: opening a folder under a resting drag, click flash, pixel thumb, hardware scroll on by terminal name |
 
 Plasma brings its allocation case with it: a steady frame makes none (`PlasmaTests.cs:175`), in
 `crates/qxtui/tests/alloc.rs`.

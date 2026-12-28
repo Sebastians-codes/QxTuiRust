@@ -492,8 +492,28 @@ impl LineEdit {
                 (start, columns, blank) = (at, 0, None);
                 continue;
             }
-            let next = self.next(at);
-            let w = self.columns(at..next);
+            // most text is long runs of printable ASCII: taken a block at a time, which the
+            // compiler checks in one vector
+            if columns + BLOCK as i32 <= width
+                && let Some(block) = self.text.as_bytes()[at..].first_chunk::<{ BLOCK + 1 }>()
+                && block[..BLOCK].iter().fold(true, |all, &b| all & plain(b))
+                && block[BLOCK].is_ascii()
+            {
+                if let Some(space) = block[..BLOCK].iter().rposition(|&b| b == b' ') {
+                    blank = Some(at + space + 1);
+                }
+                at += BLOCK;
+                columns += BLOCK as i32;
+                continue;
+            }
+            // printable ASCII with ASCII behind it is a column of its own: nothing to ask
+            let (next, w) =
+                if plain(byte) && self.text.as_bytes().get(at + 1).is_none_or(u8::is_ascii) {
+                    (at + 1, 1)
+                } else {
+                    let next = self.next(at);
+                    (next, self.columns(at..next))
+                };
             if columns + w > width && at > start {
                 // wrap before the word that ran over; a longer word is cut where the row ends
                 let cut = match blank {
@@ -588,6 +608,12 @@ impl LineEdit {
         self.cursor = from;
         self.changed()
     }
+}
+
+const BLOCK: usize = 16;
+
+fn plain(byte: u8) -> bool {
+    byte.wrapping_sub(b' ') < 95
 }
 
 #[cfg(test)]

@@ -977,6 +977,26 @@ fn each_item_has_its_own_hint_and_a_widget_the_one_it_was_given() {
 }
 
 #[test]
+fn a_hint_is_gone_after_a_reattach_and_another_program() {
+    let (mut rig, _) = resting();
+    rig.ui.set_tooltip(rig.under, "tip");
+    rig.ui.set_runner(|_| Some(0));
+    for (column, away) in [
+        (30, (|ui: &mut Ui<Shell>| ui.reattach()) as fn(&mut Ui<Shell>)),
+        (3, |ui| {
+            ui.run_external(&mut std::process::Command::new("true"), false);
+        }),
+    ] {
+        rig.move_to(column, 3);
+        rig.rest();
+        assert_eq!(rig.ui.overlay_count(), 1);
+        away(&mut rig.ui);
+        rig.frame();
+        assert_eq!(rig.ui.overlay_count(), 0);
+    }
+}
+
+#[test]
 fn the_loop_wakes_when_a_resting_pointer_is_due_its_tooltip() {
     let (mut rig, _) = resting();
     rig.ui.set_tooltip(rig.under, "tip");

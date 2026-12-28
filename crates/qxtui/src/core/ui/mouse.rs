@@ -15,7 +15,6 @@ const EXTRA_BUTTONS: i32 = 8;
 
 /// What the pointer is in the middle of.
 pub(super) struct Mouse {
-    at: Option<Point>,
     pressed_button: i32,
     /// The widget, what in it was clicked, and when.
     last_click: Option<(WidgetId, u64, Duration)>,
@@ -40,7 +39,6 @@ struct RightPress {
 impl Default for Mouse {
     fn default() -> Self {
         Self {
-            at: None,
             pressed_button: 0,
             last_click: None,
             double_click: DOUBLE_CLICK,
@@ -55,7 +53,7 @@ impl Default for Mouse {
 impl<A: App> Ui<A> {
     /// Where the pointer last was, in cells.
     pub fn pointer(&self) -> Option<Point> {
-        self.mouse.at
+        self.store.pointer
     }
 
     /// How close together two clicks on the same thing are one double click; 450 ms from the
@@ -138,7 +136,7 @@ impl<A: App> Ui<A> {
     fn route_mouse(&mut self, app: &mut A, event: &MouseEvent) {
         use MouseKind::{Motion, Press, Release, WheelDown, WheelLeft, WheelRight, WheelUp};
         let kind = event.kind;
-        self.mouse.at = Some(Point::new(event.x, event.y));
+        self.store.pointer = Some(Point::new(event.x, event.y));
         if matches!(kind, WheelUp | WheelDown) && self.ctrl_wheel(app, event) {
             return;
         }

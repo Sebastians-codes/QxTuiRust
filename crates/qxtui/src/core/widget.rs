@@ -73,6 +73,11 @@ pub trait Widget<A: App>: Any {
         false
     }
 
+    /// What copying takes from it, which Ctrl+C does when [`Widget::key`] did not use it.
+    fn selected_text(&self) -> Option<&str> {
+        None
+    }
+
     /// The keyboard went to a widget under it: what a view that scrolls shows it.
     fn descendant_focused(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _focused: WidgetId) {}
 
@@ -262,6 +267,7 @@ pub(crate) trait Erased<A: App>: Any {
     fn key_release(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, key: &KeyEvent) -> bool;
     fn paste(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, text: &str) -> bool;
     fn select_all(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId) -> bool;
+    fn selected_text(&self) -> Option<&str>;
     fn descendant_focused(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, focused: WidgetId);
     fn mouse(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, event: &MouseEvent) -> bool;
     fn click(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, at: Point);
@@ -365,6 +371,10 @@ impl<A: App, W: Widget<A>> Erased<A> for W {
 
     fn select_all(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId) -> bool {
         Widget::select_all(self, &mut Cx::new(app, ui, me))
+    }
+
+    fn selected_text(&self) -> Option<&str> {
+        Widget::selected_text(self)
     }
 
     fn descendant_focused(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, focused: WidgetId) {
@@ -566,6 +576,21 @@ impl<'a, A: App> View<'a, A> {
     /// changed.
     pub fn intact(&self) -> bool {
         self.intact
+    }
+
+    /// The widget being looked at from.
+    pub fn me(&self) -> WidgetId {
+        self.store.id(self.slot)
+    }
+
+    /// Where the pointer last was, in cells.
+    pub fn pointer(&self) -> Option<Point> {
+        self.store.pointer
+    }
+
+    /// The drag in progress. `None` inside the handlers that are handed it.
+    pub fn drag(&self) -> Option<&'a Drag> {
+        self.store.drag.as_ref()
     }
 
     /// The keys held now.

@@ -165,6 +165,11 @@ impl<A: App> Ui<A> {
         let mut out = std::mem::take(&mut host.out);
         self.compose(app, &mut out);
         let Some(host) = &mut self.host else { return };
+        // ahead of the frame, as the clipboard's sequence is what a handler asked for
+        if !self.clipboard.control.is_empty() {
+            host.presenter.submit_control(&self.clipboard.control);
+            self.clipboard.control.clear();
+        }
         if !out.is_empty() {
             host.frames += 1;
             host.presenter.submit(&mut out, host.frames);
@@ -258,6 +263,7 @@ impl<A: App> Ui<A> {
     /// its exit code, 128 and the signal's number for one a signal ended, `None` when it did
     /// not start. With `keep_screen` the last frame stays up while it starts.
     pub fn run_external(&mut self, command: &mut Command, keep_screen: bool) -> Option<i32> {
+        self.cancel_tooltip();
         if let Some(run) = &mut self.runner {
             return run(command);
         }
@@ -279,6 +285,7 @@ impl<A: App> Ui<A> {
     /// The terminal was swapped or came back, as a detached session's does: every mode is
     /// asked for again and the next frame sends everything.
     pub fn reattach(&mut self) {
+        self.cancel_tooltip();
         if let Some(host) = &mut self.host {
             // the old screen's frame must not land after entering clears
             host.presenter.drain(DRAIN);
