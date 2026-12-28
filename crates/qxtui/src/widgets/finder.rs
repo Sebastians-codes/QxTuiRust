@@ -182,9 +182,11 @@ pub struct Finder {
     search_when: Option<SearchWhen>,
     preview: Option<Preview>,
 
-    items: Vec<Row>,
+    /// Shared with the view while the query is empty, and with a ranking under way: a long
+    /// list is not copied for either.
+    items: Arc<Vec<Row>>,
     /// What the query shows, best first.
-    view: Vec<Row>,
+    view: Arc<Vec<Row>>,
     query: String,
     /// A byte of the query.
     caret: usize,
@@ -244,11 +246,14 @@ fn rank(pool: &[Row], query: &str, cancel: Option<&Cancel>) -> Option<Vec<Row>> 
             return None;
         }
         if let Some(score) = fuzzy::score(&row.text, query) {
-            found.push((std::cmp::Reverse(score), row.text.encode_utf16().count(), i));
+            // as narrow as they go: a long list finds tens of thousands. No list in memory has
+            // four billion rows, and a row that long only ties with another
+            let length = u32::try_from(row.text.encode_utf16().count()).unwrap_or(u32::MAX);
+            found.push((std::cmp::Reverse(score), length, i as u32));
         }
     }
     found.sort_unstable();
-    Some(found.into_iter().map(|(_, _, i)| pool[i].clone()).collect())
+    Some(found.into_iter().map(|(_, _, i)| pool[i as usize].clone()).collect())
 }
 
 /// What a character counts for in a row or the query: its columns, or as the original has it,
@@ -285,8 +290,8 @@ impl Finder {
             search: None,
             search_when: None,
             preview: None,
-            items: Vec::new(),
-            view: Vec::new(),
+            items: Arc::default(),
+            view: Arc::default(),
             query: String::new(),
             caret: 0,
             cursor: 0,
@@ -370,14 +375,14 @@ impl Finder {
 
     /// The rows to match, in place of any given before.
     pub fn set_items(&mut self, items: Vec<FinderItem>) {
-        self.items = items.into_iter().map(Arc::new).collect();
+        self.items = Arc::new(items.into_iter().map(Arc::new).collect());
         self.ranked_for = None;
         self.refilter(false);
     }
 
     /// More rows to match. From another thread, send [`FinderFeed::Rows`].
     pub fn add_items(&mut self, items: Vec<FinderItem>) {
-        self.items.extend(items.into_iter().map(Arc::new));
+        Arc::make_mut(&mut self.items).extend(items.into_iter().map(Arc::new));
         self.refilter(true);
     }
 
@@ -446,21 +451,21 @@ impl Finder {
                 .is_some_and(|last| !last.trim().is_empty() && self.query.starts_with(last));
         self.cancel_ranking();
         if self.query.trim().is_empty() {
-            let all = self.items.clone();
+            let all = Arc::clone(&self.items);
             self.apply(all, self.query.clone(), keep);
             return;
         }
         let pool = if narrow { &self.view } else { &self.items };
         if pool.len() <= self.rank_in_place_limit {
             let rows = rank(pool, &self.query, None).unwrap_or_default();
-            self.apply(rows, self.query.clone(), keep);
+            self.apply(Arc::new(rows), self.query.clone(), keep);
         } else {
             self.filtering = true;
             self.rank_due = Some(keep);
         }
     }
 
-    fn apply(&mut self, rows: Vec<Row>, query: String, keep: Option<Row>) {
+    fn apply(&mut self, rows: Arc<Vec<Row>>, query: String, keep: Option<Row>) {
         self.filtering = false;
         self.preview_waits = false;
         self.view = rows;
@@ -489,9 +494,10 @@ impl Finder {
             return;
         }
         if let Some(keep) = self.rank_due.take() {
-            let (pool, query, generation) = (self.items.clone(), self.query.clone(), self.ranking);
+            let items = Arc::clone(&self.items);
+            let (query, generation) = (self.query.clone(), self.ranking);
             self.rank_job = Some(cx.ui.spawn(move |cancel| {
-                let rows = rank(&pool, &query, Some(cancel)).unwrap_or_default();
+                let rows = rank(&items, &query, Some(cancel)).unwrap_or_default();
                 Box::new(Answer::Ranked { generation, rows, query, keep })
             }));
         }
@@ -526,7 +532,7 @@ impl Finder {
             cx.ui.cancel(timer);
         }
         if self.query.trim().chars().count() < self.min_search_length {
-            self.view.clear();
+            self.view = Arc::default();
             return;
         }
         self.stale = true;
@@ -1296,18 +1302,18 @@ where
         match *answer {
             Answer::Ranked { generation, rows, query, keep } => {
                 if generation == self.ranking {
-                    self.apply(rows, query, keep);
+                    self.apply(Arc::new(rows), query, keep);
                 }
             }
             Answer::Found { generation, rows } => {
                 if generation == self.searches {
                     if std::mem::take(&mut self.stale) {
-                        self.view.clear();
+                        self.view = Arc::default();
                         self.cursor = 0;
                         self.top = 0;
                     }
                     let room = self.max_results.saturating_sub(self.view.len());
-                    self.view.extend(rows.into_iter().take(room).map(Arc::new));
+                    Arc::make_mut(&mut self.view).extend(rows.into_iter().take(room).map(Arc::new));
                     self.preview_waits = false;
                 }
             }
@@ -1318,7 +1324,7 @@ where
                     }
                     self.searching = false;
                     if std::mem::take(&mut self.stale) {
-                        self.view.clear();
+                        self.view = Arc::default();
                         self.preview_waits = false;
                     }
                 }

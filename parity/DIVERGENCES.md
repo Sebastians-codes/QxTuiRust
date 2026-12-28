@@ -93,6 +93,25 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   an overlay no longer, where the C# would hold it as both. Tests: `core/ui/tests/moves.rs`.
   Asked for by the overseer.
 
+- **A list closes with the field that leaves** (`Widgets/TextField.cs`, `SuggestionPopup`). The
+  original keeps one list for as long as the field lives, so a field moved or removed and put
+  back still has it. The port closes it with the field and opens another when the field comes
+  back with something to offer: that one comes in again, lies on top of the other overlays and
+  takes the hover anew. The text field scripts let the list settle before they move such a field
+  (`crates/parity/tests/screen.rs`).
+  Test: `a_field_that_returns_has_its_list_with_it`. Agreed by the overseer.
+- **No press past the screen** (`Widgets/TextField.cs`, `SuggestionPopup.HitTest`). The original
+  takes a press on the part of a list that hangs past the screen's edge; the port only answers
+  for what is on screen. The scripts keep the pointer on screen where a field suggests
+  (`crates/parity/tests/screen.rs`).
+  Test: `a_press_on_the_part_of_the_list_past_the_screen_is_not_the_list_s`. Agreed by the overseer.
+
+- **The edit menu closes with its field** (`Widgets/TextField.cs`, a C# bug). A field removed
+  with its right-click menu up leaves the menu in the original, and Paste then writes into the
+  field that is gone, which tells of the change. The port closes the menu with the field.
+  Test: `a_removed_field_takes_its_edit_menu_along_where_the_csharp_one_pastes_into_it`.
+  Agreed by the overseer.
+
 ## Keys and terminal
 
 - **A character past U+FFFF is one `KeyEvent`.** C# holds a UTF-16 unit per key, so an emoji,
@@ -674,3 +693,37 @@ selected throughout, wider than the fault needs; flat trees cover several.
   `Selected` to -1, and tells whoever listens. The port leaves the selection; the oracle script
   puts the C#'s back. Test: `the_wheel_over_a_strip_with_no_tabs_leaves_the_selection`.
   Agreed by the overseer.
+
+## Settings
+
+- **A short value of a choice is centred by its columns** (`Widgets/SettingsView.cs`, a C# bug).
+  The C# pads a value shorter than four by its UTF-16 units, so a wide one (`你`) makes the
+  control wider than it need be and an emoji sits off centre. The scripts offer no value under
+  four columns whose units are not its columns. Test:
+  `a_short_value_is_centred_by_the_columns_it_fills`. Agreed by the overseer.
+- **Backspace in the search takes one character as drawn** (`Widgets/SettingsView.cs`, a C#
+  bug), as it does in a text field. The C# takes one UTF-16 unit, which leaves half a surrogate
+  pair, or a letter without its accent. The scripts press no Backspace while the search holds a
+  character of more than one unit. Test:
+  `backspace_takes_one_character_as_drawn_out_of_the_search`. Agreed by the overseer.
+
+The rest are C# bugs kept under `original_look`, which the scripts set.
+
+- **Space is text while a search is typed** (`Widgets/SettingsView.cs`). The C# flips the chosen
+  switch, or runs the chosen action, on the space after any word, so typing `word wrap` turns
+  wrapping on. In the port only Enter does then, and the hint says so; with an empty search
+  Space flips as before. Test: `space_is_search_text_while_the_search_holds_some`. Agreed by
+  the overseer.
+- **What the list cuts off takes no press.** A control wider than the list is cut when drawn,
+  but the C# presses it where it would be, so a click on the section list changes a setting.
+  Test: `a_press_beside_the_list_changes_nothing_of_it`. Agreed by the
+  overseer.
+- **A number's arrows stay in range**, as the arrow keys do. From a value outside, the C#'s
+  `›` can send one that is still outside. Test:
+  `an_arrow_brings_a_number_from_outside_its_range_inside`. Agreed by the
+  overseer.
+- **Nothing is drawn over the box.** A long title, or a long search that finds nothing, is cut
+  with `…`, and the caret of a cut search stands after what is shown. The C# writes over the
+  cross, the corner and the border. Test: `what_is_too_long_is_cut_inside_the_box`. Agreed by
+  the overseer.
+

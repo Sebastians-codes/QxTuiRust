@@ -12,7 +12,8 @@ use qxtui::terminal::{HeadlessTerminal, KeyEvent};
 use qxtui::text::syntax::{SyntaxLines, for_name};
 use qxtui::widgets::{
     BarButton, Container, Finder, FinderItem, FinderPreview, Label, Menu, MenuBar, Modal, Picker,
-    Prompt, TabStrip, TextField, TreeItem, TreeView,
+    Prompt, Setting, SettingsSection, SettingsView, Suggestion, TabStrip, TextField, TreeItem,
+    TreeView,
 };
 
 struct Counting;
@@ -189,6 +190,44 @@ fn whole_frames_of_a_long_list_and_a_prompt_are_drawn_without_allocating() {
 }
 
 #[test]
+fn whole_frames_of_a_settings_page_are_drawn_without_allocating() {
+    let (mut ui, mut app) = (Ui::new(100, 30), Game::default());
+    ui.root(Label::new("x"));
+    let items = (0..40)
+        .map(|i| {
+            let title = format!("Setting {i}");
+            let setting = match i % 4 {
+                0 => Setting::toggle(title, |_: &Game| true, |_| ()),
+                1 => Setting::choice(title, ["Top", "Bottom", "Off"], |_: &Game| 1, |_| ()),
+                2 => Setting::number(title, 0..=1000, |_: &Game| 7, |_| ()).unit("ms"),
+                _ => Setting::action(title, "Edit…", || ()),
+            };
+            setting.description("What it does, said at some length so that it is wrapped.")
+        })
+        .collect();
+    let page = ui.open(SettingsView::new("Settings", vec![SettingsSection::new("All", items)]));
+    let mut out = Vec::with_capacity(1 << 20);
+    for _ in 0..3 {
+        ui.invalidate_all();
+        ui.frame(&mut app, &mut out);
+    }
+    let steady = allocations(|| {
+        for _ in 0..100 {
+            out.clear();
+            ui.frame(&mut app, &mut out);
+        }
+    });
+    let painted = allocations(|| {
+        for _ in 0..100 {
+            out.clear();
+            ui.invalidate(page);
+            ui.frame(&mut app, &mut out);
+        }
+    });
+    assert_eq!((steady, painted), (0, 0));
+}
+
+#[test]
 fn whole_frames_of_a_finder_with_a_long_list_and_a_preview_are_drawn_without_allocating() {
     let (mut ui, mut app) = (Ui::new(120, 30), Game::default());
     ui.root(Label::new("x"));
@@ -248,6 +287,37 @@ fn a_menu_bar_and_a_tab_strip_are_drawn_without_allocating() {
             out.clear();
             ui.invalidate(bar);
             ui.get_mut(strip).expect("a live strip").set_selected(i % 20);
+            ui.frame(&mut app, &mut out);
+        }
+    });
+    assert_eq!(painted, 0);
+}
+
+#[test]
+fn a_field_s_suggestions_are_drawn_without_allocating() {
+    let (mut ui, mut app) = (Ui::new(40, 12), Game::default());
+    let root = ui.root(Container::column());
+    let words = |_: &Game, text: &str| {
+        let longer = ["apple", "apricot and a label far wider than the field is"];
+        longer.iter().map(|word| Suggestion::from(format!("{text}{word}"))).collect()
+    };
+    let field = ui.add(root, TextField::new().suggest(words));
+    ui.focus(field);
+    let terminal = HeadlessTerminal::new(Size { w: 40, h: 12 }).unwrap();
+    let term = terminal.handle();
+    ui.connect(terminal).unwrap();
+    term.input(b"a");
+    ui.turn(&mut app);
+    let mut out = Vec::with_capacity(1 << 20);
+    for _ in 0..3 {
+        ui.invalidate_all();
+        ui.frame(&mut app, &mut out);
+    }
+    assert_eq!(ui.get(field).map(|f| f.suggestions().len()), Some(2), "no list to draw");
+    let painted = allocations(|| {
+        for _ in 0..100 {
+            out.clear();
+            ui.invalidate_all();
             ui.frame(&mut app, &mut out);
         }
     });

@@ -38,7 +38,7 @@ mod work;
 pub use drag::{Drag, DragData, DropEffect, Lift};
 pub use hosted::{AppHost, Ended, HostSender, TimerId, ViewId};
 pub(crate) use menu::BarAsk;
-pub use menu::{ContextMenu, MenuItem};
+pub use menu::{ContextMenu, MenuItem, MenuPicked};
 pub use overlay::{Overlay, OverlaySettings};
 pub use resize::Resizable;
 use time::{Due, Timer};
@@ -1188,7 +1188,7 @@ impl<A: App> Ui<A> {
     }
 
     /// Hands `message` to the app once everything already waiting has been delivered.
-    fn hand_on(&mut self, message: A::Msg) {
+    pub(crate) fn hand_on(&mut self, message: A::Msg) {
         self.tasks.push_back(Task::Update(message));
     }
 
@@ -1302,6 +1302,11 @@ impl<A: App> Ui<A> {
         let laid_out = self.needs_layout || relayout.is_some();
         if self.needs_layout {
             self.lay_out(app);
+            // an overlay may stand by a widget of the page, which has only now moved
+            self.arrange_overlays(app);
+            if let Some(first) = self.overlays.take_relayout() {
+                self.take_rects(first);
+            }
         } else if let Some(first) = relayout {
             // the base is where it was: a window dragged over it costs it nothing
             self.take_rects(first);

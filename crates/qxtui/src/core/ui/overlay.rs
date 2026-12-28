@@ -23,6 +23,9 @@ pub struct Overlay {
     pub raises: bool,
     /// Pastes for [`Ui::paste_into_focused`] go to it, though the keyboard is elsewhere.
     pub takes_paste: bool,
+    /// Closed because the widget that opened it left, it leaves what the pointer is over as
+    /// it is: for a list that is part of its opener more than a thing of its own.
+    pub keeps_hover: bool,
 }
 
 impl Default for Overlay {
@@ -35,6 +38,7 @@ impl Default for Overlay {
             animates: true,
             raises: true,
             takes_paste: false,
+            keeps_hover: false,
         }
     }
 }
@@ -597,7 +601,13 @@ impl<A: App> Ui<A> {
                 hidden.filter(|h| h.1.is_some_and(gone)).map(|h| h.0).next()
             });
             let Some(root) = orphan else { return };
+            let layer = self.store.find(root).and_then(|i| self.overlays.layer_of(i as u32));
+            let keeps = layer.is_some_and(|l| self.overlays.layers[l].what.keeps_hover);
+            let hovered = self.store.hovered;
             self.remove(root);
+            if keeps {
+                self.store.hovered = hovered.filter(|&id| self.store.find(id).is_some());
+            }
         }
     }
 
@@ -956,8 +966,11 @@ fn fade(dst: &mut CellBuffer, band: Rect, theme: &Theme) {
     let mut fgs = (Color::DEFAULT, Color::DEFAULT);
     let mut bgs = (Color::DEFAULT, Color::DEFAULT);
     for y in band.y..band.bottom() {
-        for x in 0..dst.width() {
-            let Some(cell) = dst.get_mut(x, y) else { continue };
+        let (cells, lines) = dst.row_mut(y);
+        for line in lines {
+            *line = line.faded(into, 0.5);
+        }
+        for cell in cells {
             // a picture cannot be made faint, and left bright it would not be behind
             if cell.place().is_some() {
                 *cell = Cell::new(' ', Color::DEFAULT, cell.bg);
@@ -975,12 +988,7 @@ fn fade(dst: &mut CellBuffer, band: Rect, theme: &Theme) {
                 cell.set_style(cell.style().with(CellStyle::FAINT));
             }
             cell.set_style(cell.style().without(CellStyle::BOLD));
-            let line = dst.underline(x, y);
-            if !line.is_default() {
-                dst.set_underline(Rect::new(x, y, 1, 1), line.faded(into, 0.5));
-            }
         }
-        dst.mark_row(y);
     }
 }
 
