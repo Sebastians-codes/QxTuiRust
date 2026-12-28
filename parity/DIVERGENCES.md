@@ -128,7 +128,8 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   ends an app with the alternate screen, hidden cursor, mouse reports and raw mode on. The
   port puts the terminal back as leaving does and then ends by that signal. It leaves alone
   one that was ignored at start or has a handler of the app's, a second signal ends at once,
-  and a terminal handed to another program is not touched. Tests: `tests/fatal_signals.rs`.
+  and a terminal handed to another program is not touched, except that a screen kept up for
+  it is left (its mode stays the program's). Tests: `tests/fatal_signals.rs`.
   Decided by the overseer.
 - **Writing nothing to a gone output** (`Terminal/StreamTerminal.cs:220`). The C# hands an
   empty span to the stream, and one that throws marks the output closed. `write_all` of no

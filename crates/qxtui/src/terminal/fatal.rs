@@ -96,7 +96,8 @@ impl Drop for Guard {
 }
 
 /// Never returns once a signal is ending the process: nothing may follow the restoring bytes,
-/// and the program must not get to end in another way first.
+/// and the program must not get to end in another way first. A call already past it when
+/// the signal comes can still land behind them.
 pub(super) fn hold() {
     while ENDING.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(1));
@@ -157,16 +158,16 @@ extern "C" fn on_end(signal: libc::c_int) {
 }
 
 fn put_back(held: &Held) {
-    // the panic hook has been here
-    if held.gate.given_back() {
-        return;
-    }
     held.gate.close();
-    // the mode first: it cannot be held up, and a second signal may not leave time
-    let _ = tcsetattr(&held.tty, OptionalActions::Now, &held.mode);
+    // the mode is the other program's now: only the screen is left to give back
     if held.screen_only.load(Ordering::SeqCst) {
         write(&held.tty, sequences::LEAVE_SCREEN);
-    } else {
+        return;
+    }
+    // the mode first: it cannot be held up, and a second signal may not leave time. Also
+    // when an exit or a panic is putting the terminal back: it may not have come to the mode
+    let _ = tcsetattr(&held.tty, OptionalActions::Now, &held.mode);
+    if !held.gate.left() {
         write(&held.tty, sequences::CUT);
         write(&held.tty, sequences::EXIT);
     }

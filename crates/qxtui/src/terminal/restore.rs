@@ -22,6 +22,9 @@ const WAIT: Duration = Duration::from_millis(200);
 pub(super) struct Gate {
     /// The hook has put the terminal back: nothing more may be written to it.
     given_back: AtomicBool,
+    /// All that leaving writes is on the terminal. Set behind the writes, where `given_back`
+    /// is set ahead of them and ahead of the mode.
+    left: AtomicBool,
     /// Held around each write, so that none lands after the restoring bytes.
     writing: Mutex<()>,
 }
@@ -36,7 +39,12 @@ impl Gate {
         self.given_back.store(true, Ordering::SeqCst);
     }
 
+    pub(super) fn left(&self) -> bool {
+        self.left.load(Ordering::SeqCst)
+    }
+
     pub(super) fn open(&self) {
+        self.left.store(false, Ordering::SeqCst);
         self.given_back.store(false, Ordering::SeqCst);
     }
 
@@ -74,7 +82,11 @@ impl Gate {
             self.given_back.store(true, Ordering::SeqCst);
             write_soon(&tty, sequences::CUT)?;
         }
-        write_soon(&tty, bytes)
+        write_soon(&tty, bytes)?;
+        if bytes == sequences::EXIT {
+            self.left.store(true, Ordering::SeqCst);
+        }
+        Ok(())
     }
 }
 
@@ -153,8 +165,11 @@ fn restore() {
         let _writing = entry.gate.lock_soon();
         // A frame may be cut in half: it is ended first. `tty` never waits, so that a full
         // terminal cannot keep the mode from being put back.
-        let _ = write_soon(&entry.tty, sequences::CUT)
+        let written = write_soon(&entry.tty, sequences::CUT)
             .and_then(|()| write_soon(&entry.tty, sequences::EXIT));
+        if written.is_ok() {
+            entry.gate.left.store(true, Ordering::SeqCst);
+        }
         let _ = tcsetattr(&entry.tty, OptionalActions::Now, &entry.mode);
     }
 }

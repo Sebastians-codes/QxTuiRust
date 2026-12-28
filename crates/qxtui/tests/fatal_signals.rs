@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use qxtui::terminal::{PosixTerminal, Terminal, sequences};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
-use rustix::termios::{LocalModes, tcgetattr};
+use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
 
 const SIGNALS: [i32; 4] = [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM];
 const CUT: &[u8] = b"\x18\x1b[?2026l";
@@ -88,9 +88,23 @@ fn app() {
             BEFORE.store(handler_of(libc::SIGTERM), Ordering::SeqCst);
             set(libc::SIGTERM, chaining as extern "C" fn(i32) as libc::sighandler_t);
         }
-        "blocked" => {
-            let mut writer = terminal.writer();
-            std::thread::spawn(move || writer.write_all(&vec![b'x'; 1 << 20]));
+        "blocked" => block(&terminal),
+        // ready while the leaving still waits for the stuck write
+        "leaving" | "keeping" => {
+            block(&terminal);
+            say("ready");
+            let _ = terminal.exit(scene == "keeping");
+        }
+        "panicking" => {
+            block(&terminal);
+            std::thread::spawn(|| panic!("on purpose"));
+        }
+        "editor" => {
+            terminal.exit(true).unwrap();
+            let tty = std::fs::File::options().read(true).write(true).open(&path).unwrap();
+            let mut mode = tcgetattr(&tty).unwrap();
+            mode.make_raw();
+            tcsetattr(&tty, OptionalActions::Now, &mode).unwrap();
         }
         "screen" => terminal.exit(true).unwrap(),
         "handed" => terminal.exit(false).unwrap(),
@@ -124,6 +138,13 @@ fn app() {
         }
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+/// A writer stuck in a terminal that takes nothing.
+fn block(terminal: &PosixTerminal) {
+    let mut writer = terminal.writer();
+    std::thread::spawn(move || writer.write_all(&vec![b'x'; 1 << 20]));
+    std::thread::sleep(Duration::from_millis(20));
 }
 
 // ---- the tests' side ----
@@ -265,6 +286,28 @@ fn a_blocked_writer_neither_holds_up_the_end_nor_writes_behind_it() {
     let written = app.read();
     assert_eq!(app.ended().signal(), Some(libc::SIGTERM));
     assert!(written.ends_with(&given_back()), "{} bytes", written.len());
+}
+
+#[test]
+fn a_signal_during_an_exit_or_a_panic_still_puts_the_mode_back() {
+    for scene in ["leaving", "keeping", "panicking"] {
+        let mut app = App::start(scene);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(app.raw(), "{scene}: too late to tell");
+        app.signal(libc::SIGTERM);
+        assert_eq!(app.ended().signal(), Some(libc::SIGTERM), "{scene}");
+        assert!(!app.raw(), "{scene}");
+    }
+}
+
+#[test]
+fn the_mode_of_a_program_on_a_kept_screen_is_left_to_it() {
+    let mut app = App::start("editor");
+    app.read();
+    app.signal(libc::SIGTERM);
+    assert_eq!(app.ended().signal(), Some(libc::SIGTERM));
+    assert!(app.raw());
+    assert_eq!(app.read(), LEAVE_SCREEN);
 }
 
 #[test]
