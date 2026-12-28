@@ -1172,7 +1172,11 @@ impl<A: App> Ui<A> {
 
     /// The terminal's size, which the next frame takes on. Below one cell counts as one.
     pub fn resize(&mut self, width: i32, height: i32) {
-        self.size = Size::new(width.max(1), height.max(1));
+        let size = Size::new(width.max(1), height.max(1));
+        if size != self.size {
+            self.close_pointer_menus();
+        }
+        self.size = size;
         // also for the size it has: the terminal may have lost cells on the way there
         self.resized = true;
     }

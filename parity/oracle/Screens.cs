@@ -68,6 +68,12 @@ internal static class Screens
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_overlays")]
     private static extern ref List<Widget> Overlays(App app);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_parent")]
+    private static extern ref ContextMenuPopup? ParentMenu(ContextMenuPopup menu);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_Sideways")]
+    private static extern Action<int>? Sideways(ContextMenuPopup menu);
+
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_pressed")]
     private static extern ref Widget? Pressed(App app);
 
@@ -315,7 +321,7 @@ internal static class Screens
                     break;
                 case "collapse": _widgets[l.Int()].Collapsed = l.Bool(); break;
                 case "enable": _widgets[l.Int()].Enabled = l.Bool(); break;
-                case "resize": _desk.Terminal.Resize(l.Int(), l.Int()); break;
+                case "resize": Resize(l.Int(), l.Int()); break;
                 case "tick": _desk.Clock.Advance(TimeSpan.FromMilliseconds(l.Int())); break;
                 case "post": App.Post(new Do(l.Text())); break;
                 case "every":
@@ -849,6 +855,17 @@ internal static class Screens
             _widgets[id] = prompt;
             _texts[id] = "";
             App.PushOverlay(prompt);
+        }
+
+        // as the port has it: a right click's menu goes with a screen of another size, where
+        // the pointer's cell names no place (parity/DIVERGENCES.md)
+        private void Resize(int width, int height)
+        {
+            if ((Math.Max(1, width), Math.Max(1, height)) != (_desk.Terminal.Width, _desk.Terminal.Height))
+                foreach (var menu in Overlays(App).OfType<ContextMenuPopup>().ToArray())
+                    if (menu.RaisesOnInteract && ParentMenu(menu) is null && Sideways(menu) is null)
+                        App.PopOverlay(menu);
+            _desk.Terminal.Resize(width, height);
         }
 
         /// <summary>Whether the button held was pressed beside a modal.</summary>

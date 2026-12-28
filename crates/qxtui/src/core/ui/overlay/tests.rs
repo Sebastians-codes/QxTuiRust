@@ -875,6 +875,44 @@ fn a_right_click_opens_the_menu_and_a_picked_row_is_said_once_it_is_gone() {
 }
 
 #[test]
+fn a_right_clicks_menu_goes_with_the_widget_it_is_for() {
+    let (mut rig, _) = Rig::new(40, 12);
+    let child = rig.ui.add(rig.under, Fill::new('c'));
+    rig.ui.style_mut(child).unwrap().grow = 1.0;
+    rig.ui.set_menu(child, |_, _| vec![item("one")]);
+    rig.frame();
+    rig.mouse(MouseKind::Press, 2, 5, 3);
+    rig.mouse(MouseKind::Release, 2, 5, 3);
+    assert_eq!(rig.ui.overlay_count(), 1);
+
+    rig.ui.remove(child);
+    rig.frame();
+
+    assert_eq!(rig.ui.overlay_count(), 0);
+}
+
+#[test]
+fn a_new_size_closes_a_right_clicks_menu_and_keeps_one_the_app_opened() {
+    let (mut rig, _) = Rig::new(40, 12);
+    rig.ui.set_menu(rig.under, |_, _| vec![item("one")]);
+    rig.mouse(MouseKind::Press, 2, 5, 3);
+    rig.mouse(MouseKind::Release, 2, 5, 3);
+    // the same size told again is no new one
+    rig.ui.resize(40, 12);
+    rig.frame();
+    assert_eq!(rig.ui.overlay_count(), 1);
+    rig.ui.resize(30, 10);
+    rig.frame();
+    assert_eq!(rig.ui.overlay_count(), 0);
+
+    let open = rig.menu(menu(vec![item("one")], 25, 8));
+    rig.ui.resize(20, 9);
+    rig.frame();
+    assert!(rig.ui.is_open(open));
+    assert!(rig.anywhere("one"));
+}
+
+#[test]
 fn an_open_menu_takes_every_key_and_a_press_beside_it_closes_it() {
     let (mut rig, base) = Rig::new(40, 12);
     rig.menu(menu(vec![item("a")], 0, 0));

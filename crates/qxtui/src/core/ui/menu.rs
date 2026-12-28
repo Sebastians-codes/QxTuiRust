@@ -170,6 +170,12 @@ impl<A: App> ContextMenu<A> {
         self
     }
 
+    /// Whether it opened where the pointer was, which names no place on a screen of another
+    /// size.
+    pub(super) fn at_pointer(&self) -> bool {
+        self.of.is_some()
+    }
+
     /// For the menu a bar drops: Left and Right walk the bar, and `bar` hears of the pointer
     /// leaving.
     pub(crate) fn of_bar(mut self, bar: WidgetId) -> Self {

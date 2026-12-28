@@ -715,6 +715,17 @@ impl<A: App> Ui<A> {
         }
     }
 
+    pub(super) fn close_pointer_menus(&mut self) {
+        loop {
+            let mut open = (0..self.overlays.len()).map(|at| self.store.id(self.overlays.root(at)));
+            let menu = open.find(|&id| {
+                self.get(id.cast::<ContextMenu<A>>()).is_some_and(ContextMenu::at_pointer)
+            });
+            let Some(menu) = menu else { return };
+            self.close(menu);
+        }
+    }
+
     pub(super) fn is_mounted(&self, id: WidgetId) -> bool {
         self.store.find(id).is_some_and(|i| self.store.slots[i].flags & MOUNTED != 0)
     }
