@@ -15,6 +15,7 @@ use crate::terminal::{Waker, caps};
 use crate::{Color, Rect, Size};
 
 mod blocks;
+mod card;
 mod deflate;
 mod frames;
 mod kitty;
@@ -27,6 +28,7 @@ mod png;
 mod state;
 mod work;
 
+pub use card::{Card, CardFrame, CardFrames, CardRing, Target};
 pub use frames::{Frame, Frames, Rows, Shown, Wait};
 use state::State;
 

@@ -3,13 +3,14 @@
 //! that draws a video or by the worker (`work.rs`).
 
 use std::collections::{HashMap, VecDeque};
-use std::os::fd::OwnedFd;
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::card::CardRing;
 use super::kitty::{self, Body, Image};
 use super::memory::{Mapped, NamedFile};
-use super::message::{self, AR24, MEMORY, Wanted, XR24};
+use super::message::{self, AR24, Card, MEMORY, NEVER, ON_CARD, PLAIN, Told, Wanted, XR24};
 use super::packets::{Packets, Sent};
 use super::pixels::{Held, Memory};
 use super::{Can, Colors, Format, Shown, Still, Ways, blocks};
@@ -93,6 +94,8 @@ pub struct Ring {
     pub stride: usize,
     /// The generation the terminal made; `None` for memory of our own.
     pub shared: Option<u32>,
+    /// The buffers themselves where they lie on a card; the slots have no memory then.
+    card: Option<Arc<CardRing>>,
     pub slots: Vec<Slot>,
 }
 
@@ -104,6 +107,8 @@ pub struct Slot {
     pub frame: u64,
     /// The terminal may be reading it.
     pub taken: bool,
+    /// The app's card draws into it.
+    lent: bool,
 }
 
 /// An image sent the kitty way whose answer is still to come.
@@ -126,6 +131,17 @@ struct Sending {
 struct Asked {
     at: Instant,
     size: Size,
+    on_card: bool,
+}
+
+/// Whether to ask for buffers on the card that draws a picture, rather than for memory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum OnCard {
+    #[default]
+    Yes,
+    NotAtThisSize,
+    /// Not in this terminal.
+    Never,
 }
 
 pub struct Picture {
@@ -154,6 +170,9 @@ pub struct Picture {
     generation: u32,
     asked: Option<Asked>,
     refused: bool,
+    /// The app draws it with this card.
+    card: Option<Card>,
+    on_card: OnCard,
     /// How often in a row its buffers were taken away.
     gone: u8,
 
@@ -207,15 +226,24 @@ pub enum Ready {
     Over,
 }
 
+/// What the terminal at the other end of a connection does.
+#[derive(Clone, Copy, Debug)]
+pub struct Does {
+    pub longest: Size,
+    /// It says when a frame was shown.
+    pub paced: bool,
+    /// It gives buffers on its card.
+    pub cards: bool,
+    /// It takes frames a card still draws.
+    pub fences: bool,
+    /// The card that shows the pictures.
+    pub card: Option<u64>,
+}
+
 enum Stage {
     /// Not a word yet, or only that pictures go elsewhere.
     Opening,
-    Ready {
-        over: Arc<Packets>,
-        longest: Size,
-        /// The terminal says when a frame was shown.
-        paced: bool,
-    },
+    Ready(Arc<Packets>, Does),
     /// The terminal will say where to go on.
     Between,
     /// It has nobody to show pictures to.
@@ -367,7 +395,7 @@ impl State {
             if let Some(first) = &link.first {
                 first.hang_up();
             }
-            if let Stage::Ready { over, .. } = &link.stage {
+            if let Stage::Ready(over, _) = &link.stage {
                 over.hang_up();
             }
         }
@@ -393,17 +421,15 @@ impl State {
     }
 
     /// Pictures can go over `over` now; none has yet.
-    pub fn link_ready(&mut self, session: u32, over: &Arc<Packets>, longest: Size, paced: bool) {
+    pub fn link_ready(&mut self, session: u32, over: &Arc<Packets>, does: Does) {
         let Some(stage) = self.stage(session) else { return };
-        *stage = Stage::Ready { over: over.clone(), longest, paced };
+        *stage = Stage::Ready(over.clone(), does);
+        for p in self.pictures.values_mut() {
+            (p.refused, p.on_card, p.gone) = (false, OnCard::Yes, 0);
+        }
         for id in self.shared() {
-            let p = self.pictures.get_mut(&id).expect("listed");
-            (p.refused, p.gone) = (false, 0);
             self.drop_ring(id);
             self.want_buffers(id);
-        }
-        for p in self.pictures.values_mut() {
-            p.refused = false;
         }
         self.settle_if_known();
     }
@@ -457,12 +483,22 @@ impl State {
         self.stirred = true;
     }
 
+    /// The connection pictures go over now, and what the terminal behind it does.
+    fn ready_link(&self) -> Option<(&Arc<Packets>, Does)> {
+        match &self.link {
+            Some(Link { stage: Stage::Ready(over, does), .. }) => Some((over, *does)),
+            _ => None,
+        }
+    }
+
     /// Sends over the link. Where that can't be done there is no link any more.
-    fn say(&mut self, message: &[u8]) -> bool {
-        let Some(Link { stage: Stage::Ready { over, .. }, .. }) = &self.link else { return false };
-        let sent = over.send(message, &[]) == Sent::Yes;
-        self.link_broken |= !sent;
-        sent
+    fn say(&mut self, message: &[u8]) {
+        self.say_with(message, None);
+    }
+
+    fn say_with(&mut self, message: &[u8], attached: Option<BorrowedFd<'_>>) {
+        let Some((over, _)) = self.ready_link() else { return };
+        self.link_broken |= over.send(message, attached.as_slice()) != Sent::Yes;
     }
 
     /// Called at the end of each turn under the lock.
@@ -474,14 +510,13 @@ impl State {
         }
     }
 
-    /// Asks for buffers of the picture's size.
+    /// Asks for buffers of the picture's size, on the card that draws it if that may work.
     fn want_buffers(&mut self, id: u32) {
-        if !matches!(self.link, Some(Link { stage: Stage::Ready { .. }, .. })) {
-            return;
-        }
+        let Some((_, does)) = self.ready_link() else { return };
         let p = self.pictures.get_mut(&id).expect("a picture");
+        let on_card = does.cards && p.on_card == OnCard::Yes && p.card.is_some();
         p.generation += 1;
-        p.asked = Some(Asked { at: Instant::now(), size: p.size });
+        p.asked = Some(Asked { at: Instant::now(), size: p.size, on_card });
         p.resized = None;
         let alpha = p.alpha();
         let wanted = Wanted {
@@ -496,56 +531,83 @@ impl State {
                 Source::Video { .. } => 0,
             },
         };
-        self.say(&message::picture(&wanted));
+        let message = message::picture(&wanted, p.card.as_ref().filter(|_| on_card));
+        self.say(&message);
         if let Some(Link { asked: Some(asked), .. }) = &self.link {
             asked.wake();
         }
     }
 
     pub fn buffers_came(&mut self, came: &message::Ring, attached: &mut Vec<OwnedFd>) {
+        let window = self.ready_link().and_then(|(_, does)| does.card);
         let Some(p) = self.pictures.get_mut(&came.picture) else { return };
-        if p.way != Way::Shared || p.asked.is_none() || p.generation != came.generation {
+        let Some(asked) = p.asked else { return };
+        if p.way != Way::Shared || p.generation != came.generation {
             return;
         }
-        p.asked = None;
-        let size = Size::new(came.width as i32, came.height as i32);
-        let stride = came.stride as usize;
-        let need = came.offset + u64::from(came.stride) * u64::from(came.height);
-        let good = came.kind == MEMORY
-            && came.offset == 0
-            && stride >= came.width as usize * 4
-            && came.stride.is_multiple_of(4)
-            && need <= came.size
-            && !attached.is_empty();
-        let map = |fd: OwnedFd| {
-            let mapped = Mapped::sealed(fd, need as usize).ok()?;
-            let memory = Some(Arc::new(Memory::Shared(mapped)));
-            Some(Slot { memory, ..Slot::default() })
-        };
-        let slots: Option<Vec<Slot>> = attached.drain(..).map(map).collect();
         let serial = next(&mut self.serials);
-        match slots.filter(|_| good) {
-            Some(slots) => {
-                p.serial = serial;
-                let shared = Some(came.generation);
-                p.ring = Some(Ring { serial, size, stride, shared, slots });
-                (p.hidden, p.seen, p.unsent) = (false, true, true);
-                self.jobs.push_back(came.picture);
-            }
-            None => {
-                p.refused = true;
-                self.choose_for(came.picture);
-            }
-        }
+        let ring = if asked.on_card {
+            p.card.as_ref().and_then(|card| on_card(came, attached, card, serial, window))
+        } else {
+            in_memory(came, attached, serial)
+        };
+        let Some(ring) = ring else {
+            // whatever else is asked for would be no better
+            self.not_given(came.picture, Some(NEVER[1]));
+            return;
+        };
+        (p.asked, p.serial, p.ring) = (None, serial, Some(ring));
+        (p.hidden, p.seen, p.unsent) = (false, true, true);
+        self.jobs.push_back(came.picture);
         self.stirred = true;
     }
 
-    pub fn refused(&mut self, id: u32, generation: u32) {
-        if let Some(p) = self.pictures.get_mut(&id)
-            && p.generation == generation
-        {
-            p.not_given();
+    pub fn refused(&mut self, id: u32, generation: u32, why: u32) {
+        if self.pictures.get(&id).is_some_and(|p| p.generation == generation) {
+            self.not_given(id, Some(why));
+        }
+    }
+
+    /// The buffers asked for don't come, and this is `why`, if the terminal said it. Where
+    /// they were to be on the card, memory is asked for next. Those of a size nobody wants any
+    /// more say nothing about others.
+    fn not_given(&mut self, id: u32, why: Option<u32>) {
+        let Some(p) = self.pictures.get_mut(&id) else { return };
+        let Some(asked) = p.asked.take() else { return };
+        let wanted = asked.size == p.size;
+        self.stirred = true;
+        if !asked.on_card {
+            p.refused |= wanted;
             self.choose_for(id);
+            return;
+        }
+        if why.is_some_and(|why| NEVER.contains(&why)) {
+            p.on_card = OnCard::Never;
+        } else if wanted {
+            p.on_card = OnCard::NotAtThisSize;
+        }
+        if wanted {
+            self.want_buffers(id);
+        }
+    }
+
+    /// The app draws the picture `id` with `card` from here on.
+    pub fn draws_with(&mut self, id: u32, card: Card) {
+        let Some(p) = self.pictures.get_mut(&id) else { return };
+        (p.card, p.on_card) = (Some(card), OnCard::Yes);
+        if p.way == Way::Shared && self.ready_link().is_some_and(|(_, does)| does.cards) {
+            self.drop_ring(id);
+            self.want_buffers(id);
+        }
+    }
+
+    /// The app's card can do nothing with the ring `serial`: memory has to do.
+    pub fn unusable(&mut self, id: u32, serial: u32) {
+        let Some(p) = self.pictures.get_mut(&id) else { return };
+        if p.ring.as_ref().is_some_and(|ring| ring.serial == serial) {
+            p.on_card = OnCard::Never;
+            self.drop_ring(id);
+            self.want_buffers(id);
         }
     }
 
@@ -554,10 +616,14 @@ impl State {
             && p.has_ring(generation)
         {
             p.gone += 1;
-            p.refused = p.gone > 2;
-            if p.refused {
-                self.choose_for(id);
-                return;
+            if p.gone > 2 {
+                if p.ring.as_ref().is_some_and(|ring| ring.card.is_some()) {
+                    (p.on_card, p.gone) = (OnCard::NotAtThisSize, 0);
+                } else {
+                    p.refused = true;
+                    self.choose_for(id);
+                    return;
+                }
             }
             let asked = p.asked;
             self.drop_ring(id);
@@ -603,14 +669,14 @@ impl State {
         for (&id, p) in &mut self.pictures {
             let Some(at) = p.asked.map(|asked| asked.at + limit) else { continue };
             if at <= now {
-                p.not_given();
                 late.push(id);
             } else {
                 first = Some(first.map_or(at, |first| first.min(at)));
             }
         }
         for id in late {
-            self.choose_for(id);
+            // what is asked for now wakes who asks here
+            self.not_given(id, None);
         }
         first
     }
@@ -628,8 +694,8 @@ impl State {
             && !p.refused
             && !p.unreadable
             && match self.link.as_ref().map(|link| &link.stage) {
-                Some(Stage::Ready { longest, .. }) => {
-                    p.size.w <= longest.w && p.size.h <= longest.h
+                Some(Stage::Ready(_, does)) => {
+                    p.size.w <= does.longest.w && p.size.h <= does.longest.h
                 }
                 Some(Stage::Between | Stage::Unwatched) => true,
                 _ => false,
@@ -706,7 +772,7 @@ impl State {
             || Slot { memory: Some(Arc::new(Memory::Own(vec![0; bytes]))), ..Slot::default() };
         p.serial = next(&mut self.serials);
         let slots = std::iter::repeat_with(slot).take(RING).collect();
-        p.ring = Some(Ring { serial: p.serial, size, stride, shared: None, slots });
+        p.ring = Some(Ring { serial: p.serial, size, stride, shared: None, card: None, slots });
         p.seen = true;
         self.stirred = true;
     }
@@ -722,7 +788,7 @@ impl State {
     pub fn can(&self) -> Can {
         let kitty = self.settled && self.said_kitty;
         let shared = match self.link.as_ref().map(|link| &link.stage) {
-            Some(Stage::Ready { longest, .. }) if self.settled => Some(*longest),
+            Some(Stage::Ready(_, does)) if self.settled => Some(does.longest),
             Some(Stage::Between | Stage::Unwatched) if self.settled => Some(Size::new(3840, 2160)),
             _ => None,
         };
@@ -774,6 +840,8 @@ impl State {
             generation: 0,
             asked: None,
             refused: false,
+            card: None,
+            on_card: OnCard::Yes,
             gone: 0,
             sending: VecDeque::new(),
             spare: Vec::new(),
@@ -880,6 +948,9 @@ impl State {
             p.size = size;
             p.resized = Some(Instant::now());
             p.refused = false;
+            if p.on_card == OnCard::NotAtThisSize {
+                p.on_card = OnCard::Yes;
+            }
         }
     }
 
@@ -963,6 +1034,9 @@ impl State {
             return None;
         }
         let free = ring.slots.iter().enumerate().filter(|(_, slot)| {
+            if ring.card.is_some() {
+                return !slot.taken && !slot.lent;
+            }
             let Some(memory) = &slot.memory else { return false };
             // the last frame is kept, for it may have to go another way; only where there is no
             // other buffer it can't be
@@ -973,8 +1047,11 @@ impl State {
         free.max_by_key(|(_, slot)| slot.frame).map(|(index, _)| index)
     }
 
+    /// Memory for the next frame; `None` too while the buffers lie on a card.
     pub fn begin(&mut self, id: u32) -> Option<Begun> {
-        let index = self.free(self.pictures.get(&id)?)?;
+        let p = self.pictures.get(&id)?;
+        p.ring.as_ref().filter(|ring| ring.card.is_none())?;
+        let index = self.free(p)?;
         let p = self.pictures.get_mut(&id)?;
         let ring = p.ring.as_mut()?;
         let slot = &mut ring.slots[index];
@@ -992,6 +1069,86 @@ impl State {
             age,
             file: if p.way == Way::Files { p.spare.pop() } else { None },
         })
+    }
+
+    /// A buffer on the card for the next frame.
+    pub fn lend(&mut self, id: u32) -> Option<(Arc<CardRing>, usize)> {
+        let p = self.pictures.get(&id)?;
+        let card = p.ring.as_ref()?.card.clone()?;
+        let index = self.free(p)?;
+        let ring = self.pictures.get_mut(&id)?.ring.as_mut()?;
+        ring.slots[index].lent = true;
+        Some((card, index))
+    }
+
+    /// The buffer `index` of the ring `serial` was lent and nothing in it is to be shown.
+    pub fn unlend(&mut self, id: u32, serial: u32, index: usize) {
+        if let Some(p) = self.pictures.get_mut(&id)
+            && let Some(ring) = p.ring.as_mut().filter(|ring| ring.serial == serial)
+        {
+            ring.slots[index].lent = false;
+            self.stirred = true;
+        }
+    }
+
+    /// Whether the terminal takes a frame that a card still draws.
+    pub fn takes_fences(&self) -> bool {
+        self.ready_link().is_some_and(|(_, does)| does.fences)
+    }
+
+    /// Whether the terminal has no frame of the picture `id`, or lost the last.
+    pub fn lost(&self, id: u32) -> bool {
+        self.pictures.get(&id).is_some_and(|p| p.unsent)
+    }
+
+    /// Shows what the card drew, or still draws until `done` says otherwise. Answers the
+    /// frame's number.
+    pub fn show_lent(
+        &mut self,
+        id: u32,
+        (serial, index): (u32, usize),
+        done: Option<BorrowedFd<'_>>,
+        began: u64,
+        changed: &[Rect],
+    ) -> u64 {
+        let Some(p) = self.pictures.get_mut(&id) else { return 0 };
+        // nobody here has the pixels: an earlier frame must not come after this one
+        p.last = None;
+        p.frame += 1;
+        let frame = p.frame;
+        let missed = std::mem::replace(&mut p.unsent, true);
+        self.stirred = true;
+        let Some(ring) = p.ring.as_mut().filter(|ring| ring.serial == serial) else {
+            return frame;
+        };
+        let slot = &mut ring.slots[index];
+        (slot.lent, slot.taken, slot.frame) = (false, true, frame);
+        self.tell_ready(id, index, began, if missed { &[] } else { changed }, done);
+        frame
+    }
+
+    /// Tells the terminal of the newest frame, which is in the buffer `index`.
+    fn tell_ready(
+        &mut self,
+        id: u32,
+        index: usize,
+        began: u64,
+        changed: &[Rect],
+        done: Option<BorrowedFd<'_>>,
+    ) {
+        let paced = self.ready_link().is_some_and(|(_, does)| does.paced);
+        let Some(p) = self.pictures.get_mut(&id) else { return };
+        (p.unsent, p.seen) = (false, !paced);
+        let told = Told {
+            picture: id,
+            generation: p.ring.as_ref().and_then(|ring| ring.shared).unwrap_or(0),
+            buffer: index as u32,
+            frame: p.frame,
+            began,
+            changed,
+            fenced: done.is_some(),
+        };
+        self.say_with(&message::ready(&told), done);
     }
 
     /// A frame was begun and not shown.
@@ -1031,12 +1188,8 @@ impl State {
         match p.way {
             Way::Shared => {
                 slot.taken = true;
-                let paced =
-                    matches!(self.link, Some(Link { stage: Stage::Ready { paced: true, .. }, .. }));
-                (p.unsent, p.seen) = (false, !paced);
-                let (generation, buffer) = (ring.shared.unwrap_or(0), done.index as u32);
-                let (began, changed) = (done.began, if missed { &[] } else { done.changed });
-                self.say(&message::ready(id, generation, buffer, frame, began, changed));
+                let changed = if missed { &[] } else { done.changed };
+                self.tell_ready(id, done.index, done.began, changed, None);
             }
             Way::Files | Way::Text => self.send_image(id, frame, done.held.size, done.made),
             Way::Blocks => {
@@ -1183,6 +1336,70 @@ impl State {
     }
 }
 
+/// The ring that `came`, whose buffers are memory; `None` for one that can't be true.
+fn in_memory(came: &message::Ring, attached: &mut Vec<OwnedFd>, serial: u32) -> Option<Ring> {
+    let need = came.offset + u64::from(came.stride) * u64::from(came.height);
+    let good = came.kind == MEMORY
+        && came.offset == 0
+        && came.stride as usize >= came.width as usize * 4
+        && came.stride.is_multiple_of(4)
+        && need <= came.size
+        && !attached.is_empty();
+    let map = |fd: OwnedFd| {
+        let mapped = Mapped::sealed(fd, need as usize).ok()?;
+        let memory = Some(Arc::new(Memory::Shared(mapped)));
+        Some(Slot { memory, ..Slot::default() })
+    };
+    let slots: Option<Vec<Slot>> = attached.drain(..).map(map).collect();
+    Some(Ring {
+        serial,
+        size: Size::new(came.width as i32, came.height as i32),
+        stride: came.stride as usize,
+        shared: Some(came.generation),
+        card: None,
+        slots: slots.filter(|_| good)?,
+    })
+}
+
+/// The same for buffers on a card, which were asked for with `card`. The driver has to say
+/// whether it can take them.
+fn on_card(
+    came: &message::Ring,
+    attached: &mut Vec<OwnedFd>,
+    card: &Card,
+    serial: u32,
+    window: Option<u64>,
+) -> Option<Ring> {
+    let rows = u64::from(came.stride) * u64::from(came.height);
+    let plain = came.stride as usize >= came.width as usize * 4
+        && came.offset.checked_add(rows).is_some_and(|need| need <= came.size);
+    let good = came.kind == ON_CARD
+        && matches!(came.format, XR24 | AR24)
+        && (1..=1 << 16).contains(&came.width)
+        && (1..=1 << 16).contains(&came.height)
+        && card.modifiers.contains(&came.modifier)
+        && (came.modifier != PLAIN || plain)
+        && !attached.is_empty();
+    if !good {
+        return None;
+    }
+    let buffers = std::mem::take(attached);
+    let size = Size::new(came.width as i32, came.height as i32);
+    let slots = buffers.iter().map(|_| Slot::default()).collect();
+    let its = CardRing {
+        id: serial,
+        buffers,
+        size,
+        format: if came.format == AR24 { Format::Bgra } else { Format::Bgrx },
+        stride: came.stride,
+        offset: came.offset,
+        modifier: came.modifier,
+        window,
+    };
+    let (stride, shared) = (came.stride as usize, Some(came.generation));
+    Some(Ring { serial, size, stride, shared, card: Some(Arc::new(its)), slots })
+}
+
 impl Picture {
     /// As the app wants it.
     pub fn size(&self) -> Size {
@@ -1202,14 +1419,6 @@ impl Picture {
     /// Whether it is drawn into the buffers of this generation.
     fn has_ring(&self, generation: u32) -> bool {
         self.ring.as_ref().is_some_and(|ring| ring.shared == Some(generation))
-    }
-
-    /// The buffers asked for don't come. Those of a size nobody wants any more say nothing
-    /// about others.
-    fn not_given(&mut self) {
-        if let Some(asked) = self.asked.take() {
-            self.refused |= asked.size == self.size;
-        }
     }
 
     /// How many images the terminal is still waited for.

@@ -7,9 +7,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::message::{self, ELSEWHERE, LONGEST, PACE, Said, Token, VERSION};
+use super::message::{self, CARD, ELSEWHERE, FENCE, LONGEST, PACE, Said, Token, VERSION};
 use super::packets::{Got, Packets, Sent};
-use super::state::State;
+use super::state::{Does, State};
 use super::{GRACE, Shared};
 use crate::Size;
 use crate::terminal::wake::Wake;
@@ -161,7 +161,7 @@ impl Talk<'_> {
     ) -> bool {
         match *said {
             Said::Hello { version, .. } if version != VERSION => return false,
-            Said::Hello { features, width, height, .. } => {
+            Said::Hello { features, width, height, card, .. } => {
                 if on_first && features & ELSEWHERE != 0 {
                     self.elsewhere = true;
                     self.due = Some(Instant::now() + ANSWER); // for Move, Hidden or End
@@ -171,8 +171,14 @@ impl Talk<'_> {
                 if !on_first && over.send(&message::hello(&[b'0'; 32]), &[]) != Sent::Yes {
                     return false;
                 }
-                let longest = Size::new(width.min(1 << 16) as i32, height.min(1 << 16) as i32);
-                state.link_ready(self.session, over, longest, features & PACE != 0);
+                let does = Does {
+                    longest: Size::new(width.min(1 << 16) as i32, height.min(1 << 16) as i32),
+                    paced: features & PACE != 0,
+                    cards: features & CARD != 0,
+                    fences: features & FENCE != 0,
+                    card,
+                };
+                state.link_ready(self.session, over, does);
                 (self.due, self.grace) = (None, None);
             }
             Said::Move => {
@@ -195,7 +201,7 @@ impl Talk<'_> {
             }
             Said::Hidden(picture) => state.hidden(picture),
             Said::Buffers(ring) => state.buffers_came(&ring, attached),
-            Said::Refused { picture, generation, .. } => state.refused(picture, generation),
+            Said::Refused { picture, generation, why } => state.refused(picture, generation, why),
             Said::Gone { picture, generation } => state.gone(picture, generation),
             Said::Free { picture, generation, buffer } => state.freed(picture, generation, buffer),
             Said::Next { picture, frame, at, refresh } => state.next(picture, frame, at, refresh),

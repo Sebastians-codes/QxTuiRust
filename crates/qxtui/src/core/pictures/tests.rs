@@ -5,7 +5,7 @@ use super::*;
 use crate::core::canvas::Canvas;
 use crate::core::{Id, View, Widget};
 use crate::render::{CellBuffer, image};
-use crate::terminal::pictures::tests::far::{Far, Manner, Seen, Zemes};
+use crate::terminal::pictures::tests::far::{Cards, Far, Manner, Seen, Zemes};
 use crate::terminal::{HeadlessHandle, HeadlessTerminal};
 use crate::{Color, Rect};
 
@@ -63,8 +63,14 @@ struct Bench {
     handle: HeadlessHandle,
 }
 
-const PLAIN: Manner =
-    Manner { kitty: false, files: false, zemes: Zemes::No, silent: false, only_whole: false };
+const PLAIN: Manner = Manner {
+    kitty: false,
+    files: false,
+    zemes: Zemes::No,
+    cards: Cards::No,
+    silent: false,
+    only_whole: false,
+};
 
 impl Bench {
     fn new(manner: Manner, wall: Wall) -> Self {
