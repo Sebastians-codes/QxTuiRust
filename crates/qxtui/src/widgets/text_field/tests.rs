@@ -5,7 +5,7 @@ use std::time::Duration;
 use super::{TextEvent, TextField};
 use crate::anim::Clock;
 use crate::core::theme::ThemeRole;
-use crate::core::{App, ContextMenu, Id, MenuItem, Styled, Ui, View, Widget};
+use crate::core::{App, ContextMenu, Id, MenuItem, OverlaySettings, Styled, Ui, View, Widget};
 use crate::terminal::keys::{Key, KeyEvent};
 use crate::terminal::{MouseEvent, MouseKind};
 use crate::widgets::{Canvas, Container, Suggestion};
@@ -660,6 +660,23 @@ fn a_list_opens_again_scrolled_as_it_was_left() {
     desk.frame();
 
     assert_eq!(listed(&desk), before);
+}
+
+#[test]
+fn a_list_goes_at_once_with_its_field_where_overlays_fold_shut() {
+    let offer = |_: &Mine, _: &str| vec![Suggestion::from("apple")];
+    let mut desk = Desk::in_a_column(TextField::new().suggest(offer));
+    desk.ui.set_overlay_settings(OverlaySettings { animate: true, ..desk.ui.overlay_settings() });
+    desk.types("a");
+    desk.ui.clock_mut().advance(Duration::from_secs(1));
+    desk.frame();
+    assert!(desk.row(1).contains("apple"));
+
+    desk.ui.remove(desk.field);
+    desk.frame();
+
+    assert!((0..10).all(|y| desk.row(y).trim().is_empty()));
+    assert!(!desk.ui.animating());
 }
 
 #[test]

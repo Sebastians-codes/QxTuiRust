@@ -655,10 +655,13 @@ look byte for byte; each difference is pinned by a test in `core/ui/overlay/test
   stays on top of what is opened later, and a field moved or removed still has it. The port
   closes it when there is nothing to show, the keyboard leaves or the field does, and opens
   another that lies just over its field, never over a menu or window above that. It opens
-  scrolled where it was. Opening and closing it are layout passes of the port's own, and a field
-  of more lines shows a text put in by call at the next pass, so the text field scripts put no
-  such field beside a suggesting one (`crates/parity/tests/screen.rs`, `one_row_fields`).
+  scrolled where it was. It goes at once, also where overlays fold shut: what folds is what was
+  on screen, and a list with nothing left to offer would fold an empty box. Opening and closing
+  it are layout passes of the port's own, and a field of more lines shows a text put in by call
+  at the next pass, so the text field scripts put no such field beside a suggesting one
+  (`crates/parity/tests/screen.rs`, `one_row_fields`).
   Tests: `a_list_is_open_only_while_it_has_something_to_show`,
+  `a_list_goes_at_once_with_its_field_where_overlays_fold_shut`,
   `a_list_closes_when_the_keyboard_leaves_and_opens_when_it_is_back`,
   `a_list_that_comes_with_the_keyboard_lies_under_what_was_opened_over_its_field`,
   `a_field_that_returns_has_its_list_with_it`, `a_list_opens_again_scrolled_as_it_was_left`.

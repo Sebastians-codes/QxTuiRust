@@ -658,7 +658,12 @@ impl<A: App> Ui<A> {
     /// the keyboard when it opened.
     pub(super) fn drop_layer(&mut self, slot: u32) -> Option<Option<WidgetId>> {
         let at = self.overlays.layer_of(slot)?;
-        let animates = self.overlays.settings.animate && self.overlay_of(slot).animates;
+        // a suggestion list comes and goes with what is typed: folding it shut would leave a
+        // box that offers nothing
+        let animates = self.overlays.settings.animate && {
+            let what = self.overlay_of(slot);
+            what.animates && what.kind != OverlayKind::Suggestions
+        };
         let rects = animates.then(|| self.painted_rects(slot));
         let shadow = rects.as_ref().is_some_and(|rects| self.casts_shadow(slot, rects));
         let layer = self.overlays.layers.remove(at);
