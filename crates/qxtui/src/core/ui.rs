@@ -1372,17 +1372,19 @@ impl<A: App> Ui<A> {
         (slot.limit, slot.off)
     }
 
+    /// Where painting starts: under an overlay that hides it the base keeps its marks, for
+    /// when it shows again.
+    fn first_painted(&self) -> usize {
+        if self.base_blocked() { self.overlays.range(0).start } else { 0 }
+    }
+
     /// Paints what is dirty, parents before children. `true` when anything was.
     fn paint(&mut self, app: &mut A) -> bool {
         self.pass += 1;
         let mut any = false;
-        let mut from = 0;
+        let mut from = self.first_painted();
         // one reading for the pass: it costs about as much as painting a label
         let now = self.timers.clock.now();
-        // under an overlay that hides it the base keeps its marks, for when it shows again
-        if self.base_blocked() {
-            from = self.overlays.range(0).start;
-        }
         while let Some(at) = next_bit(&self.dirty, from) {
             from = at + 1;
             self.dirty[at / 64] &= !(1 << (at % 64));

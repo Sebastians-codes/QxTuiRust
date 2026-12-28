@@ -316,6 +316,10 @@ impl App for Demo {
                         let notes = self.folders.iter_mut().flat_map(|f| &mut f.notes);
                         for note in notes.filter(|n| n.id == id) {
                             note.name = name.clone();
+                            // the body opens with the name
+                            if let Some((_, rest)) = note.body.split_once('\n') {
+                                note.body = format!("{name}\n{rest}");
+                            }
                         }
                     }
                 }

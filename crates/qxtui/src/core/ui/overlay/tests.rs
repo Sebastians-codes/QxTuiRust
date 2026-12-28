@@ -1777,3 +1777,20 @@ fn a_shadow_leaves_what_is_on_a_coloured_ground_legible() {
     assert_eq!(rig.bg(13, 4), dark);
     assert!(dark.to_rgb().luma() > 100);
 }
+
+#[test]
+fn what_changes_under_a_modal_asks_for_one_frame_and_no_more() {
+    for (backdrop, original_look) in
+        [(Backdrop::Dim, false), (Backdrop::Dim, true), (Backdrop::Clear, false)]
+    {
+        let (mut rig, _) = Rig::new(30, 12);
+        let settings = OverlaySettings { original_look, ..rig.ui.overlay_settings() };
+        rig.ui.set_overlay_settings(settings);
+        rig.open(Modal::new("t").backdrop(backdrop));
+        rig.frame();
+        rig.frame();
+        rig.ui.invalidate(rig.under);
+        rig.frame();
+        assert!(!rig.ui.frames_follow(), "{backdrop:?} {original_look}");
+    }
+}
