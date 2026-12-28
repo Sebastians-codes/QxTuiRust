@@ -1,5 +1,6 @@
 //! The grid of cells widgets paint into, kept between frames.
 
+use super::lines::{self, Lines};
 use super::renderer::PARALLEL_CELLS;
 use super::{Cell, Style, scan, width};
 use crate::{Color, Rect};
@@ -13,6 +14,7 @@ use std::ops::Range;
 /// left behind would leave stale pixels on screen.
 pub struct CellBuffer {
     cells: Vec<Cell>,
+    pub(super) lines: Lines,
     row_dirty: Vec<bool>,
     width: i32,
     height: i32,
@@ -41,6 +43,7 @@ impl CellBuffer {
         assert!(width > 0 && height > 0, "a buffer of {width}x{height}");
         Self {
             cells: vec![Cell::EMPTY; width as usize * height as usize],
+            lines: Lines::default(),
             row_dirty: vec![true; height as usize],
             width,
             height,
@@ -88,9 +91,13 @@ impl CellBuffer {
         x >= 0 && x < self.width && y >= 0 && y < self.height
     }
 
-    /// The cell at (x, y), if the buffer has one. The clip doesn't limit reading.
-    pub fn get(&self, x: i32, y: i32) -> Option<&Cell> {
-        self.in_bounds(x, y).then(|| &self.cells[self.index(x, y)])
+    /// The cell at (x, y), if the buffer has one, without the colour its underline may have of
+    /// its own: [`underline`](Self::underline) has that. The clip doesn't limit reading.
+    pub fn get(&self, x: i32, y: i32) -> Option<Cell> {
+        let mut cell = self.in_bounds(x, y).then(|| self.cells[self.index(x, y)])?;
+        // written elsewhere, it would take the colour last kept there for its own
+        cell.set_lined(false);
+        Some(cell)
     }
 
     /// The cell at (x, y) to write, if it is in the buffer and inside the clip.
@@ -142,7 +149,14 @@ impl CellBuffer {
     pub(crate) fn copy_row(&mut self, src: &CellBuffer, y: usize) {
         let width = self.width as usize;
         let row = y * width..(y + 1) * width;
-        self.cells[row.clone()].copy_from_slice(&src.cells[row]);
+        self.cells[row.clone()].copy_from_slice(&src.cells[row.clone()]);
+        if src.lines.in_row(y) {
+            self.lines.open(self.cells.len(), self.row_dirty.len());
+            self.lines.colors[row.clone()].copy_from_slice(&src.lines.colors[row]);
+        }
+        if let Some(lined) = self.lines.rows.get_mut(y) {
+            *lined = src.lines.in_row(y);
+        }
     }
 
     /// Blanks the rows marked written and takes the marks away: as good as new, for a buffer
@@ -152,6 +166,9 @@ impl CellBuffer {
         for (y, written) in self.row_dirty.iter_mut().enumerate() {
             if std::mem::take(written) {
                 blank_all(&mut self.cells[y * width..(y + 1) * width]);
+                if let Some(lined) = self.lines.rows.get_mut(y) {
+                    *lined = false;
+                }
             }
         }
     }
@@ -159,6 +176,7 @@ impl CellBuffer {
     /// Blanks every cell, clip or no clip.
     pub fn clear(&mut self) {
         blank_all(&mut self.cells);
+        self.lines.rows.fill(false);
         self.mark_all_dirty();
     }
 
@@ -184,6 +202,12 @@ impl CellBuffer {
             let cuts_below_right = x1 < width && self.cells[at + x1].is_pad();
             let from = row * src_width;
             self.cells[at + x0..at + x1].copy_from_slice(&src.cells[from + x0..from + x1]);
+            if src.lines.in_row(row) {
+                self.lines.open(self.cells.len(), self.row_dirty.len());
+                self.lines.rows[row] = true;
+                self.lines.colors[at + x0..at + x1]
+                    .copy_from_slice(&src.lines.colors[from + x0..from + x1]);
+            }
             if cuts_below_left {
                 self.blank(at + x0 - 1);
             }
@@ -219,6 +243,10 @@ impl CellBuffer {
             let start = from * width + x0;
             self.cells.copy_within(start..start + len, to * width + x0);
             self.row_dirty[to] = true;
+            if self.lines.in_row(from) {
+                self.lines.rows[to] = true;
+                self.lines.colors.copy_within(start..start + len, to * width + x0);
+            }
         };
         if delta > 0 {
             (y0..y0 + n).for_each(|to| copy(to + by, to));
@@ -229,25 +257,59 @@ impl CellBuffer {
 
     /// Fills a rect, cut to the buffer and the clip. A rect from an older, larger layout may
     /// start past the edge: it paints nothing.
-    pub fn fill_rect(&mut self, rect: Rect, cell: Cell) {
+    pub fn fill_rect(&mut self, rect: Rect, mut cell: Cell) {
+        let Some((columns, rows)) = self.paintable(rect) else { return };
+        // the colour of a cell taken out of a buffer stayed there
+        cell.set_lined(false);
+        let width = self.width as usize;
+        self.row_dirty[rows.clone()].fill(true);
+        let big = self.cells.len() >= PARALLEL_CELLS;
+        let rows = &mut self.cells[rows.start * width..rows.end * width];
+        if big {
+            fill_rows(rows, width, columns, &cell, refill);
+        } else {
+            fill_rows(rows, width, columns, &cell, store);
+        }
+    }
+
+    /// The columns and rows of a rect that may be painted, if there are any.
+    fn paintable(&self, rect: Rect) -> Option<(Range<usize>, Range<usize>)> {
         let x0 = self.cx0.max(rect.x);
         let y0 = self.cy0.max(rect.y);
-        let x1 = self.width.min(self.cx1).min(rect.right()).max(x0);
-        let y1 = self.height.min(self.cy1).min(rect.bottom()).max(y0);
-        if x1 <= x0 || y1 <= y0 || x0 >= self.width || y0 >= self.height {
-            return;
+        let x1 = self.width.min(self.cx1).min(rect.right());
+        let y1 = self.height.min(self.cy1).min(rect.bottom());
+        (x0 < x1 && y0 < y1).then_some((x0 as usize..x1 as usize, y0 as usize..y1 as usize))
+    }
+
+    /// Gives the underlines of a rect, cut to the buffer and the clip, a colour of their own
+    /// (SGR 58), or with [`Color::DEFAULT`] the text's again. It goes with what is in the cells
+    /// now: like a style it stays under text written later, while a fill takes it away.
+    pub fn set_underline(&mut self, rect: Rect, color: Color) {
+        let Some((columns, rows)) = self.paintable(rect) else { return };
+        let lined = !color.is_default();
+        if lined {
+            self.lines.open(self.cells.len(), self.row_dirty.len());
         }
-        let (x0, x1) = (x0 as usize, x1 as usize);
-        let (y0, y1) = (y0 as usize, y1 as usize);
-        let width = self.width as usize;
-        self.row_dirty[y0..y1].fill(true);
-        let big = self.cells.len() >= PARALLEL_CELLS;
-        let rows = &mut self.cells[y0 * width..y1 * width];
-        if big {
-            fill_rows(rows, width, x0..x1, &cell, refill);
-        } else {
-            fill_rows(rows, width, x0..x1, &cell, store);
+        for y in rows {
+            self.row_dirty[y] = true;
+            let row = y * self.width as usize;
+            let cells = row + columns.start..row + columns.end;
+            self.cells[cells.clone()].iter_mut().for_each(|cell| cell.set_lined(lined));
+            if lined {
+                self.lines.rows[y] = true;
+                self.lines.colors[cells].fill(color);
+            }
         }
+    }
+
+    /// The colour of the underline at (x, y): the default where it is the text's own, and
+    /// outside the buffer.
+    pub fn underline(&self, x: i32, y: i32) -> Color {
+        if !self.in_bounds(x, y) {
+            return Color::DEFAULT;
+        }
+        let at = self.index(x, y);
+        lines::color(&self.lines.colors, &self.cells[at], at)
     }
 
     /// Writes text at (x, y), cut at the buffer's edges and the clip. Answers the cells written.
@@ -423,30 +485,21 @@ impl CellBuffer {
     /// When a side isn't positive.
     pub fn resize(&mut self, width: i32, height: i32, preserve: bool) {
         assert!(width > 0 && height > 0, "a buffer of {width}x{height}");
-        let (old_w, old_h) = (self.width as usize, self.height as usize);
+        let old = (self.width as usize, self.height as usize);
         let (w, h) = (width as usize, height as usize);
         // in place: a window dragged smaller and back touches no new memory
         if preserve {
-            let (copy_w, copy_h) = (old_w.min(w), old_h.min(h));
-            if w < old_w {
-                for y in 1..copy_h {
-                    self.cells.copy_within(y * old_w..y * old_w + copy_w, y * w);
-                }
+            refit(&mut self.cells, old, (w, h), Cell::EMPTY);
+            if !self.lines.rows.is_empty() {
+                refit(&mut self.lines.colors, old, (w, h), Color::DEFAULT);
+                self.lines.rows.resize(h, false);
             }
-            self.cells.resize(self.cells.len().max(w * h), Cell::EMPTY);
-            if w > old_w {
-                // bottom up: each row moves to a later place than the ones above it hold
-                for y in (0..copy_h).rev() {
-                    self.cells.copy_within(y * old_w..y * old_w + copy_w, y * w);
-                    self.cells[y * w + copy_w..(y + 1) * w].fill(Cell::EMPTY);
-                }
-            }
-            self.cells.truncate(w * h);
-            self.cells[copy_h * w..].fill(Cell::EMPTY);
         } else {
             self.cells.truncate(w * h);
             blank_all(&mut self.cells);
             self.cells.resize(w * h, Cell::EMPTY);
+            self.lines.colors.clear();
+            self.lines.rows.clear();
         }
         self.width = width;
         self.height = height;
@@ -468,6 +521,28 @@ impl CellBuffer {
         let width = self.width as usize;
         heal(&mut self.cells[row * width..(row + 1) * width], x0, x1, first_was_pad);
     }
+}
+
+/// Resizes a grid in place from (width, height) `old` to `new`: what both have stays where it
+/// was on the screen, the rest is `empty`.
+fn refit<T: Copy>(grid: &mut Vec<T>, old: (usize, usize), new: (usize, usize), empty: T) {
+    let ((old_w, old_h), (w, h)) = (old, new);
+    let (copy_w, copy_h) = (old_w.min(w), old_h.min(h));
+    if w < old_w {
+        for y in 1..copy_h {
+            grid.copy_within(y * old_w..y * old_w + copy_w, y * w);
+        }
+    }
+    grid.resize(grid.len().max(w * h), empty);
+    if w > old_w {
+        // bottom up: each row moves to a later place than the ones above it hold
+        for y in (0..copy_h).rev() {
+            grid.copy_within(y * old_w..y * old_w + copy_w, y * w);
+            grid[y * w + copy_w..(y + 1) * w].fill(empty);
+        }
+    }
+    grid.truncate(w * h);
+    grid[copy_h * w..].fill(empty);
 }
 
 /// After writing the cells [x0, x1) of a row: a wide character whose other half lay just
@@ -536,22 +611,26 @@ fn refill(cells: &mut [Cell], cell: &Cell) {
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
 fn store(cells: &mut [Cell], cell: &Cell) {
-    use std::arch::x86_64::{__m128i, _mm_load_si128, _mm_store_si128};
-    // SAFETY: SSE2 is part of every x86_64; a `Cell` is 16 initialised bytes with no padding,
-    // aligned to 16.
-    let held = unsafe { _mm_load_si128(std::ptr::from_ref(cell).cast::<__m128i>()) };
-    let store = |to: &mut Cell| {
-        // SAFETY: as above, and `held` is a whole `Cell`.
-        unsafe { _mm_store_si128(std::ptr::from_mut(to).cast::<__m128i>(), held) }
-    };
+    use std::arch::x86_64::{__m128i, _mm_loadu_si128, _mm_storeu_si128};
     let (blocks, rest) = cells.as_chunks_mut::<4>();
-    for [a, b, c, d] in blocks {
-        store(a);
-        store(b);
-        store(c);
-        store(d);
+    rest.fill(*cell);
+    // the sides of a box, one cell wide
+    if blocks.is_empty() {
+        return;
     }
-    rest.iter_mut().for_each(store);
+    let four = [*cell; 4];
+    let p = four.as_ptr().cast::<__m128i>();
+    // SAFETY: SSE2 is part of every x86_64; four cells are 48 initialised bytes, no padding.
+    let held = unsafe { [0, 1, 2].map(|i| _mm_loadu_si128(p.add(i))) };
+    for block in blocks {
+        let p = block.as_mut_ptr().cast::<__m128i>();
+        // SAFETY: as above, and `held` is four whole cells.
+        unsafe {
+            _mm_storeu_si128(p, held[0]);
+            _mm_storeu_si128(p.add(1), held[1]);
+            _mm_storeu_si128(p.add(2), held[2]);
+        }
+    }
 }
 
 #[cfg(not(target_arch = "x86_64"))]
@@ -590,7 +669,7 @@ mod tests {
     }
 
     fn at(b: &CellBuffer, x: i32, y: i32) -> Cell {
-        *b.get(x, y).expect("in the buffer")
+        b.get(x, y).expect("in the buffer")
     }
 
     fn rows(b: &CellBuffer) -> String {
@@ -740,6 +819,121 @@ mod tests {
         assert_eq!(rows(&b), "000000|122221|233332|333333|444444");
         b.move_rows(Rect::new(1, 1, 4, 3), -2);
         assert_eq!(rows(&b), "000000|122221|233332|322223|444444");
+    }
+
+    #[test]
+    fn an_underlines_colour_stays_under_text_and_goes_with_a_fill() {
+        let mut b = CellBuffer::new(6, 2);
+        let red = Color::rgb(255, 0, 0);
+        b.set_underline(Rect::new(1, 0, 3, 1), red);
+        b.write_text(0, 0, "ab中", fg(7));
+        let line =
+            |b: &CellBuffer| -> Vec<bool> { (0..6).map(|x| b.underline(x, 0) == red).collect() };
+        assert_eq!(line(&b), [false, true, true, true, false, false]);
+        // a cell read there is written elsewhere without it, nor does it find what was there
+        b.set_underline(Rect::new(0, 1, 6, 1), Color::rgb(0, 0, 255));
+        let (read, taken) = (at(&b, 1, 0), *b.get_mut(1, 0).unwrap());
+        *b.get_mut(5, 1).unwrap() = read;
+        b.fill_rect(Rect::new(0, 1, 5, 1), taken);
+        for x in [0, 5] {
+            assert_eq!((at(&b, x, 1).ch(), b.underline(x, 1)), ('b', Color::DEFAULT));
+        }
+        b.fill_rect(Rect::new(2, 0, 1, 1), cell('x', 7));
+        assert_eq!(line(&b), [false, true, false, true, false, false]);
+        b.set_underline(Rect::new(0, 0, 2, 1), Color::DEFAULT);
+        assert_eq!(line(&b), [false, false, false, true, false, false]);
+        assert_eq!((b.underline(-1, 0), b.underline(0, 2)), (Color::DEFAULT, Color::DEFAULT));
+        b.clear();
+        assert_eq!(line(&b), [false; 6]);
+    }
+
+    /// The colours go wherever the cells go: a second buffer has them as the text's colour.
+    #[test]
+    fn an_underlines_colour_goes_where_its_cell_goes() {
+        let mut rng = 5u64;
+        let mut below = |n: i32| {
+            rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (rng >> 33) as i32 % n
+        };
+        for _ in 0..2_000 {
+            let (w, h) = (1 + below(12), 1 + below(6));
+            let mut lined = [CellBuffer::new(w, h), CellBuffer::new(1 + below(12), 1 + below(6))];
+            let mut plain = lined.each_ref().map(|b| CellBuffer::new(b.width(), b.height()));
+            for step in 0..30 {
+                let n = below(2) as usize;
+                let rect = Rect::new(below(14) - 2, below(8) - 2, below(14), below(8));
+                match below(10) {
+                    0 => {
+                        let color = fg(1 + below(3) as u8).fg;
+                        lined[n].set_underline(rect, color);
+                        plain[n].fill_rect(rect, Cell::new(' ', color, Color::DEFAULT));
+                    }
+                    1 => {
+                        lined[n].fill_rect(rect, cell('x', 9));
+                        plain[n].fill_rect(rect, Cell::EMPTY);
+                    }
+                    2 => _ = lined[n].write_text(rect.x, rect.y, "a中文b", fg(4)),
+                    3 => {
+                        let [a, b] = &mut lined;
+                        let (to, from) = if n == 0 { (a, b) } else { (b, a) };
+                        to.blit_from(from, rect);
+                        let [a, b] = &mut plain;
+                        let (to, from) = if n == 0 { (a, b) } else { (b, a) };
+                        to.blit_from(from, rect);
+                    }
+                    4 => {
+                        let delta = below(7) - 3;
+                        lined[n].move_rows(rect, delta);
+                        plain[n].move_rows(rect, delta);
+                    }
+                    5 => {
+                        let (w, h, preserve) = (1 + below(12), 1 + below(6), below(4) > 0);
+                        lined[n].resize(w, h, preserve);
+                        plain[n].resize(w, h, preserve);
+                    }
+                    6 if below(4) == 0 => {
+                        lined[n].clear();
+                        plain[n].clear();
+                    }
+                    7 => {
+                        let (w, h) = (lined[1 - n].width(), lined[1 - n].height());
+                        let y = below(h) as usize;
+                        for buffers in [&mut lined, &mut plain] {
+                            let [a, b] = buffers;
+                            let (to, from) = if n == 0 { (a, b) } else { (b, a) };
+                            to.resize(w, h, true);
+                            to.copy_row(from, y);
+                        }
+                    }
+                    8 if below(4) == 0 => {
+                        for (y, &written) in lined[n].row_dirty().iter().enumerate() {
+                            if written {
+                                plain[n].fill_rect(Rect::new(0, y as i32, 99, 1), Cell::EMPTY);
+                            }
+                        }
+                        lined[n].blank_written();
+                    }
+                    _ => {
+                        let read = lined[1 - n].get(rect.w, rect.h).unwrap_or(cell('y', 3));
+                        if let Some(at) = lined[n].get_mut(rect.x, rect.y) {
+                            *at = read;
+                            *plain[n].get_mut(rect.x, rect.y).unwrap() = Cell::EMPTY;
+                        }
+                    }
+                }
+                for (b, plain) in lined.iter().zip(&plain) {
+                    for y in 0..b.height() {
+                        for x in 0..b.width() {
+                            assert_eq!(
+                                b.underline(x, y),
+                                at(plain, x, y).fg,
+                                "{x},{y} after {step}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

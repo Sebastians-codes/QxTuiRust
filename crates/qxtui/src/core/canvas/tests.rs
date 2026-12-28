@@ -10,7 +10,7 @@ fn painted(w: i32, h: i32, paint: impl FnOnce(&mut Canvas<'_>)) -> CellBuffer {
 
 fn row(b: &CellBuffer, y: i32) -> String {
     let cells = (0..b.width()).filter_map(|x| b.get(x, y));
-    let line: String = cells.filter(|c| !c.is_pad()).map(Cell::ch).collect();
+    let line: String = cells.filter(|c| !c.is_pad()).map(|c| c.ch()).collect();
     line.trim_end().to_owned()
 }
 
@@ -24,6 +24,9 @@ fn the_canvas_draws_boxes_rules_and_wrapped_text_all_inside_the_widget() {
         c.hline(1, 1 + lines, c.width() - 2, c.color(ThemeRole::Border), '─');
         c.text_centered(4, "end", plain);
         c.style(8, 4, 3, Style::UNDERLINE);
+        c.underline(-4, 4, 13, Color::palette(1));
+        c.underline(19, 0, 9, Color::palette(1));
+        c.underline(0, 6, 9, Color::palette(1));
     });
     assert_eq!(row(&b, 0), "╭─ card ───────────╮");
     assert_eq!(row(&b, 1), "│ one two three    │");
@@ -32,6 +35,8 @@ fn the_canvas_draws_boxes_rules_and_wrapped_text_all_inside_the_widget() {
     assert_eq!(row(&b, 4), "│       end        │");
     assert_eq!(row(&b, 5), "╰──────────────────╯");
     assert!(b.get(8, 4).unwrap().style().has(Style::UNDERLINE));
+    let red = |y| (0..20).filter(|&x| b.underline(x, y) == Color::palette(1)).collect::<Vec<_>>();
+    assert_eq!((red(0), red(4), red(5)), (vec![19], (0..9).collect(), vec![]));
 }
 
 #[test]
