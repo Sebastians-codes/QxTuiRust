@@ -26,3 +26,15 @@ pub struct MouseEvent {
     pub ctrl: bool,
     pub alt: bool,
 }
+
+impl MouseEvent {
+    /// `px` and `py` of a release that no terminal sent: the button is up, but its release was
+    /// lost. A widget holding the press gets it, where the pointer now is, to end its drag.
+    pub const LOST: i32 = -2;
+
+    /// Whether this is the release made up for a lost one: no click, so a widget does on it
+    /// nothing that a click would.
+    pub fn is_lost_release(&self) -> bool {
+        self.kind == MouseKind::Release && self.px == Self::LOST
+    }
+}

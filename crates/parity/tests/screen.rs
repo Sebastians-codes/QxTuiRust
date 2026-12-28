@@ -1563,9 +1563,12 @@ impl Gen {
             }
         }
         match self.rng.below(10) {
-            // the release is lost
-            0 => lines.push(Self::said(&Self::report(at, 35, false))),
-            1 => {}
+            // the release is lost. A tree then keeps all it has selected, where the original
+            // narrows to the node pressed (parity/DIVERGENCES.md), so only where there is
+            // never more than one
+            0 if self.homing => lines.push(Self::said(&Self::report(at, 35, false))),
+            1 if self.homing => {}
+            0 | 1 => lines.push(Self::said(&Self::report(at, button, true))),
             _ => {
                 let mods = if self.rng.one_in(6) { 16 } else { held };
                 if self.homing {
@@ -2229,6 +2232,14 @@ impl Cuts {
         }
     }
 
+    /// A frame that paints every split. Where the app or a layout moved a line, the C#
+    /// leaves it unpainted until something else paints the split (DIVERGENCES, "A moved line
+    /// is painted where it went").
+    fn frame(&self, script: &mut Script) {
+        self.dirty(script);
+        script.push("frame");
+    }
+
     /// A release a split uses paints it again in the port, as a used key does.
     fn release(&mut self, script: &mut Script) {
         self.dirty(script);
@@ -2250,12 +2261,12 @@ impl Cuts {
             // taking the line, and dragging it
             0..=3 => {
                 press(script, format!("at {at} {along} {off} 0"));
-                script.push("frame");
+                self.frame(script);
                 for _ in 0..self.g.rng.below(4) {
                     let line = self.anywhere(32, 'M');
                     script.push(line);
                     if !self.g.rng.one_in(3) {
-                        script.push("frame");
+                        self.frame(script);
                     }
                 }
                 if !self.g.rng.one_in(4) {
@@ -2287,7 +2298,7 @@ impl Cuts {
                     let key = *key;
                     script.push(format!("input {}", Script::quote(key)));
                     if self.g.rng.one_in(2) {
-                        script.push("frame");
+                        self.frame(script);
                     }
                 }
             }
@@ -2305,8 +2316,11 @@ impl Cuts {
                 script.push(format!("resize {} {}", self.g.size.0, self.g.size.1));
             }
             16 => {
+                // with the gap its line stands in: without one a pane lies on the line, and
+                // which of them shows is a matter of what was painted last
                 let size = self.g.size();
-                script.push(format!("style {at} {size}"));
+                let (rest, _gap) = size.rsplit_once(' ').expect("a gap");
+                script.push(format!("style {at} {rest} 1"));
             }
             17 => {
                 // the second pane or the whole split: a collapsed first pane leaves the line
@@ -2367,12 +2381,12 @@ fn splits_size_their_panes_and_are_dragged_as_the_csharp_ones_are() {
             cuts.label(&mut script, 0, Vec::new());
         }
         cuts.split(&mut script, 0, Vec::new());
-        script.push("frame");
+        cuts.frame(&mut script);
         for _ in 0..16 {
             cuts.step(&mut script);
-            script.push("frame");
+            cuts.frame(&mut script);
         }
-        script.push("frame");
+        cuts.frame(&mut script);
         let mut want: Reply = oracle.ask(&script);
         for bytes in want.iter_mut().skip(1).step_by(3) {
             *bytes = unparked(std::mem::take(bytes));
