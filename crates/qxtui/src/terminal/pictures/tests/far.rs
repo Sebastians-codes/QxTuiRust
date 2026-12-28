@@ -258,6 +258,11 @@ impl Far {
         self.say(on_first, message(0x8007, 0, &[0, 0]));
     }
 
+    /// Says what no version knows, so that the app's end looks up and does nothing.
+    pub fn nudges(&self) {
+        self.say(false, message(0x9000, 0, &[]));
+    }
+
     fn say(&self, on_first: bool, message: Vec<u8>) {
         self.server.as_ref().unwrap().order(Order::Say { on_first, message });
     }
@@ -714,7 +719,10 @@ impl Serving {
                 }
                 Ok(Order::Say { on_first, message }) => {
                     let to = self.moved.as_ref().filter(|_| !on_first).or(self.first.as_ref());
-                    assert_eq!(to.unwrap().send(&message, &[]), Sent::Yes);
+                    // the app may have ended since
+                    if let Some(to) = to {
+                        assert_ne!(to.send(&message, &[]), Sent::Full);
+                    }
                     continue;
                 }
                 Err(TryRecvError::Disconnected) => return,
