@@ -30,8 +30,8 @@ use qxtui::terminal::{
 use qxtui::widgets::{
     Backdrop, BarButton, BarEvent, Container, Finder, FinderEvent, FinderFeed, FinderItem,
     FinderPreview, FinderSink, LiveLabel, Menu, MenuBar, Modal, ModalEvent, Picker, PickerEvent,
-    Prompt, PromptEvent, Setting, SettingsEvent, SettingsSection, SettingsView, Split, TabDrag,
-    TabStrip, TabsEvent, TextEvent, TextField, TreeEvent, TreeItem, TreeView,
+    Prompt, PromptEvent, Setting, SettingsEvent, SettingsSection, SettingsView, Split, Suggestion,
+    TabDrag, TabStrip, TabsEvent, TextEvent, TextField, TreeEvent, TreeItem, TreeView,
 };
 
 use controls::{Control, told_key, told_mouse};
@@ -478,6 +478,20 @@ fn add_typed(ui: &mut Ui<Texts>, app: &mut Texts, verb: &str, l: &mut Line) {
         if !hint.is_empty() {
             field = field.placeholder(hint);
         }
+        let words = l.text().to_owned();
+        let mark = l.text().to_owned();
+        if !words.is_empty() {
+            field = field.suggest(move |_: &Texts, text| {
+                words
+                    .split('|')
+                    .filter(|word| !word.is_empty() && word.starts_with(text))
+                    .map(|word| match mark.as_str() {
+                        "" => Suggestion::from(word),
+                        mark => Suggestion::labeled(word, format!("{mark}{word}")),
+                    })
+                    .collect()
+            });
+        }
         let added = ui.add(parent, field.styled(|s| *s = style));
         let events = app.events.clone();
         ui.on(added, move |said| {
@@ -705,6 +719,13 @@ fn at_line(ui: &Ui<Texts>, app: &Texts, l: &mut Line) -> String {
     let x = if stacked { rect.x + along } else { first.right() + off };
     let y = if stacked { first.bottom() + off } else { rect.y + along };
     format!("\x1b[<{code};{};{}M", x.max(0) + 1, y.max(0) + 1)
+}
+
+/// Whether the line lets go of the right button.
+fn opens_menu(line: &str) -> bool {
+    let report = line.strip_prefix("input \"\\u{1b}[<").filter(|rest| rest.ends_with("m\""));
+    let code = report.and_then(|rest| rest.split(';').next()?.parse::<i32>().ok());
+    code.is_some_and(|code| code < 32 && code & 3 == 2)
 }
 
 /// What a script does to a tree or a field.
@@ -1537,11 +1558,13 @@ struct Made {
     tree: Tree,
     /// An overlay or a part of one: only the overlay's own steps are about it.
     overlay: bool,
+    /// A field that has suggestions to show.
+    suggests: bool,
 }
 
 impl Made {
     fn new(parent: Option<usize>, kind: i32) -> Self {
-        Self { parent, kind, gone: false, overlay: false, tree: Tree::default() }
+        Self { parent, kind, gone: false, overlay: false, suggests: false, tree: Tree::default() }
     }
 
     /// A widget of an overlay: only the overlay's own steps are about it.
@@ -1573,6 +1596,10 @@ struct Seen {
 
 struct Gen {
     rng: Rng,
+    /// The fields' suggestions, on a stream of their own.
+    said: Rng,
+    /// Keeps the pointer on the screen.
+    held_in: bool,
     made: Vec<Made>,
     size: (i32, i32),
     /// The last key given to a tree's node.
@@ -1684,6 +1711,20 @@ impl Gen {
         (0..self.rng.below(most)).map(|_| *self.rng.pick(CHARS)).collect()
     }
 
+    /// What a field suggests from: words that start alike, some long, some in wide
+    /// characters, more than the list shows at once.
+    fn offered(&mut self) -> String {
+        const PARTS: &[&str] = &["a", "a", "b", "c", " ", "é", "你", "-", "aaaaaaaaaaaa"];
+        let count = *self.said.pick(&[1, 3, 6, 14]);
+        (0..count)
+            .map(|_| {
+                let parts = self.said.range(1, 5);
+                (0..parts).map(|_| *self.said.pick(PARTS)).collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("|")
+    }
+
     /// A new field or tree.
     fn add_typed(&mut self, kind: i32) -> String {
         let parent = self.pick_shown(Made::holds).expect("the root stays");
@@ -1696,10 +1737,15 @@ impl Gen {
             let multiline = u8::from(self.rng.one_in(2));
             let mask = if self.rng.one_in(6) { "•" } else { "" };
             let hint = if self.rng.one_in(2) { self.text() } else { String::new() };
+            let words = if self.said.one_in(2) { self.offered() } else { String::new() };
+            made.suggests = !words.is_empty();
+            let mark = *self.said.pick(&["", "", "", "→ ", "好"]);
             format!(
-                "field {id} {parent} {width} {height} {grow} {multiline} {} {}",
+                "field {id} {parent} {width} {height} {grow} {multiline} {} {} {} {}",
                 Script::quote(mask),
-                Script::quote(&hint)
+                Script::quote(&hint),
+                Script::quote(&words),
+                Script::quote(mark)
             )
         } else {
             // a flat tree has no folder to close over a selection, not even a shown root
@@ -1980,6 +2026,8 @@ impl Gen {
 fn generator(seed: u64) -> Gen {
     let rng = Rng::new(seed);
     Gen {
+        said: Rng::new(seed ^ 0x5a57),
+        held_in: false,
         rng,
         made: Vec::new(),
         size: (0, 0),
@@ -2044,11 +2092,18 @@ impl Gen {
     fn cell(&mut self) -> (i32, i32) {
         // now and then off the screen: terminals report a held button beyond their window
         let beyond = i32::from(self.rng.one_in(8)) * 5;
-        (self.rng.below(self.size.0 + beyond) + 1, self.rng.below(self.size.1 + beyond) + 1)
+        let at =
+            (self.rng.below(self.size.0 + beyond) + 1, self.rng.below(self.size.1 + beyond) + 1);
+        self.kept_in(at)
+    }
+
+    fn kept_in(&self, (x, y): (i32, i32)) -> (i32, i32) {
+        if self.held_in { (x.min(self.size.0), y.min(self.size.1)) } else { (x, y) }
     }
 
     fn near(&mut self, (x, y): (i32, i32)) -> (i32, i32) {
-        ((x + self.rng.range(-3, 4)).max(1), (y + self.rng.range(-2, 3)).max(1))
+        let at = ((x + self.rng.range(-3, 4)).max(1), (y + self.rng.range(-2, 3)).max(1));
+        self.kept_in(at)
     }
 
     fn report((x, y): (i32, i32), button: i32, up: bool) -> String {
@@ -2583,9 +2638,34 @@ fn fields_and_trees_take_keys_and_mouse_as_the_csharp_ones_do() {
         push(&mut script, lines);
         script.push(format!("flags {} {}", g.made.len() - 1, 64 + 4 + 2));
         script.push("frame");
-        for _ in 0..24 {
-            if let Some(lines) = g.editing_step() {
-                push(&mut script, lines);
+        // a list or a menu takes no press until it is drawn (DIVERGENCES, "Not there until it
+        // is drawn"): one opens at the right button's release, and under a field that
+        // suggests at any edit or click
+        let suggests = g.made.iter().any(|m| m.suggests);
+        // nor does a list hanging past the screen take a press out there
+        g.held_in = suggests;
+        let steps: Vec<String> = (0..24).filter_map(|_| g.editing_step()).collect();
+        // the port closes a list with the field that leaves, and a field that returns with
+        // suggestions opens another, which comes in again; the original keeps its one for
+        // good, even coming in with nothing to show
+        let moves =
+            |line: &str| ["remove ", "attach ", "detach "].iter().any(|how| line.starts_with(how));
+        if suggests && steps.iter().flat_map(|step| step.split('\n')).any(moves) {
+            script.push("overlays 0 1 0");
+        }
+        for lines in &steps {
+            for line in lines.split('\n') {
+                // and whatever fades on its list, once clicked, ends first: the port's list
+                // goes with the field, the original's fade runs on
+                if suggests && moves(line) {
+                    script.push("tick 600");
+                    script.push("frame");
+                }
+                script.push(line);
+                let edits = line.starts_with("input ") || line.starts_with("focus ");
+                if suggests && edits || opens_menu(line) {
+                    script.push("frame");
+                }
             }
         }
         script.push("frame");
@@ -2596,6 +2676,37 @@ fn fields_and_trees_take_keys_and_mouse_as_the_csharp_ones_do() {
         let (script, want) = without_refused(&script, want);
         assert_replies(&script, &want, &port(&script));
     }
+}
+
+#[test]
+fn a_field_that_returns_has_its_list_with_it_as_the_csharp_one_does() {
+    let mut oracle = Oracle::start();
+    let mut script = Script::new("screen");
+    for line in [
+        "new 20 8",
+        "overlays 0 1 0",
+        r#"field 1 0 -1 1 0 0 "" "" "apple|apricot" """#,
+        "focus 1",
+        "frame",
+        r#"input "ap""#,
+        "frame",
+        r#"input "\u{1b}[B""#,
+        "frame",
+        "detach 1",
+        "frame",
+        "attach 0 1",
+        "focus 1",
+        "frame",
+        r#"input "\u{d}""#,
+        "frame",
+    ] {
+        script.push(line);
+    }
+    let mut want: Reply = oracle.ask(&script);
+    for bytes in want.iter_mut().skip(1).step_by(3) {
+        *bytes = unparked(std::mem::take(bytes));
+    }
+    assert_replies(&script, &want, &port(&script));
 }
 
 #[test]
@@ -2637,6 +2748,8 @@ fn modals_menus_and_tooltips_look_and_answer_as_the_csharp_ones_do() {
         let (mut now, mut opened) = (0, Vec::new());
         let mut undrawn = false;
         for _ in 0..24 {
+            // nor does a field's list hanging past the screen take a press out there
+            g.held_in = g.made.iter().any(|m| m.suggests);
             if let Some(lines) = g.overlay_step() {
                 opened.resize(g.made.len(), now);
                 for line in lines.split('\n') {
@@ -3889,4 +4002,60 @@ fn menu_bars_look_and_answer_as_the_csharp_ones_do() {
         }
         assert_replies(&script, &want, &got);
     }
+}
+
+#[test]
+fn removing_a_field_with_its_list_up_leaves_what_the_pointer_is_over() {
+    let mut oracle = Oracle::start();
+    let mut script = Script::new("screen");
+    for line in [
+        r#"new 9 3"#,
+        r#"field 1 0 -1 -1 0 0 "" "" "aaaaaaaaaaaa" """#,
+        r#"tree 2 0 -1 -1 1 1 0 1 1 0 "nothing" 6 0 621 1 -1 "" 1 " \u{4f60}" "" 1 622 1 -1 "\u{597d}" -1 "a" "" 2 623 1 -1 "" -1 "" "a" 2 624 1 5 "" 4 "a-a\u{4f60}a\u{4f60} \u{e9}" "" 3 625 0 -1 "" -1 "a -" "" 4 626 0 -1 "" -1 "c \u{e9}" """#,
+        r#"add 3 0 4 -1 -1 1 0 0 0 -1 0 """#,
+        r#"frame"#,
+        r#"focus 2"#,
+        r#"input "\u{1b}[Z\u{1b}[B\u{1}""#,
+        r#"input "b\u{19}\u{1b}[H\u{1b}[1;2B""#,
+        r#"input "\u{1b}[3~\u{1b}[C""#,
+        r#"input "\u{1b}[<35;9;3M""#,
+        r#"frame"#,
+        r#"remove 1"#,
+        r#"frame"#,
+    ] {
+        script.push(line);
+    }
+    let mut want: Reply = oracle.ask(&script);
+    for bytes in want.iter_mut().skip(1).step_by(3) {
+        *bytes = unparked(std::mem::take(bytes));
+    }
+    assert_replies(&script, &want, &port(&script));
+}
+
+#[test]
+fn a_removed_field_takes_its_edit_menu_along_where_the_csharp_one_pastes_into_it() {
+    let mut oracle = Oracle::start();
+    let mut script = Script::new("screen");
+    for line in [
+        r#"new 20 6"#,
+        r#"field 1 0 -1 -1 0 0 "" "" "" """#,
+        r#"frame"#,
+        r#"clipboard "b""#,
+        r#"input "\u{1b}[<2;3;1M""#,
+        r#"input "\u{1b}[<2;3;1m""#,
+        r#"frame"#,
+        r#"tick 600"#,
+        r#"frame"#,
+        r#"remove 1"#,
+        r#"input "\u{1b}[B\u{d}""#,
+        r#"frame"#,
+    ] {
+        script.push(line);
+    }
+    // Down and Enter on the menu: Paste
+    let pasted = |reply: &Reply| {
+        reply.iter().any(|part| String::from_utf8_lossy(part).contains("changed 1 62"))
+    };
+    assert!(pasted(&oracle.ask(&script)), "the original pastes into the field that is gone");
+    assert!(!pasted(&port(&script)));
 }

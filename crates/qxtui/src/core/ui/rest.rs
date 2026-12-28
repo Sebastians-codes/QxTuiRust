@@ -262,7 +262,7 @@ impl<A: App> Ui<A> {
                 }
             };
             if !items.is_empty() {
-                self.open(ContextMenu::new(items, at));
+                self.open(ContextMenu::new(items, at).of_widget(id));
                 return;
             }
             next = self.parent(id);

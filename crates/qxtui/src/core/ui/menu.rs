@@ -16,6 +16,10 @@ pub struct MenuItem<M> {
     pub label: String,
     /// Given to [`App::update`] when the row is picked, once the menu is gone.
     pub msg: Option<M>,
+    /// Asked of the widget whose right click opened the menu, as [`MenuPicked`], once the
+    /// menu is gone: for a row that acts inside that widget. A menu opened otherwise has no
+    /// such widget, and the row only closes it.
+    pub pick: Option<u32>,
     /// A disabled row is never highlighted or picked.
     pub enabled: bool,
     /// The shortcut shown at the right; [`MenuItem::key`] when there is none.
@@ -33,6 +37,11 @@ impl<M> MenuItem<M> {
         Self { msg: Some(msg), ..Self::plain(label.into()) }
     }
 
+    /// A row for the widget the menu is of: it hears `number` through [`Widget::asked`].
+    pub fn own(label: impl Into<String>, number: u32) -> Self {
+        Self { pick: Some(number), ..Self::plain(label.into()) }
+    }
+
     pub fn separator() -> Self {
         Self { enabled: false, separator: true, ..Self::plain(String::new()) }
     }
@@ -45,6 +54,7 @@ impl<M> MenuItem<M> {
         Self {
             label,
             msg: None,
+            pick: None,
             enabled: true,
             hint: None,
             key: None,
@@ -53,6 +63,9 @@ impl<M> MenuItem<M> {
         }
     }
 }
+
+/// What a widget is asked when a [`MenuItem::own`] row of its right-click menu is picked.
+pub struct MenuPicked(pub u32);
 
 /// What a menu asks of one it opened from as it goes, giving its rows back.
 struct SubmenuClosed<M> {
@@ -127,6 +140,8 @@ pub struct ContextMenu<A: App> {
     child: Option<(WidgetId, usize)>,
     /// The menu bar it dropped from.
     bar: Option<WidgetId>,
+    /// The widget whose right click opened it.
+    of: Option<WidgetId>,
 }
 
 impl<A: App> ContextMenu<A> {
@@ -145,7 +160,14 @@ impl<A: App> ContextMenu<A> {
             parent: None,
             child: None,
             bar: None,
+            of: None,
         }
+    }
+
+    /// For a right click's menu: `of` hears which of its own rows was picked.
+    pub(super) fn of_widget(mut self, of: WidgetId) -> Self {
+        self.of = Some(of);
+        self
     }
 
     /// For the menu a bar drops: Left and Right walk the bar, and `bar` hears of the pointer
@@ -252,6 +274,7 @@ impl<A: App> ContextMenu<A> {
         let mut child = ContextMenu::new(items, at);
         let mut chain = self.parent.as_ref().map_or_else(Vec::new, |p| p.chain.clone());
         chain.push((cx.ui.me(), row));
+        child.of = self.of;
         child.parent = Some(Parent { chain, flip_to: boxed.x + lap });
         let child = cx.ui.open(child);
         self.child = Some((child.into(), row));
@@ -313,11 +336,15 @@ impl<A: App> ContextMenu<A> {
             return self.open_child(cx, row);
         }
         let msg = self.items[row].msg.take();
+        let own = self.items[row].pick.zip(self.of);
         // gone before the app hears of it: what it does may open something
         self.close_chain(cx);
         // behind what closing it said
         if let Some(msg) = msg {
             cx.ui.hand_on(msg);
+        }
+        if let Some((number, of)) = own {
+            cx.ui.ask(cx.app, of, &mut MenuPicked(number));
         }
     }
 }

@@ -1201,8 +1201,17 @@ internal static class Screens
             if (mask.Length > 0) field.Mask = mask[0];
             string hint = l.Text();
             if (hint.Length > 0) field.Placeholder = hint;
-            // the port's field has no edit menu yet
-            field.MenuAt = null;
+            // the port's copy raises no toast yet: its row copies without one
+            var edit = field.MenuAt!;
+            field.MenuAt = at => [.. edit(at)!.Select(row => row.Label != "copy" ? row : row with
+            {
+                Act = () => { if (field.SelectedText is { } t) App.Copy(t, announce: false); },
+            })];
+            string[] words = l.Text().Split('|', StringSplitOptions.RemoveEmptyEntries);
+            string mark = l.Text();
+            if (words.Length > 0)
+                field.Suggest = text => [.. words.Where(w => w.StartsWith(text, StringComparison.Ordinal))];
+            if (mark.Length > 0) field.SuggestionText = w => mark + w;
             field.Changed += text => _events.Add($"changed {id} {Hex(text)}");
             field.Submitted += text => _events.Add($"submitted {id} {Hex(text)}");
             Size(field, width, height, grow, 0);
