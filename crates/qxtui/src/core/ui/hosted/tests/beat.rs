@@ -5,7 +5,7 @@ use super::*;
 use crate::core::{ContextMenu, Id, MenuItem, OverlaySettings};
 use crate::geom::Point;
 use crate::terminal::pictures::tests::far::{Cards, Far, Fault, Manner, Zemes};
-use crate::terminal::pictures::{Step, monotonic};
+use crate::terminal::pictures::{Pictures, Step, monotonic};
 use crate::testing::TerminalScreen;
 
 const SIZE: Size = Size { w: 20, h: 4 };
@@ -67,7 +67,7 @@ impl Pane {
         if std::mem::replace(&mut self.frames, frames) != frames {
             self.came.push(ui.clock_mut().now());
             // the buffer before goes back at once
-            wait(|| ui.gallery.link().step() != Step::Full);
+            self.hears(ui, |link| link.step() != Step::Full);
             self.tell(ui);
             return true;
         }
@@ -86,15 +86,25 @@ impl Pane {
 
     fn say(&self, ui: &Ui<Moving>, at: u64, refresh: u32) {
         self.far.shows(at, refresh);
-        wait(|| {
-            let (beat, hidden) = ui.gallery.link().heard();
+        self.hears(ui, |link| {
+            let (beat, hidden) = link.heard();
             !hidden && beat.is_some_and(|beat| beat.at == at)
         });
     }
 
+    /// Waits until `what` is so and whoever that wakes has been woken: the connection's thread
+    /// wakes the app only after others can see what it heard, but before it looks again.
+    fn hears(&self, ui: &Ui<Moving>, what: impl Fn(&Pictures) -> bool) {
+        let link = ui.gallery.link();
+        wait(|| what(link));
+        let looks = link.looks();
+        self.far.nudges();
+        wait(|| link.looks() != looks);
+    }
+
     fn hide(&self, ui: &Ui<Moving>) {
         self.far.hides(false);
-        wait(|| ui.gallery.link().heard().1);
+        self.hears(ui, |link| link.heard().1);
     }
 
     /// The text of row `y` in front of the user.

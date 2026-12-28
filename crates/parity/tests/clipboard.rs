@@ -10,6 +10,7 @@ use std::rc::Rc;
 use parity::{Line, Oracle, Reply, Rng, Script, assert_replies};
 use qxtui::core::canvas::Canvas;
 use qxtui::core::clipboard::{Platform, Tool, copy_tool, osc52, read_tool};
+use qxtui::core::theme::Theme;
 use qxtui::core::{App, Cx, Flags, Styled, Ui, View, Widget, WidgetId};
 use qxtui::geom::Size;
 use qxtui::terminal::{HeadlessHandle, HeadlessTerminal, KeyEvent};
@@ -113,6 +114,7 @@ fn chosen(tool: Option<Tool>) -> String {
 fn port(script: &Script) -> Reply {
     let mut app = Desk::default();
     let mut ui: Ui<Desk> = Ui::new(20, 10);
+    ui.set_theme(Theme::NIGHT);
     let mut terminal: Option<HeadlessHandle> = None;
     let mut ids: Vec<WidgetId> = Vec::new();
     let mut fields = BTreeMap::new();

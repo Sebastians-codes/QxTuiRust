@@ -137,6 +137,7 @@ impl Rig {
     /// A screen whose one widget fills it with `T`.
     fn new(width: i32, height: i32) -> (Self, Fill) {
         let mut ui = Ui::new(width, height);
+        ui.set_theme(Theme::NIGHT);
         ui.set_clock(Clock::Virtual(Duration::ZERO));
         ui.set_overlay_settings(OverlaySettings { animate: false, ..ui.overlay_settings() });
         let root = ui.root(Container::column());
@@ -1982,7 +1983,7 @@ impl Widget<Shell> for Noise {
             let (ch, fg, bg) = self.rows[y as usize % self.rows.len()];
             for x in 0..size.w {
                 if let Some(at) = canvas.cell(x, y) {
-                    *at = Cell::new(if x % 3 == 0 { ch } else { '.' }, fg, bg);
+                    *at = Cell::new(if x % 3 == 0 || ch == ' ' { ch } else { '.' }, fg, bg);
                 }
             }
         }
@@ -1998,7 +1999,9 @@ fn below(seed: &mut u64, n: i32) -> i32 {
 
 #[test]
 fn composing_the_written_rows_gives_the_cells_of_composing_the_whole_screen() {
-    let colours = [Color::DEFAULT, Color::palette(1), Color::palette(236), Color::rgb(90, 60, 30)];
+    let light = Color::rgb(250, 250, 250);
+    let colours =
+        [Color::DEFAULT, Color::palette(1), Color::palette(236), Color::rgb(90, 60, 30), light];
     for scenario in 0..300 {
         let mut seed = 0x9e37_79b9_u64 + scenario * 7919;
         let seed = &mut seed;
@@ -2021,8 +2024,10 @@ fn composing_the_written_rows_gives_the_cells_of_composing_the_whole_screen() {
             match act {
                 0..=2 => {
                     let row = below(seed, 12) as usize;
-                    let (fg, bg) = (below(seed, 4) as usize, below(seed, 4) as usize);
-                    let ch = char::from(b'a' + below(seed, 26) as u8);
+                    let (fg, bg) = (below(seed, 5) as usize, below(seed, 5) as usize);
+                    // blanks too: a shadow strip is drawn by what text it crosses
+                    let ch =
+                        [' ', char::from(b'a' + below(seed, 26) as u8)][below(seed, 2) as usize];
                     rig.ui.get_mut(noise).unwrap().rows[row] = (ch, colours[fg], colours[bg]);
                     rig.ui.invalidate(noise);
                 }
@@ -2064,7 +2069,8 @@ fn composing_the_written_rows_gives_the_cells_of_composing_the_whole_screen() {
                     let mut theme = rig.ui.theme().clone();
                     theme.shadow_style =
                         [ShadowStyle::Block, ShadowStyle::Soft][below(seed, 2) as usize];
-                    theme.panel_bg = colours[below(seed, 4) as usize];
+                    theme.panel_bg = colours[below(seed, 5) as usize];
+                    theme.shadow = [None, Some(Color::rgb(150, 150, 150))][below(seed, 2) as usize];
                     rig.ui.set_theme(theme);
                 }
                 12 => {
@@ -2099,6 +2105,7 @@ fn composing_the_written_rows_gives_the_cells_of_composing_the_whole_screen() {
 #[test]
 fn a_new_theme_shows_in_a_shadow_over_rows_nothing_paints() {
     let mut ui: Ui<Shell> = Ui::new(30, 12);
+    ui.set_theme(Theme::NIGHT);
     ui.set_clock(Clock::Virtual(Duration::ZERO));
     ui.set_overlay_settings(OverlaySettings {
         animate: false,
@@ -2148,4 +2155,26 @@ fn an_overlay_that_says_it_scrolled_does_not_scroll_the_terminal() {
     // a scroll of rows, up
     assert!(!rig.out.windows(3).any(|bytes| bytes == b"\x1b[r"));
     assert!(!rig.out.is_empty());
+}
+
+#[test]
+fn a_soft_shadow_crossing_text_on_a_light_ground_is_tinted_whole() {
+    let (paper, ink) = (Color::rgb(250, 250, 250), Color::rgb(30, 30, 30));
+    let (tint, rect) = (Color::rgb(150, 150, 150), Rect::new(2, 1, 6, 3));
+    let theme = Theme { shadow_style: ShadowStyle::Soft, shadow: Some(tint), ..Theme::NIGHT_RGB };
+    let shaded = |ground: Color, original: bool| {
+        let mut buffer = CellBuffer::new(12, 6);
+        buffer.fill_rect(Rect::new(0, 0, 12, 6), Cell::new(' ', ink, ground));
+        // under the bottom strip only
+        *buffer.get_mut(4, rect.bottom()).expect("on screen") = Cell::new('x', ink, ground);
+        shade(&mut buffer, rect, Shade { theme: &theme, original });
+        let seen = |x, y| buffer.get(x, y).map(|c| (c.ch(), c.bg)).expect("on screen");
+        (seen(3, rect.bottom()), seen(rect.right(), rect.bottom()), seen(rect.right(), 2))
+    };
+    let dimmed = Color::mix(paper, tint, 0.3);
+    let flat = (' ', dimmed);
+    assert_eq!(shaded(paper, false), (flat, flat, ('▌', paper)));
+    assert_eq!(shaded(paper, true), (('▀', paper), ('▘', paper), ('▌', paper)));
+    let night = Color::rgb(20, 20, 20);
+    assert_eq!(shaded(night, false), (('▀', night), ('▘', night), ('▌', night)));
 }

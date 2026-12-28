@@ -3,7 +3,7 @@
 //! ```text
 //! {
 //!   "name": "Dusk",
-//!   "base": "nightRgb",              // night, nightRgb, mono, or a name the app resolves
+//!   "base": "nightRgb",              // veryvague, night, nightRgb, mono, or the app's own
 //!   "colors": {
 //!     "text": "#c8c8c8",             // "#rrggbb", "#rgb", 0-255 (the terminal's palette),
 //!     "panel": "none",               // "none" (the terminal's own colour),
@@ -16,6 +16,10 @@
 //!   "italicComments": true
 //! }
 //! ```
+//!
+//! A file that names no base starts from veryvague (`"base": "night-rgb"` asks for night in
+//! 24-bit hues). Where such a file, or one based on veryvague, sets `"panel"`, the grounds it
+//! would inherit (the overlay's and the named ones) follow the panel instead.
 //!
 //! Comments and trailing commas are allowed. What can't be used is reported and skipped; only
 //! text that is not JSON gives no theme.
@@ -57,9 +61,14 @@ const KNOWN: [&str; 9] = [
     "italicComments",
 ];
 
-/// The themes there are by name: night, nightRgb, mono.
+/// The general colours an editor names without a dot, which veryvague has.
+const NAMED: [&str; 7] =
+    ["Line", "Visual", "Inactive", "Search", "FloatBorder", "Backdrop", "PopupBg"];
+
+/// The themes there are by name: veryvague, night, nightRgb, mono.
 pub fn built_in(name: &str) -> Option<Theme> {
     match lower(name).as_str() {
+        "veryvague" => Some(Theme::very_vague()),
         "night" => Some(Theme::NIGHT),
         "nightrgb" | "night-rgb" => Some(Theme::NIGHT_RGB),
         "mono" => Some(Theme::MONO),
@@ -68,7 +77,7 @@ pub fn built_in(name: &str) -> Option<Theme> {
 }
 
 /// Reads a theme. `resolve_base` finds a base of the app's own; a file that names none starts
-/// from `default_base`, or [`Theme::NIGHT_RGB`].
+/// from `default_base`, or [`Theme::very_vague`].
 pub fn parse(
     text: &str,
     resolve_base: impl FnOnce(&str) -> Option<Theme>,
@@ -87,12 +96,29 @@ pub fn parse(
     let text_of = |name| root.get(name).and_then(Json::str);
     let name = text_of("name").map(str::to_owned);
     let base = text_of("base").map(str::to_owned);
-    let mut theme = default_base.unwrap_or(Theme::NIGHT_RGB);
+    let mut theme = default_base.unwrap_or_default();
     if let Some(base) = &base {
         match resolve_base(base).or_else(|| built_in(base)) {
             Some(found) => theme = found,
             None => problems
                 .push(format!("base \"{base}\" is not a theme here; starting from the default")),
+        }
+    }
+
+    let own_panel = root.get("colors").or_else(|| root.get("colours")).is_some_and(|colors| {
+        matches!(colors.value, Value::Object)
+            && colors.members().any(|(key, value)| {
+                // "none" and what can't be read leave the panel as it was
+                canonical(&folded(key.trim())) == "panel"
+                    && (value.str().is_some_and(|s| s.starts_with('@'))
+                        || read_color(value).is_some_and(|c| !c.is_default()))
+            })
+    });
+    // a light panel under an inherited dark ground would be unreadable
+    if own_panel && theme == Theme::very_vague() {
+        theme.overlay = None;
+        for ground in NAMED.into_iter().filter(|&name| name != "FloatBorder") {
+            theme.custom.remove(ground);
         }
     }
 
@@ -124,7 +150,8 @@ pub fn parse(
                 brackets = Some(list);
                 continue;
             }
-            if !low.contains('.') && !ROLES.contains(&canonical(&low)) {
+            let role = ROLES.contains(&canonical(&low)) || low == "overlay";
+            if !low.contains('.') && !role && !NAMED.contains(&key) {
                 problems.push(format!(
                     "\"{key}\" is not a colour of a theme{}; roles of your own have a dot (\"git.add\")",
                     suggest(&low)

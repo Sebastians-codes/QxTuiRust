@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 
 use qxtui::color::Color;
 use qxtui::core::canvas::Canvas;
+use qxtui::core::theme::Theme;
 use qxtui::core::{App, Cx, Flags, Styled, Ui, View, Widget, WidgetId};
 use qxtui::render::TextStyle;
 use qxtui::terminal::keys::{KeyEvent, KeyParser};
@@ -104,6 +105,7 @@ type Tree = fn(&mut Ui<Quiet>, WidgetId, i32) -> Option<WidgetId>;
 
 fn build(tree: Tree, scale: i32, send: Typing) -> Box<dyn Scene> {
     let mut ui: Ui<Quiet> = Ui::new(200 * scale, 60 * scale);
+    ui.set_theme(Theme::NIGHT);
     let root = ui.root(Container::column()).into();
     if let Some(focused) = tree(&mut ui, root, scale) {
         ui.focus(focused);

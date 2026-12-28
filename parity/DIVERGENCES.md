@@ -320,6 +320,19 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
 
 ## Theme files
 
+- **VeryVague is the default** (`Core/Theme.cs`, `Theme.Default` is `Night`; `Core/ThemeFile.cs`
+  starts a file without a base from `NightRgb`). The user's decision: the port's default, and
+  what such a file starts from, is VeryVague, as in Edi. `"base": "night-rgb"` asks for the old
+  start. Where a file on VeryVague sets its panel, the overlay's and the named grounds follow it.
+  The parity scripts and benchmarks name the C#'s themes themselves. Edi's `git.*` and
+  `debug.*` colours are not part of the theme here: they are the app's own, and an app adds
+  them. Tests:
+  `very_vague_is_the_colours_written_here`,
+  `a_light_file_without_a_base_gets_no_dark_ground`.
+- **A theme file may set `overlay`, and the general names without a dot** (`Line`, `Visual`,
+  `Inactive`, `Search`, `FloatBorder`, `Backdrop`, `PopupBg`), so VeryVague written out reads
+  back. Test: `very_vague_written_out_reads_back`.
+
 - **A comment before a colon** (`Core/ThemeFile.cs:64`). The files allow comments, but .NET's
   reader refuses one between a name and its colon and the whole theme is lost. The port reads it.
   Pinned by `a_comment_may_stand_before_a_colon`.
@@ -547,9 +560,11 @@ look byte for byte; each difference is pinned by a test in `core/ui/overlay/test
 - **Shadows spoil no text** (`Core/App.cs`, the shadow). On a default ground the C# can only
   darken the characters there; the port casts none on such a cell unless the theme names a
   shadow (a soft one still only shades blank cells there), and halves a palette colour without
-  turning it black. Tests:
+  turning it black. A soft shadow's strip that crosses text on a light ground is tinted whole
+  cells all along, not half blocks beside tinted text. Tests:
   `no_shadow_spoils_a_character_on_the_terminals_own_background`,
-  `a_shadow_leaves_what_is_on_a_coloured_ground_legible`.
+  `a_shadow_leaves_what_is_on_a_coloured_ground_legible`,
+  `a_soft_shadow_crossing_text_on_a_light_ground_is_tinted_whole`.
 - **Buttons by the arrows** (`Widgets/Modal.cs`, `HandleKey`). The C# presses a button by its
   digit or a click only. In the port Left and Right also move which one is filled, and Enter
   presses it. A field in the body keeps its own arrows. Tests:
