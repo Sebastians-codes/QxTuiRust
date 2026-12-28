@@ -204,6 +204,8 @@ pub(crate) struct Store<A: App> {
     /// Under the pointer, and held down by a button. May be stale.
     pub(crate) hovered: Option<WidgetId>,
     pub(crate) pressed: Option<WidgetId>,
+    /// Those showing the pushed-down look after a click.
+    pub(crate) flashing: Vec<WidgetId>,
     pub(crate) keys: KeyboardState,
     /// Out while a handler is handed it.
     pub(crate) drag: Option<Drag>,
@@ -304,6 +306,7 @@ pub struct Ui<A: App> {
     /// From a drag's start to its end, whether it is at home or handed to a handler.
     dragging: bool,
     drag_serial: u32,
+    drag_scroll: drag::AutoScroll,
 
     /// A resize the next frame has to take on.
     resized: bool,
@@ -409,6 +412,7 @@ impl<A: App> Ui<A> {
                 focus: None,
                 hovered: None,
                 pressed: None,
+                flashing: Vec::new(),
                 keys: KeyboardState::new(),
                 drag: None,
                 overlays_at_top: false,
@@ -437,6 +441,7 @@ impl<A: App> Ui<A> {
             rest: rest::Rest::default(),
             dragging: false,
             drag_serial: 0,
+            drag_scroll: drag::AutoScroll::default(),
             resized: false,
             base: CellBuffer::new(width, height),
             renderer: Renderer::new(width, height),
@@ -1111,6 +1116,7 @@ impl<A: App> Ui<A> {
             self.settle_at = None;
         }
         self.tick_timers(app);
+        self.drag_scroll_due(app);
         self.rest_due(app);
         self.overlays.tick(self.timers.clock.now());
         if self.tree_changed {

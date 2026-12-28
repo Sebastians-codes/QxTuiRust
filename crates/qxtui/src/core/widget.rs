@@ -128,6 +128,13 @@ pub trait Widget<A: App>: Any {
     /// Its own drag moved.
     fn drag_moved(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _drag: &Drag) {}
 
+    /// A drag is held on its top (`dir` -1) or bottom (1) row, or on that of something in it:
+    /// scroll a step that way. Asked every [`Ui::set_drag_scroll_interval`] while it is held
+    /// there, from the widget under the pointer outwards. `true`: it scrolled.
+    fn drag_auto_scroll(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _dir: i32) -> bool {
+        false
+    }
+
     /// Its own drag is over: with [`DropEffect::None`] when it was called off or nothing
     /// took it.
     fn drag_ended(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _drag: &Drag, _effect: DropEffect) {}
@@ -281,6 +288,7 @@ pub(crate) trait Erased<A: App>: Any {
         effect: DropEffect,
     );
     fn drag_moved(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, drag: &Drag);
+    fn drag_auto_scroll(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, dir: i32) -> bool;
     fn drag_ended(
         &mut self,
         app: &mut A,
@@ -416,6 +424,10 @@ impl<A: App, W: Widget<A>> Erased<A> for W {
 
     fn drag_moved(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, drag: &Drag) {
         Widget::drag_moved(self, &mut Cx::new(app, ui, me), drag);
+    }
+
+    fn drag_auto_scroll(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, dir: i32) -> bool {
+        Widget::drag_auto_scroll(self, &mut Cx::new(app, ui, me), dir)
     }
 
     fn drag_ended(
@@ -566,9 +578,11 @@ impl<'a, A: App> View<'a, A> {
         self.store.hovered == Some(self.store.id(self.slot))
     }
 
-    /// Whether a button is held down on it: the pushed-down look.
+    /// Whether it shows the pushed-down look: a button is held down on it, or it has just
+    /// been clicked ([`Ui::flash_pressed`]).
     pub fn pressed(&self) -> bool {
-        self.store.pressed == Some(self.store.id(self.slot))
+        let me = self.store.id(self.slot);
+        self.store.pressed == Some(me) || self.store.flashing.contains(&me)
     }
 
     /// Whether the widget has the keyboard.

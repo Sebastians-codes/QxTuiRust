@@ -1441,3 +1441,31 @@ fn what_a_widget_opened_stays_its_own_while_hidden() {
     rig.ui.remove(widget);
     assert!(!rig.ui.show(modal));
 }
+
+#[test]
+fn an_overlay_closed_while_opening_animates_no_longer_than_its_fold() {
+    let (mut rig, _) = Rig::new(20, 6);
+    rig.ui.set_overlay_settings(OverlaySettings { animate: true, ..rig.ui.overlay_settings() });
+    rig.step = Duration::ZERO;
+    let id = rig.open(Modal::new("m").line("text"));
+    rig.frame();
+    rig.ui.close(id);
+    assert!(rig.ui.animating());
+    // past the fold, short of the entrance
+    rig.step = rig.ui.overlay_settings().exit;
+    rig.frame();
+    assert!(!rig.ui.animating());
+}
+
+#[test]
+fn a_resize_ends_the_fold_along_with_its_frame() {
+    let (mut rig, _) = Rig::new(20, 6);
+    rig.ui.set_overlay_settings(OverlaySettings { animate: true, ..rig.ui.overlay_settings() });
+    let id = rig.open(Modal::new("m").line("text"));
+    rig.frame();
+    rig.ui.close(id);
+    assert!(rig.ui.animating());
+    rig.ui.resize(21, 6);
+    rig.frame();
+    assert!(!rig.ui.animating());
+}
