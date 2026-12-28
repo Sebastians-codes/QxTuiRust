@@ -981,6 +981,8 @@ struct Gen {
     /// folder closed over all of a selection is itself selected in the port
     /// (parity/DIVERGENCES.md). Flat trees are where several are.
     homing: bool,
+    /// The input script sends the mouse and no key.
+    keyless: bool,
     /// Overlays fold in and out in this script.
     animate: bool,
     /// Timers and jobs made, so that no key is used twice.
@@ -1377,6 +1379,7 @@ fn generator(seed: u64) -> Gen {
         node_keys: 0,
         ctrl_wheel: false,
         flat: false,
+        keyless: false,
         homing: false,
         keys: 0,
         jobs: Vec::new(),
@@ -1480,7 +1483,7 @@ impl Gen {
                     lines.push(format!("tick {ms}\nframe"));
                 }
             }
-            if self.rng.one_in(12) {
+            if self.rng.one_in(12) && !self.keyless {
                 lines.push(Self::said(self.rng.pick(&["\x1b[27u", "\t", "a"])));
             }
         }
@@ -1593,6 +1596,10 @@ impl Gen {
 
     fn input_step(&mut self) -> Option<String> {
         Some(match self.rng.below(34) {
+            7..=10 | 24..=30 if self.keyless => {
+                let at = self.cell();
+                Self::said(&Self::report(at, 35, false)) + "\nframe"
+            }
             24..=29 => self.held_keys(),
             30 => self.releases(),
             31 => format!("kitty {}", u8::from(self.rng.one_in(2))),
@@ -1624,8 +1631,7 @@ impl Gen {
                 let at = self.pick_shown(|_| true)?;
                 format!("resizable {at} {}", self.rng.below(4))
             }
-            // without the timers: the original has its own for dragging and tooltips among
-            // them, which the port does not yet
+            // timers and jobs are for the scripts of whole screens
             _ => self.untimed_step()?,
         })
     }
@@ -1668,6 +1674,7 @@ fn keys_mouse_and_paste_reach_the_widgets_the_csharp_one_gives_them_to() {
         (g.keys, g.jobs) = (0, Vec::new());
         g.size = (g.rng.range(4, 40), g.rng.range(2, 12));
         g.ctrl_wheel = g.rng.one_in(2);
+        g.keyless = g.rng.one_in(3);
         // no folders: a mouse here goes anywhere, and would close one over the selection
         // (parity/DIVERGENCES.md, "Tree view")
         g.flat = true;
@@ -1678,14 +1685,17 @@ fn keys_mouse_and_paste_reach_the_widgets_the_csharp_one_gives_them_to() {
             }
         };
         script.push(format!("new {} {}", g.size.0, g.size.1));
-        // a row lit under the pointer differs on purpose (parity/DIVERGENCES.md, "Tree view")
-        script.push("unlit");
+        // the port paints a tree again for a key it used, so with keys a row lit under the
+        // pointer can differ on purpose (parity/DIVERGENCES.md, "Tree view")
+        if !g.keyless {
+            script.push("unlit");
+        }
         for _ in 0..g.rng.range(1, 7) {
             let lines = g.control();
             push(&mut script, lines);
         }
         script.push("frame");
-        if g.rng.one_in(2) {
+        if g.rng.one_in(2) && !g.keyless {
             let lines = g.releases();
             push(&mut script, lines);
         }
@@ -1951,7 +1961,8 @@ fn fields_and_trees_take_keys_and_mouse_as_the_csharp_ones_do() {
         };
         script.push(format!("new {} {}", g.size.0, g.size.1));
         // the port paints a tree again for any key it used, the original only when it changed:
-        // a band left behind by the pointer goes sooner (the mouse test lights the rows)
+        // a band left behind by the pointer goes sooner (the mouse test's scripts without keys
+        // light the rows)
         script.push("unlit");
         for _ in 0..g.rng.range(1, 4) {
             let kind = if g.rng.one_in(2) { FIELD } else { TREE };
