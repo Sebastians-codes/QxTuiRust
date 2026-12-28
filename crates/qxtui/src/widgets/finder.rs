@@ -1,6 +1,7 @@
 //! A fuzzy finder: a query line, a list that narrows as it is typed with the matched letters
 //! lit, and a preview of the row under the cursor beside it.
 
+use crate::render::split::{MOST_PARTS, Split};
 use std::any::Any;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -8,6 +9,7 @@ use std::io::Write as _;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use super::{card, extent};
@@ -239,22 +241,55 @@ fn same(a: Option<&Row>, b: Option<&Row>) -> bool {
 }
 
 /// The rows of `pool` the query matches: by score, then the shorter, then the earlier.
-fn rank(pool: &[Row], query: &str, cancel: Option<&Cancel>) -> Option<Vec<Row>> {
-    let mut found = Vec::new();
-    for (i, row) in pool.iter().enumerate() {
-        if i % 1024 == 0 && cancel.is_some_and(Cancel::is_cancelled) {
-            return None;
+fn rank(
+    pool: &[Row],
+    query: &str,
+    cancel: Option<&Cancel>,
+    split: &Mutex<Split>,
+) -> Option<Vec<Row>> {
+    let shares: [Mutex<Vec<Found>>; MOST_PARTS] = std::array::from_fn(|_| Mutex::default());
+    let cancelled = || cancel.is_some_and(Cancel::is_cancelled);
+    let score = |part: usize, parts: usize| {
+        let from = pool.len() * part / parts;
+        let rows = &pool[from..pool.len() * (part + 1) / parts];
+        let mut found = shares[part].lock().unwrap_or_else(PoisonError::into_inner);
+        for (i, row) in rows.iter().enumerate() {
+            if i % 1024 == 0 && cancelled() {
+                return;
+            }
+            if let Some(score) = fuzzy::score(&row.text, query) {
+                // as narrow as they go: a long list finds tens of thousands. No list in
+                // memory has four billion rows, and a row that long only ties with another
+                let length = u32::try_from(row.text.encode_utf16().count()).unwrap_or(u32::MAX);
+                found.push((std::cmp::Reverse(score), length, (from + i) as u32));
+            }
         }
-        if let Some(score) = fuzzy::score(&row.text, query) {
-            // as narrow as they go: a long list finds tens of thousands. No list in memory has
-            // four billion rows, and a row that long only ties with another
-            let length = u32::try_from(row.text.encode_utf16().count()).unwrap_or(u32::MAX);
-            found.push((std::cmp::Reverse(score), length, i as u32));
-        }
+        // sorted where it was found, so that joining them is all that is left
+        found.sort_unstable();
+    };
+    Split::run_shared(split, pool.len(), MOST_PARTS, &score, &cancelled);
+    if cancelled() {
+        return None;
     }
-    found.sort_unstable();
+    let mut shares = shares.map(|share| share.into_inner().unwrap_or_else(PoisonError::into_inner));
+    let mut found = std::mem::take(&mut shares[0]);
+    if shares.iter().any(|share| !share.is_empty()) {
+        found.reserve_exact(shares.iter().map(Vec::len).sum());
+        for share in shares {
+            found.extend(share);
+        }
+        // no two are equal, and this sort joins sorted runs without sorting them again
+        found.sort();
+    }
     Some(found.into_iter().map(|(_, _, i)| pool[i as usize].clone()).collect())
 }
+
+/// A match: its score, its length and where it is in the rows looked through.
+type Found = (std::cmp::Reverse<i32>, u32, u32);
+
+/// The ranking of every finder: a unit is a row. The first guess is a short path's and query's
+/// on a desktop processor of 2023.
+static RANKING: Mutex<Split> = Mutex::new(Split::new(60_000));
 
 /// What a character counts for in a row or the query: its columns, or as the original has it,
 /// its UTF-16 units.
@@ -457,7 +492,7 @@ impl Finder {
         }
         let pool = if narrow { &self.view } else { &self.items };
         if pool.len() <= self.rank_in_place_limit {
-            let rows = rank(pool, &self.query, None).unwrap_or_default();
+            let rows = rank(pool, &self.query, None, &RANKING).unwrap_or_default();
             self.apply(Arc::new(rows), self.query.clone(), keep);
         } else {
             self.filtering = true;
@@ -497,7 +532,7 @@ impl Finder {
             let items = Arc::clone(&self.items);
             let (query, generation) = (self.query.clone(), self.ranking);
             self.rank_job = Some(cx.ui.spawn(move |cancel| {
-                let rows = rank(&items, &query, Some(cancel)).unwrap_or_default();
+                let rows = rank(&items, &query, Some(cancel), &RANKING).unwrap_or_default();
                 Box::new(Answer::Ranked { generation, rows, query, keep })
             }));
         }

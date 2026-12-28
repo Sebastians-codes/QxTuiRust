@@ -95,6 +95,13 @@ pub fn scenes() -> Vec<(String, Build)> {
                 change_one
             })
         });
+        // the same with every label changing: the whole page to dim again
+        add("flood", |size| {
+            scene(size, |ui| {
+                ui.open(modal(Backdrop::Dim));
+                change_all
+            })
+        });
         let mut look = |what: &str, build: fn((i32, i32)) -> Box<dyn Scene>| {
             let build: Build = Box::new(move || build(size));
             scenes.push((format!("look-{what}{suffix}"), build));
@@ -112,6 +119,12 @@ pub fn scenes() -> Vec<(String, Build)> {
             scene_in(size, false, |ui| {
                 ui.open(modal(Backdrop::Dim));
                 change_one
+            })
+        });
+        look("flood", |size| {
+            scene_in(size, false, |ui| {
+                ui.open(modal(Backdrop::Dim));
+                change_all
             })
         });
         let mut add = |what: &str, build: fn((i32, i32)) -> Box<dyn Scene>| {
@@ -268,4 +281,8 @@ fn typing() -> impl FnMut(&mut State, &mut Ui<State>, usize) {
 
 fn change_one(app: &mut State, _ui: &mut Ui<State>, frame: usize) {
     app.change_one(frame);
+}
+
+fn change_all(app: &mut State, _ui: &mut Ui<State>, frame: usize) {
+    app.change_all(frame);
 }
