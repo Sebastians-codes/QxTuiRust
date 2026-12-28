@@ -538,7 +538,9 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             MouseKind::Release => {
                 self.grab = None;
                 self.armed = None;
-                if let Some(key) = self.collapse_to.take() {
+                if let Some(key) = self.collapse_to.take()
+                    && !event.is_lost_release()
+                {
                     self.model.select_only_key(&key);
                     cx.ui.repaint();
                 }

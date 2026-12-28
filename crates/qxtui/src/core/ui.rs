@@ -1061,6 +1061,20 @@ impl<A: App> Ui<A> {
         }
     }
 
+    /// Blanks `rect`, cells of the widget `id` that it is about to leave, and has whatever
+    /// lies there painted again in the next frame: for a part of a widget that moves over
+    /// ground it does not paint itself.
+    pub(crate) fn vacate(&mut self, id: WidgetId, rect: Rect) {
+        match self.layer_holding(id) {
+            None => vacate(&mut self.vacated, rect, self.size),
+            Some(layer) => {
+                self.overlays.buf_mut(layer).fill_rect(rect, Cell::EMPTY);
+                self.mark(self.overlays.root(layer) as usize);
+            }
+        }
+        self.needs_layout = true;
+    }
+
     /// Lays out again in the next frame: for content that now measures differently.
     pub fn request_layout(&mut self) {
         self.needs_layout = true;
@@ -1557,6 +1571,8 @@ impl<A: App> Ui<A> {
             return false;
         };
         let slot = &mut self.store.slots[i];
+        // painted over by what is around it, so what it paints around is gone too
+        let wiped = slot.flags & HELD == 0;
         slot.flags = slot.flags & !(DIRTY | HELD) | if off { 0 } else { HELD };
         slot.painted = (area, self.epoch);
         slot.painted_times += 1;
@@ -1568,7 +1584,7 @@ impl<A: App> Ui<A> {
         // painting over its rect erased its children: they come later in the order
         for child in 0..self.store.slots[i].children.len() {
             let child = self.store.slots[i].children[child] as usize;
-            if self.store.slots[child].flags & SURVIVES == 0 {
+            if wiped || self.store.slots[child].flags & SURVIVES == 0 {
                 self.store.slots[child].flags &= !HELD;
                 self.mark(child);
             }

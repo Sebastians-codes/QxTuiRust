@@ -5,7 +5,7 @@ use crate::core::{App, Cx, Flags, Id, Node, Place, Styled, Ui, View, Widget, Wid
 use crate::layout::{Align, Direction, Style};
 use crate::render::TextStyle;
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
-use crate::{Color, Point, Rect};
+use crate::{Point, Rect};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SplitEvent {
@@ -32,10 +32,8 @@ pub struct Split {
     pressed: Point,
     /// The pointer left that cell: a drag, not a click.
     moved: bool,
-    /// The line as last painted.
-    painted: Rect,
-    /// Where it was before that, to be wiped by the paint under way.
-    erase: Option<Rect>,
+    /// Where the paint under way puts the line.
+    line: Rect,
 }
 
 impl Split {
@@ -60,8 +58,7 @@ impl Split {
             dragging: false,
             pressed: Point::new(0, 0),
             moved: false,
-            painted: Rect::default(),
-            erase: None,
+            line: Rect::default(),
         };
         split.styled(|s| {
             s.direction = if stacked { Direction::Column } else { Direction::Row };
@@ -131,15 +128,6 @@ impl Split {
     fn extent(&self, rect: Rect) -> i32 {
         self.sizing().extent(rect)
     }
-
-    /// Where the line belongs: after the first pane.
-    fn line(&self, rect: Rect, first: Rect) -> Rect {
-        if self.stacked {
-            Rect::new(rect.x, first.bottom(), rect.w, 1)
-        } else {
-            Rect::new(first.right(), rect.y, 1, rect.h)
-        }
-    }
 }
 
 /// What the first pane's size follows from.
@@ -152,6 +140,15 @@ struct Sizing {
 }
 
 impl Sizing {
+    /// Where the line belongs: after the first pane.
+    fn line(self, rect: Rect, first: Rect) -> Rect {
+        if self.stacked {
+            Rect::new(rect.x, first.bottom(), rect.w, 1)
+        } else {
+            Rect::new(first.right(), rect.y, 1, rect.h)
+        }
+    }
+
     fn extent(self, rect: Rect) -> i32 {
         (if self.stacked { rect.h } else { rect.w }).saturating_sub(1).max(0)
     }
@@ -170,6 +167,8 @@ impl Sizing {
         if ui.style(first).map(of) == Some(Some(size)) {
             return;
         }
+        // where the line is now, which no pane may paint: the ground gets it back
+        ui.vacate(me, self.line(ui.rect(me), ui.rect_of(first)));
         if let Some(style) = ui.style_mut(first) {
             if self.stacked {
                 style.height = Some(size);
@@ -178,15 +177,6 @@ impl Sizing {
             }
         }
         ui.invalidate(me);
-    }
-}
-
-/// The widget and all under it, to be painted again.
-fn invalidate_tree<A: App>(ui: &mut Ui<A>, at: WidgetId) {
-    ui.invalidate(at);
-    let children: Vec<WidgetId> = ui.children(at).collect();
-    for child in children {
-        invalidate_tree(ui, child);
     }
 }
 
@@ -216,27 +206,14 @@ impl<A: App> Widget<A> for Split {
         }
         // no `resized` tells of the first rect
         self.sizing().apply(&mut cx.ui, me);
-        let mut panes = cx.ui.children(me);
-        let (Some(first), second) = (panes.next(), panes.next()) else { return };
-        drop(panes);
-        let line = self.line(rect, cx.ui.rect_of(first));
-        if self.painted != line && self.painted.w > 0 {
-            // the old line may lie in a gap no pane paints: wiped, and the panes paint over
-            self.erase = Some(self.painted);
-            invalidate_tree(&mut cx.ui, first);
-            if let Some(second) = second {
-                invalidate_tree(&mut cx.ui, second);
-            }
+        let first = cx.ui.children(me).next();
+        if let Some(first) = first {
+            self.line = self.sizing().line(rect, cx.ui.rect_of(first));
         }
-        self.painted = line;
     }
 
     fn paint(&mut self, cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
         let rect = cx.rect();
-        let local = |r: Rect| Rect::new(r.x - rect.x, r.y - rect.y, r.w, r.h);
-        if let Some(old) = self.erase.take() {
-            canvas.fill_rect(local(old), Color::DEFAULT);
-        }
         let theme = canvas.theme();
         let fg = if self.dragging || cx.focused() {
             theme.accent
@@ -246,7 +223,8 @@ impl<A: App> Widget<A> for Split {
             theme.border
         };
         let style = TextStyle { fg, ..TextStyle::default() };
-        let line = local(self.painted);
+        let at = self.line;
+        let line = Rect::new(at.x - rect.x, at.y - rect.y, at.w, at.h);
         let glyph = if self.stacked { "─" } else { "│" };
         for y in line.y..line.bottom() {
             for x in line.x..line.right() {
@@ -288,7 +266,10 @@ impl<A: App> Widget<A> for Split {
                 self.dragging = false;
                 // the drag uses the release, so no click comes of it: two that stayed put
                 // are paired here
-                if self.moved || self.pressed != Point::new(event.x, event.y) {
+                if event.is_lost_release()
+                    || self.moved
+                    || self.pressed != Point::new(event.x, event.y)
+                {
                     cx.ui.forget_click();
                 } else {
                     let me = cx.ui.me();

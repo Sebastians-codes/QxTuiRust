@@ -540,6 +540,23 @@ look byte for byte; each difference is pinned by a test in `core/ui/overlay/test
   `one_button_is_filled_and_the_x_waits_for_the_pointer`,
   `a_body_has_a_blank_row_above_and_below`.
 
+- **A moved line is painted where it went** (`Widgets/Split.cs`, a C# bug). The C# paints the
+  line in the frame before the panes are laid out anew, so a ratio or a minimum the app sets
+  leaves the line unpainted until something else paints the split; where the line was, a ground
+  with a colour of its own gets a column of the terminal's default background, which stays after
+  a drag. The port gives the old place back to what lies around it, paints the line in the
+  layout's frame, and paints the panes again when what is around the split is painted over them.
+  The scripts paint every split in every frame. Tests:
+  `the_place_the_line_left_gets_the_ground_back`,
+  `a_moved_line_leaves_nothing_behind_on_a_ground_that_paints_nothing`,
+  `a_line_the_app_moves_is_painted_where_it_went`,
+  `the_panes_stay_when_the_ground_around_is_painted_again`.
+- **A lost release is no click** (`App.cs`, a C# bug). When a terminal loses a release, both make
+  one up to end the drag. The C#'s widgets take it for the real one; the port's know it
+  (`MouseEvent::is_lost_release`): it pairs no clicks on a split's line and narrows no tree's
+  selection to the node pressed. The scripts lose releases only where one node is selected at
+  most. Tests: `a_lost_release_is_no_click`, `a_lost_release_narrows_no_selection`.
+
 ## Tree view
 
 The C# holds the cursor, the anchor and a multiple selection as row numbers (`Widgets/TreeView.cs`,
