@@ -30,6 +30,8 @@ pub struct Flags {
     pub takes_right_button: bool,
     /// The pointer resting on it is [`Widget::rested`].
     pub rests: bool,
+    /// A right drag does not resize it, nor anything around it, though it was made resizable.
+    pub keeps_size: bool,
 }
 
 /// A thing on screen. The [`Ui`] owns it; the app holds its [`Id`].
@@ -655,7 +657,7 @@ impl<'a, A: App> View<'a, A> {
         self.store.get(id)
     }
 
-    fn never_watches(&self) {
+    pub(crate) fn never_watches(&self) {
         self.watches.set(false);
     }
 }

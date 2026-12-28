@@ -634,6 +634,20 @@ closes on every pick too. Its scripts set `original_look`. Agreed by the oversee
   be ranked behind the frame may be ranked within the C#'s same frame or not, so the scripts
   add none there. Test: `rows_added_from_another_thread_join_the_list_while_it_is_open`. Agreed by the
   overseer.
+- **A panel folded before it was laid out opens again** (`Widgets/Panel.cs`, `ApplyCollapse`, a
+  C# bug). With no size in its style there is none to remember, and opening leaves the rail's
+  size of one cell. The port gives back what the style said, none included. The panel scripts
+  give every panel a size the way it folds. Test:
+  `one_folded_before_it_had_a_size_opens_again`.
+- **A lead chip stays clickable** (`Widgets/Panel.cs`, `Collapsible`, a C# bug). Taking the fold
+  away clears `Clickable`, which the lead chip needs too. The port asks for either. The panel
+  scripts take the fold from no panel with a lead chip. Test:
+  `a_lead_chip_outlives_the_fold_being_taken_away`.
+- **A drag of a divider is no half of a double click** (`Widgets/Divider.cs`, a C# bug). The
+  release is left to make a click, drag or not, so two quick drags put the pane back to its
+  size. The port clicks as the C# does and pairs no click with one that ended a drag. The panel
+  scripts drag no line twice within a double click. Test:
+  `two_drags_in_quick_succession_are_no_double_click`.
 
 ## Tree view
 

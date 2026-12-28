@@ -133,6 +133,7 @@ internal static class Screens
         private readonly StringBuilder _log = new();
         // what fields and trees said, apart from the rest: the port's are delivered later
         private readonly List<string> _events = [];
+        private bool _quiet;
         private bool _unlit;
         private static readonly FieldInfo HoverRow =
             typeof(Widget).GetField("_hoverRowY", BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -498,6 +499,35 @@ internal static class Screens
                 {
                     int id = l.Int(), x = l.Int();
                     Say($"tab at {id} {x} {((TabStrip)_widgets[id]).TabAt(x)}");
+                    break;
+                }
+                case "panel": AddPanel(l); break;
+                case "divider": AddDivider(l); break;
+                case "fold":
+                {
+                    var panel = (Panel)_widgets[l.Int()];
+                    _quiet = true;
+                    panel.IsCollapsed = l.Bool();
+                    _quiet = false;
+                    break;
+                }
+                case "collapsible": ((Panel)_widgets[l.Int()]).Collapsible = l.Bool(); break;
+                case "line": ((Divider)_widgets[l.Int()]).Size.Set(l.Int()); break;
+                case "sized":
+                {
+                    int at = l.Int();
+                    Say($"sized {at} {((Divider)_widgets[at]).Size.Value}");
+                    break;
+                }
+                case "on":
+                {
+                    // the mouse on a widget, `dx` cells from its left edge, or from its right
+                    // one when negative
+                    var r = _widgets[l.Int()].Rect;
+                    int dx = l.Int(), dy = l.Int(), code = l.Int();
+                    bool up = l.Bool();
+                    int x = (dx < 0 ? r.Right : r.X) + dx, y = r.Y + dy;
+                    _desk.Terminal.Input(Encoding.ASCII.GetBytes($"\e[<{code};{Math.Max(x, 0) + 1};{Math.Max(y, 0) + 1}{(up ? 'm' : 'M')}"));
                     break;
                 }
                 case "ratio": ((Split)_widgets[l.Int()]).Ratio.Value = l.Int() / 100f; break;
@@ -1190,6 +1220,65 @@ internal static class Screens
             _texts[id] = "";
             _widgets[id] = split;
             _widgets[parent].AddChild(split);
+        }
+
+        private void AddPanel(Line l)
+        {
+            int id = l.Int(), parent = l.Int();
+            int width = l.Int(), height = l.Int(), grow = l.Int(), min = l.Int();
+            var frame = l.Bool() ? PanelFrame.Header : PanelFrame.Box;
+            var direction = (CollapseDirection)l.Int();
+            bool collapsible = l.Bool(), chip = l.Bool(), highlight = l.Bool();
+            string lead = l.Text();
+            _texts[id] = l.Text();
+            var panel = new Panel(() => _texts[id])
+            {
+                Frame = frame,
+                CollapseDirection = direction,
+                Collapsible = collapsible,
+                ChipWhenOpen = chip,
+                HighlightFocus = highlight,
+            };
+            panel.Node.Direction = FlexDirection.Column;
+            if (lead.Length > 0) panel.LeadChip = () => lead;
+            panel.LeadChipClicked += () => Say($"lead {id}");
+            panel.CollapseChanged += folded =>
+            {
+                if (!_quiet) Say($"folded {id} {(folded ? 1 : 0)}");
+            };
+            Size(panel, width, height, grow, 0);
+            if (min >= 0)
+            {
+                if (direction >= CollapseDirection.Up) panel.Node.MinHeight = min;
+                else panel.Node.MinWidth = min;
+            }
+            _widgets[id] = panel;
+            _widgets[parent].AddChild(panel);
+        }
+
+        private void AddDivider(Line l)
+        {
+            int id = l.Int(), parent = l.Int();
+            bool stacked = l.Bool(), after = l.Bool();
+            int size = l.Int(), min = l.Int(), max = l.Int();
+            bool focusable = l.Bool();
+            int back = l.Int();
+            var pane = new Container();
+            pane.Node.Direction = l.Bool() ? FlexDirection.Column : FlexDirection.Row;
+            _texts[id] = "";
+            _texts[id + 1] = "";
+            var divider = new Divider(pane, size, after, stacked) { Focusable = focusable };
+            if (min >= 0) divider.Min = min;
+            if (max >= 0) divider.Max = max;
+            if (back >= 0) divider.Background = (ThemeRole)back;
+            // the limits are set after the constructor clamped with its own
+            divider.Size.Set(Math.Clamp(size, divider.Min, Math.Max(divider.Min, divider.Max)));
+            if (stacked) pane.Node.Height = divider.Size.Value;
+            else pane.Node.Width = divider.Size.Value;
+            _widgets[id] = divider;
+            _widgets[id + 1] = pane;
+            if (after) { _widgets[parent].AddChild(divider); _widgets[parent].AddChild(pane); }
+            else { _widgets[parent].AddChild(pane); _widgets[parent].AddChild(divider); }
         }
 
         private void Field(Line l)

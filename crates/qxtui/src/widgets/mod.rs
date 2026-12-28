@@ -6,11 +6,13 @@ use crate::render::{Cell, width};
 use crate::{Color, Rect};
 
 mod container;
+mod divider;
 mod finder;
 mod label;
 pub mod line_edit;
 mod menu_bar;
 mod modal;
+mod panel;
 mod picker;
 mod prompt;
 mod settings;
@@ -21,10 +23,12 @@ pub mod tree_view;
 pub mod vscroll;
 
 pub use container::Container;
+pub use divider::{Divider, DividerEvent};
 pub use finder::{Finder, FinderEvent, FinderFeed, FinderItem, FinderPreview, FinderSink};
 pub use label::{Label, LabelLook, LabelText, LiveLabel};
 pub use menu_bar::{BarButton, BarEvent, Menu, MenuBar};
 pub use modal::{Backdrop, Modal, ModalEvent};
+pub use panel::{CollapseDirection, Panel, PanelEvent, PanelFrame};
 pub use picker::{Picker, PickerEvent};
 pub use prompt::{Prompt, PromptEvent};
 pub use settings::{Setting, SettingsEvent, SettingsSection, SettingsView};

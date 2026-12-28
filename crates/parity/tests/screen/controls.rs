@@ -93,6 +93,7 @@ impl Widget<Texts> for Control {
             captures_mouse: self.bits & CAPTURES != 0,
             takes_right_button: self.bits & RIGHT_BUTTON != 0,
             rests: false,
+            keeps_size: false,
         }
     }
 
