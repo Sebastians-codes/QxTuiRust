@@ -139,24 +139,30 @@ impl Demo {
         items
     }
 
+    /// Gives the tree the notes to show. The page stays on the note the tree has selected, so
+    /// one that is gone from view gives way to the first match, or to where the cursor landed.
     fn rebuild(&mut self, ui: &mut Ui<Self>) {
         let items = self.items();
         let selected = self.selected;
+        let first = (!self.filter.is_empty())
+            .then(|| items.iter().find_map(|folder| folder.children.first()))
+            .flatten()
+            .map(|note| note.key);
+        let mut now = None;
         ui.with(self, self.tree, |tree, cx| {
             tree.set_children(&ROOT, items);
-            // before the first layout there is no view to bring it into
-            if cx.ui.rect().h > 0 {
-                tree.scroll_to_node(cx, &selected);
+            let kept = tree.visible().any(|&id| id == selected).then_some(selected);
+            now = kept.or(first).or_else(|| tree.selected().copied());
+            if let Some(id) = now {
+                tree.select_nodes([&id]);
+                // before the first layout there is no view to bring it into
+                if cx.ui.rect().h > 0 {
+                    tree.scroll_to_node(cx, &id);
+                }
             }
         });
+        self.selected = now.unwrap_or(ROOT);
         ui.invalidate(self.page);
-    }
-
-    /// Puts the tree's selection where the page is.
-    fn follow(&self, ui: &mut Ui<Self>) {
-        if let Some(tree) = ui.get_mut(self.tree) {
-            tree.select_nodes([&self.selected]);
-        }
     }
 
     /// What the context menu offers for the selected node.
@@ -252,8 +258,19 @@ impl App for Demo {
                 ui.invalidate(self.page);
             }
             Msg::Toggled(id) => {
-                if !self.closed.remove(&id) {
-                    self.closed.insert(id);
+                let Some(tree) = ui.get(self.tree) else { return };
+                // a filter opens every folder, so what is folded under it is not to be kept
+                if self.filter.is_empty() {
+                    if tree.is_expanded(&id) == Some(false) {
+                        self.closed.insert(id);
+                    } else {
+                        self.closed.remove(&id);
+                    }
+                }
+                // folding over the cursor moves it
+                if let Some(&at) = tree.selected() {
+                    self.selected = at;
+                    ui.invalidate(self.page);
                 }
             }
             Msg::Open(id) => {
@@ -302,8 +319,14 @@ impl App for Demo {
                         }
                     }
                 }
+                // a filter that hides the note just named would leave the page on another
+                if !name.to_lowercase().contains(&self.filter.to_lowercase()) {
+                    if let Some(field) = ui.get_mut(self.field) {
+                        field.set_text("");
+                    }
+                    self.filter.clear();
+                }
                 self.rebuild(ui);
-                self.follow(ui);
             }
             Msg::AskDelete => {
                 let Some(tree) = ui.get(self.tree) else { return };
@@ -639,7 +662,6 @@ fn build(ui: &mut Ui<Demo>) -> Demo {
     };
     app.apply_settings(ui);
     app.rebuild(ui);
-    app.follow(ui);
     ui.focus(tree);
     app
 }
