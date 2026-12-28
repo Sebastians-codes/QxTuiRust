@@ -536,7 +536,10 @@ internal static class Screens
                     _desk.Terminal.Input(Encoding.ASCII.GetBytes($"\e[<{code};{Math.Max(x, 0) + 1};{Math.Max(y, 0) + 1}M"));
                     break;
                 }
-                case "value": ((TextField)_widgets[l.Int()]).SetText(l.Text()); break;
+                case "value":
+                    ((TextField)_widgets[l.Int()]).SetText(l.Text());
+                    App.RequestLayout();
+                    break;
                 case "range":
                 {
                     var field = (TextField)_widgets[l.Int()];
@@ -1471,12 +1474,6 @@ internal static class Screens
         {
             App.RunFrame();
             SayOwed();
-            // the port's suggestion list opens anew each time, at its top
-            foreach (var overlay in Overlays(App))
-            {
-                if (PutAway(overlay))
-                    overlay.GetType().GetField("_top", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(overlay, 0);
-            }
             foreach (var said in _events) Say(said);
             _events.Clear();
             // the drag's timer runs all along here, in the port only at an edge

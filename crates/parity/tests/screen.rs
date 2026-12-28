@@ -738,6 +738,10 @@ fn drive(ui: &mut Ui<Texts>, app: &mut Texts, verb: &str, l: &mut Line) {
         let Some(field) = ui.get_mut(app.typed.fields[&at]) else { return };
         if verb == "value" {
             field.set_text(l.text());
+            // a text of more lines is laid out at the next pass there is, which the port's
+            // suggestion list makes more of (DIVERGENCES, "A suggestion list is open only
+            // while there is one to see"): both ask for it at once
+            ui.request_layout();
         } else {
             let (start, length) = (id(l), id(l));
             let byte = |text: &str, chars: usize| {
