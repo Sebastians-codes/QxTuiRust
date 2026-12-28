@@ -66,7 +66,7 @@ impl<A: App> Widget<A> for TipBox {
                 }
             }
         }
-        canvas.frame(b, &BoxStyle::ROUNDED, None, None, None);
+        canvas.frame_clipped(b, &BoxStyle::ROUNDED, None, None, None);
         let look = TextStyle { fg: text, bg: panel, bold: false };
         let room = (b.h - 2).max(0) as usize;
         for (i, line) in self.text.split('\n').take(room).enumerate() {

@@ -465,8 +465,10 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   rect in the first frame after it is pushed. A mouse event read before that frame passes it by,
   so a press reaches whatever lies under a modal that has just opened. The port's overlays have
   the screen's size from the moment they open. The overlay scripts draw a frame after every
-  input (`crates/parity/tests/screen.rs`).
-  Test: `a_modal_blocks_the_mouse_before_it_is_first_drawn`. Agreed by the overseer.
+  input (`crates/parity/tests/screen.rs`). Nor has a menu rows to show before then: a key read
+  before its first frame scrolls it to the cursor as though one row fitted.
+  Tests: `a_modal_blocks_the_mouse_before_it_is_first_drawn`,
+  `a_key_before_the_menu_is_drawn_does_not_scroll_it`. Agreed by the overseer.
 - **Hidden while opening** (`Core/App.cs`, `PushOverlay`, a C# bug). An overlay taken away
   with its entrance under way and pushed again is still driven by the first entrance, which
   writes after the new one: it comes back part open and is whole early. The port opens it
@@ -540,6 +542,23 @@ look byte for byte; each difference is pinned by a test in `core/ui/overlay/test
   `one_button_is_filled_and_the_x_waits_for_the_pointer`,
   `a_body_has_a_blank_row_above_and_below`.
 
+- **A moved line is painted where it went** (`Widgets/Split.cs`, a C# bug). The C# paints the
+  line in the frame before the panes are laid out anew, so a ratio or a minimum the app sets
+  leaves the line unpainted until something else paints the split; where the line was, a ground
+  with a colour of its own gets a column of the terminal's default background, which stays after
+  a drag. The port gives the old place back to what lies around it, paints the line in the
+  layout's frame, and paints the panes again when what is around the split is painted over them.
+  The scripts paint every split in every frame. Tests:
+  `the_place_the_line_left_gets_the_ground_back`,
+  `a_moved_line_leaves_nothing_behind_on_a_ground_that_paints_nothing`,
+  `a_line_the_app_moves_is_painted_where_it_went`,
+  `the_panes_stay_when_the_ground_around_is_painted_again`.
+- **A lost release is no click** (`App.cs`, a C# bug). When a terminal loses a release, both make
+  one up to end the drag. The C#'s widgets take it for the real one; the port's know it
+  (`MouseEvent::is_lost_release`): it pairs no clicks on a split's line and narrows no tree's
+  selection to the node pressed. The scripts lose releases only where one node is selected at
+  most. Tests: `a_lost_release_is_no_click`, `a_lost_release_narrows_no_selection`.
+
 ## Tree view
 
 The C# holds the cursor, the anchor and a multiple selection as row numbers (`Widgets/TreeView.cs`,
@@ -590,3 +609,7 @@ selected throughout, wider than the fault needs; flat trees cover several.
   faster than a double click. Tests: `keeps_both_panes_their_minimum_and_a_double_click_resets`,
   `only_two_clicks_close_together_reset`, `a_drag_and_a_click_after_it_do_not_reset`,
   `a_drag_that_comes_back_is_not_a_click`, `a_release_off_the_cell_taken_is_not_a_click`.
+- **The wheel over a strip with no tabs** (`Widgets/TabStrip.cs`, a C# bug). A turn down sets
+  `Selected` to -1, and tells whoever listens. The port leaves the selection; the oracle script
+  puts the C#'s back. Test: `the_wheel_over_a_strip_with_no_tabs_leaves_the_selection`.
+  Agreed by the overseer.

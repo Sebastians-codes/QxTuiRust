@@ -1,11 +1,12 @@
 use std::time::Duration;
 
 use super::Split;
-use crate::Rect;
 use crate::anim::Clock;
-use crate::core::{App, Id, Ui, WidgetId};
+use crate::core::canvas::Canvas;
+use crate::core::{App, Id, Place, Styled, Ui, View, Widget, WidgetId};
 use crate::terminal::{MouseEvent, MouseKind};
-use crate::widgets::Label;
+use crate::widgets::{Container, Label};
+use crate::{Color, Rect};
 
 struct Mine;
 
@@ -54,6 +55,23 @@ impl Desk {
             alt: false,
         };
         self.ui.dispatch_mouse(&mut Mine, &event);
+        self.frames();
+    }
+
+    /// A motion with no button held, which shows a release was lost.
+    fn moved(&mut self, x: i32, y: i32) {
+        let lost = MouseEvent {
+            x,
+            y,
+            button: 3,
+            kind: MouseKind::Motion,
+            px: -1,
+            py: -1,
+            shift: false,
+            ctrl: false,
+            alt: false,
+        };
+        self.ui.dispatch_mouse(&mut Mine, &lost);
         self.frames();
     }
 
@@ -177,4 +195,127 @@ fn a_release_off_the_cell_taken_is_not_a_click() {
     desk.mouse(MouseKind::Press, 10, 3);
     desk.mouse(MouseKind::Release, 10, 4);
     assert_eq!(desk.first().w, 10);
+}
+
+/// Paints a coloured ground, as a panel or a dialog does.
+struct Ground;
+
+impl Styled for Ground {}
+
+impl Widget<Mine> for Ground {
+    type Event = ();
+
+    fn paint(&mut self, _: &View<'_, Mine>, canvas: &mut Canvas<'_>) {
+        canvas.fill(Color::palette(20));
+    }
+}
+
+/// A split on a coloured ground, its panes holding `first` and `second`.
+fn grounded<M, P: Place<Mine, M>>(
+    split: crate::core::Node<Split>,
+    [first, second]: [P; 2],
+) -> (Desk, WidgetId) {
+    let mut ui = Ui::new(21, 9);
+    ui.set_clock(Clock::Virtual(Duration::ZERO));
+    let root = ui.root(Ground);
+    let split = ui.add(root, split.grow(1.0));
+    let (first, second) = Split::panes(&mut ui, split, first, second);
+    let mut desk = Desk { ui, split, first: first.into(), second: second.into() };
+    desk.frames();
+    (desk, root.into())
+}
+
+fn cells(desk: &Desk) -> Vec<(char, Color)> {
+    let screen = desk.ui.screen();
+    (0..9)
+        .flat_map(|y| (0..21).map(move |x| (x, y)))
+        .map(|(x, y)| screen.get(x, y).map(|c| (c.ch(), c.bg)).unwrap())
+        .collect()
+}
+
+fn assert_as_painted_afresh(desk: &mut Desk, when: &str) {
+    let shown = cells(desk);
+    desk.ui.invalidate_all();
+    desk.frames();
+    assert_eq!(shown, cells(desk), "{when}");
+}
+
+#[test]
+fn the_place_the_line_left_gets_the_ground_back() {
+    for stacked in [false, true] {
+        {
+            let split = if stacked { Split::stacked(0.5) } else { Split::new(0.5) };
+            let empty = [Container::column(), Container::column()];
+            let (mut desk, _) = grounded(split, empty);
+            assert_as_painted_afresh(&mut desk, "before the first drag");
+            let line = if stacked { desk.first().bottom() } else { desk.first().right() };
+            let point = |at| if stacked { (10, at) } else { (at, 4) };
+            let (x, y) = point(line);
+            desk.mouse(MouseKind::Press, x, y);
+            for to in [line - 2, line + 3, line - 1] {
+                let (x, y) = point(to);
+                desk.mouse(MouseKind::Motion, x, y);
+                assert_as_painted_afresh(&mut desk, "dragging");
+            }
+            let (x, y) = point(line + 2);
+            desk.mouse(MouseKind::Motion, x, y);
+            desk.mouse(MouseKind::Release, x, y);
+            assert_as_painted_afresh(&mut desk, "released");
+        }
+    }
+}
+
+#[test]
+fn a_moved_line_leaves_nothing_behind_on_a_ground_that_paints_nothing() {
+    for stacked in [false, true] {
+        let mut ui = Ui::new(21, 9);
+        ui.set_clock(Clock::Virtual(Duration::ZERO));
+        let root = ui.root(Container::column());
+        let split = if stacked { Split::stacked(0.5) } else { Split::new(0.5) };
+        let split = ui.add(root, split.grow(1.0));
+        let (first, second) =
+            Split::panes(&mut ui, split, Container::column(), Container::column());
+        let mut desk = Desk { ui, split, first: first.into(), second: second.into() };
+        desk.frames();
+        for ratio in [0.8, 0.2, 0.6] {
+            Split::set_ratio(&mut desk.ui, split, ratio);
+            desk.frames();
+            let line = cells(&desk).iter().filter(|(c, _)| matches!(c, '│' | '─')).count();
+            assert_eq!(line, if stacked { 21 } else { 9 }, "stacked {stacked} at {ratio}");
+        }
+    }
+}
+
+#[test]
+fn a_line_the_app_moves_is_painted_where_it_went() {
+    for stacked in [false, true] {
+        let split = if stacked { Split::stacked(0.5) } else { Split::new(0.5) };
+        let (mut desk, _) = grounded(split, [Container::column(), Container::column()]);
+        Split::set_ratio(&mut desk.ui, desk.split, 0.2);
+        desk.frames();
+        assert_as_painted_afresh(&mut desk, "moved by the app");
+    }
+}
+
+#[test]
+fn the_panes_stay_when_the_ground_around_is_painted_again() {
+    let (mut desk, root) = grounded(Split::new(0.5), ["first", "second"].map(Label::new));
+    let shown = cells(&desk);
+    desk.ui.invalidate(root);
+    desk.frames();
+    assert_eq!(shown, cells(&desk));
+}
+
+#[test]
+fn a_lost_release_is_no_click() {
+    let mut desk = dragged();
+    let at = desk.first().right();
+    let ratio = desk.ui.get(desk.split).unwrap().ratio();
+    desk.click(at, 3);
+    desk.mouse(MouseKind::Press, at, 3);
+    desk.moved(at, 3);
+    assert_eq!(desk.ui.get(desk.split).unwrap().ratio(), ratio);
+    // and the click before it is half of no double click
+    desk.click(at, 3);
+    assert_eq!(desk.ui.get(desk.split).unwrap().ratio(), ratio);
 }

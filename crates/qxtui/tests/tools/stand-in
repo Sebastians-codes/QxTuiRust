@@ -1,0 +1,6 @@
+#!/bin/sh
+# Every tool a test stands in for is a link to this file, and does what the .sh beside the link
+# says. A test that wrote the program itself could not count on starting it: a child another
+# test forks holds the descriptor it was written through until its exec, and the start fails
+# with "text file busy".
+. "$0.sh"

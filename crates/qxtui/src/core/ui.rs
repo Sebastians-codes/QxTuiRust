@@ -37,6 +37,7 @@ mod work;
 
 pub use drag::{Drag, DragData, DropEffect, Lift};
 pub use hosted::{AppHost, Ended, HostSender, TimerId, ViewId};
+pub(crate) use menu::BarAsk;
 pub use menu::{ContextMenu, MenuItem};
 pub use overlay::{Overlay, OverlaySettings};
 pub use resize::Resizable;
@@ -306,6 +307,8 @@ pub struct Ui<A: App> {
     dirty: Vec<u64>,
     /// The widgets whose `watch` is to be asked.
     watchers: Vec<u32>,
+    /// The widgets that see keys before all others, asked the latest first.
+    previews: Vec<WidgetId>,
     tree_changed: bool,
     keyboard: held::Protocol,
     /// How many updates have run.
@@ -467,6 +470,7 @@ impl<A: App> Ui<A> {
             order: Vec::new(),
             dirty: Vec::new(),
             watchers: Vec::new(),
+            previews: Vec::new(),
             tree_changed: false,
             updates: 0,
             ask_again: false,
@@ -929,6 +933,13 @@ impl<A: App> Ui<A> {
             Some(Box::new(move |event| f(*event.downcast::<W::Event>().ok()?)));
     }
 
+    /// Has `id` see every key first, as [`BarAsk::Key`], for as long as it is on screen.
+    pub(crate) fn preview_keys(&mut self, id: WidgetId) {
+        let store = &self.store;
+        self.previews.retain(|&p| p != id && store.find(p).is_some());
+        self.previews.push(id);
+    }
+
     /// Drops what is said while `f` runs.
     pub fn quietly<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         self.quiet += 1;
@@ -1059,6 +1070,20 @@ impl<A: App> Ui<A> {
             let flags = &mut self.store.slots[index].flags;
             *flags = *flags & !SURVIVES | if survives { SURVIVES } else { 0 };
         }
+    }
+
+    /// Blanks `rect`, cells of the widget `id` that it is about to leave, and has whatever
+    /// lies there painted again in the next frame: for a part of a widget that moves over
+    /// ground it does not paint itself.
+    pub(crate) fn vacate(&mut self, id: WidgetId, rect: Rect) {
+        match self.layer_holding(id) {
+            None => vacate(&mut self.vacated, rect, self.size),
+            Some(layer) => {
+                self.overlays.buf_mut(layer).fill_rect(rect, Cell::EMPTY);
+                self.mark(self.overlays.root(layer) as usize);
+            }
+        }
+        self.needs_layout = true;
     }
 
     /// Lays out again in the next frame: for content that now measures differently.
@@ -1558,6 +1583,8 @@ impl<A: App> Ui<A> {
             return false;
         };
         let slot = &mut self.store.slots[i];
+        // painted over by what is around it, so what it paints around is gone too
+        let wiped = slot.flags & HELD == 0;
         slot.flags = slot.flags & !(DIRTY | HELD) | if off { 0 } else { HELD };
         slot.painted = (area, self.epoch);
         slot.painted_times += 1;
@@ -1569,7 +1596,7 @@ impl<A: App> Ui<A> {
         // painting over its rect erased its children: they come later in the order
         for child in 0..self.store.slots[i].children.len() {
             let child = self.store.slots[i].children[child] as usize;
-            if self.store.slots[child].flags & SURVIVES == 0 {
+            if wiped || self.store.slots[child].flags & SURVIVES == 0 {
                 self.store.slots[child].flags &= !HELD;
                 self.mark(child);
             }
