@@ -394,6 +394,23 @@ Esc, keys, probes, mouse, resize, timers, watches, overlays, layout, painting, c
 presenting, and the frame-rate backpressure.
 
 - The loop sleeps in `poll` on the terminal and a wake pipe until the next timer.
+- While something moves, frames follow one another **at the rate of the screen** the terminal's
+  window is on, each begun at a refresh. That takes a terminal that shares the screen's cells and
+  says when it shows them (Zemes' `Next`); elsewhere it is the app's own rate. When the window moves
+  to another screen the frames follow it. Animations go by the clock, so they last as long at 60 as
+  at 240. Two settings, which may change at any time:
+
+  | | the terminal says when | it doesn't |
+  | --- | --- | --- |
+  | as it comes | the screen's rate, also over one the app set | the app's own |
+  | `ui.follow_screen(false)` | the app's own | the app's own |
+
+  The app's own is `ui.set_frame_rate(Some(30.0))`, and 60 without it.
+- When nobody sees the screen and the terminal says so, animations stand still and only what
+  changed is sent, at most four times a second, whatever the two settings say: somebody may still
+  read it. Input, messages and timers are handled at once as ever. The last change always gets
+  there, and as soon as the screen is seen again it is drawn as it is by then. The app hears
+  nothing of it.
 - The writer is its own thread with a mailbox of one, ported from `FramePresenter`. Waking it
   costs about as much as drawing a small frame, so the loop writes a frame of up to 64 KB itself
   when the thread is idle with nothing queued. It writes without waiting: what the terminal has
@@ -667,7 +684,7 @@ What the two apps do with `App`, and where it is:
 | `IsOpen`, `OverlayAt` | `is_open`, `overlay_at` |
 | `InvalidateAll`, `RequestLayout`, `PasteIntoFocusedInput`, `Stats` | on `Ui` |
 | `ClipboardReader`, `ClipboardWriter`, `ExternalRunner` | `set_clipboard`, `set_runner`, per `Ui` |
-| `ToastPlacement`, `OverlayShadows`, `AnimateOverlays`, `KittyKeyboard`, `KittyGraphics` (`allow_pictures`), target frame rate | settings on `Ui` |
+| `ToastPlacement`, `OverlayShadows`, `AnimateOverlays`, `KittyKeyboard`, `KittyGraphics` (`allow_pictures`), target frame rate (`set_frame_rate`) | settings on `Ui` |
 | `Scheduler` | `after`, `every`, `animate` |
 | `Copy`, clipboard read and write, `Toast`, `BeginDrag`, `ScrollHint` | on `Ui` and `cx.ui` |
 | `SendGraphics`, `GraphicsAvailable`, cell pixel size | `ui.picture`, `ui.video`, `graphics()` |

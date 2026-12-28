@@ -203,6 +203,16 @@ impl<T: Copy> Scheduler<T> {
         next.map(duration)
     }
 
+    /// When the first of the transitions that end does so.
+    pub fn next_end(&self) -> Option<Duration> {
+        let ends = self.running.iter().filter(|r| !r.cancelled).filter_map(|r| {
+            let Kind::Transition { repeat, .. } = r.kind else { return None };
+            let ends = repeat == Repeat::None || r.duration <= 0;
+            ends.then(|| r.start.saturating_add(r.delay).saturating_add(r.duration))
+        });
+        ends.min().map(duration)
+    }
+
     fn earliest(&self) -> Option<i64> {
         self.running
             .iter()
