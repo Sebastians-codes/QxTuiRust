@@ -1461,7 +1461,7 @@ fn run(app: &mut Texts, ui: &mut Ui<Texts>, l: &mut Line) {
             let entries = keys(l.text());
             if let Some(guide) = ui.get_mut(at) {
                 guide.title = title;
-                guide.entries = entries;
+                guide.show(entries);
             }
         }
         "menuof" => {

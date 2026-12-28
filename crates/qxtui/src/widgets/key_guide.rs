@@ -26,7 +26,11 @@ pub struct KeyEntry {
 pub struct KeyGuide {
     /// The keys typed so far, in its frame.
     pub title: String,
-    pub entries: Vec<KeyEntry>,
+    /// Changed through [`KeyGuide::show`], which measures them: a frame lists them without
+    /// reading every one again.
+    entries: Vec<KeyEntry>,
+    /// The widest key, and the widest label with its group's mark, in columns.
+    widest: (i32, i32),
     /// Rows kept free at the bottom of the screen, say for a status line.
     pub bottom_inset: i32,
     /// The widest a label is shown before it is cut short.
@@ -48,6 +52,7 @@ impl KeyGuide {
     pub fn new(title: impl Into<String>, entries: Vec<KeyEntry>) -> Self {
         Self {
             title: title.into(),
+            widest: widest(&entries),
             entries,
             bottom_inset: 0,
             max_label_width: 28,
@@ -55,16 +60,23 @@ impl KeyGuide {
         }
     }
 
+    /// What it lists.
+    pub fn entries(&self) -> &[KeyEntry] {
+        &self.entries
+    }
+
+    /// Lists `entries` from now on, and hands back the ones it listed.
+    pub fn show(&mut self, entries: Vec<KeyEntry>) -> Vec<KeyEntry> {
+        self.widest = widest(&entries);
+        std::mem::replace(&mut self.entries, entries)
+    }
+
     fn laid(&self, screen: Rect) -> Option<Measured> {
         if screen.w < 12 || screen.h < 4 || self.entries.is_empty() {
             return None;
         }
-        let (mut key, mut label) = (1, 1);
-        for entry in &self.entries {
-            key = key.max(width::of_text(&entry.key));
-            let marked = width::of_text(&entry.label).saturating_add(i32::from(entry.group));
-            label = label.max(marked.min(self.max_label_width));
-        }
+        let (key, marked) = self.widest;
+        let (key, label) = (key.max(1), marked.min(self.max_label_width).max(1));
         // a cell of the scene at each side
         let w = screen.w - 2;
         // the key, " → ", the label and a gap to the next column
@@ -83,6 +95,13 @@ impl KeyGuide {
             column,
         })
     }
+}
+
+fn widest(entries: &[KeyEntry]) -> (i32, i32) {
+    entries.iter().fold((0, 0), |(key, label), entry| {
+        let marked = width::of_text(&entry.label).saturating_add(i32::from(entry.group));
+        (key.max(width::of_text(&entry.key)), label.max(marked))
+    })
 }
 
 impl Styled for KeyGuide {}

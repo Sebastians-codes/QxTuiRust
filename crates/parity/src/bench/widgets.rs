@@ -249,7 +249,7 @@ impl Scene for Guided {
         if self.change
             && let Some(guide) = self.ui.get_mut(self.guide)
         {
-            std::mem::swap(&mut guide.entries, &mut self.spare);
+            self.spare = guide.show(std::mem::take(&mut self.spare));
         }
         self.ui.frame(&mut self.app, &mut self.out);
         &self.out

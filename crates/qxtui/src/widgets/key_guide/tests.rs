@@ -85,7 +85,7 @@ fn changing_what_it_lists_replaces_it() {
     let (mut desk, guide) = Desk::open(KeyGuide::new("Space", some(3)));
     let guide = desk.ui.get_mut(guide).expect("the guide is open");
     guide.title = "Space s".into();
-    guide.entries = vec![KeyEntry { key: "f".into(), label: "Find Files".into(), group: false }];
+    guide.show(vec![KeyEntry { key: "f".into(), label: "Find Files".into(), group: false }]);
     desk.frame();
     assert!(desk.find("Space s").is_some());
     assert!(desk.find("f → Find Files").is_some());
