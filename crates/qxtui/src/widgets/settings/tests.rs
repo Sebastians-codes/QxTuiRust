@@ -528,7 +528,8 @@ fn a_draft_in_a_layout_stays_and_answers_again_after_a_change() {
     ui.style_mut(page).expect("added").grow = 1.0;
     let mut rig = Rig::wired(ui, page);
     rig.send(b"\x13");
-    assert_eq!((rig.app.saved, rig.app.cancelled), (1, 0));
+    rig.send(b"\x13");
+    assert_eq!((rig.app.saved, rig.app.cancelled), (1, 0), "once");
     rig.send(b" ");
     rig.send(ESCAPE);
     assert_eq!((rig.app.saved, rig.app.cancelled), (1, 1));
@@ -594,4 +595,57 @@ fn the_row_under_the_pointer_is_lit_apart_from_the_chosen_one() {
     rig.mouse(MouseKind::Motion, 3, other);
     assert_ne!(ground(&rig, other), before);
     assert_ne!(ground(&rig, other), ground(&rig, chosen));
+}
+
+#[test]
+fn a_low_view_keeps_the_lists_value_on_screen() {
+    for (width, height) in [(100, 19), (100, 16), (100, 12), (50, 12)] {
+        let names = (1..=9).map(|i| format!("Theme {i}."));
+        let list = Setting::list("Theme", names, |a: &Editor| a.status, Msg::Pick)
+            .description("Each one shows as you move to it, and Cancel puts the old one back.");
+        let page = SettingsView::new("Settings", vec![SettingsSection::new("All", vec![list])])
+            .draft(|| Msg::Save, || Msg::Cancel);
+        let mut rig = Rig::open(width, height, page);
+        for _ in 0..8 {
+            rig.send(RIGHT);
+            let value = format!("Theme {}.", rig.app.status + 1);
+            assert!(rig.shows(&value), "{width}x{height}: {value}");
+        }
+    }
+}
+
+#[test]
+fn a_long_value_stays_in_its_column() {
+    let long = "a value that is very much longer than its room";
+    for width in [80, 74, 50, 40] {
+        let options = [long, "short"];
+        let choice = Setting::choice("Which", options, |a: &Editor| a.status, Msg::Pick);
+        let section = SettingsSection::new("All", vec![choice]);
+        let mut rig = Rig::open(width, 20, SettingsView::new("Settings", vec![section]));
+        rig.app.status = 0;
+        rig.ui.invalidate(rig.page);
+        rig.frame();
+        let (x, y) = rig.at("›");
+        let row: Vec<char> = rig.row(y).chars().collect();
+        let borders: Vec<usize> = (0..row.len()).filter(|&i| row[i] == '│').collect();
+        let left = borders[borders.len() - 2];
+        let start = row.iter().position(|&c| c == '‹').expect("the other arrow");
+        assert!(start > left && usize::try_from(x).expect("a column") < borders[borders.len() - 1]);
+        assert!(rig.shows("…"), "{width}");
+        for x in 0..=i32::try_from(left).expect("a column") {
+            rig.click((x, y));
+        }
+        assert!(rig.app.picked.is_empty(), "{width}");
+    }
+}
+
+#[test]
+fn the_originals_look_has_no_buttons_for_tab_to_reach() {
+    let mut rig = Rig::open(100, 30, drafted());
+    let mut settings = rig.ui.overlay_settings();
+    settings.original_look = true;
+    rig.ui.set_overlay_settings(settings);
+    rig.frame();
+    rig.send(b"\t\r");
+    assert_eq!((rig.app.saved, rig.app.cancelled), (0, 0));
 }
