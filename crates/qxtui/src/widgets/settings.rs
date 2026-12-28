@@ -685,6 +685,8 @@ impl<A: App> Widget<A> for SettingsView<A> {
     fn mounted(&mut self, cx: &mut Cx<'_, A, SettingsEvent>) {
         let me = cx.ui.me();
         self.over = cx.ui.is_open(me);
+        // shown again, the page is owed its answer again
+        self.answered.set(false);
         cx.ui.focus(me);
     }
 
