@@ -674,3 +674,24 @@ fn the_wheel_where_the_list_was_finds_nothing_after_a_search_without_a_match() {
     }
     rig.mouse(MouseKind::WheelDown, 0, at);
 }
+
+#[test]
+fn a_draft_page_shown_again_answers_again() {
+    let mut ui = Rig::blank(90, 24);
+    let root = ui.root(Container::column());
+    let page = ui.add(root, drafted());
+    ui.style_mut(page).expect("added").grow = 1.0;
+    let mut rig = Rig::wired(ui, page);
+    for shown in 1..=3 {
+        rig.send(ESCAPE);
+        assert_eq!((rig.app.saved, rig.app.cancelled), (shown - 1, shown), "cancel, {shown}");
+        rig.ui.detach(page);
+        rig.ui.attach(root, page);
+        rig.frame();
+        rig.send(b"\x13");
+        assert_eq!((rig.app.saved, rig.app.cancelled), (shown, shown), "save, {shown}");
+        rig.ui.detach(page);
+        rig.ui.attach(root, page);
+        rig.frame();
+    }
+}
