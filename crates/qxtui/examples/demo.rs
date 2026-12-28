@@ -346,6 +346,7 @@ impl App for Demo {
                     self.say("select a note to delete");
                     return;
                 }
+                self.said.clear();
                 let what = match ids.as_slice() {
                     &[one] => self.note(one).map(|n| n.name.clone()).unwrap_or_default(),
                     many => format!("{} notes", many.len()),

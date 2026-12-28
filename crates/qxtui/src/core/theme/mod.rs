@@ -253,6 +253,18 @@ impl Theme {
         })
     }
 
+    /// The background of a text field in an overlay: [`Theme::field`], or where that would
+    /// not show against the overlay's ground, a step off it.
+    pub(crate) fn overlay_field(&self) -> Color {
+        let ground = self.overlay_ground();
+        if let Some(field) = self.field.filter(|&field| field != ground && !field.is_default()) {
+            return field;
+        }
+        let dark = ground.to_rgb().luma() < 128;
+        let toward = if dark { Color::rgb(255, 255, 255) } else { Color::rgb(0, 0, 0) };
+        ground.faded(toward, 0.12)
+    }
+
     /// A near black, or a near white under dark text.
     fn solid_ground(&self) -> Color {
         let dark_ink = !self.text.is_default() && self.text.to_rgb().luma() < 128;

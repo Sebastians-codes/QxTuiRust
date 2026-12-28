@@ -1886,3 +1886,23 @@ fn a_button_of_a_modal_without_a_backdrop_is_quiet_once_the_pointer_has_left() {
     rig.frame();
     assert_eq!(rig.bg(x, y), quiet);
 }
+
+#[test]
+fn a_field_in_an_overlay_stands_out_from_its_ground() {
+    for panel in [Color::DEFAULT, Color::palette(235), Color::rgb(240, 240, 240)] {
+        let (mut rig, _) = Rig::new(40, 14);
+        let mut theme = rig.ui.theme().clone();
+        theme.panel_bg = panel;
+        theme.field = None;
+        rig.ui.set_theme(theme);
+        let mut modal = Modal::new("t").chip("ok");
+        modal.body_rows = 1;
+        let modal = rig.open(modal);
+        let field = rig.ui.add(modal, TextField::new().placeholder("name"));
+        rig.frame();
+        let (x, y) = rig.find("name").unwrap();
+        let (_, chip) = rig.find("ok").unwrap();
+        assert_ne!(rig.bg(x, y), rig.bg(x, chip - 1), "{panel:?}");
+        assert!(rig.ui.get(field).is_some());
+    }
+}

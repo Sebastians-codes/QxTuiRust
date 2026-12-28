@@ -1427,6 +1427,7 @@ impl<A: App> Ui<A> {
             let mut canvas = Canvas::new(cells, rect, clip, &ui.store.theme, &mut hint);
             let view =
                 View { app, store: &ui.store, slot: index, now, intact, watches: true.into() };
+            canvas.overlaid = layer.is_some() && !ui.store.original_look;
             let failed = guarded::<A, ()>(|| widget.paint(&view, &mut canvas)).err();
             if let Some(what) = &failed {
                 paint_error(&mut canvas, widget.name(), what);
