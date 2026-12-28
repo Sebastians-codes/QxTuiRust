@@ -34,6 +34,15 @@ internal static class BenchOverlays
                 s.App.PushOverlay(Box(dim: true));
                 return frame => s.Texts[s.One] = Words[frame % Words.Length];
             });
+            // the same with every label changing: the whole page to dim again
+            Add("flood", s =>
+            {
+                s.App.PushOverlay(Box(dim: true));
+                return frame =>
+                {
+                    for (int i = 0; i < s.Texts.Length; i++) s.Texts[i] = Words[(i + frame) % Words.Length];
+                };
+            });
             Add("move", s =>
             {
                 var box = Box(dim: false);
