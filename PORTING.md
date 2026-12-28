@@ -44,7 +44,7 @@ is designed before this starts.
 | Core/{AppHost, CoreScheduler}: several apps on a thread, the work beside them | core/ui/hosted | scheduler | done; a timer cancelled by an earlier one of its pass stays unrun (DIVERGENCES) |
 | Core/FileWatcher | core/watch | (tests) | done on Linux; elsewhere it cannot be made |
 | Core/DesktopNotify | core/{notify,ui/notice} | (tests) | done; a toast's `desktop` flag and the app-wide one come with the toasts |
-| Overlays, tooltips, context menus, resting (`App.cs`, `ContextMenuPopup`), Widgets/Modal | core/ui/{overlay,menu,tip,rest}, widgets/modal | screen | done but for the press flash and drag auto-scroll and what only a menu bar uses (`PointerAway`, `Sideways`, `AlsoOwns`); the C# tests of toasts, prompt, picker, inline mode, `TreeView` fit and list hints come with those |
+| Overlays, tooltips, context menus, resting (`App.cs`, `ContextMenuPopup`), Widgets/Modal | core/ui/{overlay,menu,tip,rest}, widgets/modal | screen | done but for what only a menu bar uses (`PointerAway`, `Sideways`, `AlsoOwns`); the C# tests of toasts, prompt, picker, inline mode, `TreeView` fit and list hints come with those |
 
 ## 3. Widgets (after 2)
 

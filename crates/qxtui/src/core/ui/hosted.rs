@@ -498,6 +498,9 @@ impl<A: App + 'static, S: 'static> AppHost<A, S> {
         if let Some(lend) = lend {
             std::mem::swap(lend(app), &mut self.state);
         }
+        // beats of a drag's scrolling slept through off every edge are over before the input
+        // that may put it back on one is read
+        ui.pass_drag_beats();
         let done = contained(|| ui.turn(app));
         if let Some(lend) = lend {
             std::mem::swap(lend(app), &mut self.state);
