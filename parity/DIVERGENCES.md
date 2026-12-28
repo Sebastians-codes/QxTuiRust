@@ -559,6 +559,60 @@ look byte for byte; each difference is pinned by a test in `core/ui/overlay/test
   selection to the node pressed. The scripts lose releases only where one node is selected at
   most. Tests: `a_lost_release_is_no_click`, `a_lost_release_narrows_no_selection`.
 
+- **No box until drawn.** An overlay shown again has no box until a frame draws it, so a press
+  before that is beside it; the C# keeps the box it had. The finder scripts draw a frame after
+  `show`. Test: `a_press_beside_a_menu_shown_again_closes_it_before_a_frame_too`. Agreed by the
+  overseer.
+
+## Lists and prompts
+
+`Picker` and `Prompt`. The scripts set `original_look`.
+
+- **Closed before it is heard.** By the time the app hears a prompt's submit or cancel, or a
+  list's pick, the overlay is closed and the focus back, so a handler that moves the focus or
+  opens the next overlay wins. The C# calls a cancelled prompt's `Cancelled` before the focus
+  returns: the scripts have the oracle say it after (`parity/oracle/Screens.cs`, `SayOwed`).
+  Tests: `a_handler_of_a_submit_finds_the_prompt_closed_and_its_focus_wins`,
+  `a_handler_of_a_cancel_finds_the_prompt_closed_and_may_open_the_next`,
+  `a_handler_of_a_pick_finds_the_list_closed_and_its_focus_wins`. Decided by the overseer.
+- **A pick closes the list** (`Widgets/Picker.cs`). The C# leaves that to the app; the port's
+  `stays_open` does the same, and most scripts set it. The others pop the C#'s list in its
+  callback. Tests: `enter_picks_the_row_under_the_cursor_and_esc_picks_nothing`,
+  `a_list_that_stays_open_takes_pick_after_pick_until_the_app_closes_it`. Decided by the
+  overseer.
+- **A click on a scrolled list** (`Widgets/Picker.cs`, `OnMouse`, a C# bug). The C# counts the
+  row from the first item, not the first one in sight. Kept under `original_look`. Test:
+  `a_click_on_a_scrolled_list_picks_the_line_under_the_pointer`. Agreed by the
+  overseer.
+- **A list that gets shorter** (`Widgets/Picker.cs`, a C# bug). The C# leaves the cursor past
+  the last line: none is lit, and Enter picks the last. Kept under `original_look`. Test:
+  `a_list_that_gets_shorter_takes_the_cursor_with_it`. Agreed by the overseer.
+- **Backspace takes a whole character.** The C# takes a UTF-16 unit off the query and can
+  leave half of a pair, which UTF-8 cannot hold. Agreed by the
+  overseer.
+- **The oracle's stand-ins.** The C#'s app moves the focus on a prompt's Enter and Esc ahead
+  of the prompt; the oracle keeps them from it. What is left of a closed list's size glide, or
+  of a closed prompt's click flash, is not counted as animating. Agreed by the
+  overseer.
+
+`Finder` closes before it is heard, as the lists above do, and has no `stays_open`: the C#'s
+closes on every pick too. Its scripts set `original_look`. Agreed by the overseer.
+
+- **A finder off screen runs no spinner.** The C# spins a closed or hidden finder that is
+  still loading. Here nothing wakes the app for a finder nobody sees; the scripts tell the
+  oracle's finder nothing once it is closed. Test: `a_finder_off_screen_runs_no_spinner`. Agreed by the
+  overseer.
+- **A preview overtaken is dropped.** The C# keeps what a preview function that ignores its
+  token answers late; the port caches no answer of a cancelled job. The oracle's preview
+  honours the token. Agreed by the
+  overseer.
+- **What the finder scripts keep apart.** Ranking and a preview, or a search and a preview,
+  finish in either order in the C#: scripts with previews rank on the frame thread, and those
+  with a search and a preview take one key at a time. Rows added to a list long enough to
+  be ranked behind the frame may be ranked within the C#'s same frame or not, so the scripts
+  add none there. Test: `rows_added_from_another_thread_join_the_list_while_it_is_open`. Agreed by the
+  overseer.
+
 ## Tree view
 
 The C# holds the cursor, the anchor and a multiple selection as row numbers (`Widgets/TreeView.cs`,
@@ -576,7 +630,9 @@ selected throughout, wider than the fault needs; flat trees cover several.
   brings nothing back. Tests: `closing_a_folder_takes_what_it_hides_out_of_the_selection`,
   `a_folder_that_hides_all_of_the_selection_is_selected_instead`. Agreed by the overseer.
 - **A node that goes away** hands the cursor, and the anchor, to its next sibling, else the one
-  before, else its parent. Test:
+  before, else its parent, and is no longer selected. In the C# its row stays selected, so
+  whatever node comes into that row is drawn selected, on the selection's background. A script
+  whose reload takes the selected node away selects the first row again. Test:
   `a_node_that_goes_hands_the_cursor_to_the_next_then_the_one_before_then_its_parent`. Agreed by the overseer.
 - **The mark on what a selected folder holds** is there when the folder is scrolled above the
   view, and under a selected folder inside a selected folder. The C# drops it in both. Test:

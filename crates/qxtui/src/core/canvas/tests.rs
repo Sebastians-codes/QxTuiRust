@@ -10,7 +10,7 @@ fn painted(w: i32, h: i32, paint: impl FnOnce(&mut Canvas<'_>)) -> CellBuffer {
 
 fn row(b: &CellBuffer, y: i32) -> String {
     let cells = (0..b.width()).filter_map(|x| b.get(x, y));
-    let line: String = cells.filter(|c| !c.is_pad()).map(Cell::ch).collect();
+    let line: String = cells.filter(|c| !c.is_pad()).map(|c| c.ch()).collect();
     line.trim_end().to_owned()
 }
 

@@ -91,9 +91,13 @@ impl CellBuffer {
         x >= 0 && x < self.width && y >= 0 && y < self.height
     }
 
-    /// The cell at (x, y), if the buffer has one. The clip doesn't limit reading.
-    pub fn get(&self, x: i32, y: i32) -> Option<&Cell> {
-        self.in_bounds(x, y).then(|| &self.cells[self.index(x, y)])
+    /// The cell at (x, y), if the buffer has one, without the colour its underline may have of
+    /// its own: [`underline`](Self::underline) has that. The clip doesn't limit reading.
+    pub fn get(&self, x: i32, y: i32) -> Option<Cell> {
+        let mut cell = self.in_bounds(x, y).then(|| self.cells[self.index(x, y)])?;
+        // written elsewhere, it would take the colour last kept there for its own
+        cell.set_lined(false);
+        Some(cell)
     }
 
     /// The cell at (x, y) to write, if it is in the buffer and inside the clip.
@@ -260,7 +264,7 @@ impl CellBuffer {
     /// start past the edge: it paints nothing.
     pub fn fill_rect(&mut self, rect: Rect, mut cell: Cell) {
         let Some((columns, rows)) = self.paintable(rect) else { return };
-        // the colour of a cell read from a buffer stayed there
+        // the colour of a cell taken out of a buffer stayed there
         cell.set_lined(false);
         let width = self.width as usize;
         self.row_dirty[rows.clone()].fill(true);
@@ -306,8 +310,11 @@ impl CellBuffer {
     /// The colour of the underline at (x, y): the default where it is the text's own, and
     /// outside the buffer.
     pub fn underline(&self, x: i32, y: i32) -> Color {
-        self.get(x, y)
-            .map_or(Color::DEFAULT, |cell| lines::color(&self.lines.colors, cell, self.index(x, y)))
+        if !self.in_bounds(x, y) {
+            return Color::DEFAULT;
+        }
+        let at = self.index(x, y);
+        lines::color(&self.lines.colors, &self.cells[at], at)
     }
 
     /// Writes text at (x, y), cut at the buffer's edges and the clip. Answers the cells written.
@@ -610,11 +617,16 @@ fn refill(cells: &mut [Cell], cell: &Cell) {
 #[inline(always)]
 fn store(cells: &mut [Cell], cell: &Cell) {
     use std::arch::x86_64::{__m128i, _mm_loadu_si128, _mm_storeu_si128};
+    let (blocks, rest) = cells.as_chunks_mut::<4>();
+    rest.fill(*cell);
+    // the sides of a box, one cell wide
+    if blocks.is_empty() {
+        return;
+    }
     let four = [*cell; 4];
     let p = four.as_ptr().cast::<__m128i>();
     // SAFETY: SSE2 is part of every x86_64; four cells are 48 initialised bytes, no padding.
     let held = unsafe { [0, 1, 2].map(|i| _mm_loadu_si128(p.add(i))) };
-    let (blocks, rest) = cells.as_chunks_mut::<4>();
     for block in blocks {
         let p = block.as_mut_ptr().cast::<__m128i>();
         // SAFETY: as above, and `held` is four whole cells.
@@ -624,7 +636,6 @@ fn store(cells: &mut [Cell], cell: &Cell) {
             _mm_storeu_si128(p.add(2), held[2]);
         }
     }
-    rest.fill(*cell);
 }
 
 #[cfg(not(target_arch = "x86_64"))]
@@ -663,7 +674,7 @@ mod tests {
     }
 
     fn at(b: &CellBuffer, x: i32, y: i32) -> Cell {
-        *b.get(x, y).expect("in the buffer")
+        b.get(x, y).expect("in the buffer")
     }
 
     fn rows(b: &CellBuffer) -> String {
@@ -826,8 +837,12 @@ mod tests {
         assert_eq!(line(&b), [false, true, true, true, false, false]);
         // a cell read there is written elsewhere without it, nor does it find what was there
         b.set_underline(Rect::new(0, 1, 6, 1), Color::rgb(0, 0, 255));
-        b.fill_rect(Rect::new(0, 1, 6, 1), at(&b, 1, 0));
-        assert_eq!((at(&b, 0, 1).ch(), b.underline(0, 1)), ('b', Color::DEFAULT));
+        let (read, taken) = (at(&b, 1, 0), *b.get_mut(1, 0).unwrap());
+        *b.get_mut(5, 1).unwrap() = read;
+        b.fill_rect(Rect::new(0, 1, 5, 1), taken);
+        for x in [0, 5] {
+            assert_eq!((at(&b, x, 1).ch(), b.underline(x, 1)), ('b', Color::DEFAULT));
+        }
         b.fill_rect(Rect::new(2, 0, 1, 1), cell('x', 7));
         assert_eq!(line(&b), [false, true, false, true, false, false]);
         b.set_underline(Rect::new(0, 0, 2, 1), Color::DEFAULT);
@@ -904,8 +919,9 @@ mod tests {
                         lined[n].blank_written();
                     }
                     _ => {
+                        let read = lined[1 - n].get(rect.w, rect.h).unwrap_or(cell('y', 3));
                         if let Some(at) = lined[n].get_mut(rect.x, rect.y) {
-                            *at = cell('y', 3);
+                            *at = read;
                             *plain[n].get_mut(rect.x, rect.y).unwrap() = Cell::EMPTY;
                         }
                     }

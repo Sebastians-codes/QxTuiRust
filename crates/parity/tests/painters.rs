@@ -184,7 +184,7 @@ impl State {
         };
         (0..self.b.height()).any(|cy| {
             (1..self.b.width()).any(|cx| {
-                self.b.get(cx, cy).is_some_and(Cell::is_pad)
+                self.b.get(cx, cy).is_some_and(|c| c.is_pad())
                     && border(&mut self.b, cx - 1, cy) != border(&mut self.b, cx, cy)
             })
         })

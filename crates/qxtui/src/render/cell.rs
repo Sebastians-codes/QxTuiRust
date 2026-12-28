@@ -56,13 +56,17 @@ impl std::ops::BitOr for Style {
 /// One cell. Two cells are equal exactly when their 12 bytes are: there is no padding.
 ///
 /// An underline of its own colour is too rare to have room in every cell: its buffer keeps the
-/// colour ([`CellBuffer::set_underline`]), and the cell only says that there is one. So a cell
-/// copied elsewhere by hand comes without it; [`CellBuffer::blit_from`] and
-/// [`CellBuffer::move_rows`] take it along.
+/// colour ([`CellBuffer::set_underline`]), and the cell only says that there is one.
+/// [`CellBuffer::blit_from`] and [`CellBuffer::move_rows`] take it along, and a cell read with
+/// [`CellBuffer::get`] comes without it. One copied out of [`CellBuffer::get_mut`] or the slices
+/// of all cells still says so: where it is written, a colour kept there before shows until
+/// `set_underline` gives the place its own, or none.
 ///
 /// [`CellBuffer::set_underline`]: super::CellBuffer::set_underline
 /// [`CellBuffer::blit_from`]: super::CellBuffer::blit_from
 /// [`CellBuffer::move_rows`]: super::CellBuffer::move_rows
+/// [`CellBuffer::get`]: super::CellBuffer::get
+/// [`CellBuffer::get_mut`]: super::CellBuffer::get_mut
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct Cell {

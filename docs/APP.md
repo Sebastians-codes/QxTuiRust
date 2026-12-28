@@ -270,7 +270,9 @@ All ported from `App.cs` as it is, rule for rule, since parity is whole screens:
   `ui.close(id)` (destroy) or `ui.hide(id)` (keep, `ui.show(id)` opens it again). What it does
   as an overlay (hides the base, closes on a press beside it, shadow, entrance, raising) the
   widget says in `overlay()`, its box in `overlay_box`, its body's place in `body_rect`.
-  Closing puts focus back where it was. A focused widget inside an overlay hears a key before
+  Closing puts focus back where it was. A widget that closes itself over an answer (`Prompt`,
+  `Picker`, `Finder`) does so before the app hears it: the overlay is gone and the focus back,
+  so a handler that moves the focus or opens the next overlay wins. A focused widget inside an overlay hears a key before
   that overlay does; a dimming or clearing modal takes all that is left, so nothing behind it
   hears one. A clearing one freezes the painting below; under a dimming one the page goes on
   painting, faint; a floating card passes on the keys it has no use
