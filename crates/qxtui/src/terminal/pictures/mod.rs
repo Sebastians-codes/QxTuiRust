@@ -35,7 +35,7 @@ use memory::Files;
 pub use state::Ask;
 use state::State;
 #[cfg(test)]
-pub use state::cells::Step;
+pub use state::cells::{Beat, Step};
 
 /// The protocol's name, as programs ask for it and terminals answer.
 pub const NAME: &str = "zemes";
@@ -180,7 +180,7 @@ impl Shared {
 }
 
 /// Nanoseconds on the clock both sides of a connection know.
-fn monotonic() -> u64 {
+pub fn monotonic() -> u64 {
     let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
     now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
 }
@@ -204,6 +204,12 @@ impl Pictures {
     #[cfg(test)]
     pub fn step(&self) -> Step {
         self.0.state().step()
+    }
+
+    /// What was heard of the screen's refreshes, and whether nobody sees it.
+    #[cfg(test)]
+    pub fn heard(&self) -> (Option<Beat>, bool) {
+        self.0.state().heard()
     }
 
     /// How often the connection's thread has looked for something to do.
