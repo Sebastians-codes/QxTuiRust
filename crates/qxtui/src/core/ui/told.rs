@@ -7,6 +7,7 @@ use crate::terminal::caps;
 
 /// Asks whether the terminal reports the mouse in pixels (DECRQM of mode 1016).
 const ASK: &[u8] = b"\x1b[?1016$p";
+const PIXELS_ON: &[u8] = b"\x1b[?1016h";
 /// Switches to pixels; the question behind it marks where in the input the pixels begin.
 const PIXELS: &[u8] = b"\x1b[?1016h\x1b[?1016$p";
 /// Back to cells, with two questions behind it: a terminal that doesn't know the first answers
@@ -47,11 +48,13 @@ impl<A: App> Ui<A> {
         if !host.told.pixels && host.told.asked && host.parser.pixel_mouse_supported() == Some(true)
         {
             host.told.pixels = true;
-            // one that was in pixels already has nothing left to switch
-            if !host.parser.in_pixels() {
+            // one that says it is in pixels already has nothing left to switch
+            if host.parser.in_pixels() {
+                host.presenter.submit_control(PIXELS_ON);
+            } else {
                 host.parser.mouse_unsure();
+                host.presenter.submit_control(PIXELS);
             }
-            host.presenter.submit_control(PIXELS);
         }
         if !host.told.named
             && let Some(name) = host.parser.terminal_name()
@@ -67,6 +70,10 @@ impl<A: App> Ui<A> {
 
     /// The window changed size, and the cells may have with it: reports wait for the answers.
     pub(super) fn ask_cell_size(&mut self) {
+        // one that never gave a size has none that could be out of date
+        if self.cell_pixels().w == 0 {
+            return;
+        }
         let Some(host) = &mut self.host else { return };
         host.presenter.submit_control(SIZES);
         if host.told.pixels {

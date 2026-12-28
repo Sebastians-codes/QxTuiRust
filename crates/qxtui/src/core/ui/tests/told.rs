@@ -190,7 +190,7 @@ fn a_resize_in_cells_holds_nothing_back() {
     let mut rig = Rig::plain();
     rig.term.resize(Size::new(64, 32));
     rig.turn();
-    assert_eq!(rig.wrote("\x1b[16t"), 2, "at entering and at the resize");
+    assert_eq!(rig.wrote("\x1b[16t"), 1, "at entering: no size was told that could change");
     assert_eq!(rig.wrote(ASK), 0);
     assert_eq!(rig.press(11, 6), Some((10, 5, -1, -1)));
 }
