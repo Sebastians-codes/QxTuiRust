@@ -68,9 +68,16 @@ impl<A: App> Ui<A> {
         }
     }
 
-    /// When the next timer is due, on the `Ui`'s clock.
+    /// When [`Ui::turn`] next has something to do by time alone, on the `Ui`'s clock: a
+    /// timer, the pointer's rest, a drag held at an edge, or a resize that has settled.
     pub fn next_deadline(&self) -> Option<Duration> {
-        self.timers.next_deadline()
+        let due = [
+            self.timers.next_deadline(),
+            self.rest_deadline(),
+            self.drag_scroll_deadline(),
+            self.settle_at,
+        ];
+        due.into_iter().flatten().min()
     }
 
     /// Whether a transition runs, or an overlay is growing open or folding shut: every frame
@@ -100,7 +107,7 @@ impl<A: App> Ui<A> {
     /// Ends what belongs to widgets that are gone.
     pub(super) fn forget_timers(&mut self) {
         let mut flashing = std::mem::take(&mut self.store.flashing);
-        flashing.retain(|&(id, _)| self.store.find(id).is_some());
+        flashing.retain(|&id| self.store.find(id).is_some());
         self.store.flashing = flashing;
         let (store, listed) = (&self.store, &mut self.listed);
         let gone = |id: WidgetId| store.find(id).is_none();
@@ -144,9 +151,7 @@ impl<A: App> Ui<A> {
                     self.invalidate(id);
                 }
                 if self.timers.ending() {
-                    let now = self.timers.clock.now();
-                    // a later click has its own end
-                    self.store.flashing.retain(|&(held, until)| held != id || until > now);
+                    self.store.flashing.retain(|&held| held != id);
                 }
             }
             (Due::Listed(place), Step::Cycle(cycle)) => {
@@ -202,10 +207,11 @@ impl<A: App> Ui<A> {
         if self.store.find(id).is_none() {
             return;
         }
-        let until = self.timers.clock.now() + FLASH;
-        match self.store.flashing.iter_mut().find(|(held, _)| *held == id) {
-            Some(flash) => flash.1 = until,
-            None => self.store.flashing.push((id, until)),
+        if self.store.flashing.contains(&id) {
+            // only the latest click's end lets go
+            self.timers.cancel_if(|due| matches!(due, Due::Flash(held) if held == id));
+        } else {
+            self.store.flashing.push(id);
         }
         self.invalidate(id);
         let transition = Transition { duration: FLASH, ..Transition::default() };

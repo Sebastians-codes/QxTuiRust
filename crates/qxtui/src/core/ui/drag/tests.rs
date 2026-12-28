@@ -287,6 +287,29 @@ fn a_drag_off_every_edge_wakes_nothing_and_the_beats_it_slept_through_are_over()
 }
 
 #[test]
+fn a_new_interval_is_for_the_next_drag() {
+    let mut rig = Rig::new();
+    rig.pick_up();
+    rig.hold(14, 3);
+    assert_eq!(rig.pass(7000), ["scroll b 1", "over b 4,3"]);
+    rig.ui.set_drag_scroll_interval(Duration::from_millis(700));
+    assert_eq!(rig.pass(70), ["scroll b 1", "over b 4,3"]);
+    rig.send(MouseKind::Release, 0, 14, false);
+    rig.pick_up();
+    rig.hold(14, 3);
+    assert_eq!(rig.pass(699), Vec::<String>::new());
+    assert_eq!(rig.pass(1), ["scroll b 1", "over b 4,3"]);
+}
+
+#[test]
+fn the_loops_deadline_covers_a_drag_at_an_edge() {
+    let mut rig = Rig::new();
+    rig.pick_up();
+    rig.hold(14, 3);
+    assert_eq!(rig.ui.next_deadline(), at(70));
+}
+
+#[test]
 fn a_zero_interval_scrolls_nothing() {
     let mut rig = Rig::new();
     rig.ui.set_drag_scroll_interval(Duration::ZERO);

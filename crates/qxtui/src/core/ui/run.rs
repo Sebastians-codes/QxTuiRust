@@ -214,13 +214,7 @@ impl<A: App> Ui<A> {
         if self.frames_follow() || self.ask_again || keys {
             return Some(Duration::ZERO);
         }
-        let due = [
-            self.next_deadline(),
-            self.rest_deadline(),
-            self.settle_at,
-            self.drag_scroll_deadline(),
-        ];
-        let due = due.into_iter().flatten().min();
+        let due = self.next_deadline();
         let now = self.timers.clock.now();
         let mut due = due.map(|at| at.saturating_sub(now).max(Duration::from_millis(1)));
         if self.live_poll && self.watching() {

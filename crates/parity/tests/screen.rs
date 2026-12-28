@@ -655,9 +655,7 @@ fn port(script: &Script) -> Reply {
                 ui.turn(&mut app);
                 ui.drain();
                 // a drag of the original's has its timer all along, the port's only at an edge
-                // and the port keeps the pointer's rest apart from its other timers
-                let due = [ui.next_deadline(), ui.rest_deadline()].into_iter().flatten().min();
-                let next = match due {
+                let next = match ui.next_deadline() {
                     _ if ui.drag().is_some() => "drag".into(),
                     Some(at) => at.as_millis().to_string(),
                     None => "-".into(),
@@ -913,7 +911,7 @@ impl Gen {
                     }
                 }
             }
-            19 => format!("tick {}\nframe", self.rng.pick(&[1, 60, 119, 120, 500])),
+            19 => format!("tick {}", self.rng.pick(&[1, 60, 119, 120, 500])),
             _ => "frame".into(),
         })
     }
@@ -1038,8 +1036,7 @@ impl Gen {
                 lines.push(Self::said(&Self::report(at, button + mods, true)));
                 // a second click in the same place
                 if self.rng.one_in(4) {
-                    let ms = self.rng.pick(&[0, 100, 200, 449, 450, 600]);
-                    lines.push(format!("tick {ms}\nframe"));
+                    lines.push(format!("tick {}", self.rng.pick(&[0, 100, 200, 449, 450, 600])));
                     lines.push(Self::said(&Self::report(at, button, false)));
                     lines.push(Self::said(&Self::report(at, button, true)));
                 }

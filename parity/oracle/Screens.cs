@@ -59,6 +59,9 @@ internal static class Screens
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_entering")]
     private static extern ref Dictionary<Widget, float> Entering(App app);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_resizeSettleAt")]
+    private static extern ref TimeSpan? ResizeSettleAt(App app);
+
     private sealed record Do(string Line);
 
     private sealed class Probe : Widget
@@ -563,8 +566,10 @@ internal static class Screens
         {
             App.RunFrame();
             // the drag's timer runs all along here, in the port only at an edge
+            // a resize settling is a frame due too, which the original keeps apart from its timers
+            var due = new[] { App.Scheduler.NextDiscreteDeadline(), ResizeSettleAt(App) }.Min();
             var next = App.Drag is not null ? "drag"
-                : App.Scheduler.NextDiscreteDeadline() is { } at ? $"{(long)at.TotalMilliseconds}" : "-";
+                : due is { } at ? $"{(long)at.TotalMilliseconds}" : "-";
             Say($"next {next} animating {(Animating() ? 1 : 0)}");
             r.Add(_log.ToString());
             r.Add(_desk.Terminal.Written.WrittenSpan);

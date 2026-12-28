@@ -130,6 +130,8 @@ impl Drag {
 #[derive(Clone, Copy)]
 pub(super) struct AutoScroll {
     every: Duration,
+    /// For the next drag: the beats of this one are counted in `every`.
+    next: Duration,
     /// When the drag began, and the last beat dealt with.
     from: Duration,
     heard: i64,
@@ -140,7 +142,7 @@ pub(super) struct AutoScroll {
 impl Default for AutoScroll {
     fn default() -> Self {
         let every = Duration::from_millis(70);
-        Self { every, from: Duration::ZERO, heard: 0, hit: None }
+        Self { every, next: every, from: Duration::ZERO, heard: 0, hit: None }
     }
 }
 
@@ -159,7 +161,8 @@ impl<A: App> Ui<A> {
         self.dragging = true;
         self.drag_serial = self.drag_serial.wrapping_add(1);
         let now = self.timers.clock.now();
-        self.drag_scroll = AutoScroll { from: now, heard: 0, hit: None, ..self.drag_scroll };
+        let next = self.drag_scroll.next;
+        self.drag_scroll = AutoScroll { every: next, next, from: now, heard: 0, hit: None };
         let lifted = data.lift.and_then(|lift| self.lift_cells(lift));
         self.overlays.changed = true;
         self.store.drag = Some(Drag {
@@ -250,9 +253,10 @@ impl<A: App> Ui<A> {
         self.give_back(app, drag);
     }
 
-    /// How often a drag held at an edge scrolls; zero: it doesn't.
+    /// How often a drag held at an edge scrolls; zero: it doesn't. A running drag keeps the
+    /// beat it began with.
     pub fn set_drag_scroll_interval(&mut self, every: Duration) {
-        self.drag_scroll.every = every;
+        self.drag_scroll.next = every;
     }
 
     /// Beats of the scrolling passed since the drag began.
@@ -284,7 +288,7 @@ impl<A: App> Ui<A> {
 
     /// When the drag next asks for a scroll: only while it is held at an edge.
     pub(super) fn drag_scroll_deadline(&self) -> Option<Duration> {
-        let AutoScroll { every, from, heard, hit } = self.drag_scroll;
+        let AutoScroll { every, from, heard, hit, .. } = self.drag_scroll;
         if !self.dragging || every.is_zero() {
             return None;
         }

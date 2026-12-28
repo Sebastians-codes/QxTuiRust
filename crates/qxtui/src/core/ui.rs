@@ -204,8 +204,8 @@ pub(crate) struct Store<A: App> {
     /// Under the pointer, and held down by a button. May be stale.
     pub(crate) hovered: Option<WidgetId>,
     pub(crate) pressed: Option<WidgetId>,
-    /// Those showing the pushed-down look after a click, and until when.
-    pub(crate) flashing: Vec<(WidgetId, Duration)>,
+    /// Those showing the pushed-down look after a click.
+    pub(crate) flashing: Vec<WidgetId>,
     pub(crate) keys: KeyboardState,
     /// Out while a handler is handed it.
     pub(crate) drag: Option<Drag>,

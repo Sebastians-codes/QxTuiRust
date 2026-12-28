@@ -582,7 +582,7 @@ impl<'a, A: App> View<'a, A> {
     /// been clicked ([`Ui::flash_pressed`]).
     pub fn pressed(&self) -> bool {
         let me = self.store.id(self.slot);
-        self.store.pressed == Some(me) || self.store.flashing.iter().any(|&(id, _)| id == me)
+        self.store.pressed == Some(me) || self.store.flashing.contains(&me)
     }
 
     /// Whether the widget has the keyboard.

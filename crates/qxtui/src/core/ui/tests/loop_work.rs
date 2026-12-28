@@ -271,6 +271,17 @@ fn a_second_flash_lasts_from_itself_and_a_key_can_ask_for_one() {
 }
 
 #[test]
+fn a_flash_ends_though_its_last_frame_falls_between_the_schedulers_steps() {
+    let (mut b, id) = pushed(false);
+    b.ui.clock_mut().advance(Duration::from_nanos(150));
+    b.ui.flash_pressed(id);
+    b.pass(Duration::from_nanos(119_999_950));
+    assert!(!b.ui.animating());
+    b.pass(MS);
+    assert_eq!(b.row(0), "-   ");
+}
+
+#[test]
 fn a_click_that_takes_its_widget_away_starts_no_flash() {
     let (mut b, _) = pushed(true);
     quick_click(&mut b);
