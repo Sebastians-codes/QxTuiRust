@@ -1418,7 +1418,9 @@ impl Gen {
             }
             15 => {
                 let at = self.pick(|_| true)?;
-                format!("collapse {at} {}", u8::from(self.rng.one_in(2)))
+                // until the next frame the original scrolls what was just collapsed, should a beat
+                // come first (parity/DIVERGENCES.md)
+                format!("collapse {at} {}\nframe", u8::from(self.rng.one_in(2)))
             }
             16 | 17 => {
                 let at = self.pick(|_| true)?;
@@ -2023,7 +2025,7 @@ fn fields_and_trees_take_keys_and_mouse_as_the_csharp_ones_do() {
     for _ in 0..2500 {
         g.made = vec![Made::new(None, 1)];
         g.size = (g.rng.range(4, 40), g.rng.range(2, 12));
-        // something to drag onto the trees, which then have no folders
+        // flat trees are where a gesture may come up anywhere, a drop on them too
         g.flat = g.rng.one_in(3);
         g.homing = !g.flat;
         let mut script = Script::new("screen");
@@ -2042,12 +2044,10 @@ fn fields_and_trees_take_keys_and_mouse_as_the_csharp_ones_do() {
             let lines = g.add_typed(kind);
             push(&mut script, lines);
         }
-        if g.flat {
-            let lines = g.control();
-            push(&mut script, lines);
-            // a source of drags that keeps the pointer
-            script.push(format!("flags {} {}", g.made.len() - 1, 64 + 4 + 2));
-        }
+        // a source of drags that keeps the pointer, to drag over the trees
+        let lines = g.control();
+        push(&mut script, lines);
+        script.push(format!("flags {} {}", g.made.len() - 1, 64 + 4 + 2));
         script.push("frame");
         for _ in 0..24 {
             if let Some(lines) = g.editing_step() {
