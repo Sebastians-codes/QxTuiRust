@@ -2580,7 +2580,7 @@ fn halved(want: &mut Vec<u8>, got: &[u8]) {
         if got[at] == b'?' {
             let wide = ["你", "好"].iter().find(|wide| want[at..].starts_with(wide.as_bytes()));
             if let Some(wide) = wide {
-                want.splice(at..at + wide.len(), [b'?']);
+                want.splice(at..at + wide.len(), *b"?");
             }
         }
         at += 1;

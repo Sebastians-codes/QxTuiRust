@@ -7,7 +7,7 @@ use crate::core::theme::ThemeRole;
 use crate::core::{
     App, BarAsk, ContextMenu, Cx, Flags, Id, MenuItem, Styled, Ui, View, Widget, WidgetId,
 };
-use crate::render::text::ellipsize;
+use crate::render::text::ellipsized;
 use crate::render::{TextStyle, width};
 use crate::terminal::{Key, KeyEvent, KeyKind, MouseEvent, MouseKind};
 use crate::{Color, Point, Rect, Size};
@@ -449,11 +449,12 @@ impl<A: App> Widget<A> for MenuBar<A> {
             return;
         }
         // " ⌕ " before the label, a space after
-        let label = ellipsize(label, w - 4);
-        let at = x + (w - width::of_text(&label) - 2) / 2;
+        let (head, tail) = ellipsized(label, w - 4);
+        let at = x + (w - width::of_text(head) - width::of_text(tail) - 2) / 2;
         canvas.text(at, 0, "⌕ ", look(dim));
         let fg = if self.hover_search { title_fg } else { text };
-        canvas.text(at + 2, 0, &label, look(fg));
+        let written = canvas.text(at + 2, 0, head, look(fg));
+        canvas.text(at + 2 + written, 0, tail, look(fg));
     }
 
     fn mouse(&mut self, cx: &mut Cx<'_, A, BarEvent>, event: &MouseEvent) -> bool {

@@ -8,14 +8,27 @@ use super::{grapheme, width};
 /// is never cut, neither a wide one nor a flag's half nor a joined emoji: a terminal draws the
 /// lone half wider than it counts here, and everything after it shifts.
 pub fn ellipsize(text: &str, max_width: i32) -> Cow<'_, str> {
+    match ellipsized(text, max_width) {
+        (head, "") => Cow::Borrowed(head),
+        ("", tail) => Cow::Borrowed(tail),
+        (head, tail) => {
+            // sized once, without the formatting machinery
+            let mut cut = String::with_capacity(head.len() + tail.len());
+            cut.push_str(head);
+            cut.push_str(tail);
+            Cow::Owned(cut)
+        }
+    }
+}
+
+/// [`ellipsize`] in two pieces, to be written one after the other: for a frame that must not
+/// allocate.
+pub(crate) fn ellipsized(text: &str, max_width: i32) -> (&str, &'static str) {
     if max_width <= 0 {
-        return Cow::Borrowed("");
+        return ("", "");
     }
     if width::of_text(text) <= max_width {
-        return Cow::Borrowed(text);
-    }
-    if max_width == 1 {
-        return Cow::Borrowed("…");
+        return (text, "");
     }
     let (mut used, mut end) = (0, 0);
     while end < text.len() {
@@ -27,11 +40,7 @@ pub fn ellipsize(text: &str, max_width: i32) -> Cow<'_, str> {
         }
         end = next;
     }
-    // sized once, without the formatting machinery
-    let mut cut = String::with_capacity(end + '…'.len_utf8());
-    cut.push_str(&text[..end]);
-    cut.push('…');
-    Cow::Owned(cut)
+    (&text[..end], "…")
 }
 
 /// Exactly `width` columns: ellipsized when longer, padded with blanks when shorter, on the
