@@ -95,6 +95,8 @@ pub trait App: Sized + 'static {
 /// How long the terminal has to hold still after a resize before the screen is sent once more:
 /// terminals may apply their own grid change after reporting the new size.
 const RESIZE_SETTLE: Duration = Duration::from_millis(120);
+/// How many frames a second follow one another where nobody says otherwise.
+const FRAME_RATE: f64 = 60.0;
 
 /// No slot, or no place in the paint order.
 const NONE: u32 = u32::MAX;
@@ -367,6 +369,9 @@ pub struct Ui<A: App> {
     /// Whether [`Ui::run`] wakes every 250 ms to ask the widgets on screen that have a
     /// [`Widget::watch`], for values that another thread changes without a word.
     pub live_poll: bool,
+    /// Frames a second, where no screen says it.
+    frame_rate: f64,
+    follows_screen: bool,
     /// A change the writer had no room for yet: it goes with a later frame.
     unsent: bool,
     settle_at: Option<Duration>,
@@ -511,6 +516,8 @@ impl<A: App> Ui<A> {
             runner: None,
             quitting: false,
             live_poll: true,
+            frame_rate: FRAME_RATE,
+            follows_screen: true,
             unsent: false,
             settle_at: None,
             stack: Vec::new(),
@@ -1141,6 +1148,23 @@ impl<A: App> Ui<A> {
         self.renderer.hardware_scroll = on;
     }
 
+    /// How many frames a second follow one another while something moves: 60 for `None`, and for
+    /// what is no rate. It counts from the next frame on, and only where the terminal doesn't
+    /// say how often its screen shows one, or [`Ui::follow_screen`] is off.
+    pub fn set_frame_rate(&mut self, rate: Option<f64>) {
+        let rate = rate.filter(|rate| *rate > 0.0 && rate.is_finite());
+        self.frame_rate = rate.unwrap_or(FRAME_RATE);
+        if let Some(pacer) = self.host.as_mut().and_then(|host| host.pacer.as_mut()) {
+            pacer.set_target(self.frame_rate);
+        }
+    }
+
+    /// Whether frames follow the refreshes of the screen the terminal is on, where it says when
+    /// they are; they do unless this says no. That goes before a rate of the app's own.
+    pub fn follow_screen(&mut self, follow: bool) {
+        self.follows_screen = follow;
+    }
+
     /// The terminal's size, which the next frame takes on. Below one cell counts as one.
     pub fn resize(&mut self, width: i32, height: i32) {
         self.size = Size::new(width.max(1), height.max(1));
@@ -1151,6 +1175,9 @@ impl<A: App> Ui<A> {
     /// The clock frames are timed by: a test sets a virtual one.
     pub fn set_clock(&mut self, clock: Clock) {
         self.timers.clock = clock;
+        if let Some(host) = &mut self.host {
+            host.set_clock(clock);
+        }
     }
 
     pub fn clock_mut(&mut self) -> &mut Clock {
@@ -1306,13 +1333,16 @@ impl<A: App> Ui<A> {
 
     /// The rest of a frame, after what came from outside has been handled.
     fn compose(&mut self, app: &mut A, out: &mut Vec<u8>) -> RenderResult {
-        if std::mem::take(&mut self.resized) {
+        let now = self.timers.clock.now();
+        let due = self.settle_at.is_some_and(|at| now >= at);
+        let held = !due && self.host.as_ref().is_some_and(|host| host.holds_back(now));
+        if !held && std::mem::take(&mut self.resized) {
             // every cell starts over: keeping what overlaps would keep what widgets on their
             // way had painted over each other
             self.take_size();
-            self.settle_at = Some(self.timers.clock.now() + RESIZE_SETTLE);
+            self.settle_at = Some(now + RESIZE_SETTLE);
         }
-        let settled = self.settle_at.is_some_and(|at| self.timers.clock.now() >= at);
+        let settled = self.settle_at.is_some_and(|at| now >= at);
         if settled {
             self.settle_at = None;
         }
@@ -1321,6 +1351,12 @@ impl<A: App> Ui<A> {
         self.follow_pictures();
         self.rest_due(app);
         self.overlays.tick(self.timers.clock.now());
+        if held {
+            self.settle(app);
+            // whatever this turn did may show in a watch
+            self.ask_again = !self.watchers.is_empty();
+            return RenderResult::default();
+        }
         if self.tree_changed {
             self.rebuild_order();
         }
@@ -1355,7 +1391,7 @@ impl<A: App> Ui<A> {
         if painted || laid_out || settled || changed || self.unsent || due {
             let cells = self.overlays.composed().unwrap_or(&mut self.base);
             let sent = match &mut self.host {
-                Some(host) => host.show(&mut self.renderer, cells, out),
+                Some(host) => host.show(&mut self.renderer, cells, out, now),
                 None => Some(self.renderer.render(cells, out, false)),
             };
             self.unsent = sent.is_none();
