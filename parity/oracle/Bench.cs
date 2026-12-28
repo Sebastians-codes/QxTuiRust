@@ -33,6 +33,9 @@ public static class Bench
     /// the clock has stopped, and hashed like what the step wrote.</summary>
     public static Step? Shown;
 
+    /// <summary>Set by a scene with <see cref="LinedBlanks"/>' stand-ins in what it writes.</summary>
+    public static bool StandIns;
+
     /// <summary>name, frames to warm up, frames to time → "p50ns p99ns meanns bytes hash allocated".</summary>
     public static int Run(string[] args)
     {
@@ -65,12 +68,12 @@ public static class Bench
             {
                 body = body[..^park.Length];
                 bytes += body.Length + (synced ? end.Length : 0);
-                foreach (byte b in body) hash = (hash ^ b) * 0x100000001b3;
+                foreach (byte b in body) hash = (hash ^ Drawn(b)) * 0x100000001b3;
                 if (synced) foreach (byte b in end) hash = (hash ^ b) * 0x100000001b3;
                 continue;
             }
             bytes += wrote.Length;
-            foreach (byte b in wrote) hash = (hash ^ b) * 0x100000001b3;
+            foreach (byte b in wrote) hash = (hash ^ Drawn(b)) * 0x100000001b3;
         }
         allocated = GC.GetTotalAllocatedBytes(true) - allocated;
         double ns = 1e9 / Stopwatch.Frequency;
@@ -79,6 +82,8 @@ public static class Bench
         Console.WriteLine($"{(long)(times[frames / 2] * ns)} {(long)(times[frames * 99 / 100] * ns)} {(long)mean} {bytes} {hash:x16} {allocated / frames}");
         return 0;
     }
+
+    private static byte Drawn(byte b) => StandIns ? LinedBlanks.Shown(b) : b;
 
     /// <summary>The generator both sides draw from (xorshift64*).</summary>
     public struct Rng(ulong seed)

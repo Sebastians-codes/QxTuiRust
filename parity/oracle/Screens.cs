@@ -1675,7 +1675,8 @@ internal static class Screens
                 : due is { } at ? $"{(long)at.TotalMilliseconds}" : "-";
             Say($"next {next} animating {(Animating() ? 1 : 0)}");
             r.Add(_log.ToString());
-            r.Add(_desk.Terminal.Written.WrittenSpan);
+            r.Add(LinedBlanks.Shown(_desk.Terminal.Written));
+            LinedBlanks.Unmark(App.Back);
             r.Add(Buffers.Dump(App.Back));
             _log.Clear();
             _desk.Terminal.Written.ResetWrittenCount();
