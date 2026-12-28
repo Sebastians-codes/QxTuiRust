@@ -17,6 +17,8 @@ use crate::{Color, Point, Rect};
 #[derive(Default)]
 struct Shell {
     said: Vec<String>,
+    /// Every place the keyboard was said to have gone, in order.
+    keyboard: Vec<Option<WidgetId>>,
 }
 
 impl App for Shell {
@@ -24,6 +26,10 @@ impl App for Shell {
 
     fn update(&mut self, _ui: &mut Ui<Self>, msg: String) {
         self.said.push(msg);
+    }
+
+    fn focus_changed(&mut self, _ui: &mut Ui<Self>, to: Option<WidgetId>) {
+        self.keyboard.push(to);
     }
 
     fn on_key(&mut self, _ui: &mut Ui<Self>, key: &KeyEvent) {
@@ -1202,10 +1208,16 @@ fn a_reattach_that_takes_a_hint_away_gives_the_keyboard_back() {
     rig.rest();
     assert_eq!(rig.ui.overlay_count(), 1);
     rig.ui.blur();
+    rig.frame();
+    rig.app.keyboard.clear();
 
     rig.ui.reattach();
 
     assert_eq!(rig.ui.focused(), Some(rig.under));
+    // the terminal is entered first and the app told after
+    assert!(rig.app.keyboard.is_empty());
+    rig.frame();
+    assert_eq!(rig.app.keyboard, [Some(rig.under)]);
 }
 
 #[test]
