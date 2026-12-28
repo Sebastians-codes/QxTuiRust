@@ -21,6 +21,8 @@ pub struct Painter {
     readback: Option<Readback>,
     /// The cards that showed buffers this one could draw into.
     good: Vec<Option<u64>>,
+    /// Breaks a rule on purpose: frames are said to be done while the card is still at them.
+    pub early: bool,
     gpu: Arc<Gpu>,
 }
 
@@ -41,7 +43,7 @@ struct Readback {
 
 impl Painter {
     pub fn new(gpu: &Arc<Gpu>) -> Self {
-        Self { ring: None, readback: None, good: Vec::new(), gpu: gpu.clone() }
+        Self { ring: None, readback: None, good: Vec::new(), early: false, gpu: gpu.clone() }
     }
 
     /// Has the card draw a frame and shows it: in the terminal's own buffer, or by way of
@@ -63,8 +65,8 @@ impl Painter {
                     return Ok(None);
                 }
                 Ok(Some(match self.draw(frame.buffer(), draw)? {
-                    Some(done) => frame.show_when(done, changed),
-                    None => frame.show(changed),
+                    Some(done) if !self.early => frame.show_when(done, changed),
+                    _ => frame.show(changed),
                 }))
             }
             Target::Memory(mut frame) => {

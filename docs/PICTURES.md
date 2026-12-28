@@ -422,7 +422,7 @@ ms): its memory is the same.
   foreign use; it is recorded by hand, as the trial does. (Leaving it out gave right pixels too on
   all three pairs; the specification still asks for it.)
 - **QxTui**: nothing beyond the messages; it has no graphics code. `CardRing` only passes
-  descriptors and numbers on. What a program has to do with them is in `crates/zemes-card`, about 600
+  descriptors and numbers on. What a program has to do with them is in `crates/zemes-card`, about 800
   lines with plain Vulkan: the example to copy from, and the program the tests and timings run.
 - **A program with wgpu 31 or Vulkan** can take those as they are. **QxEngine can't yet**: the wgpu
   library it uses (Silk.NET 2.23) has no way to a texture's Vulkan side (**read**). It needs a newer
@@ -665,10 +665,15 @@ Each step stands on its own and ends in a number.
    ```
 
    It ends with 0 when no rule is broken, 1 when one is, 2 where the terminal has no Zemes. "Not
-   seen" is what a program can't see from its side, or what this terminal doesn't offer.
+   seen" is what a program can't see from its side, or what this terminal doesn't offer. The rules
+   of buffers on the card (§6) are in it as far as that goes without a graphics library: it looks at
+   what the terminal says and gives, and uses fences of its own. What only a drawing card shows is
+   for `crates/zemes-card`, which draws a picture that wanders evenly, and with `early=60` says each
+   frame is done while the card is still at it.
 4. **Pacing**: `Next`, `Hidden`, times. Done when a hidden game draws nothing.
-5. **Shared buffers on the card** (§6): the ring in `gpui_wgpu`, the try on a throwaway device, a
-   QxEngine that can draw into it. Done at the targets on both cards and across.
+5. **Shared buffers on the card** (§6): the ring in `gpui_wgpu`, the try on a throwaway device,
+   `on_card` in QxTui and `crates/zemes-card` on it. Done at the targets on both cards and across.
+   A QxEngine that draws into it comes after (§6.2).
 6. **Sixel** (§8).
 7. **Changed cells** (§7), if the numbers are for it.
 

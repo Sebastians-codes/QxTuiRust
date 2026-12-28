@@ -1,6 +1,7 @@
 //! A program's side of a connection, as far as the checks need one.
 
 use std::collections::VecDeque;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use crate::line::{Got, Line, Mapped, Sent};
@@ -45,7 +46,8 @@ pub struct Ring {
     pub id: u32,
     pub generation: u32,
     pub made: Buffers,
-    pub memory: Vec<Mapped>,
+    /// Nothing for memory of a card that the processor doesn't get at.
+    pub memory: Vec<Option<Mapped>>,
     /// Which of them are this side's to write to.
     pub mine: Vec<bool>,
     /// The frame that was last sent in each.
@@ -95,7 +97,11 @@ impl Talk {
     }
 
     pub fn say(&self, message: &[u8]) -> Result<(), String> {
-        match self.line.send(message) {
+        self.say_with(message, &[])
+    }
+
+    pub fn say_with(&self, message: &[u8], attached: &[BorrowedFd<'_>]) -> Result<(), String> {
+        match self.line.send_with(message, attached) {
             Sent::Yes => Ok(()),
             Sent::Full => Err("the terminal reads nothing".into()),
             // what it said before it hung up tells more
@@ -237,9 +243,20 @@ impl Talk {
         buffer: usize,
         parts: &[[u32; 4]],
     ) -> Result<u64, String> {
-        ring.frame += 1;
-        (ring.mine[buffer], ring.frames[buffer]) = (false, ring.frame);
-        self.say(&wire::ready(ring.id, ring.generation, buffer as u32, ring.frame, parts))?;
+        let ready = ring.next(buffer, parts);
+        self.say(&ready)?;
+        Ok(ring.frame)
+    }
+
+    /// The same for a frame that is done when `fence` says so.
+    pub fn ready_after(
+        &mut self,
+        ring: &mut Ring,
+        buffer: usize,
+        fence: impl AsFd,
+    ) -> Result<u64, String> {
+        let ready = wire::fenced(ring.next(buffer, &[]));
+        self.say_with(&ready, &[fence.as_fd()])?;
         Ok(ring.frame)
     }
 
@@ -269,6 +286,9 @@ impl Ring {
         if count > 8 {
             return Err(format!("{count} buffers"));
         }
+        if made.kind == 2 && count < 2 {
+            return Err("one buffer alone, which the card would draw into while it is shown".into());
+        }
         if made.stride < made.width.saturating_mul(4) {
             return Err(format!("a stride of {} for {} pixels", made.stride, made.width));
         }
@@ -291,17 +311,31 @@ impl Ring {
                     return Err(format!("the buffers are sealed with {seals:?} only"));
                 }
             }
-            memory.push(Mapped::new(fd, made.size as usize).map_err(|e| format!("mapping: {e}"))?);
+            let mapped = Mapped::new(fd, made.size as usize);
+            if made.kind == 2 {
+                on_a_card(fd)?;
+                memory.push(mapped.ok());
+            } else {
+                memory.push(Some(mapped.map_err(|e| format!("mapping: {e}"))?));
+            }
         }
         let (id, generation) = (made.id, made.generation);
         let (mine, frames) = (vec![true; count], vec![0; count]);
         Ok(Self { id, generation, made, memory, mine, frames, frame: 0 })
     }
 
-    /// Row `y` of a buffer: four bytes a pixel.
+    /// The next frame's `Ready`, in `buffer`.
+    fn next(&mut self, buffer: usize, parts: &[[u32; 4]]) -> Vec<u8> {
+        self.frame += 1;
+        (self.mine[buffer], self.frames[buffer]) = (false, self.frame);
+        wire::ready(self.id, self.generation, buffer as u32, self.frame, parts)
+    }
+
+    /// Row `y` of a buffer: four bytes a pixel. Empty where the processor doesn't get at it.
     pub fn row(&mut self, buffer: usize, y: u32) -> &mut [u8] {
         let at = self.made.offset as usize + self.made.stride as usize * y as usize;
-        &mut self.memory[buffer].bytes_mut()[at..][..self.made.width as usize * 4]
+        let Some(memory) = &mut self.memory[buffer] else { return &mut [] };
+        &mut memory.bytes_mut()[at..][..self.made.width as usize * 4]
     }
 
     /// `color` is red, green, blue.
@@ -311,6 +345,16 @@ impl Ring {
                 p.copy_from_slice(&[b, g, r, 255]);
             });
         }
+    }
+}
+
+/// Whether a descriptor is memory of the kind graphics cards share.
+fn on_a_card(fd: &OwnedFd) -> Result<(), String> {
+    let link = format!("/proc/self/fd/{}", fd.as_raw_fd());
+    let what = std::fs::read_link(link).map_err(|e| e.to_string())?;
+    match what.to_string_lossy() {
+        name if name.starts_with("/dmabuf:") => Ok(()),
+        name => Err(format!("a buffer that is no dma-buf but {name}")),
     }
 }
 

@@ -1,15 +1,17 @@
 //! The rules, one check after another. A check opens its own connection, so that one that ends
 //! badly leaves nothing behind for the next.
 
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use rustix::event::{EventfdFlags, eventfd};
+
 use crate::line::{Got, Line, Sent};
 use crate::talk::{Answer, No, Ring, SOON, Talk, end_of};
 use crate::tty::{Address, Tty};
-use crate::wire::{self, AR24, CARD, ENCODED, PACE, Picture, Said};
+use crate::wire::{self, AR24, CARD, Card, ENCODED, FENCE, LINEAR, PACE, Picture, Said};
 
 pub type Found = Result<String, No>;
 
@@ -60,7 +62,13 @@ pub const CHECKS: &[Check] = &[
     ("T16", "a large video doesn't hold up the text", text_meanwhile),
     ("T28", "a program that dies in the middle of a frame", dies),
     ("T25", "a file sent whole", encoded),
-    ("T18-T22", "buffers on the card", card),
+    ("T18", "the terminal makes the card's buffers, and says how they lie", card_buffers),
+    ("T19", "plain rows for a card that isn't the terminal's own", other_card),
+    ("T20", "nothing compressed, and nothing the program didn't list", compressed),
+    ("T21", "a frame that is said too early waits for the card", unseen_early),
+    ("T22", "a fence that never ends costs only its frame", endless_fence),
+    ("T22", "a frame is shown once its fence says it is done", late_fence),
+    ("§5.3", "a descriptor that is no fence holds nothing up", no_fence),
 ];
 
 impl Bench {
@@ -787,10 +795,198 @@ fn encoded(b: &mut Bench) -> Found {
     unseen("offered, and this program can't check it yet")
 }
 
-fn card(b: &mut Bench) -> Found {
-    let talk = b.talk()?;
+/// Modifiers whose buffers have more to them than their pixels: a compressed one of NVIDIA's, two
+/// that AMD's driver lists for a 780M with two and three planes, and the number for "not known".
+const COMPRESSED: &[u64] =
+    &[0x0300_0000_00E0_8014, 0x0200_0000_1046_BB04, 0x0200_0000_1043_7B04, 0x00FF_FFFF_FFFF_FFFF];
+
+/// Two cards nobody has: one that isn't named, and a device number that is none.
+const NO_CARDS: [Card; 2] = [(0, 0), (1, 0xFFFF_FFFF_FFFF)];
+
+/// A connection for kind 2, where the terminal has it.
+fn card(b: &Bench) -> Result<Talk, No> {
+    let talk = Talk::open(&b.to, PACE | CARD | FENCE)?;
     if talk.hello.features & CARD == 0 {
-        return unseen("the terminal doesn't offer CARD");
+        return Err(No::Unseen("the terminal doesn't offer CARD".into()));
     }
-    unseen("offered, and this program can't check it yet")
+    Ok(talk)
+}
+
+/// A picture on a card that can only draw plain rows.
+fn plain(id: u32, generation: u32, card: Card) -> Picture {
+    Picture { kind: 2, card, modifiers: &[LINEAR], ..Picture::new(id, generation, 320, 200) }
+}
+
+fn card_buffers(b: &mut Bench) -> Found {
+    let mut talk = card(b)?;
+    let own = talk.hello.card;
+    let mut notes = match own {
+        (0, _) => vec!["the terminal doesn't name its card".to_owned()],
+        (1, number) => vec![node(number).ok_or(format!("{number:#x} is no card's number"))?],
+        (kind, number) => vec![format!("card {number:#x} of kind {kind}")],
+    };
+    let id = b.id();
+    for (generation, buffers) in (1..).zip([0, 2, 3, 8]) {
+        let want = Picture { buffers, ..plain(id, generation, own) };
+        // what a ring promises is checked wherever one comes in
+        let ring = talk.ring(&want)?;
+        let made = &ring.made;
+        if (made.width, made.height, made.format, made.kind) != (320, 200, want.format, 2) {
+            return Err(format!("asked for {want:?}, got {made:?}").into());
+        }
+        if made.modifier != LINEAR {
+            return Err(format!("modifier {:#x}, which wasn't listed", made.modifier).into());
+        }
+        if buffers == 0 {
+            let seen = if ring.memory[0].is_some() { "" } else { " the processor can't see" };
+            notes.push(format!("{} buffers{seen}, {} a row", made.memory.len(), made.stride));
+        }
+    }
+    // a program that never said CARD doesn't get them
+    match b.talk()?.ask(&plain(b.id(), 1, own))? {
+        Answer::Refused(4) => {}
+        Answer::Refused(why) => return Err(format!("without CARD: refused with {why}").into()),
+        Answer::Ring(_) => return Err("buffers on the card for a program without CARD".into()),
+    }
+    Ok(notes.join(", "))
+}
+
+/// The card with this device number.
+fn node(number: u64) -> Option<String> {
+    let nodes = std::fs::read_dir("/dev/dri").ok()?.flatten();
+    let mut its = nodes.filter(|node| node.metadata().is_ok_and(|m| m.rdev() == number));
+    Some(its.next()?.file_name().to_string_lossy().into_owned())
+}
+
+fn other_card(b: &mut Bench) -> Found {
+    const LISTED: &[u64] = &[0x0300_0000_0060_6014, 0x0200_0000_1040_1B04, LINEAR];
+    let mut talk = card(b)?;
+    for other in NO_CARDS {
+        let id = b.id();
+        let made = talk.ring(&Picture { modifiers: LISTED, ..plain(id, 1, other) })?.made;
+        if made.modifier != LINEAR {
+            return Err(format!("for card {other:?} modifier {:#x}", made.modifier).into());
+        }
+        // and none at all where plain rows are out of the question
+        match talk.ask(&Picture { modifiers: &LISTED[..2], ..plain(id, 2, other) })? {
+            Answer::Refused(6) => {}
+            Answer::Refused(why) => return Err(format!("refused with {why}, not 6").into()),
+            Answer::Ring(ring) => {
+                return Err(format!("{:#x} for a foreign card", ring.made.modifier).into());
+            }
+        }
+    }
+    Ok("where they lie can't be seen from here".into())
+}
+
+fn compressed(b: &mut Bench) -> Found {
+    let mut talk = card(b)?;
+    let (id, own) = (b.id(), talk.hello.card);
+    for (generation, modifiers) in (1..).zip([&[], COMPRESSED]) {
+        match talk.ask(&Picture { modifiers, ..plain(id, generation, own) })? {
+            Answer::Refused(6) => {}
+            Answer::Refused(why) => {
+                return Err(format!("{modifiers:x?}: refused with {why}, not 6").into());
+            }
+            Answer::Ring(ring) => {
+                return Err(format!("{modifiers:x?}: gave {:#x}", ring.made.modifier).into());
+            }
+        }
+    }
+    talk.ring(&plain(id, 9, own)).map_err(|e| format!("after them, plain rows: {e}"))?;
+    Ok(String::new())
+}
+
+fn unseen_early(_: &mut Bench) -> Found {
+    unseen("only a program that draws on a card can be early: `zemes-card early=60`")
+}
+
+/// A picture whose frames may carry a fence: on the card where there is one.
+fn fenced(b: &mut Bench) -> Result<(Talk, Ring), No> {
+    let mut talk = Talk::open(&b.to, PACE | CARD | FENCE)?;
+    if talk.hello.features & FENCE == 0 {
+        return Err(No::Unseen("the terminal doesn't offer FENCE".into()));
+    }
+    let id = b.id();
+    b.place(id);
+    let want = plain(id, 1, talk.hello.card);
+    let kind = if talk.hello.features & CARD == 0 { 1 } else { 2 };
+    let mut ring = talk.ring(&Picture { kind, ..want })?;
+    let frame = talk.show(&mut ring, [40, 80, 200])?;
+    match talk.shown(id, frame)? {
+        Some(_) => Ok((talk, ring)),
+        None => Err(No::Unseen("nobody sees this screen".into())),
+    }
+}
+
+fn fence() -> Result<OwnedFd, String> {
+    let flags = EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK;
+    eventfd(0, flags).map_err(|e| format!("eventfd: {e}"))
+}
+
+fn endless_fence(b: &mut Bench) -> Found {
+    let (mut talk, mut ring) = fenced(b)?;
+    let never = fence()?;
+    for round in 0..10 {
+        let buffer = talk.free(&mut ring)?;
+        ring.fill(buffer, [255, 0, 0]);
+        let stuck = talk.ready_after(&mut ring, buffer, &never)?;
+        let frame = talk.show(&mut ring, [0, 100 + round * 10, 0])?;
+        if talk.shown(ring.id, frame)?.is_none() {
+            return Err(format!("frame {frame} waits behind frame {stuck}, never done").into());
+        }
+        // its buffer comes back though its fence is still silent
+        let end = Instant::now() + SOON;
+        while !ring.mine[buffer] {
+            if Instant::now() > end {
+                return Err(format!("the buffer of frame {stuck} never comes back").into());
+            }
+            talk.take_back(&mut ring, Duration::from_millis(20))?;
+        }
+    }
+    b.tty.round_trip()?;
+    Ok(String::new())
+}
+
+fn late_fence(b: &mut Bench) -> Found {
+    const LATE: Duration = Duration::from_millis(120);
+    let (mut talk, mut ring) = fenced(b)?;
+    let mut took = Vec::new();
+    for _ in 0..5 {
+        let buffer = talk.free(&mut ring)?;
+        ring.fill(buffer, [200, 200, 0]);
+        let done = fence()?;
+        let frame = talk.ready_after(&mut ring, buffer, &done)?;
+        let early = talk.find(LATE, |said| match said {
+            Said::Next { id, frame: f, .. } if id == ring.id && f >= frame => Ok(()),
+            other => Err(other),
+        })?;
+        if early.is_some() {
+            return Err(format!("frame {frame} was shown before it was done").into());
+        }
+        let start = Instant::now();
+        rustix::io::write(&done, &1u64.to_ne_bytes()).map_err(|e| e.to_string())?;
+        if talk.shown(ring.id, frame)?.is_none() {
+            return Err(format!("frame {frame} is done, and wasn't shown within 2 s").into());
+        }
+        took.push(start.elapsed());
+    }
+    Ok(format!("shown {:.1?} after it at most", took.iter().max().expect("five of them")))
+}
+
+fn no_fence(b: &mut Bench) -> Found {
+    let (mut talk, mut ring) = fenced(b)?;
+    // never readable in the way a fence is, and nothing a card has to do with
+    let (_other_end, pipe) = rustix::pipe::pipe().map_err(|e| e.to_string())?;
+    let buffer = talk.free(&mut ring)?;
+    talk.ready_after(&mut ring, buffer, &pipe)?;
+    let note = match talk.show(&mut ring, [0, 0, 200]).and_then(|f| talk.shown(ring.id, f)) {
+        Ok(Some(_)) => "it is passed over",
+        Ok(None) => return Err("the frame after it isn't shown within 2 s".into()),
+        Err(_) => "the connection ends",
+    };
+    b.tty.round_trip()?;
+    let id = b.id();
+    b.talk()?.works(id)?;
+    Ok(note.into())
 }

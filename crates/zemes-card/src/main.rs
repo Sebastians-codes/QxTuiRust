@@ -1,17 +1,23 @@
 //! A moving picture that a graphics card draws, in the terminal this runs in.
 //!
-//!     zemes-card [size=1280x720] [fps=60] [secs=10] [card=NAME] [report=FILE]
+//!     zemes-card [size=1280x720] [fps=60] [secs=10] [card=NAME] [report=FILE] [early=60]
 //!
 //! Without `fps` a frame is drawn whenever the terminal wants one, without `secs` it runs until
 //! `q`. `card` is a part of the name of the card that draws; without it the first one does. `r`
 //! changes the size. The last line says where the frames go, and the report what became of them.
+//!
+//! `early` plays a broken program, for rule T21 of docs/PICTURE-PROTOCOL.md: each frame is drawn
+//! that many times over, which keeps the card at it for a while, and said to be done at once. Where
+//! the terminal looks whether the card is done, the picture wanders as evenly as ever; where it
+//! doesn't, the squares jump. NVIDIA's driver always says that it is done, so for this rule another
+//! card has to draw.
 
 use std::error::Error;
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -83,11 +89,13 @@ struct Options {
     secs: Option<f64>,
     card: String,
     report: Option<PathBuf>,
+    early: Option<u64>,
 }
 
 fn options() -> Result<Options, Box<dyn Error>> {
     let size = Size::new(1280, 720);
-    let mut o = Options { size, fps: None, secs: None, card: String::new(), report: None };
+    let card = String::new();
+    let mut o = Options { size, fps: None, secs: None, card, report: None, early: None };
     for arg in std::env::args().skip(1) {
         match arg.split_once('=').unwrap_or((&arg, "")) {
             ("size", size) => {
@@ -98,6 +106,7 @@ fn options() -> Result<Options, Box<dyn Error>> {
             ("secs", secs) => o.secs = Some(secs.parse()?),
             ("card", card) => o.card = card.into(),
             ("report", file) => o.report = Some(file.into()),
+            ("early", times) => o.early = Some(times.parse()?),
             _ => return Err(format!("what is {arg}?").into()),
         }
     }
@@ -159,6 +168,8 @@ fn play(
 ) -> Result<Log, Fault> {
     let mut log = Log::default();
     let mut painter = Painter::new(gpu);
+    painter.early = o.early.is_some();
+    let over = o.early.unwrap_or(0);
     let mut scene = Scene::new(gpu, frames.size())?;
     let start = Instant::now();
     let (mut n, mut next, mut told) = (0, start, start);
@@ -167,8 +178,11 @@ fn play(
         if o.secs.is_some_and(|secs| (now - start).as_secs_f64() >= secs) {
             return Ok(log);
         }
-        if let Some(size) = sizes.try_iter().last() {
-            frames.resize(size);
+        match sizes.try_recv() {
+            Ok(size) => frames.resize(size),
+            Err(TryRecvError::Empty) => {}
+            // the app has gone; at a rate of its own nothing else tells
+            Err(TryRecvError::Disconnected) => return Ok(log),
         }
         log.look(&frames);
         match o.fps {
@@ -196,6 +210,8 @@ fn play(
         }
         let begun = Instant::now();
         match painter.show(target, &[], |device, commands, into| {
+            // far from where it ends up, so that a frame shown too early is seen
+            (1..=over).for_each(|k| scene.draw(n + k * 13, device, commands, into));
             scene.draw(n, device, commands, into);
         })? {
             Some(number) => {
