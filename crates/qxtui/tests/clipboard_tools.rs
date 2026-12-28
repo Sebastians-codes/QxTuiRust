@@ -1,10 +1,9 @@
 //! The system's clipboard tools, run for real against stand-ins: a script named `xclip` that
-//! keeps the clipboard in a file. One test, so that nothing else starts a program while the
-//! script is being written.
+//! keeps the clipboard in a file.
 
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -25,13 +24,15 @@ fn text_goes_to_the_tool_and_comes_back_from_it() {
     _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let kept = dir.join("kept");
-    let tool = dir.join("xclip");
+    // the tool is a link to the stand-in, which does what the file beside it says
+    symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tools/stand-in"), dir.join("xclip"))
+        .unwrap();
+    let tool = dir.join("xclip.sh");
     let script = format!(
-        "#!/bin/sh\nif [ \"$3\" = -o ]; then /bin/cat '{0}'; else /bin/cat > '{0}'; fi\n",
+        "if [ \"$3\" = -o ]; then /bin/cat '{0}'; else /bin/cat > '{0}'; fi\n",
         kept.display()
     );
     fs::write(&tool, script).unwrap();
-    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
 
     let mut clipboard = system(&dir);
     clipboard.copy("first");
@@ -45,7 +46,7 @@ fn text_goes_to_the_tool_and_comes_back_from_it() {
     let log = dir.join("log");
     let started = dir.join("started");
     let slow = format!(
-        "#!/bin/sh\n: > '{}'\n/bin/sleep 0.3\n/bin/cat >> '{log}'\necho >> '{log}'\n",
+        ": > '{}'\n/bin/sleep 0.3\n/bin/cat >> '{log}'\necho >> '{log}'\n",
         started.display(),
         log = log.display()
     );
@@ -63,7 +64,7 @@ fn text_goes_to_the_tool_and_comes_back_from_it() {
     // one that hangs without reading has its time and no more, however much was for it
     let hung = dir.join("hung");
     let deaf = format!(
-        "#!/bin/sh\nif [ ! -e '{hung}' ]; then : > '{hung}'; /bin/sleep 8; exit; fi\n\
+        "if [ ! -e '{hung}' ]; then : > '{hung}'; /bin/sleep 8; exit; fi\n\
          /bin/cat > '{kept}'\n",
         hung = hung.display(),
         kept = kept.display()
