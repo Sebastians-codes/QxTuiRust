@@ -609,3 +609,16 @@ fn a_pass_asks_only_beside_what_was_touched() {
     tree.all_content_changed();
     assert_eq!(asked(&mut tree, &mut texts), 100);
 }
+
+#[test]
+fn a_node_pinned_elsewhere_is_laid_out_again_where_it_belongs() {
+    let mut tree = Layout::new();
+    let root = tree.add(column());
+    let child = tree.add_child(root, tall(1));
+    let mut texts = Texts::default();
+    tree.compute(root, 20, 10, &mut texts);
+    // its children stay where they were, so they must not go along with it on the way back
+    tree.pin(root, Rect::new(5, 2, 20, 10));
+    tree.compute(root, 20, 10, &mut texts);
+    assert_eq!(tree.rect(child), Rect::new(0, 0, 20, 1));
+}
