@@ -102,6 +102,17 @@ struct Layer {
     /// Rows its buffer had written before the marks were last taken: what has to be blanked
     /// when the buffer is used again.
     written: Vec<bool>,
+    strip: Strip,
+}
+
+/// What the right strip of a soft shadow looks like follows from all its cells as they are
+/// without a shadow, and a frame composes only some rows: so what each row had is kept.
+#[derive(Default)]
+struct Strip {
+    /// By row of the screen: see [`light_text`].
+    light: Vec<bool>,
+    /// How the strip is drawn.
+    flat: bool,
 }
 
 impl Layer {
@@ -184,6 +195,26 @@ pub(super) struct Overlays {
 }
 
 impl Overlays {
+    /// Takes each strip's look from what its rows had. Where one turns, its rows were drawn
+    /// the old way: they become the ones to compose, and `true`.
+    fn turn_strips(&mut self, changed: &mut [bool]) -> bool {
+        let mut turned = false;
+        for (layer, placed) in self.layers.iter_mut().zip(&self.laid) {
+            let Some(rect) = placed.rect.filter(|_| placed.shadow) else { continue };
+            let height = layer.strip.light.len() as i32;
+            let from = (rect.y + 1).clamp(0, height) as usize;
+            let rows = from..(rect.bottom().clamp(0, height) as usize).max(from);
+            let flat = layer.strip.light[rows.clone()].contains(&true);
+            if std::mem::replace(&mut layer.strip.flat, flat) != flat {
+                if !std::mem::replace(&mut turned, true) {
+                    changed.fill(false);
+                }
+                changed[rows].fill(true);
+            }
+        }
+        turned
+    }
+
     /// A blank buffer of `size` with no row marked.
     fn blank(&mut self, size: Size) -> CellBuffer {
         let Some(mut buf) = self.spare.pop() else {
@@ -479,6 +510,7 @@ impl<A: App> Ui<A> {
         self.overlays.layers.push(Layer {
             serial: self.overlays.layers_opened,
             written: Vec::new(),
+            strip: Strip::default(),
             root: index,
             what,
             owner: owner.filter(|&o| self.store.find(o).is_some()),
@@ -759,6 +791,7 @@ impl<A: App> Ui<A> {
         changed.extend_from_slice(base.row_dirty());
         for layer in &mut overlays.layers {
             layer.written.resize(height, false);
+            layer.strip.light.resize(height, false);
             let rows = changed.iter_mut().zip(&mut layer.written);
             for ((changed, written), &dirty) in rows.zip(layer.buf.row_dirty()) {
                 *changed |= dirty;
@@ -767,37 +800,44 @@ impl<A: App> Ui<A> {
             layer.buf.clear_dirty();
         }
         let soft = store.theme.shadow_style == ShadowStyle::Soft;
-        if same && soft && !overlays.settings.original_look {
-            redo_whole_strips(&mut changed, &overlays.laid);
-        }
-        let back = overlays.back.as_mut().expect("made above");
-        for (y, &written) in changed.iter().enumerate() {
-            let redone = if same {
-                written
+        let strips = soft && !overlays.settings.original_look;
+        let mut same = same;
+        loop {
+            let Ui { overlays, base, .. } = self;
+            let back = overlays.back.as_mut().expect("made above");
+            for (y, &written) in changed.iter().enumerate() {
+                let redone = if same {
+                    written
+                } else {
+                    !overlays.live || base.row_dirty()[y] || overlays.rows[y]
+                };
+                if redone {
+                    back.copy_row(base, y);
+                    if overlays.live || base.row_dirty()[y] {
+                        back.mark_row(y as i32);
+                    }
+                }
+            }
+            overlays.live = true;
+            base.clear_dirty();
+            if same {
+                let mut at = 0;
+                while at < height {
+                    let run = changed[at..].iter().take_while(|&&changed| changed).count();
+                    if run > 0 {
+                        self.lay_over(Rect::new(0, at as i32, self.size.w, run as i32));
+                    }
+                    at += run + 1;
+                }
             } else {
-                !overlays.live || base.row_dirty()[y] || overlays.rows[y]
-            };
-            if redone {
-                back.copy_row(base, y);
-                if overlays.live || base.row_dirty()[y] {
-                    back.mark_row(y as i32);
-                }
+                self.overlays.rows.fill(false);
+                self.lay_over(Rect::new(0, 0, self.size.w, self.size.h));
             }
-        }
-        overlays.live = true;
-        base.clear_dirty();
-        if same {
-            let mut at = 0;
-            while at < height {
-                let run = changed[at..].iter().take_while(|&&changed| changed).count();
-                if run > 0 {
-                    self.lay_over(Rect::new(0, at as i32, self.size.w, run as i32));
-                }
-                at += run + 1;
+            if !strips || !self.overlays.turn_strips(&mut changed) {
+                break;
             }
-        } else {
-            self.overlays.rows.fill(false);
-            self.lay_over(Rect::new(0, 0, self.size.w, self.size.h));
+            // something passing over the screen is laid from all its cells, every time
+            same = !self.overlays.passing;
         }
         self.overlays.changed_rows = changed;
     }
@@ -836,7 +876,7 @@ impl<A: App> Ui<A> {
         let ground = if original { Color::DEFAULT } else { theme.overlay_ground() };
         for ghost in &self.overlays.ghosts {
             for &rect in &ghost.rects {
-                let shade = ghost.shadow.then_some(Shade { theme, original });
+                let shade = ghost.shadow.then_some(Shade { theme, original, strip: None });
                 let on = Ground { color: ground, within: ghost.boxed };
                 lay(&mut back, &ghost.buf, reveal(rect, ghost.reveal), band, shade, on, &mut rows);
             }
@@ -858,9 +898,10 @@ impl<A: App> Ui<A> {
                 rows.fill(true);
             }
             if let Some(rect) = placed.rect {
-                let shade = placed.shadow.then_some(Shade { theme, original });
+                let Layer { buf, strip, .. } = &mut self.overlays.layers[at];
+                let shade = placed.shadow.then_some(Shade { theme, original, strip: Some(strip) });
                 let on = Ground { color: ground, within: placed.within };
-                lay(&mut back, &self.overlays.layers[at].buf, rect, band, shade, on, &mut rows);
+                lay(&mut back, buf, rect, band, shade, on, &mut rows);
             }
         }
         back.reset_clip();
@@ -886,30 +927,9 @@ impl<A: App> Ui<A> {
         let theme = &self.store.theme;
         let color = if original { Color::DEFAULT } else { theme.overlay_ground() };
         for &rect in rects.iter() {
-            let shade = shadow.then_some(Shade { theme, original });
+            let shade = shadow.then_some(Shade { theme, original, strip: None });
             let on = Ground { color, within: rect };
             lay(back, &layer.buf, reveal(rect, layer.reveal), band, shade, on, rows);
-        }
-    }
-}
-
-/// How a soft shadow's right strip looks follows from all its cells as they are without a
-/// shadow, so a strip with one row to redo is redone whole.
-fn redo_whole_strips(changed: &mut [bool], laid: &[Placed]) {
-    let height = changed.len() as i32;
-    let mut grew = true;
-    // strips may share rows: one redone can pull in the next
-    while std::mem::take(&mut grew) {
-        for rect in laid.iter().filter(|p| p.shadow).filter_map(|p| p.rect) {
-            let from = (rect.y + 1).clamp(0, height) as usize;
-            let to = rect.bottom().clamp(0, height) as usize;
-            if let Some(strip) = changed.get_mut(from..to)
-                && strip.contains(&true)
-                && strip.contains(&false)
-            {
-                strip.fill(true);
-                grew = true;
-            }
         }
     }
 }
@@ -921,10 +941,12 @@ struct Ground {
     within: Rect,
 }
 
-#[derive(Clone, Copy)]
 struct Shade<'a> {
     theme: &'a Theme,
     original: bool,
+    /// What is kept of the strip; `None` where the whole screen is composed, so that all its
+    /// cells are at hand.
+    strip: Option<&'a mut Strip>,
 }
 
 /// Lays `rect` of `src` over `dst`, on its ground and with a shadow below it, and notes the
@@ -948,7 +970,7 @@ fn lay(
         }
     };
     if let Some(shadow) = shadow {
-        shade(dst, rect, shadow);
+        shade(dst, band, rect, shadow);
         touched(rect.y + 1, rect.bottom() + 1);
     }
     dst.blit_from(src, rect.intersect(band));
@@ -1017,11 +1039,22 @@ const SHADOW_W: i32 = 2;
 
 /// Darkens what is below a rect's lower right edge: a strip down its right side and one row
 /// along its bottom.
-fn shade(dst: &mut CellBuffer, r: Rect, Shade { theme, original }: Shade<'_>) {
+fn shade(dst: &mut CellBuffer, band: Rect, r: Rect, Shade { theme, original, strip }: Shade<'_>) {
     let (right, bottom) = (r.right(), r.bottom());
     if theme.shadow_style == ShadowStyle::Soft {
         let shade = theme.shadow.unwrap_or(Color::rgb(0, 0, 0));
-        let flat = !original && light_text(dst, (r.y + 1..bottom).map(|y| (right, y)));
+        let flat = !original
+            && match strip {
+                Some(strip) => {
+                    for y in (r.y + 1).max(band.y)..bottom.min(band.bottom()) {
+                        if let Some(light) = strip.light.get_mut(y as usize) {
+                            *light = light_text(dst, std::iter::once((right, y)));
+                        }
+                    }
+                    strip.flat
+                }
+                None => light_text(dst, (r.y + 1..bottom).map(|y| (right, y))),
+            };
         for y in r.y + 1..bottom {
             soft(dst, right, y, '▌', Soft { shade, flat, original });
         }

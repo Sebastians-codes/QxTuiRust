@@ -11,7 +11,7 @@ use crate::render::TextStyle;
 use crate::terminal::{Key, KeyEvent, KeyParser, MouseEvent, MouseKind};
 use crate::testing::TerminalScreen;
 use crate::widgets::TextField;
-use crate::widgets::{Backdrop, Container, Modal, ModalEvent};
+use crate::widgets::{Backdrop, Container, Label, Modal, ModalEvent};
 use crate::{Color, Point, Rect};
 
 #[derive(Default)]
@@ -2167,7 +2167,8 @@ fn a_soft_shadow_crossing_text_on_a_light_ground_is_tinted_whole() {
         buffer.fill_rect(Rect::new(0, 0, 12, 6), Cell::new(' ', ink, ground));
         // under the bottom strip only
         *buffer.get_mut(4, rect.bottom()).expect("on screen") = Cell::new('x', ink, ground);
-        shade(&mut buffer, rect, Shade { theme: &theme, original });
+        let all = Rect::new(0, 0, 12, 6);
+        shade(&mut buffer, all, rect, Shade { theme: &theme, original, strip: None });
         let seen = |x, y| buffer.get(x, y).map(|c| (c.ch(), c.bg)).expect("on screen");
         (seen(3, rect.bottom()), seen(rect.right(), rect.bottom()), seen(rect.right(), 2))
     };
@@ -2177,4 +2178,109 @@ fn a_soft_shadow_crossing_text_on_a_light_ground_is_tinted_whole() {
     assert_eq!(shaded(paper, true), (('▀', paper), ('▘', paper), ('▌', paper)));
     let night = Color::rgb(20, 20, 20);
     assert_eq!(shaded(night, false), (('▀', night), ('▘', night), ('▌', night)));
+}
+
+/// A row of text on a light ground.
+struct Paper(&'static str);
+
+impl Styled for Paper {}
+
+impl Widget<Shell> for Paper {
+    type Event = ();
+
+    fn measure(&mut self, _cx: &View<'_, Shell>, room: Size) -> Size {
+        Size::new(room.w, 1)
+    }
+
+    fn paint(&mut self, _cx: &View<'_, Shell>, canvas: &mut Canvas<'_>) {
+        let (ink, paper) = (Color::rgb(30, 30, 30), Color::rgb(250, 250, 250));
+        canvas.fill(paper);
+        canvas.text(0, 0, self.0, TextStyle { fg: ink, bg: paper, bold: false });
+    }
+}
+
+#[test]
+fn one_row_changed_beside_a_soft_shadow_redoes_that_row_and_the_strip_only_when_it_turns() {
+    let (mut rig, _) = Rig::new(30, 12);
+    let mut theme = Theme::NIGHT_RGB;
+    theme.shadow_style = ShadowStyle::Soft;
+    theme.shadow = Some(Color::rgb(150, 150, 150));
+    rig.ui.set_theme(theme);
+    rig.ui.set_overlay_settings(OverlaySettings { shadows: true, ..rig.ui.overlay_settings() });
+    let root = rig.ui.root(Container::column());
+    let beside: Vec<_> = (0..12).map(|_| rig.ui.add(root, Paper(""))).collect();
+    let mut modal = Modal::new("m").line("one");
+    (modal.force_width, modal.body_rows) = (Some(10), 4);
+    let modal = rig.open(modal);
+    let body = rig.ui.add(modal, Container::column());
+    let label = rig.ui.add(body, Label::new("x").height(1));
+    rig.frame();
+    let redone = |rig: &Rig| rig.ui.overlays.changed_rows.iter().filter(|&&row| row).count();
+    let strip = rig.ui.overlays.laid[0].rect.expect("laid");
+    let as_composed_whole = |rig: &mut Rig| {
+        let written = rig.ui.screen().cells().to_vec();
+        rig.ui.overlays.live = false;
+        rig.ui.compose_layers();
+        assert!(written == rig.ui.screen().cells());
+    };
+
+    rig.ui.get_mut(label).unwrap().set_text("y");
+    rig.frame();
+    assert_eq!(redone(&rig), 1);
+    as_composed_whole(&mut rig);
+
+    // text on the light ground under the strip turns it flat, and back
+    let row = beside[strip.y as usize + 2];
+    for text in [" ".repeat(strip.right() as usize) + "a", " ".into()] {
+        let edge = if text.len() > 1 { ' ' } else { '▌' };
+        let typed = if text.len() > 1 { "long" } else { "y" };
+        rig.ui.get_mut(row).unwrap().0 = text.leak();
+        rig.ui.invalidate(row);
+        rig.frame();
+        assert_eq!(redone(&rig) as i32, strip.h - 1);
+        as_composed_whole(&mut rig);
+        let seen = |rig: &Rig, y| rig.ui.screen().get(strip.right(), y).map(|c| c.ch());
+        assert_eq!(seen(&rig, strip.y + 1), Some(edge));
+        // a row redone afterwards takes the look the others have
+        let next = beside[strip.y as usize + 3];
+        rig.ui.invalidate(next);
+        rig.ui.get_mut(label).unwrap().set_text(typed);
+        rig.frame();
+        as_composed_whole(&mut rig);
+        assert_eq!(seen(&rig, strip.y + 3), Some(edge));
+    }
+}
+
+#[test]
+fn a_strip_that_turns_while_another_overlay_leaves_is_composed_from_the_whole_screen() {
+    let (mut rig, _) = Rig::new(40, 16);
+    let mut theme = Theme::NIGHT_RGB;
+    theme.shadow_style = ShadowStyle::Soft;
+    theme.shadow = Some(Color::rgb(150, 150, 150));
+    rig.ui.set_theme(theme);
+    let settings = OverlaySettings { shadows: true, animate: true, ..rig.ui.overlay_settings() };
+    rig.ui.set_overlay_settings(settings);
+    let root = rig.ui.root(Container::column());
+    let beside: Vec<_> = (0..16).map(|_| rig.ui.add(root, Paper(""))).collect();
+    let mut modal = Modal::new("m").line("one");
+    (modal.force_width, modal.body_rows) = (Some(10), 4);
+    rig.open(modal);
+    // beside the one that stays, over the paper, and reaching below it
+    let mut above = Modal::new("n").line("two");
+    (above.force_width, above.body_rows) = (Some(10), 4);
+    above.offset = Point::new(14, 2);
+    let above = rig.open(above);
+    rig.frame();
+    rig.step = Duration::from_millis(1);
+    rig.ui.close(above);
+    let strip = rig.ui.overlays.laid[0].rect.expect("laid");
+    let row = beside[strip.y as usize + 2];
+    rig.ui.get_mut(row).unwrap().0 = (" ".repeat(strip.right() as usize) + "a").leak();
+    rig.ui.invalidate(row);
+    rig.frame();
+    assert!(!rig.ui.overlays.ghosts.is_empty());
+    let written = rig.ui.screen().cells().to_vec();
+    rig.ui.overlays.live = false;
+    rig.ui.compose_layers();
+    assert!(written == rig.ui.screen().cells());
 }
