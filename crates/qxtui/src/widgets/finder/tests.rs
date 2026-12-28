@@ -623,3 +623,24 @@ fn a_box_too_short_for_a_border_has_no_title() {
     let rig = Rig::sized(files(), 23, 3);
     assert!(!rig.shows("Files"));
 }
+
+#[test]
+fn a_query_that_leaves_the_search_within_the_pause_runs_none() {
+    let queries = Arc::new(Mutex::new(Vec::new()));
+    let ran = queries.clone();
+    let finder = Finder::new("Files").search_when(|query| query.starts_with('/')).search(
+        move |query, sink| {
+            ran.lock().expect("the list").push(query.to_owned());
+            sink.add(vec![FinderItem::new("found")]);
+            Ok(())
+        },
+    );
+    let mut finder = finder;
+    finder.set_items(items(&FILES));
+    let mut rig = Rig::open(finder);
+    rig.ui.dispatch_key(&mut rig.app, &KeyEvent::of_char('/'));
+    rig.frame(Duration::from_millis(1));
+    rig.send(BACKSPACE);
+    assert_eq!(rig.results(), FILES);
+    assert!(queries.lock().expect("the list").is_empty());
+}

@@ -546,7 +546,8 @@ fn a_handler_of_a_submit_finds_the_prompt_closed_and_its_focus_wins() {
         assert_eq!(ui.overlay_count(), 0);
         ui.focus(second);
     }));
-    rig.send(b"\r");
+    rig.send(b"a\r");
+    assert_eq!(rig.said().last(), Some(&submitted("a")));
     assert_eq!(rig.ui.focused(), Some(second.into()));
 }
 

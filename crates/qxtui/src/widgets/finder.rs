@@ -1270,7 +1270,10 @@ where
     fn tick(&mut self, cx: &mut Cx<'_, A, FinderEvent>, key: u32, _cycle: i64) {
         if key == SEARCH {
             self.search_timer = None;
-            self.run_search(cx);
+            // a query that left the search has no cx to stop its timer with
+            if self.searching {
+                self.run_search(cx);
+            }
         } else {
             self.spin_frame = (self.spin_frame + 1) % SPINNER.len();
             cx.ui.repaint();
