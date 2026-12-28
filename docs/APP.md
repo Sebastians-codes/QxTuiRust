@@ -305,6 +305,12 @@ Layout runs when a style, the children or the terminal's size changed, and when 
 `get_mut` and `with` don't lay out by themselves, so that a layout happens where the C# one
 does.
 
+A layout asks only beside what was touched. What a widget measures is kept until its style, its
+children or its content may have changed (`style_mut`, `add`, `remove`, `get_mut`, `with`, a
+watch that fired), and a part of the tree with nothing touched in it that gets the same size
+again is moved as a whole. A widget whose `measure` reads something else says so with
+`request_layout()`, which makes the next layout measure everything.
+
 A widget is painted again when:
 
 - it was taken by `get_mut` or `with` (the common way C# code forgets to `Invalidate` can't

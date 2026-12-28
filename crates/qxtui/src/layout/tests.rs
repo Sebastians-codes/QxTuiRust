@@ -380,7 +380,8 @@ fn a_removed_node_leaves_its_parent_and_its_name_is_dead() {
     assert_eq!(tree.children(root), [b]);
     let again = tree.add_child(root, tall(1));
     assert_ne!(again, a);
-    assert!(std::panic::catch_unwind(|| tree.rect(a)).is_err());
+    let asked = std::panic::AssertUnwindSafe(|| tree.rect(a));
+    assert!(std::panic::catch_unwind(asked).is_err());
 }
 
 #[test]
@@ -445,4 +446,179 @@ fn an_item_is_taken_out_from_wherever_it_stands() {
     let mut none: Vec<i32> = Vec::new();
     super::take_out(&mut none, 1);
     assert!(none.is_empty());
+}
+
+/// Natural sizes by node, some of them wrapping, and how often one was asked for.
+#[derive(Default)]
+struct Texts {
+    lengths: Vec<(NodeId, i32)>,
+    asked: usize,
+}
+
+impl Content for Texts {
+    fn natural(&mut self, node: NodeId, room: Size) -> Option<Size> {
+        self.asked += 1;
+        let &(_, length) = self.lengths.iter().rev().find(|(id, _)| *id == node)?;
+        Some(Size::new(length, (length - 1) / room.w.max(1) + 1))
+    }
+}
+
+/// Small numbers from a seed.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: u64) -> i32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n) as i32
+    }
+
+    fn style(&mut self) -> Style {
+        let some = |v: i32| (v < 9).then_some(v);
+        Style {
+            direction: if self.below(2) == 0 { Direction::Row } else { Direction::Column },
+            align: [Align::Start, Align::Center, Align::End, Align::Stretch, Align::Stretch]
+                [self.below(5) as usize],
+            justify: [Justify::Start, Justify::Center, Justify::SpaceBetween]
+                [self.below(3) as usize],
+            gap: self.below(3) / 2,
+            pad_x: self.below(3) / 2,
+            child_inset: self.below(4) / 3,
+            collapsed: self.below(12) == 0,
+            width: some(self.below(20)),
+            height: some(self.below(20)),
+            width_percent: (self.below(8) == 0).then_some(0.5),
+            grow: (self.below(5) - 2).max(0) as f32,
+            max_height: some(self.below(30)),
+            ..Style::default()
+        }
+    }
+}
+
+#[test]
+fn what_was_not_touched_is_kept_as_a_whole_pass_would_have_it() {
+    let mut kept_some = 0;
+    for seed in 1..=400 {
+        let mut dice = Dice(seed * 0x9E37_79B9);
+        // the same tree twice: one keeps what it can, the other starts over in every pass
+        let mut trees = [Layout::new(), Layout::new()];
+        let mut texts = [Texts::default(), Texts::default()];
+        let [root, _] = trees.each_mut().map(|t| t.add(column()));
+        let mut nodes = vec![root];
+        let (mut w, mut h) = (40, 24);
+        for step in 0..60 {
+            let edits = if step == 0 { 25 } else { dice.below(3) };
+            for _ in 0..edits {
+                let id = nodes[dice.below(nodes.len() as u64) as usize];
+                match dice.below(if step == 0 { 1 } else { 9 }) {
+                    0 | 1 => {
+                        let (style, length) = (dice.style(), dice.below(60));
+                        let [new, same] = trees.each_mut().map(|t| t.add_child(id, style));
+                        assert_eq!(new, same);
+                        nodes.push(new);
+                        texts.iter_mut().for_each(|t| t.lengths.push((new, length)));
+                    }
+                    2 | 3 => {
+                        let style = dice.style();
+                        trees.iter_mut().for_each(|t| *t.style_mut(id) = style);
+                    }
+                    4 => {
+                        let length = dice.below(60);
+                        texts.iter_mut().for_each(|t| t.lengths.push((id, length)));
+                        trees[0].content_changed(id);
+                    }
+                    5 if id != root => {
+                        // under another node, unless that is below it
+                        let to = nodes[dice.below(nodes.len() as u64) as usize];
+                        let mut above = Some(to);
+                        while above.is_some_and(|a| a != id) {
+                            above = above.and_then(|a| trees[0].parent(a));
+                        }
+                        if above.is_none() {
+                            trees.iter_mut().for_each(|t| t.append(to, id));
+                        }
+                    }
+                    6 if id != root => {
+                        let rect = Rect::new(dice.below(9), dice.below(9), 12, 7);
+                        trees[1].all_content_changed();
+                        for (t, texts) in trees.iter_mut().zip(&mut texts) {
+                            t.place(id, rect, texts);
+                        }
+                    }
+                    7 if id != root && trees[0].children(id).is_empty() => {
+                        trees.iter_mut().for_each(|t| t.remove(id));
+                        nodes.retain(|&n| n != id);
+                    }
+                    _ => (w, h) = (20 + dice.below(40), 10 + dice.below(30)),
+                }
+            }
+            trees[1].all_content_changed();
+            texts.iter_mut().for_each(|t| t.asked = 0);
+            for (t, texts) in trees.iter_mut().zip(&mut texts) {
+                t.compute(root, w, h, texts);
+            }
+            kept_some += usize::from(texts[0].asked < texts[1].asked);
+            let seen = |t: &Layout| {
+                let mut changed = Vec::new();
+                t.collect_changed(root, &mut changed);
+                let of = |&id: &NodeId| (t.rect(id), t.previous_rect(id), t.changed(id));
+                (nodes.iter().map(of).collect::<Vec<_>>(), changed)
+            };
+            assert_eq!(seen(&trees[0]), seen(&trees[1]), "seed {seed}, step {step}");
+            let room = dice.below(50);
+            let [a, b] = [0, 1].map(|i| {
+                let id = nodes[nodes.len() / 2];
+                let t = &trees[i];
+                (
+                    t.natural_width(id, room, &mut texts[i]),
+                    t.natural_height(id, room, &mut texts[i]),
+                )
+            });
+            assert_eq!(a, b, "seed {seed}, step {step}");
+        }
+    }
+    assert!(kept_some > 10_000, "{kept_some}");
+}
+
+#[test]
+fn a_pass_asks_only_beside_what_was_touched() {
+    let mut tree = Layout::new();
+    let root = tree.add(column());
+    let mut texts = Texts::default();
+    let mut leaves = Vec::new();
+    for _ in 0..10 {
+        let line = tree.add_child(root, Style { height: Some(1), ..row() });
+        for _ in 0..10 {
+            let leaf = tree.add_child(line, Style::default());
+            texts.lengths.push((leaf, 4));
+            leaves.push(leaf);
+        }
+    }
+    let asked = |tree: &mut Layout, texts: &mut Texts| {
+        texts.asked = 0;
+        tree.compute(root, 80, 24, texts);
+        texts.asked
+    };
+    assert_eq!(asked(&mut tree, &mut texts), 100);
+    assert_eq!(asked(&mut tree, &mut texts), 0);
+    texts.lengths.push((leaves[42], 9));
+    tree.content_changed(leaves[42]);
+    assert_eq!(asked(&mut tree, &mut texts), 10);
+    assert_eq!((tree.rect(leaves[42]).w, tree.rect(leaves[43]).x), (9, 17));
+    tree.all_content_changed();
+    assert_eq!(asked(&mut tree, &mut texts), 100);
+}
+
+#[test]
+fn a_node_pinned_elsewhere_is_laid_out_again_where_it_belongs() {
+    let mut tree = Layout::new();
+    let root = tree.add(column());
+    let child = tree.add_child(root, tall(1));
+    let mut texts = Texts::default();
+    tree.compute(root, 20, 10, &mut texts);
+    // its children stay where they were, so they must not go along with it on the way back
+    tree.pin(root, Rect::new(5, 2, 20, 10));
+    tree.compute(root, 20, 10, &mut texts);
+    assert_eq!(tree.rect(child), Rect::new(0, 0, 20, 1));
 }
