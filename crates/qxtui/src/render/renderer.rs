@@ -6,9 +6,8 @@
 use super::buffer::is_wide;
 use super::damage::{DamageRect, coalesce};
 use super::pool::Pool;
-use super::scan;
 use super::writer::{self, BLOCK, Block, Sink};
-use super::{Caret, Cell, CellBuffer, Style, image, width};
+use super::{Caret, Cell, CellBuffer, Style, image, lines, scan, width};
 use crate::{Color, Rect};
 use std::ops::Range;
 use std::sync::{Mutex, PoisonError};
@@ -64,6 +63,8 @@ enum Held {
 pub struct Renderer {
     /// What the terminal shows, row by row.
     prev: Vec<Cell>,
+    /// The colours of its underlines, as long as they are needed (see [`lines::Lines`]).
+    prev_lines: Vec<Color>,
     width: i32,
     height: i32,
     damage: Vec<DamageRect>,
@@ -82,6 +83,7 @@ pub struct Renderer {
     block: Box<Block>,
     /// What [`Renderer::hold`] kept.
     held: Vec<Cell>,
+    held_lines: Vec<Color>,
     holds: Held,
 
     /// The terminal's cursor for the next frame, in screen cells; `None` hides it.
@@ -115,6 +117,7 @@ impl Renderer {
         assert!(width > 0 && height > 0, "a renderer of {width}x{height}");
         Self {
             prev: vec![Cell::EMPTY; width as usize * height as usize],
+            prev_lines: Vec::new(),
             width,
             height,
             damage: Vec::with_capacity(64),
@@ -127,6 +130,7 @@ impl Renderer {
             bands: Bands::default(),
             block: Box::new([0; BLOCK]),
             held: Vec::new(),
+            held_lines: Vec::new(),
             holds: Held::Nothing,
             caret: None,
             synchronized_output: true,
@@ -189,6 +193,7 @@ impl Renderer {
         // still so after an undo: nothing has been rendered since
         if self.holds != Held::Now {
             self.held.clone_from(&self.prev);
+            self.held_lines.clone_from(&self.prev_lines);
         }
         self.holds = Held::Now;
     }
@@ -204,6 +209,7 @@ impl Renderer {
         let Held::Before { resync, clear } = self.holds else { return };
         self.holds = Held::Now;
         self.prev.clone_from(&self.held);
+        self.prev_lines.clone_from(&self.held_lines);
         self.forget_caret();
         self.scan_all = true;
         self.resync |= resync;
@@ -221,6 +227,7 @@ impl Renderer {
             return;
         }
         self.prev.copy_from_slice(content.cells());
+        self.prev_lines.clone_from(&content.lines.colors);
         self.holds = Held::Nothing;
         self.resync = false;
         self.scan_all = true;
@@ -233,6 +240,7 @@ impl Renderer {
         (self.width, self.height) = (back.width(), back.height());
         self.prev.clear();
         self.prev.extend_from_slice(back.cells());
+        self.prev_lines.clone_from(&back.lines.colors);
         self.scan_all = true;
     }
 
@@ -308,6 +316,7 @@ impl Renderer {
         let scanned_all = self.scan_all || unknown;
         self.scan_all = false;
         self.damage.clear();
+        self.compare_lines(back, scanned_all);
         let (width, height) = (self.width, self.height);
         let split = if self.relative_rows { 1 } else { self.threads };
         let Changes { cells: dirty_cells, too_many: mut full_repaint, passed_over } = if unknown {
@@ -372,6 +381,7 @@ impl Renderer {
         let only_written = full_repaint && skip_unchanged && !scanned_all;
         let frame = Frame {
             cells: back.cells(),
+            lines: &back.lines.colors,
             width,
             relative_rows: self.relative_rows,
             use_rep: self.use_rep,
@@ -449,6 +459,9 @@ impl Renderer {
             out.text(b"\x1b[?2026l");
         }
 
+        let bytes_written = out.len() - start;
+        out.flush();
+
         let damage_rects = if full_repaint { 1 } else { self.damage.len() };
         // what was sent was remembered as it was written
         if passed_over && !full_repaint {
@@ -460,12 +473,11 @@ impl Renderer {
                 }
             }
         }
+        self.remember_lines(back, scanned_all);
         back.clear_dirty();
-        debug_assert!(back.cells() == &self.prev[..], "a write missed its row's mark");
+        debug_assert!(self.shows(back), "a write missed its row's mark");
 
-        out.flush();
-
-        RenderResult { bytes_written: out.len() - start, dirty_cells, damage_rects, full_repaint }
+        RenderResult { bytes_written, dirty_cells, damage_rects, full_repaint }
     }
 
     /// The changed runs of the rows written, merged into `self.damage`.
@@ -504,6 +516,52 @@ impl Renderer {
         changes
     }
 
+    /// Cells whose underlines differ in nothing but their colours are equal: here `prev` forgets
+    /// that it has a colour for those, which makes them differ.
+    fn compare_lines(&mut self, back: &mut CellBuffer, scan_all: bool) {
+        let width = self.width as usize;
+        for y in 0..back.lines.rows.len() {
+            if !(back.lines.rows[y] && (scan_all || back.row_dirty()[y])) {
+                continue;
+            }
+            let row = y * width..(y + 1) * width;
+            let mut lined = false;
+            for (at, old) in row.clone().zip(&mut self.prev[row]) {
+                let new = &back.cells()[at];
+                if new.is_lined() {
+                    lined = true;
+                    if self.prev_lines.get(at) != back.lines.colors.get(at) {
+                        old.set_lined(false);
+                    }
+                }
+            }
+            back.lines.rows[y] = lined;
+        }
+    }
+
+    /// Copies the colours that a frame has sent, as its cells were.
+    fn remember_lines(&mut self, back: &CellBuffer, scan_all: bool) {
+        let (width, colors) = (self.width as usize, &back.lines.colors);
+        self.prev_lines.resize(colors.len(), Color::DEFAULT);
+        for (y, _) in back.lines.rows.iter().enumerate().filter(|&(_, &lined)| lined) {
+            if scan_all || back.row_dirty()[y] {
+                let row = y * width..(y + 1) * width;
+                self.prev_lines[row.clone()].copy_from_slice(&colors[row]);
+            }
+        }
+    }
+
+    /// Whether what is remembered is what the buffer holds.
+    fn shows(&self, back: &CellBuffer) -> bool {
+        let mut cells = back.cells().iter().zip(&self.prev).enumerate();
+        cells.all(|(at, (new, old))| {
+            // the colour of a cell put here by hand is nobody's
+            let known = back.lines.in_row(at / self.width as usize);
+            let color = |colors| lines::color(colors, new, at);
+            new == old && (!known || color(&back.lines.colors) == color(&self.prev_lines))
+        })
+    }
+
     /// Does to `prev` what SU/SD do on the terminal to the rows of `r`.
     fn shift_prev(&mut self, r: Rect, delta: i32) {
         let width = self.width as usize;
@@ -519,6 +577,13 @@ impl Renderer {
         } else {
             region.copy_within(..kept, by);
             region[..by].fill(Cell::EMPTY);
+        }
+        if let Some(region) = self.prev_lines.get_mut(top..bottom) {
+            if delta > 0 {
+                region.copy_within(by.., 0);
+            } else {
+                region.copy_within(..kept, by);
+            }
         }
     }
 }
@@ -777,6 +842,8 @@ impl Ink {
 #[derive(Clone, Copy)]
 struct Frame<'a> {
     cells: &'a [Cell],
+    /// The colours of their underlines.
+    lines: &'a [Color],
     width: i32,
     relative_rows: bool,
     use_rep: bool,
@@ -946,9 +1013,8 @@ impl Frame<'_> {
                 let ink = set_ink(out, &mut pen.ink, fg, cell.bg, style);
                 // the underline's colour only where a line is drawn, so an underlined word
                 // costs one change, not two
-                if style.has(UNDERLINES) && cell.underline != ink.underline {
-                    underline_color(out, cell.underline);
-                    ink.underline = cell.underline;
+                if style.has(UNDERLINES) {
+                    change_underline(out, ink, lines::color(self.lines, &cell, at + i));
                 }
 
                 if let Some((image_row, col)) = cell.place() {
@@ -1001,8 +1067,11 @@ impl Frame<'_> {
                     // past the last column the cursor stays on it, or wraps late: unknown
                     pen.x = (next < bw).then_some(next);
                     if self.use_rep && plain(&cell) {
-                        let k =
-                            row[i + 1..right as usize].iter().take_while(|&&c| c == cell).count();
+                        let line = lines::color(self.lines, &cell, at + i);
+                        let k = (i + 1..right as usize)
+                            .take_while(|&k| row[k] == cell)
+                            .take_while(|&k| lines::color(self.lines, &cell, at + k) == line)
+                            .count();
                         let digits = k.checked_ilog10().map_or(1, |d| d as usize + 1);
                         if k * ch.len_utf8() > 3 + digits {
                             writer::csi(out, k as i32, b'b');
@@ -1086,9 +1155,10 @@ impl Frame<'_> {
                 let (fg, style) = look(cell, ink);
                 change_ink(out, &mut ink, fg, cell.bg, style);
                 let lined = style.has(UNDERLINES);
-                if lined && cell.underline != ink.underline {
-                    out.apart(|out| underline_color(out, cell.underline));
-                    ink.underline = cell.underline;
+                if lined {
+                    let color =
+                        lines::color(self.lines, cell, y as usize * self.width as usize + x);
+                    out.apart(|out| change_underline(out, &mut ink, color));
                 }
                 writer::code(out, cell.code());
                 x += 1;
@@ -1100,7 +1170,7 @@ impl Frame<'_> {
                     if cell.is_printable_in(style)
                         && cell.fg == ink.fg
                         && cell.bg == ink.bg
-                        && (!lined || cell.underline == ink.underline)
+                        && (!lined || ink.underline.is_default())
                     {
                         out.push(cell.ascii());
                     } else if cell.style() == style && !lined && is_usual(cell) {
@@ -1424,8 +1494,12 @@ fn changed_sgr(out: &mut Sink<'_>, ink: Ink, fg: Color, bg: Color, style: Style)
     out.push(b'm');
 }
 
-/// SGR 58 (the underline's colour) or 59 (the text's own again).
-fn underline_color(out: &mut Sink<'_>, c: Color) {
+/// SGR 58 (the underline's colour) or 59 (the text's own again), if the pen needs it.
+fn change_underline(out: &mut Sink<'_>, ink: &mut Ink, c: Color) {
+    if c == ink.underline {
+        return;
+    }
+    ink.underline = c;
     if c.is_default() {
         out.text(b"\x1b[59m");
     } else {
@@ -1441,7 +1515,7 @@ fn underline_color(out: &mut Sink<'_>, c: Color) {
 pub fn write_lines(back: &CellBuffer, out: &mut Vec<u8>, color: bool) {
     let mut block = [0; BLOCK];
     let out = &mut Sink::new(out, &mut block);
-    for row in back.cells().chunks_exact(back.width() as usize) {
+    for (y, row) in back.cells().chunks_exact(back.width() as usize).enumerate() {
         let end = row.iter().rposition(|c| !is_empty_tail(c)).map_or(0, |i| i + 1);
         // each line starts on the default pen, so one in default colours has no escape
         let mut held = Some(Ink::PLAIN);
@@ -1463,9 +1537,9 @@ pub fn write_lines(back: &CellBuffer, out: &mut Vec<u8>, color: bool) {
                     (cell.fg, cell.style())
                 };
                 let ink = set_ink(out, &mut held, fg, cell.bg, style);
-                if style.has(UNDERLINES) && cell.underline != ink.underline {
-                    underline_color(out, cell.underline);
-                    ink.underline = cell.underline;
+                if style.has(UNDERLINES) {
+                    let at = y * back.width() as usize + x;
+                    change_underline(out, ink, lines::color(&back.lines.colors, &cell, at));
                 }
             }
             match cell.place() {

@@ -40,7 +40,8 @@ pub struct Lift {
 }
 
 struct Lifted {
-    cells: Vec<Cell>,
+    /// Each with its underline's colour, which a cell doesn't hold.
+    cells: Vec<(Cell, Color)>,
     w: i32,
     h: i32,
     /// Where in them the pointer holds them.
@@ -402,13 +403,13 @@ impl<A: App> Ui<A> {
         if area.w <= 0 || area.h <= 0 {
             return None;
         }
-        let cell = |x: i32, y: i32| screen.get(x, y).copied().unwrap_or(Cell::EMPTY);
+        let cell = |x: i32, y: i32| screen.get(x, y).unwrap_or(Cell::EMPTY);
         let written = |x: i32| (area.y..area.bottom()).any(|y| !cell(x, y).is_blank());
         let last = (area.x..area.right()).rev().find(|&x| written(x)).unwrap_or(area.x);
         // one cell of breathing room
         let w = area.w.min(last - area.x + 2);
         let cells = (area.y..area.bottom())
-            .flat_map(|y| (area.x..area.x + w).map(move |x| cell(x, y)))
+            .flat_map(|y| (area.x..area.x + w).map(move |x| (cell(x, y), screen.underline(x, y))))
             .collect();
         let grab = Point::new(
             lift.grab.x.wrapping_sub(area.x).clamp(0, w - 1),
@@ -437,12 +438,16 @@ impl<A: App> Ui<A> {
             Some(item) => {
                 let (x, y) = (at.x.saturating_sub(item.grab.x), at.y.saturating_sub(item.grab.y));
                 let body = Rect::new(x, y, item.w, item.h);
-                for (i, &cell) in item.cells.iter().enumerate() {
+                for (i, &(cell, line)) in item.cells.iter().enumerate() {
                     let (dx, dy) = (i as i32 % item.w, i as i32 / item.w);
-                    if let Some(to) = back.get_mut(x.saturating_add(dx), y.saturating_add(dy)) {
+                    let (x, y) = (x.saturating_add(dx), y.saturating_add(dy));
+                    if let Some(to) = back.get_mut(x, y) {
                         *to = cell;
                         if to.bg.is_default() {
                             to.bg = raised;
+                        }
+                        if !line.is_default() {
+                            back.set_underline(Rect::new(x, y, 1, 1), line);
                         }
                     }
                 }

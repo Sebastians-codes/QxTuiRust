@@ -48,18 +48,47 @@ pub(super) fn all_are(block: &[Cell; BLOCK], cell: &Cell) -> bool {
     return block.iter().all(|c| c.equals(cell));
 }
 
+/// Four cells are three registers; the glyphs are the words 2, 5, 8 and 11.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn load3(b: &[Cell; BLOCK]) -> [std::arch::x86_64::__m128i; 3] {
+    use std::arch::x86_64::{__m128i, _mm_loadu_si128};
+    let p = b.as_ptr().cast::<__m128i>();
+    // SAFETY: a block is 48 initialised bytes without padding.
+    unsafe { [_mm_loadu_si128(p), _mm_loadu_si128(p.add(1)), _mm_loadu_si128(p.add(2))] }
+}
+
+/// One bit a word of three registers of all-ones or zero words.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn bits3(m: [std::arch::x86_64::__m128i; 3]) -> u32 {
+    use std::arch::x86_64::{_mm_movemask_epi8, _mm_packs_epi16, _mm_packs_epi32};
+    // SAFETY: SSE2 is part of every x86_64.
+    unsafe {
+        let low = _mm_packs_epi32(m[0], m[1]);
+        let high = _mm_packs_epi32(m[2], m[2]);
+        _mm_movemask_epi8(_mm_packs_epi16(low, high)) as u32 & 0xFFF
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn glyph_words(v: u32) -> [std::arch::x86_64::__m128i; 3] {
+    use std::arch::x86_64::_mm_set_epi32;
+    let v = v as i32;
+    // SAFETY: SSE2 is part of every x86_64.
+    unsafe { [_mm_set_epi32(0, v, 0, 0), _mm_set_epi32(0, 0, v, 0), _mm_set_epi32(v, 0, 0, v)] }
+}
+
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
 fn all_are_sse2(block: &[Cell; BLOCK], cell: &Cell) -> bool {
-    use std::arch::x86_64::{
-        __m128i, _mm_and_si128, _mm_cmpeq_epi32, _mm_load_si128, _mm_movemask_epi8,
-    };
-    // SAFETY: SSE2 is part of every x86_64, and each load reads one `Cell`: 16 initialised
-    // bytes with no padding, aligned to 16.
+    use std::arch::x86_64::{_mm_and_si128, _mm_cmpeq_epi32, _mm_movemask_epi8};
+    let (a, b) = (load3(block), load3(&[*cell; BLOCK]));
+    // SAFETY: SSE2 is part of every x86_64.
     unsafe {
-        let load = |c: &Cell| _mm_load_si128(std::ptr::from_ref(c).cast::<__m128i>());
-        let [a, b, c, d] = block.each_ref().map(|c| _mm_cmpeq_epi32(load(c), load(cell)));
-        _mm_movemask_epi8(_mm_and_si128(_mm_and_si128(a, b), _mm_and_si128(c, d))) == 0xFFFF
+        let s = |i: usize| _mm_cmpeq_epi32(a[i], b[i]);
+        _mm_movemask_epi8(_mm_and_si128(_mm_and_si128(s(0), s(1)), s(2))) == 0xFFFF
     }
 }
 
@@ -70,30 +99,16 @@ fn changed_portable(a: &[Cell], b: &[Cell]) -> usize {
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
 fn changed_sse2(a: &[Cell; BLOCK], b: &[Cell; BLOCK]) -> usize {
-    use std::arch::x86_64::{
-        __m128i, _mm_and_si128, _mm_castsi128_ps, _mm_cmpeq_epi32, _mm_load_si128,
-        _mm_movemask_epi8, _mm_movemask_ps, _mm_packs_epi16, _mm_packs_epi32, _mm_set1_epi32,
-        _mm_setzero_si128, _mm_unpackhi_epi32, _mm_unpackhi_epi64,
-    };
-    // SAFETY: SSE2 is part of every x86_64, and each load reads one `Cell`: 16 initialised
-    // bytes with no padding, aligned to 16.
+    use std::arch::x86_64::{_mm_and_si128, _mm_cmpeq_epi32, _mm_setzero_si128};
+    let (x, y, past) = (load3(a), load3(b), glyph_words(Cell::PAST_BMP));
+    // SAFETY: SSE2 is part of every x86_64.
     unsafe {
-        let load = |c: &Cell| _mm_load_si128(std::ptr::from_ref(c).cast::<__m128i>());
-        let x = [load(&a[0]), load(&a[1]), load(&a[2]), load(&a[3])];
-        let same = |i: usize| _mm_cmpeq_epi32(x[i], load(&b[i]));
-        // four bits a cell
-        let same = _mm_movemask_epi8(_mm_packs_epi16(
-            _mm_packs_epi32(same(0), same(1)),
-            _mm_packs_epi32(same(2), same(3)),
-        )) as u32;
-        let same = same & same >> 1 & same >> 2 & same >> 3 & 0x1111 | 1 << 16;
-        // one bit a cell
-        let glyphs =
-            _mm_unpackhi_epi64(_mm_unpackhi_epi32(x[0], x[1]), _mm_unpackhi_epi32(x[2], x[3]));
-        let past = _mm_and_si128(glyphs, _mm_set1_epi32(Cell::PAST_BMP as i32));
-        let near = _mm_cmpeq_epi32(past, _mm_setzero_si128());
-        let near = _mm_movemask_ps(_mm_castsi128_ps(near)) as u32;
-        (same.trailing_zeros() / 4).min(near.trailing_ones()) as usize
+        let same = bits3(std::array::from_fn(|i| _mm_cmpeq_epi32(x[i], y[i])));
+        let near = bits3(std::array::from_fn(|i| {
+            _mm_cmpeq_epi32(_mm_and_si128(x[i], past[i]), _mm_setzero_si128())
+        }));
+        let same = same & same >> 1 & same >> 2 & 0o1111 | 1 << 12;
+        (same.trailing_zeros() / 3).min(near.trailing_ones() / 3) as usize
     }
 }
 
@@ -149,32 +164,21 @@ fn portable<const SIMPLE: bool>(a: &[Cell; BLOCK], b: &[Cell; BLOCK]) -> usize {
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
 fn sse2<const SIMPLE: bool>(a: &[Cell; BLOCK], b: &[Cell; BLOCK]) -> usize {
-    use std::arch::x86_64::{
-        __m128i, _mm_and_si128, _mm_cmpeq_epi32, _mm_cmplt_epi32, _mm_load_si128,
-        _mm_movemask_epi8, _mm_packs_epi16, _mm_packs_epi32, _mm_set_epi32, _mm_set1_epi32,
-    };
-    // SAFETY: SSE2 is part of every x86_64, and each load reads one `Cell`: 16 initialised
-    // bytes with no padding, aligned to 16.
+    use std::arch::x86_64::{_mm_and_si128, _mm_cmpeq_epi32, _mm_cmplt_epi32, _mm_set1_epi32};
+    let (x, y) = (load3(a), load3(b));
+    let glyph = glyph_words(Cell::SIMPLE_MASK);
+    // SAFETY: SSE2 is part of every x86_64.
     unsafe {
-        let load = |c: &Cell| _mm_load_si128(std::ptr::from_ref(c).cast::<__m128i>());
-        // a cell's glyph is its last word
-        let glyph = _mm_set_epi32(Cell::SIMPLE_MASK as i32, 0, 0, 0);
         let limit = _mm_set1_epi32(Cell::SIMPLE_LIMIT as i32);
-        let one = |k: usize| {
-            let x = load(&a[k]);
-            let same = _mm_cmpeq_epi32(x, load(&b[k]));
+        let held = bits3(std::array::from_fn(|i| {
+            let same = _mm_cmpeq_epi32(x[i], y[i]);
             if SIMPLE {
-                // the three colour words are masked to 0, which is below the limit
-                _mm_and_si128(same, _mm_cmplt_epi32(_mm_and_si128(x, glyph), limit))
+                _mm_and_si128(same, _mm_cmplt_epi32(_mm_and_si128(x[i], glyph[i]), limit))
             } else {
                 same
             }
-        };
-        let low = _mm_packs_epi32(one(0), one(1));
-        let high = _mm_packs_epi32(one(2), one(3));
-        // four bits a cell
-        let held = _mm_movemask_epi8(_mm_packs_epi16(low, high)) as u32;
-        (held.trailing_ones() / 4) as usize
+        }));
+        (held.trailing_ones() / 3) as usize
     }
 }
 
