@@ -291,6 +291,21 @@ fn a_drag_selects_and_ctrl_c_copies_it() {
 }
 
 #[test]
+fn wide_characters_are_copied_and_pasted_whole() {
+    let mut desk = Desk::new(TextField::new(), 20, 1);
+    let copied = desk.clipboard("");
+    desk.view().set_text("日本 語");
+    // from the first cell of 日 to past 本, two columns each
+    desk.mouse(MouseKind::Press, 1);
+    desk.mouse(MouseKind::Motion, 5);
+    desk.mouse(MouseKind::Release, 5);
+    desk.key(KeyEvent::of_char('\u{3}'));
+    assert_eq!(*copied.borrow(), ["日本"]);
+    assert!(desk.ui.paste_into_focused(&mut desk.app, "한글"));
+    assert_eq!(desk.view().text(), "한글 語");
+}
+
+#[test]
 fn a_double_click_selects_a_word_and_ctrl_x_cuts_it() {
     let mut desk = Desk::new(TextField::new(), 20, 1);
     let copied = desk.clipboard("");

@@ -1,5 +1,6 @@
 //! A text input, one line or several.
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::time::Duration;
 
@@ -322,8 +323,8 @@ impl<A: App> Widget<A> for TextField {
         self.select_all()
     }
 
-    fn selected_text(&self) -> Option<&str> {
-        self.edit.selected_text()
+    fn selected_text<'a>(&'a self, _view: &View<'a, A>) -> Option<Cow<'a, str>> {
+        self.edit.selected_text().map(Cow::Borrowed)
     }
 
     fn mouse(&mut self, cx: &mut Cx<'_, A, TextEvent>, event: &MouseEvent) -> bool {

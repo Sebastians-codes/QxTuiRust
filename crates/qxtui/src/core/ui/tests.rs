@@ -707,6 +707,8 @@ fn what_is_added_off_screen_asks_for_no_layout() {
 }
 
 #[cfg(test)]
+mod clipboard;
+#[cfg(test)]
 mod held;
 mod host;
 #[cfg(test)]

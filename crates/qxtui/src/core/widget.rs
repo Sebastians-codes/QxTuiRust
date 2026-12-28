@@ -1,6 +1,7 @@
 //! What a widget is, and what it is given while it works.
 
 use std::any::Any;
+use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
 use std::time::Duration;
@@ -74,7 +75,7 @@ pub trait Widget<A: App>: Any {
     }
 
     /// What copying takes from it, which Ctrl+C does when [`Widget::key`] did not use it.
-    fn selected_text(&self) -> Option<&str> {
+    fn selected_text<'a>(&'a self, _view: &View<'a, A>) -> Option<Cow<'a, str>> {
         None
     }
 
@@ -267,7 +268,7 @@ pub(crate) trait Erased<A: App>: Any {
     fn key_release(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, key: &KeyEvent) -> bool;
     fn paste(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, text: &str) -> bool;
     fn select_all(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId) -> bool;
-    fn selected_text(&self) -> Option<&str>;
+    fn selected_text<'a>(&'a self, view: &View<'a, A>) -> Option<Cow<'a, str>>;
     fn descendant_focused(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, focused: WidgetId);
     fn mouse(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, event: &MouseEvent) -> bool;
     fn click(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, at: Point);
@@ -373,8 +374,8 @@ impl<A: App, W: Widget<A>> Erased<A> for W {
         Widget::select_all(self, &mut Cx::new(app, ui, me))
     }
 
-    fn selected_text(&self) -> Option<&str> {
-        Widget::selected_text(self)
+    fn selected_text<'a>(&'a self, view: &View<'a, A>) -> Option<Cow<'a, str>> {
+        Widget::selected_text(self, view)
     }
 
     fn descendant_focused(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, focused: WidgetId) {
