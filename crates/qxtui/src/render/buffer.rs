@@ -111,6 +111,20 @@ impl CellBuffer {
         Some(&mut self.cells[at])
     }
 
+    /// Row `y` of the buffer to write, the clip aside, marked as written; with it the colours
+    /// of its underlines, which count where a cell says it has one (none for most rows).
+    pub(crate) fn row_mut(&mut self, y: i32) -> (&mut [Cell], &mut [Color]) {
+        let Some(y) = usize::try_from(y).ok().filter(|&y| y < self.row_dirty.len()) else {
+            return (&mut [], &mut []);
+        };
+        self.row_dirty[y] = true;
+        let width = usize::try_from(self.width).unwrap_or(0);
+        let row = y * width..(y + 1) * width;
+        let colors: &mut [Color] =
+            if self.lines.in_row(y) { &mut self.lines.colors[row.clone()] } else { &mut [] };
+        (&mut self.cells[row], colors)
+    }
+
     /// All cells, row by row.
     pub fn cells(&self) -> &[Cell] {
         &self.cells
@@ -138,6 +152,11 @@ impl CellBuffer {
         if let Some(mark) = usize::try_from(y).ok().and_then(|y| self.row_dirty.get_mut(y)) {
             *mark = true;
         }
+    }
+
+    /// A row written again turned out to be as it was.
+    pub(crate) fn unmark_row(&mut self, y: usize) {
+        self.row_dirty[y] = false;
     }
 
     /// The marks have been acted on.

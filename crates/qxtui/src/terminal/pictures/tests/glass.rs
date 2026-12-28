@@ -1,0 +1,438 @@
+//! A terminal's end of a screen in shared memory (docs/PICTURE-PROTOCOL.md, annex A). It keeps
+//! what it shows by the moves and runs it is told alone, holds that against the buffer, and
+//! names every rule the program breaks.
+
+use std::os::fd::OwnedFd;
+use std::time::{Duration, Instant};
+
+use super::far::{memory, message, word};
+use crate::Color;
+use crate::Size;
+use crate::render::{Style, image, width};
+use crate::terminal::pictures::memory::Mapped;
+use crate::testing::ScreenCell;
+
+/// Bytes a cell has in each plane.
+const CELL: usize = 12;
+const MORE: usize = 8;
+/// Runs there is room for in a row.
+const RUNS: usize = 4;
+
+/// What is in front of the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sight {
+    pub size: Size,
+    pub cells: Vec<ScreenCell>,
+    pub cursor: Option<(i32, i32)>,
+}
+
+/// How often things came up.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Counts {
+    pub rings: usize,
+    pub whole: usize,
+    pub parts: usize,
+    pub moves: usize,
+    pub same: usize,
+    pub lined: usize,
+    pub copied: usize,
+    pub printed: usize,
+    pub kept: usize,
+    /// Buffers found in the middle of a write.
+    pub torn: usize,
+}
+
+impl Counts {
+    pub fn add(&mut self, more: Self) {
+        self.rings += more.rings;
+        self.whole += more.whole;
+        self.parts += more.parts;
+        self.moves += more.moves;
+        self.same += more.same;
+        self.lined += more.lined;
+        self.copied += more.copied;
+        self.printed += more.printed;
+        self.kept += more.kept;
+        self.torn += more.torn;
+    }
+}
+
+/// What a terminal does that has not got what it was asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    Refused,
+    Misfit,
+    Ignored,
+}
+
+struct Ring {
+    generation: u32,
+    size: Size,
+    offset: usize,
+    stride: usize,
+    buffers: Vec<Mapped>,
+}
+
+/// A buffer the program may not touch: its generation, itself, and the frame in it.
+type Lent = (u32, usize, u64);
+
+/// The planes of a screen: a cell's three numbers, and the two it has no room for.
+type Planes = (Vec<[u32; 3]>, Vec<[u32; 2]>);
+
+/// The frame that is shown, as it was told, and where it lies.
+struct Now {
+    lent: Lent,
+    planes: Planes,
+    sight: Sight,
+    /// All that was in the buffer, while the program may not touch it.
+    held: Option<Vec<u32>>,
+}
+
+#[derive(Default)]
+pub struct Glass {
+    /// Those the program has, the newest last.
+    rings: Vec<Ring>,
+    /// The last generation asked for, and when, if nobody answered.
+    asked: (u32, Option<Instant>),
+    /// The last generation that is of no use any more.
+    over: u32,
+    frame: u64,
+    now: Option<Now>,
+    /// Whoever draws the window has no frame yet.
+    anew: bool,
+    /// None that came late was missed: the next one that does is told against what is shown.
+    follows: bool,
+    /// Buffers go back only from then on.
+    keep: Option<Instant>,
+    kept: Vec<Lent>,
+    pub counts: Counts,
+}
+
+fn long(numbers: &[u32], at: usize) -> u64 {
+    u64::from(numbers[at]) | u64::from(numbers[at + 1]) << 32
+}
+
+impl Ring {
+    fn planes(&self, numbers: &[u32]) -> Planes {
+        let (w, h) = (self.size.w as usize, self.size.h as usize);
+        let row = |y: usize| &numbers[(self.offset + y * self.stride) / 4..][..w * 3];
+        let cells = (0..h).flat_map(|y| row(y).as_chunks::<3>().0).copied().collect();
+        let more = &numbers[(self.offset + h * self.stride) / 4..][..w * h * 2];
+        (cells, more.as_chunks::<2>().0.to_vec())
+    }
+
+    fn runs<'a>(&self, numbers: &'a [u32]) -> &'a [[u32; 2]] {
+        let (w, h) = (self.size.w as usize, self.size.h as usize);
+        let at = (self.offset + h * self.stride + w * h * MORE) / 4;
+        numbers[at..][..h * RUNS * 2].as_chunks::<2>().0
+    }
+
+    /// What the numbers of a buffer stand for.
+    fn sight(&self, numbers: &[u32]) -> Result<Sight, String> {
+        let (cells, more) = self.planes(numbers);
+        let w = self.size.w as usize;
+        let mut shown: Vec<ScreenCell> = Vec::with_capacity(cells.len());
+        for (at, (cell, more)) in cells.iter().zip(&more).enumerate() {
+            let [fg, bg, glyph] = *cell;
+            let color = |raw: u32| Color::from_raw(raw as i32);
+            let known = |raw: u32| raw == u32::MAX || raw < 256 || raw >> 24 == 0x40;
+            let (picture, pad) = (glyph >> 21 & 1 != 0, glyph >> 22 & 1 != 0);
+            let ch = char::from_u32(glyph & 0x1F_FFFF).filter(|ch| *ch >= ' ');
+            // of a right half, the character says nothing
+            let ch = match (picture, pad) {
+                (true, true) => None,
+                (true, false) => Some(image::PLACEHOLDER),
+                (false, true) => Some(' '),
+                (false, false) => ch,
+            };
+            let place = (at % w, at / w);
+            let Some(ch) = ch.filter(|_| known(fg) && known(bg)) else {
+                return Err(format!("no cell at {place:?}: {cell:x?}"));
+            };
+            let lined = glyph >> 31 != 0;
+            if lined && !known(more[0]) {
+                return Err(format!("no line at {place:?}: {more:x?}"));
+            }
+            let left = shown.last().filter(|_| place.0 > 0);
+            let whole = left.is_some_and(|left| !left.pad && width::of(left.ch) == 2);
+            let new = ScreenCell {
+                ch,
+                pad,
+                fg: color(fg),
+                bg: color(bg),
+                style: Style::from_bits((glyph >> 23) as u16),
+                underline: if lined { color(more[0]) } else { Color::DEFAULT },
+            };
+            let as_left = left.is_some_and(|left| ScreenCell { ch: ' ', pad, ..*left } == new);
+            if pad != whole || pad && !as_left {
+                return Err(format!("half a character at {place:?}: {new:?} after {left:?}"));
+            }
+            shown.push(new);
+        }
+        if shown.chunks(w).any(|row| !row[w - 1].pad && width::of(row[w - 1].ch) == 2) {
+            return Err("a character over the edge".into());
+        }
+        let [column, row] = [numbers[2] & 0xFFFF, numbers[2] >> 16].map(|side| side as i32);
+        let cursor = (numbers[3] & 0xFFFF == 1).then_some((column, row));
+        Ok(Sight { size: self.size, cells: shown, cursor })
+    }
+}
+
+/// The message of new buffers, with their descriptors.
+type Made = (Vec<u8>, Vec<OwnedFd>);
+
+impl Glass {
+    /// Buffers for a screen, or what the program hears instead. The layout is another each time.
+    pub fn ring(&mut self, m: &[u8], trouble: Option<Trouble>) -> Result<Option<Made>, String> {
+        let [generation, w, h, _, zero, zeros] = [8, 12, 16, 20, 24, 28].map(|at| word(m, at));
+        if m.len() != 32 || (zero, zeros) != (0, 0) || w == 0 || h == 0 {
+            return Err(format!("a wrong question for cells: {m:?}"));
+        }
+        if generation <= self.asked.0 {
+            return Err(format!("cells {generation} after {}", self.asked.0));
+        }
+        // whoever gives up on an answer has waited for a second
+        if self.asked.1.is_some_and(|at| at.elapsed() < Duration::from_millis(900)) {
+            return Err(format!("cells {generation} with a question open"));
+        }
+        self.asked = (generation, None);
+        match trouble {
+            Some(Trouble::Refused) => {
+                return Ok(Some((message(0x8003, 0, &[0, generation, 1, 0]), Vec::new())));
+            }
+            Some(Trouble::Ignored) => {
+                self.asked.1 = Some(Instant::now());
+                return Ok(None);
+            }
+            Some(Trouble::Misfit) | None => {}
+        }
+        let offset = [16, 64, 4096][generation as usize % 3];
+        let stride = w * CELL as u32 + [0, 4, 52, 256][generation as usize % 4];
+        let count = 2 + generation / 2 % 2;
+        let len = offset + stride * h + w * h * MORE as u32 + h * RUNS as u32 * 8;
+        let store = 4096;
+        let mut made: Vec<OwnedFd> = (0..count).map(|_| memory(len.into())).collect();
+        self.rings.push(Ring {
+            generation,
+            size: Size::new(w as i32, h as i32),
+            offset: offset as usize,
+            stride: stride as usize,
+            buffers: made.iter().map(|fd| Mapped::sealed(fd, len as usize).unwrap()).collect(),
+        });
+        made.push(memory(store));
+        self.counts.rings += 1;
+        let width = w + u32::from(trouble.is_some());
+        let body = [0, generation, count, 4, width, h, 1, stride, offset, 0, 0, 0, len, 0];
+        let body = [&body[..], &[store as u32, 0]].concat();
+        Ok(Some((message(0x8002, made.len(), &body), made)))
+    }
+
+    /// Takes in a frame, and answers which buffers are free again. `late`: it came over a
+    /// connection that is not the last one.
+    pub fn frame(&mut self, m: &[u8], late: bool) -> Result<Vec<Vec<u8>>, String> {
+        if m.len() < 64 {
+            return Err(format!("a short frame: {m:?}"));
+        }
+        let [generation, buffer] = [8, 12].map(|at| word(m, at));
+        let number = u64::from(word(m, 16)) | u64::from(word(m, 20)) << 32;
+        let [runs, flags, column, row, shows, moves] =
+            [32, 36, 40, 44, 48, 52].map(|at| word(m, at));
+        let zero = word(m, 56) | word(m, 60);
+        if m.len() != 64 + 16 * moves as usize || moves > 64 || zero != 0 || flags > 1 || shows > 1
+        {
+            return Err(format!("a wrong frame: {m:?}"));
+        }
+        if generation <= self.over {
+            return Ok(Vec::new()); // sent before the program heard, or said its last word
+        }
+        let what = format!("frame {number} of cells {generation}");
+        let Some(at) = self.rings.iter().position(|ring| ring.generation == generation) else {
+            return Err(format!("{what}, which are not there"));
+        };
+        if number <= self.frame {
+            return Err(format!("{what} after {}", self.frame));
+        }
+        let gap = std::mem::replace(&mut self.frame, number) + 1 != number;
+        let buffer = buffer as usize;
+        let ring = &self.rings[at];
+        let Some(memory) = ring.buffers.get(buffer) else {
+            return Err(format!("{what} in buffer {buffer}"));
+        };
+        let shown = self.now.as_ref().filter(|now| now.held.is_some()).map(|now| &now.lent);
+        if self.kept.iter().chain(shown).any(|lent| (lent.0, lent.1) == (generation, buffer)) {
+            return Err(format!("{what} in a buffer that is not free"));
+        }
+        let numbers = memory.numbers().to_vec();
+        let whole = long(&numbers, 0) == number && memory.frame() == number;
+        if late && !(whole && self.follows) {
+            // all buffers were the program's again when it heard of the new connection
+            self.follows = false;
+            return Ok(Vec::new());
+        }
+        if !whole {
+            return Err(format!("{what} has number {}", long(&numbers, 0)));
+        }
+        let cursor = (shows == 1).then_some((column, row));
+        let beside = cursor.map_or(0, |(x, y)| u64::from(x) | u64::from(y) << 16 | 1 << 32);
+        if long(&numbers, 2) != beside {
+            return Err(format!("{what} tells of the cursor {cursor:?}, not {beside:#x}"));
+        }
+        let (w, h) = (ring.size.w as u32, ring.size.h as u32);
+        if cursor.is_some_and(|(x, y)| x >= w || y >= h) {
+            return Err(format!("{what} has its cursor at {cursor:?} of {w}x{h}"));
+        }
+
+        let planes = ring.planes(&numbers);
+        if flags == 1 {
+            if (runs, moves) != (0, 0) {
+                return Err(format!("{what} is whole and has {runs} runs and {moves} moves"));
+            }
+            self.counts.whole += 1;
+        } else {
+            let before = self.now.as_ref().filter(|now| now.lent.0 == generation);
+            let Some(before) = before.filter(|_| (late || !self.anew) && !gap) else {
+                return Err(format!("{what} is a part, and there is nothing it is a part of"));
+            };
+            let mut told = before.planes.clone();
+            for m in m[64..].chunks(16) {
+                let [first, rows, up, zero] = [0, 4, 8, 12].map(|at| word(m, at));
+                if zero != 0 || rows == 0 || first >= h || rows > h - first {
+                    return Err(format!("{what} moves {rows} rows from {first} by {up}"));
+                }
+                let area = (first * w) as usize..((first + rows) * w) as usize;
+                let by = (up as i32).rem_euclid(rows as i32) as usize * w as usize;
+                told.0[area.clone()].rotate_left(by);
+                told.1[area].rotate_left(by);
+                self.counts.moves += 1;
+            }
+            if runs > h * RUNS as u32 {
+                return Err(format!("{what} has {runs} runs in {h} rows"));
+            }
+            for run in &ring.runs(&numbers)[..runs as usize] {
+                let [y, x] = [run[0] & 0xFFFF, run[0] >> 16];
+                let count = run[1];
+                if count == 0 || y >= h || x >= w || count > w - x {
+                    return Err(format!("{what} has a run of {count} at {x},{y}"));
+                }
+                let area = (y * w + x) as usize..(y * w + x + count) as usize;
+                told.0[area.clone()].copy_from_slice(&planes.0[area.clone()]);
+                told.1[area.clone()].copy_from_slice(&planes.1[area]);
+            }
+            let same = |at: usize| {
+                let lined = planes.0[at][2] >> 31 != 0;
+                told.0[at] == planes.0[at] && (!lined || told.1[at] == planes.1[at])
+            };
+            if let Some(at) = (0..(w * h) as usize).find(|&at| !same(at)) {
+                let place = (at as u32 % w, at as u32 / w);
+                return Err(format!("{what} doesn't tell of the change at {place:?}"));
+            }
+            self.counts.parts += 1;
+            self.counts.same += usize::from((runs, moves) == (0, 0));
+        }
+        self.counts.lined += usize::from(planes.0.iter().any(|cell| cell[2] >> 31 != 0));
+        let sight = ring.sight(&numbers).map_err(|wrong| format!("{what} has {wrong}"))?;
+
+        let mut free = std::mem::take(&mut self.kept);
+        // (one that comes late holds no buffer: the program may be writing to it already)
+        let at_once = generation % 2 == 0 || late;
+        let lent = (generation, buffer, number);
+        let now = Now { lent, planes, sight, held: (!at_once).then_some(numbers) };
+        if let Some(before) = self.now.replace(now)
+            && let Some(held) = before.held
+        {
+            let (of, buffer, _) = before.lent;
+            let ring = self.rings.iter().find(|ring| ring.generation == of);
+            if ring.is_some_and(|ring| ring.buffers[buffer].numbers() != held) {
+                return Err(format!("{what} comes, and the one shown was written to"));
+            }
+            free.push(before.lent);
+        }
+        if at_once {
+            free.push(lent);
+        }
+        self.anew &= late;
+        self.rings.drain(..at);
+        free.retain(|lent| lent.0 == generation);
+        if self.keep.is_some() && !late {
+            self.kept = free;
+            self.counts.kept += 1;
+            return Ok(Vec::new());
+        }
+        Ok(free.into_iter().map(freed).collect())
+    }
+
+    /// Buffers go back later from here on, for a while.
+    pub fn keep(&mut self) {
+        self.keep = Some(Instant::now() + Duration::from_millis(5));
+    }
+
+    /// The buffers that go back now.
+    pub fn let_go(&mut self) -> Vec<Vec<u8>> {
+        if self.keep.take_if(|until| *until <= Instant::now()).is_none() {
+            return Vec::new();
+        }
+        std::mem::take(&mut self.kept).into_iter().map(freed).collect()
+    }
+
+    /// Something else draws the window from here on.
+    pub fn moved(&mut self) {
+        (self.anew, self.follows) = (true, true);
+        self.kept.clear();
+        if let Some(now) = &mut self.now {
+            now.held = None;
+        }
+    }
+
+    /// Takes all buffers back. What is shown stays.
+    pub fn take_back(&mut self) -> Option<Vec<u8>> {
+        let generation = self.rings.last()?.generation;
+        self.end(generation);
+        Some(message(0x8004, 0, &[0, generation, 8, 0]))
+    }
+
+    /// The program is done with its cells, or gone, and what is told of them from now on comes
+    /// too late. Answers the last whole frame there is, by nothing but what is in the buffers.
+    pub fn leave(&mut self) -> Option<Sight> {
+        let mut last: Option<(u64, Result<Sight, String>)> = None;
+        for (ring, buffer) in self.rings.iter().flat_map(|r| r.buffers.iter().map(move |b| (r, b)))
+        {
+            let frame = buffer.frame();
+            let numbers = buffer.numbers().to_vec();
+            // another one after the copy: it is being written
+            let whole = frame != 0 && buffer.frame() == frame;
+            self.counts.torn += usize::from(!whole && numbers[4..].iter().any(|n| *n != 0));
+            if whole && last.as_ref().is_none_or(|last| last.0 < frame) {
+                last = Some((frame, ring.sight(&numbers)));
+            }
+        }
+        // where there are no buffers any more it has what it shows
+        let shown = self.now.take().map(|now| now.sight);
+        let sight = last.map(|(_, sight)| sight.unwrap()).or(shown);
+        self.end(self.asked.0);
+        sight
+    }
+
+    fn end(&mut self, generation: u32) {
+        self.over = generation;
+        self.asked.1 = None;
+        self.rings.clear();
+        self.kept.clear();
+        if let Some(now) = &mut self.now {
+            now.held = None;
+        }
+    }
+
+    /// The program is another from here on.
+    pub fn forget(&mut self) {
+        *self = Self { counts: self.counts, ..Self::default() };
+    }
+
+    /// What is shown.
+    pub fn shows(&self) -> Option<Sight> {
+        self.now.as_ref().map(|now| now.sight.clone())
+    }
+}
+
+fn freed((generation, buffer, frame): Lent) -> Vec<u8> {
+    message(0x8005, 0, &[0, generation, buffer as u32, 0, frame as u32, (frame >> 32) as u32])
+}

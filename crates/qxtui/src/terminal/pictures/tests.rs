@@ -1,6 +1,7 @@
 //! Pictures against a terminal that keeps what it is sent (`far.rs`).
 
 pub mod far;
+pub mod glass;
 
 use std::time::{Duration, Instant};
 
@@ -339,7 +340,15 @@ const ALL: Ways = Ways { shared: true, files: true, text: true, blocks: true };
 
 fn manner(zemes: Zemes) -> Manner {
     let cards = Cards::Fenced;
-    Manner { kitty: true, files: true, zemes, cards, silent: false, only_whole: false }
+    Manner {
+        kitty: true,
+        files: true,
+        zemes,
+        cards,
+        silent: false,
+        only_whole: false,
+        cells: false,
+    }
 }
 
 /// The ways a picture can go, each with a terminal it goes that way in.
@@ -441,6 +450,49 @@ fn a_window_that_comes_late_still_gets_its_buffers() {
     }
 }
 
+/// Whatever the terminal's first hello said of windows.
+#[test]
+fn a_window_that_was_gone_for_long_gets_the_pictures_again() {
+    for zemes in [Zemes::Moving, Zemes::Elsewhere] {
+        let mut screen = Screen::new(manner(zemes), ALL);
+        let mut video = Video::new(&mut screen, Size::new(8, 8), Format::Bgrx);
+        let mut rng = Rng(5);
+        assert!(video.finish(&mut screen, &mut rng));
+        screen.far.fail(Fault::Move);
+        assert!(video.finish(&mut screen, &mut rng), "{zemes:?}");
+        assert_eq!(screen.way(video.id), Way::Shared);
+
+        screen.far.fail(Fault::Vanish);
+        assert!(screen.until(|s| s.way(video.id) == Way::Files), "{zemes:?}");
+        assert!(video.finish(&mut screen, &mut rng), "{zemes:?}");
+        screen.far.fail(Fault::Move);
+        assert!(screen.until(|s| s.way(video.id) == Way::Shared), "{zemes:?}");
+        assert!(video.finish(&mut screen, &mut rng), "{zemes:?}");
+        assert_eq!(screen.far.broken(), [""; 0]);
+    }
+}
+
+/// The window's connection may end at any moment, and only the screen's says what comes then.
+#[test]
+fn what_is_said_to_a_window_that_has_just_gone_does_not_end_the_screens_connection() {
+    let mut screen = Screen::new(manner(Zemes::Elsewhere), ALL);
+    let mut rng = Rng(5);
+    let mut video = Video::new(&mut screen, Size::new(8, 8), Format::Bgrx);
+    let mut other = Video::new(&mut screen, Size::new(8, 8), Format::Bgrx);
+    assert!(video.finish(&mut screen, &mut rng) && other.finish(&mut screen, &mut rng));
+    let shared = screen.pictures.0.clone();
+    shared.with(|state| {
+        // as long as this holds the lock, nobody else finds out
+        screen.far.fail(Fault::Vanish);
+        screen.far.looked();
+        state.remove(other.id);
+    });
+    screen.far.fail(Fault::Move);
+    assert!(video.finish(&mut screen, &mut rng));
+    assert_eq!(screen.way(video.id), Way::Shared);
+    assert_eq!(screen.far.broken(), [""; 0]);
+}
+
 #[test]
 fn a_terminal_that_takes_only_whole_images_gets_them() {
     let mut screen = Screen::new(Manner { only_whole: true, ..manner(Zemes::No) }, ALL);
@@ -519,7 +571,7 @@ fn a_video_back_at_its_old_size_stays_there() {
         if refused {
             screen.far.fail(Fault::Refuse);
         }
-        screen.far.fail(Fault::Stall);
+        screen.far.fail(Fault::Stall(150));
         std::thread::sleep(Duration::from_millis(if refused { 80 } else { 10 }));
         video.frames.wait(Duration::ZERO); // asks for the other size
         video.frames.resize(one);
@@ -546,7 +598,7 @@ fn a_late_answer_counts_for_its_own_image() {
         assert!(screen.until(|s| s.far.images.len() == 1));
         for n in 1..=forgotten {
             screen.pictures.suspend();
-            screen.pictures.entered(true);
+            screen.pictures.entered(true, Ask::All);
             assert!(screen.until(|s| s.far.images.len() == 1 + n), "{n}");
         }
         if forgotten == 0 {
@@ -779,6 +831,7 @@ fn scenario(seed: u64) {
             silent: rng.next(10) == 0,
             // as text it takes five seconds to be noticed
             only_whole: files && rng.next(6) == 0,
+            cells: rng.next(2) > 0,
         }
     };
     let (first, second) = (manner(), manner());
@@ -828,20 +881,20 @@ fn scenario(seed: u64) {
                 0 => {
                     screen.pictures.suspend();
                     videos[0].draw(rng);
-                    screen.pictures.entered(true);
+                    screen.pictures.entered(true, Ask::All);
                 }
                 1 if let Some(second) = second.take() => {
                     // the screen goes on in another terminal
                     screen.pictures.suspend();
                     screen.far = Far::new(second);
                     screen.far.connect(&screen.pictures);
-                    screen.pictures.entered(false);
+                    screen.pictures.entered(false, Ask::All);
                 }
                 _ => {}
             },
             _ => {
                 use Fault::*;
-                let faults = [Refuse, TakeBack, Move, Unwatched, HangUp, Stall, Hide, Lose];
+                let faults = [Refuse, TakeBack, Move, Unwatched, HangUp, Stall(150), Hide, Lose];
                 let on_card = [RefuseCard(1), RefuseCard(6), Misfit];
                 let faults = if rng.next(4) == 0 { &on_card[..] } else { &faults };
                 screen.far.fail(rng.of(faults));

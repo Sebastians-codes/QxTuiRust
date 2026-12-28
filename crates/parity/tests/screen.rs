@@ -1490,6 +1490,8 @@ fn port(script: &Script) -> Reply {
                 );
                 let headless = HeadlessTerminal::new(size).expect("a terminal");
                 terminal = Some(headless.handle());
+                // the other side knows of no such question
+                ui.allow_shared_cells(false);
                 ui.connect(Scripted(headless, app.log.clone())).expect("connects");
                 ui.hold_jobs();
                 // the other side's terminal is entered by its run, which a script has none of
@@ -1755,6 +1757,9 @@ impl Gen {
             let bar = u8::from(!self.rng.one_in(4));
             let unfocused = u8::from(self.rng.one_in(2));
             let scroll_off = if self.rng.one_in(4) { self.rng.below(4) } else { 0 };
+            // a press near an edge would scroll, and its release close the folder now under it,
+            // over the node just selected
+            let scroll_off = if self.homing { 0 } else { scroll_off };
             let empty = if self.rng.one_in(2) { "nothing" } else { "" };
             let most = *self.rng.pick(&[1, 4, 12, 30]);
             let below = self.rng.below(most);
@@ -1808,7 +1813,14 @@ impl Gen {
                 let count = self.rng.below(7);
                 let mut new = Vec::new();
                 // their depths are counted from the node
-                let line = self.nodes(1, count, &mut new);
+                let mut line = self.nodes(1, count, &mut new).to_string();
+                // nor do they make a folder of a flat tree's node, to close over a selection;
+                // its hidden root may be given rows
+                if self.flat && depth > 0 {
+                    new.clear();
+                    line.clear();
+                }
+                let count = new.len();
                 for seen in &mut new {
                     seen.depth += depth;
                 }

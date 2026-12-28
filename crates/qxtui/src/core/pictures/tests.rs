@@ -76,6 +76,7 @@ const PLAIN: Manner = Manner {
     cards: Cards::No,
     silent: false,
     only_whole: false,
+    cells: false,
 };
 
 impl Bench {
@@ -215,13 +216,21 @@ fn a_widget_hears_what_the_terminal_can() {
 }
 
 #[test]
-fn an_app_without_pictures_asks_nothing() {
-    let mut b = Bench::new(PLAIN, Wall::default());
-    b.ui.turn(&mut b.app);
-    b.ui.drain();
-    let out = b.handle.take_output();
-    let asks = |what: &[u8]| out.windows(what.len()).any(|part| part == what);
-    assert!(!asks(b"\x1b_G") && !asks(b"\x1bP"));
+fn an_app_without_pictures_asks_for_shared_cells_at_most() {
+    for allowed in [true, false] {
+        let mut ui = Ui::new(SCREEN.w, SCREEN.h);
+        ui.root(Wall::default());
+        ui.allow_shared_cells(allowed);
+        let terminal = HeadlessTerminal::new(SCREEN).unwrap();
+        let handle = terminal.handle();
+        ui.connect(terminal).unwrap();
+        ui.turn(&mut Mine { picture: None });
+        ui.drain();
+        let out = String::from_utf8(handle.take_output()).unwrap();
+        assert!(!out.contains("\x1b_G") && !out.contains("\x1b[c"), "{out:?}");
+        assert_eq!(out.matches("\x1bP").count(), usize::from(allowed), "{out:?}");
+        assert_eq!(out.contains("\x1bP+q7a656d6573\x1b\\"), allowed, "{out:?}");
+    }
 }
 
 #[test]
