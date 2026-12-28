@@ -1,15 +1,37 @@
-//! Threads kept to write the bands of a big frame: started for each frame instead, they cost a
-//! tenth of it and allocate.
+//! The threads long work is split over, one set for all that asks in the process. They are
+//! kept: started for each frame instead, they cost a tenth of it and allocate. With nothing to
+//! do they sleep.
 
 use std::any::Any;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread::JoinHandle;
 
 type Work<'a> = &'a (dyn Fn(usize) + Sync);
 
+static POOL: LazyLock<Mutex<Pool>> = LazyLock::new(Mutex::default);
+
+/// Calls `work` once with each of `0..parts`, the first here and the others on the shared
+/// threads, and returns when all have returned. A panic in any of them is passed on.
+///
+/// While the threads are another's, all parts run here instead, rather than wait; so does work
+/// that asks from within a part. `false` says that happened.
+pub(crate) fn run(parts: usize, work: Work<'_>) -> bool {
+    let mut pool = match POOL.try_lock() {
+        Ok(pool) => pool,
+        // a panic passed on leaves the pool as good as before
+        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => {
+            (0..parts).for_each(work);
+            return false;
+        }
+    };
+    pool.run(parts, work);
+    true
+}
+
 #[derive(Default)]
-pub(super) struct Pool {
+struct Pool {
     shared: Arc<Shared>,
     workers: Vec<Worker>,
     /// The stack of the threads started from now on, to have one that fails to start.
@@ -62,14 +84,13 @@ impl Drop for Wait<'_> {
 }
 
 impl Pool {
-    /// Calls `work` once with each of `0..parts`, the first here and the others on threads of
-    /// their own, and returns when all have returned. A panic in any of them is passed on.
-    pub(super) fn run(&mut self, parts: usize, work: Work<'_>) {
+    /// See [`run`].
+    fn run(&mut self, parts: usize, work: Work<'_>) {
         while self.workers.len() + 1 < parts {
             let (shared, part) = (self.shared.clone(), self.workers.len() + 1);
             let seen = shared.state().round;
             let start = Arc::new(Condvar::new());
-            let builder = std::thread::Builder::new().name("qxtui-render".into());
+            let builder = std::thread::Builder::new().name("qxtui-work".into());
             #[cfg(test)]
             let builder = match self.stack {
                 Some(stack) => builder.stack_size(stack),
@@ -227,6 +248,25 @@ mod tests {
             pool.stack = Some(usize::MAX / 4);
             assert_eq!(counts(&mut pool, 8), [1; 8]);
             assert_eq!(pool.workers.len(), 2);
+        });
+    }
+
+    #[test]
+    fn who_finds_the_threads_taken_does_every_part_itself() {
+        within_a_minute(|| {
+            let ran = AtomicUsize::new(0);
+            // whether this one has the threads is up to the other tests; the one inside never
+            run(2, &|part| {
+                if part == 0 {
+                    let caller = std::thread::current().id();
+                    let got = run(3, &|part| {
+                        assert_eq!(std::thread::current().id(), caller);
+                        ran.fetch_add(1 << part, Ordering::Relaxed);
+                    });
+                    assert!(!got);
+                }
+            });
+            assert_eq!(ran.into_inner(), 0b111);
         });
     }
 
