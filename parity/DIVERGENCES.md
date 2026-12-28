@@ -582,6 +582,9 @@ look byte for byte; each difference is pinned by a test in `core/ui/overlay/test
   row from the first item, not the first one in sight. Kept under `original_look`. Test:
   `a_click_on_a_scrolled_list_picks_the_line_under_the_pointer`. Agreed by the
   overseer.
+- **A list that gets shorter** (`Widgets/Picker.cs`, a C# bug). The C# leaves the cursor past
+  the last line: none is lit, and Enter picks the last. Kept under `original_look`. Test:
+  `a_list_that_gets_shorter_takes_the_cursor_with_it`.
 - **Backspace takes a whole character.** The C# takes a UTF-16 unit off the query and can
   leave half of a pair, which UTF-8 cannot hold. Agreed by the
   overseer.

@@ -52,6 +52,8 @@ pub struct Picker {
     cursor: usize,
     /// The first line in sight.
     top: usize,
+    /// The original look, as of the last frame.
+    original: bool,
     /// The widest line shown, for the screen's width it was measured for.
     widest: Kept<Option<(i32, i32)>>,
     /// The box glides to its new size as lines come and go.
@@ -76,6 +78,7 @@ impl Picker {
             query: LineEdit::default(),
             cursor: 0,
             top: 0,
+            original: false,
             widest: Kept::new(None),
             width: Eased::default(),
             height: Eased::default(),
@@ -141,6 +144,10 @@ impl Picker {
                 self.shown.retain(|&i| (i as usize) < items);
             }
             None => self.shown.extend(0..u32::try_from(self.items.len()).unwrap_or(u32::MAX)),
+        }
+        // fewer lines than before: the original leaves the cursor past the last one
+        if !self.original {
+            self.cursor = self.cursor.min(self.shown.len().saturating_sub(1));
         }
         self.widest.set(None);
     }
@@ -342,6 +349,7 @@ impl<A: App> Widget<A> for Picker {
         let (size, settings) = (cx.ui.size(), cx.ui.overlay_settings());
         let screen = Rect::new(0, 0, size.w, size.h);
         let original = settings.original_look;
+        self.original = original;
         let (w, mut h) = self.wanted(screen, settings.at_top, original);
         if !settings.at_top {
             cx.ui.follow(WIDTH, &mut self.width, w);

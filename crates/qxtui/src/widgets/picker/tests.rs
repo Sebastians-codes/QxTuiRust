@@ -603,3 +603,16 @@ fn an_apps_own_paste_handler_can_send_pastes_to_an_open_prompt_first() {
     assert_eq!(rig.said(), [submitted("into the prompt")]);
     assert_eq!(rig.app.pasted, ["to the app"]);
 }
+
+#[test]
+fn a_list_that_gets_shorter_takes_the_cursor_with_it() {
+    let six = strings(&["a", "b", "c", "d", "e", "f"]);
+    for (mut rig, cursor) in [(Rig::new(40, 16), 2), (Rig::original(40, 16), 5)] {
+        let picker = rig.pick(Picker::new("pick", six.clone()));
+        for _ in 0..5 {
+            rig.send(DOWN);
+        }
+        rig.ui.get_mut(picker).unwrap().set_items(six[..3].to_vec());
+        assert_eq!(rig.ui.get(picker).unwrap().cursor(), cursor);
+    }
+}
