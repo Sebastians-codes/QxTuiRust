@@ -2776,7 +2776,7 @@ fn modals_menus_and_tooltips_look_and_answer_as_the_csharp_ones_do() {
         script.push("frame");
         // the script's clock, and when each widget was last opened by it
         let (mut now, mut opened) = (0, Vec::new());
-        let mut undrawn = false;
+        let (mut undrawn, mut held) = (false, false);
         for _ in 0..24 {
             // nor does a field's list hanging past the screen take a press out there
             g.held_in = g.made.iter().any(|m| m.suggests);
@@ -2799,14 +2799,16 @@ fn modals_menus_and_tooltips_look_and_answer_as_the_csharp_ones_do() {
                     }
                     // the C#'s overlays are nowhere until drawn once (DIVERGENCES, "Not there
                     // until it is drawn"): what puts one up is drawn before an input or a
-                    // timer reaches it, and one input goes to a frame
+                    // timer reaches it, and one input goes to a frame; a beat a held drag is
+                    // due is over with before
                     let verb = line.split(' ').next().unwrap_or_default();
-                    if ["input", "tick"].contains(&verb) && undrawn {
+                    let opens = ["show", "modal", "menu"].contains(&verb);
+                    held = holds(line).unwrap_or(held);
+                    if ["input", "tick"].contains(&verb) && undrawn || opens && held {
                         script.push("frame");
                     }
                     script.push(line);
-                    undrawn = (undrawn || ["show", "modal", "menu"].contains(&verb))
-                        && !["frame", "input", "tick"].contains(&verb);
+                    undrawn = (undrawn || opens) && !["frame", "input", "tick"].contains(&verb);
                     if verb == "input" {
                         script.push("frame");
                     }
@@ -2889,6 +2891,14 @@ impl Gen {
             _ => self.overlay_step()?,
         })
     }
+}
+
+/// Whether a button is held after the line's last mouse report; only a motion tells.
+fn holds(line: &str) -> Option<bool> {
+    let (_, report) = line.rsplit_once("[<")?;
+    let code: u32 = report.split(';').next()?.parse().ok()?;
+    // 3 stands for no button, unless the extra buttons' bit is set
+    (code & 32 != 0).then_some(code & 0x83 != 3)
 }
 
 /// The line with a mouse report's right button turned into the left one.

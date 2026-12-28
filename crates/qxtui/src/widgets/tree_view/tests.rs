@@ -552,6 +552,15 @@ fn motion(desk: &mut Desk, x: i32, y: i32) {
     desk.frame();
 }
 
+impl Desk {
+    fn button(&mut self, button: i32, x: i32, y: i32) {
+        let (px, py, shift, ctrl, alt) = (-1, -1, false, false, false);
+        let event = MouseEvent { x, y, button, kind: MouseKind::Press, px, py, shift, ctrl, alt };
+        self.ui.dispatch_mouse(&mut self.app, &event);
+        self.frame();
+    }
+}
+
 fn lit(desk: &Desk, y: i32) -> bool {
     !desk.ui.screen().get(0, y).unwrap().bg.is_default()
 }
@@ -577,6 +586,31 @@ fn a_row_lights_when_the_pointer_moves_along_it_after_a_resize() {
     assert!(!lit(&desk, 3));
     motion(&mut desk, 4, 3);
     assert!(lit(&desk, 3));
+}
+
+#[test]
+fn a_press_the_tree_uses_takes_the_light_off_a_row_the_pointer_has_left() {
+    let mut desk = Desk::new(TreeView::new(project()), 20, 6);
+    motion(&mut desk, 4, 3);
+    assert!(lit(&desk, 3));
+    // the back button on the scrollbar, with no motion on the way there
+    desk.button(8, 19, 3);
+    assert!(!lit(&desk, 3));
+}
+
+#[test]
+fn a_key_the_tree_uses_lights_the_row_a_press_took_the_pointer_to() {
+    let mut desk = Desk::new(TreeView::new(project()), 20, 6);
+    motion(&mut desk, 4, 3);
+    // the right button is not the tree's: it paints nothing
+    desk.button(2, 4, 4);
+    assert!(lit(&desk, 3) && !lit(&desk, 4));
+    let tree = desk.tree;
+    desk.ui.focus(tree);
+    // up on the first row changes nothing, but the tree used it
+    desk.ui.send_key(&mut desk.app, tree, &KeyEvent::of(Key::Up));
+    desk.frame();
+    assert!(!lit(&desk, 3) && lit(&desk, 4));
 }
 
 #[test]

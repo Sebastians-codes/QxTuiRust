@@ -478,3 +478,36 @@ fn a_drag_brings_the_window_it_enters_to_the_front_where_it_stays() {
     rig.send(MouseKind::Release, 0, 3, false);
     assert_eq!(top(&rig), Some(back.into()));
 }
+
+#[test]
+fn a_held_drag_reaches_nothing_under_a_modal_before_its_first_frame() {
+    use crate::widgets::Modal;
+    let mut rig = Rig::new();
+    rig.pick_up();
+    rig.hold(14, 3);
+    rig.ui.open(Modal::new("m"));
+    // the beat that is due scrolls what the drag was over, which is under the modal from here on
+    assert_eq!(rig.pass(70), ["scroll b 1", "leave b"]);
+    assert_eq!(rig.pass(70), Vec::<String>::new());
+
+    let mut rig = Rig::new();
+    rig.pick_up();
+    rig.hold(14, 1);
+    rig.ui.open(Modal::new("m"));
+    assert_eq!(rig.send(MouseKind::Release, 0, 14, false), ["leave b", "ended None"]);
+}
+
+#[test]
+fn a_held_drag_raises_no_older_window_over_one_that_just_opened() {
+    use crate::widgets::{Backdrop, Modal};
+    let mut rig = Rig::new();
+    rig.pick_up();
+    rig.hold(14, 3);
+    let mut window = Modal::new("w").backdrop(Backdrop::None);
+    (window.force_width, window.force_height) = (Some(20), Some(4));
+    rig.ui.open(window);
+    rig.pass(0);
+    let new = rig.ui.open(Modal::new("m"));
+    assert_eq!(rig.pass(70), ["scroll b 1", "leave b"]);
+    assert_eq!(rig.ui.overlay_at(1), Some(new.into()));
+}
