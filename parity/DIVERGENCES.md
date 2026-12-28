@@ -301,6 +301,30 @@ parking.
 
 Pinned by `a_frame_written_in_bands_parks_the_cursor` (render/renderer/tests.rs).
 
+### A blank whose text colour shows has its own
+
+`Render/Renderer.cs:691` (frames) and `:824` (plain lines) send a blank in the text colour the
+terminal has already, as nobody sees it. But a line through a blank, and one under it whose
+colour is not set apart, are drawn in that colour: a struck or underlined blank gets its line in
+the colour of the text before it. The port sends such a blank as it sends a character, with its
+own text colour and whole style. Many terminals also draw a block cursor in the text colour of
+its cell, so the port sends the blank under one again, in its own colours, right before it places
+the cursor: when the cursor changes, and when the frame draws over that cell or scrolls. Every
+other blank keeps the pen, as in the C#.
+
+A character is what the C# sends in its own colour, so for the first kind parity puts one in the
+C#'s buffer in place of exactly those blanks, and makes it a blank again in the bytes
+(`parity/oracle/LinedBlanks.cs`); the port's frames are compared as they are. It is DEL, which
+no app has in a cell: text that holds it is painted with a blank there. The blank under a block
+cursor is taken out of the port's frame, byte for byte what its cell asks for and only in its
+place (`Block` in `tests/render.rs`).
+
+Pinned by `a_line_through_or_under_a_blank_has_the_blanks_own_colour`,
+`a_block_caret_on_a_blank_sends_it_in_its_own_colours`,
+`a_blank_whose_text_colour_nobody_sees_keeps_the_pens` and
+`lines_and_a_block_caret_on_blanks_have_the_blanks_colours_in_every_frame`
+(render/renderer/tests.rs). Agreed by the overseer.
+
 ### Half an emoji beside half of another wide character draws the emoji
 
 A move through part of the rows can leave an emoji's left half beside another wide character's
