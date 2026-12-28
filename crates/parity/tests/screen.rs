@@ -1109,9 +1109,10 @@ fn settings(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
 
 /// Tells the app what a call without it owes: the original calls back inside the call, the
 /// port once it has the app and no handler runs.
+// a question no widget knows: opening one with `with` would paint it again, which the
+// original's side does not
 fn deliver(app: &mut Texts, ui: &mut Ui<Texts>) {
-    let root = app.ids[0].cast::<Container>();
-    ui.with(app, root, |_, _| {});
+    ui.ask(app, app.ids[0], &mut ());
 }
 
 /// One line of a script, from the test or from inside the app.
@@ -2097,7 +2098,6 @@ impl Gen {
             // never more than one
             0 if self.homing => lines.push(Self::said(&Self::report(at, 35, false))),
             1 if self.homing => {}
-            0 | 1 => lines.push(Self::said(&Self::report(at, button, true))),
             _ => {
                 let mods = if self.rng.one_in(6) { 16 } else { held };
                 if self.homing {
@@ -2633,6 +2633,7 @@ fn modals_menus_and_tooltips_look_and_answer_as_the_csharp_ones_do() {
         script.push("frame");
         // the script's clock, and when each widget was last opened by it
         let (mut now, mut opened) = (0, Vec::new());
+        let mut undrawn = false;
         for _ in 0..24 {
             if let Some(lines) = g.overlay_step() {
                 opened.resize(g.made.len(), now);
@@ -2651,10 +2652,17 @@ fn modals_menus_and_tooltips_look_and_answer_as_the_csharp_ones_do() {
                         }
                         opened[at] = now;
                     }
+                    // the C#'s overlays are nowhere until drawn once (DIVERGENCES, "Not there
+                    // until it is drawn"): what puts one up is drawn before an input or a
+                    // timer reaches it, and one input goes to a frame
+                    let verb = line.split(' ').next().unwrap_or_default();
+                    if ["input", "tick"].contains(&verb) && undrawn {
+                        script.push("frame");
+                    }
                     script.push(line);
-                    // one input to a frame: the C#'s overlays are nowhere until drawn once
-                    // (DIVERGENCES, "Not there until it is drawn")
-                    if line.starts_with("input ") {
+                    undrawn = (undrawn || ["show", "modal", "menu"].contains(&verb))
+                        && !["frame", "input", "tick"].contains(&verb);
+                    if verb == "input" {
                         script.push("frame");
                     }
                 }

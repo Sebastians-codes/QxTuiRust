@@ -1622,6 +1622,24 @@ fn a_press_beside_a_menu_shown_again_closes_it_before_a_frame_too() {
 }
 
 #[test]
+fn a_press_beside_a_modal_shown_again_closes_it_before_a_frame_too() {
+    let (mut rig, base) = Rig::new(40, 12);
+    let mut modal = Modal::new("m").backdrop(Backdrop::Clear);
+    modal.outside_closes = true;
+    let open = rig.ui.open(modal);
+    rig.frame();
+    rig.ui.hide(open);
+    rig.frame();
+
+    rig.ui.show(open);
+    rig.mouse(MouseKind::Press, 0, 1, 1);
+    rig.mouse(MouseKind::Release, 0, 1, 1);
+
+    assert!(!rig.ui.is_open(open));
+    assert_eq!(base.clicks.get(), 0);
+}
+
+#[test]
 fn what_a_widget_opened_stays_its_own_while_hidden() {
     let (mut rig, _) = Rig::new(40, 12);
     let top = rig.ui.parent(rig.under).unwrap();
