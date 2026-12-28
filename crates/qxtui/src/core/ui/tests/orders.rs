@@ -314,7 +314,11 @@ impl Play {
             wire,
             writer,
             handle,
-            screen: TerminalScreen::new(size.w, size.h),
+            screen: {
+                let mut screen = TerminalScreen::new(size.w, size.h);
+                screen.mixed_sizes = true;
+                screen
+            },
             begun: Vec::new(),
             lazy: (1, 1),
             resizes: true,

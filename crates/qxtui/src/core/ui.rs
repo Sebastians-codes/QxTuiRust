@@ -1463,6 +1463,11 @@ impl<A: App> Ui<A> {
             let to = self.store.slots[index as usize].rect;
             self.mark(index as usize);
             if from != to {
+                let parent = self.store.slots[index as usize].parent;
+                let above = (parent != NONE).then(|| &self.store.slots[parent as usize].widget);
+                if above.and_then(|w| w.as_deref()).is_some_and(|w| w.flags().paints_by_children) {
+                    self.mark(parent as usize);
+                }
                 match self.layer_holding(self.store.id(index)) {
                     None => vacate(&mut self.vacated, from, self.size),
                     // the layer's own cells, which all of it paints again

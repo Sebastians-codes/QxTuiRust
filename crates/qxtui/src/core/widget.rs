@@ -32,6 +32,8 @@ pub struct Flags {
     pub rests: bool,
     /// A right drag does not resize it, nor anything around it, though it was made resizable.
     pub keeps_size: bool,
+    /// What it paints lies by its children: a new rect for one paints it again.
+    pub paints_by_children: bool,
 }
 
 /// A thing on screen. The [`Ui`] owns it; the app holds its [`Id`].

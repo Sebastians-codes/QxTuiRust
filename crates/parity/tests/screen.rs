@@ -17,7 +17,7 @@ use parity::dump;
 use parity::{Line, Oracle, Reply, Rng, Script, assert_replies};
 use qxtui::anim::{AnimId, Easing, Repeat, Transition};
 use qxtui::core::canvas::Canvas;
-use qxtui::core::theme::{ShadowStyle, ThemeRole};
+use qxtui::core::theme::{ShadowStyle, Theme, ThemeRole};
 use qxtui::core::{
     App, ContextMenu, Cx, Drag, DropEffect, Flags, Id, MenuItem, Node, OverlaySettings, Resizable,
     Styled, Ui, View, Widget, WidgetId,
@@ -28,15 +28,11 @@ use qxtui::terminal::{
     HeadlessHandle, HeadlessTerminal, Key, KeyEvent, MouseEvent, Terminal, Waker,
 };
 use qxtui::widgets::{
-    PanelFrame,
-    PanelEvent,
-    Panel,
-    Divider,
-    CollapseDirection,
-    Backdrop, BarButton, BarEvent, Container, Finder, FinderEvent, FinderFeed, FinderItem,
-    FinderPreview, FinderSink, LiveLabel, Menu, MenuBar, Modal, ModalEvent, Picker, PickerEvent,
-    Prompt, PromptEvent, Setting, SettingsEvent, SettingsSection, SettingsView, Split, Suggestion,
-    TabDrag, TabStrip, TabsEvent, TextEvent, TextField, TreeEvent, TreeItem, TreeView,
+    Backdrop, BarButton, BarEvent, CollapseDirection, Container, Divider, Finder, FinderEvent,
+    FinderFeed, FinderItem, FinderPreview, FinderSink, KeyEntry, KeyGuide, LiveLabel, Menu,
+    MenuBar, Modal, ModalEvent, Panel, PanelEvent, PanelFrame, Picker, PickerEvent, Prompt,
+    PromptEvent, Setting, SettingsEvent, SettingsSection, SettingsView, Split, Suggestion, TabDrag,
+    TabStrip, TabsEvent, TextEvent, TextField, TreeEvent, TreeItem, TreeView,
 };
 
 use controls::{Control, told_key, told_mouse};
@@ -932,6 +928,18 @@ fn menu_items(spec: &str) -> Vec<MenuItem<Msg>> {
     spec.split('|').map(item).collect()
 }
 
+/// The entries a `guide` or `gshow` line lists.
+fn keys(spec: &str) -> Vec<KeyEntry> {
+    let entries = spec.split('|').filter(|one| !one.is_empty());
+    entries
+        .map(|one| {
+            let group = one.starts_with('+');
+            let (key, label) = one[usize::from(group)..].split_once('=').expect("key=label");
+            KeyEntry { key: key.to_owned(), label: label.to_owned(), group }
+        })
+        .collect()
+}
+
 fn modal(ui: &mut Ui<Texts>, app: &mut Texts, l: &mut Line) {
     let number = id(l);
     let backdrop = [Backdrop::None, Backdrop::Clear, Backdrop::Dim][id(l)];
@@ -1434,6 +1442,28 @@ fn run(app: &mut Texts, ui: &mut Ui<Texts>, l: &mut Line) {
             (menu.centered, menu.selectable) = (centered, selectable);
             ui.open(menu);
         }
+        "guide" => {
+            let number = id(l);
+            let (inset, widest) = (l.int(), l.int());
+            let title = l.text().to_owned();
+            let mut guide = KeyGuide::new(title, keys(l.text()));
+            guide.bottom_inset = inset;
+            guide.max_label_width = widest;
+            assert_eq!((number, app.texts.len()), (app.ids.len(), app.ids.len()));
+            let open = ui.open(guide);
+            app.texts.push(String::new());
+            app.ids.push(open.raw());
+            app.numbers.insert(open.raw(), number);
+        }
+        "gshow" => {
+            let at = widget(app, l).cast::<KeyGuide>();
+            let title = l.text().to_owned();
+            let entries = keys(l.text());
+            if let Some(guide) = ui.get_mut(at) {
+                guide.title = title;
+                guide.entries = entries;
+            }
+        }
         "menuof" => {
             let at = widget(app, l);
             let spec = l.text().to_owned();
@@ -1596,6 +1626,8 @@ fn port(script: &Script) -> Reply {
                 ui = Ui::new(size.w, size.h);
                 ui.set_clock(qxtui::anim::Clock::Virtual(Duration::ZERO));
                 plain(&mut ui);
+                // the original's default, whatever the port's becomes
+                ui.set_theme(Theme::NIGHT);
                 app = Texts { log: app.log.clone(), ..Texts::default() };
                 let (events, clipboard) = (app.events.clone(), app.clipboard.clone());
                 ui.set_clipboard(
@@ -4478,5 +4510,71 @@ fn panels_fold_and_dividers_size_their_panes_as_the_csharp_ones_do() {
         }
         let (script, want) = without_refused(&script, want);
         assert_replies(&script, &want, &port(&script));
+    }
+}
+
+#[test]
+fn key_guides_look_as_the_csharp_ones_do_and_let_everything_through() {
+    let mut oracle = Oracle::start();
+    let mut g = generator(0x9d1);
+    for _ in 0..1200 {
+        let size = (g.rng.range(8, 70), g.rng.range(2, 16));
+        let mut script = Script::new("screen");
+        script.push(format!("new {} {}", size.0, size.1));
+        let (title, entries) = (g.box_title(3), g.entries());
+        let title = if g.rng.one_in(5) { String::new() } else { title };
+        script.push(format!(
+            "guide 1 {} {} {} {}",
+            g.rng.range(-1, 5),
+            *g.rng.pick(&[0, 1, 5, 12, 28, 28, 28]),
+            Script::quote(&title),
+            Script::quote(&entries)
+        ));
+        script.push("frame");
+        for _ in 0..g.rng.below(5) {
+            if g.rng.one_in(3) {
+                let at = (g.rng.range(1, size.0 + 1), g.rng.range(1, size.1 + 1));
+                script.push(Gen::said(&Gen::report(at, 0, false)));
+                script.push("frame");
+                script.push(Gen::said(&Gen::report(at, 0, true)));
+            } else {
+                let (title, entries) = (g.box_title(3), g.entries());
+                script.push(format!(
+                    "gshow 1 {} {}",
+                    Script::quote(&title),
+                    Script::quote(&entries)
+                ));
+            }
+            script.push("frame");
+        }
+        let mut want: Reply = oracle.ask(&script);
+        for bytes in want.iter_mut().skip(1).step_by(3) {
+            *bytes = unparked(std::mem::take(bytes));
+        }
+        let (script, want) = without_refused(&script, want);
+        assert_replies(&script, &want, &port(&script));
+    }
+}
+
+impl Gen {
+    /// A phrase without wide characters: whether a title fits its box is asked of its columns
+    /// here and of its UTF-16 units there (DIVERGENCES.md).
+    fn box_title(&mut self, words: i32) -> String {
+        self.phrase(words).replace('你', "x").replace('好', "y")
+    }
+
+    /// What a key guide lists.
+    fn entries(&mut self) -> String {
+        const KEYS: &[&str] = &["a", "b", "g", "Space", "C-x", "é", "你", ""];
+        let count = *self.rng.pick(&[0, 1, 2, 5, 9, 30]);
+        (0..count)
+            .map(|_| {
+                let group = if self.rng.one_in(4) { "+" } else { "" };
+                let key = *self.rng.pick(KEYS);
+                let label = if self.rng.one_in(8) { String::new() } else { self.phrase(4) };
+                format!("{group}{key}={label}")
+            })
+            .collect::<Vec<_>>()
+            .join("|")
     }
 }

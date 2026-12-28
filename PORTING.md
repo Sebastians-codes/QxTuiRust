@@ -56,6 +56,8 @@ First those xidian and Edi use, then the rest.
 | Widgets/TextField | widgets/{text_field,line_edit} | screen, lineedit | wip: copy toast |
 | Widgets/{VScroll, TreeView} | widgets/{vscroll,tree_view} | screen | wip: opening a folder under a resting drag, click flash, pixel thumb, hardware scroll on by terminal name |
 | Widgets/Split | widgets/split | screen | done |
+| Widgets/{Panel, Divider} | widgets/{panel,divider} | screen | done |
+| Widgets/KeyGuide | widgets/key_guide | screen | done |
 | Widgets/{Prompt, Picker} | widgets/{prompt,picker} | screen | done; the field's right-click menu is not in the parity script yet |
 | Widgets/Finder | widgets/finder | screen | done |
 | Widgets/{MenuBar, TabStrip} | widgets/{menu_bar,tab_strip} | screen | done |

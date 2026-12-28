@@ -679,6 +679,24 @@ internal static class Screens
                     });
                     break;
                 }
+                case "guide":
+                {
+                    int id = l.Int();
+                    int inset = l.Int(), widest = l.Int();
+                    string title = l.Text();
+                    var guide = new KeyGuide(title, Keys(l.Text())) { BottomInset = inset, MaxLabelWidth = widest };
+                    _widgets[id] = guide;
+                    _texts[id] = "";
+                    App.PushOverlay(guide);
+                    break;
+                }
+                case "gshow":
+                {
+                    var guide = (KeyGuide)_widgets[l.Int()];
+                    string title = l.Text();
+                    guide.Show(title, Keys(l.Text()));
+                    break;
+                }
                 case "menuof":
                 {
                     var w = _widgets[l.Int()];
@@ -738,6 +756,17 @@ internal static class Screens
                 default: throw new ArgumentException(l.Verb);
             }
         }
+
+        /// <summary>"key=label" apart by '|', with '+' before one that leads on.</summary>
+        private static KeyGuide.Entry[] Keys(string spec) => spec.Length == 0 ? [] :
+        [
+            .. spec.Split('|').Select(one =>
+            {
+                bool group = one.StartsWith('+');
+                var parts = one[(group ? 1 : 0)..].Split('=', 2);
+                return new KeyGuide.Entry(parts[0], parts[1], group);
+            }),
+        ];
 
         private MenuItem[] Items(string spec) => [.. spec.Split('|').Select(Item)];
 

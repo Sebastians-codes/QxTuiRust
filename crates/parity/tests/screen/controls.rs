@@ -94,6 +94,7 @@ impl Widget<Texts> for Control {
             takes_right_button: self.bits & RIGHT_BUTTON != 0,
             rests: false,
             keeps_size: false,
+            paints_by_children: false,
         }
     }
 
