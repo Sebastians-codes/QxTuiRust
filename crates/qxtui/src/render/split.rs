@@ -72,11 +72,14 @@ impl Split {
     }
 
     /// [`Split::run`] for a choice several threads make: it is not held while they work.
+    /// `cut` says afterwards that the work was left unfinished: how long it took then says
+    /// nothing of what its units cost.
     pub(crate) fn run_shared(
         shared: &Mutex<Self>,
         units: usize,
         most: usize,
         work: &(dyn Fn(usize, usize) + Sync),
+        cut: &dyn Fn() -> bool,
     ) {
         // nothing that can panic runs while it is held
         let lock = || shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -84,7 +87,9 @@ impl Split {
             let mut split = lock();
             (split.choose(units, most), split.clone())
         };
-        if let Some(wall) = chosen.timed(parts, work) {
+        if let Some(wall) = chosen.timed(parts, work)
+            && !cut()
+        {
             lock().learn(units, parts, wall);
         }
     }
@@ -253,6 +258,21 @@ mod tests {
         // and a later miss starts from the short rest again
         judged(&mut split, 900);
         assert_eq!(rested(&mut split), 16);
+    }
+
+    #[test]
+    fn work_cut_short_teaches_nothing() {
+        let split = Mutex::new(Split::new(UNIT));
+        let work = |_, _| std::thread::sleep(Duration::from_micros(20));
+        let run = |cut: bool| Split::run_shared(&split, 1_000_000, 1, &work, &|| cut);
+        let learned = || {
+            let split = split.lock().unwrap();
+            (split.measured, split.cost)
+        };
+        run(true);
+        assert_eq!(learned(), (false, UNIT));
+        run(false);
+        assert!(learned().0);
     }
 
     #[test]

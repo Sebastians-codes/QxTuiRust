@@ -248,12 +248,13 @@ fn rank(
     split: &Mutex<Split>,
 ) -> Option<Vec<Row>> {
     let shares: [Mutex<Vec<Found>>; MOST_PARTS] = std::array::from_fn(|_| Mutex::default());
-    Split::run_shared(split, pool.len(), MOST_PARTS, &|part, parts| {
+    let cancelled = || cancel.is_some_and(Cancel::is_cancelled);
+    let score = |part: usize, parts: usize| {
         let from = pool.len() * part / parts;
         let rows = &pool[from..pool.len() * (part + 1) / parts];
         let mut found = shares[part].lock().unwrap_or_else(PoisonError::into_inner);
         for (i, row) in rows.iter().enumerate() {
-            if i % 1024 == 0 && cancel.is_some_and(Cancel::is_cancelled) {
+            if i % 1024 == 0 && cancelled() {
                 return;
             }
             if let Some(score) = fuzzy::score(&row.text, query) {
@@ -265,8 +266,9 @@ fn rank(
         }
         // sorted where it was found, so that joining them is all that is left
         found.sort_unstable();
-    });
-    if cancel.is_some_and(Cancel::is_cancelled) {
+    };
+    Split::run_shared(split, pool.len(), MOST_PARTS, &score, &cancelled);
+    if cancelled() {
         return None;
     }
     let mut shares = shares.map(|share| share.into_inner().unwrap_or_else(PoisonError::into_inner));

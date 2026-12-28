@@ -254,19 +254,30 @@ mod tests {
     #[test]
     fn who_finds_the_threads_taken_does_every_part_itself() {
         within_a_minute(|| {
-            let ran = AtomicUsize::new(0);
-            // whether this one has the threads is up to the other tests; the one inside never
-            run(2, &|part| {
-                if part == 0 {
-                    let caller = std::thread::current().id();
-                    let got = run(3, &|part| {
-                        assert_eq!(std::thread::current().id(), caller);
-                        ran.fetch_add(1 << part, Ordering::Relaxed);
-                    });
-                    assert!(!got);
+            // another test may have the threads; then nothing is held here, and it is tried
+            // again
+            loop {
+                let (ran, here) = (AtomicUsize::new(0), AtomicUsize::new(0));
+                let got_inside = Mutex::new(None);
+                let got = run(2, &|part| {
+                    if part == 0 {
+                        let caller = std::thread::current().id();
+                        let got = run(3, &|part| {
+                            let same = std::thread::current().id() == caller;
+                            here.fetch_add(usize::from(same), Ordering::Relaxed);
+                            ran.fetch_add(1 << part, Ordering::Relaxed);
+                        });
+                        *got_inside.lock().unwrap() = Some(got);
+                    }
+                });
+                assert_eq!(ran.into_inner(), 0b111);
+                if got {
+                    assert_eq!(got_inside.into_inner().unwrap(), Some(false));
+                    assert_eq!(here.into_inner(), 3);
+                    break;
                 }
-            });
-            assert_eq!(ran.into_inner(), 0b111);
+                std::thread::yield_now();
+            }
         });
     }
 
