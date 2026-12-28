@@ -15,8 +15,6 @@ use crate::terminal::{Terminal, Wake, restore};
 
 /// How soon a view is looked at again whose terminal cannot be waited on.
 const BLIND: Duration = Duration::from_millis(16);
-/// The time between the frames of a view that has one to make after the other.
-const FRAME: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
 /// One app in a host. No other ever has the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -501,6 +499,7 @@ impl<A: App + 'static, S: 'static> AppHost<A, S> {
         // beats of a drag's scrolling slept through off every edge are over before the input
         // that may put it back on one is read
         ui.pass_drag_beats();
+        let began = ui.clock_mut().now();
         let done = contained(|| ui.turn(app));
         if let Some(lend) = lend {
             std::mem::swap(lend(app), &mut self.state);
@@ -521,10 +520,12 @@ impl<A: App + 'static, S: 'static> AppHost<A, S> {
             limit = Some(limit.map_or(BLIND, |limit| limit.min(BLIND)));
         }
         view.paced = view.ui.frames_follow();
-        view.due = if view.paced {
-            Some(started.saturating_add(FRAME).max(now))
-        } else {
+        view.due = if !view.paced {
             limit.map(|limit| now.saturating_add(limit))
+        } else if let Some(left) = view.ui.until_beat(began) {
+            Some(now.saturating_add(left))
+        } else {
+            Some(started.saturating_add(view.ui.frame_time()).max(now))
         };
     }
 

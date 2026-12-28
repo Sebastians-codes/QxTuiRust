@@ -12,6 +12,7 @@ use crate::render::shared::Sheet;
 use crate::terminal::pictures::kitty;
 use crate::terminal::pictures::memory::Mapped;
 use crate::terminal::pictures::message::{self, CELL, NEVER, OF_CELLS};
+use crate::terminal::pictures::monotonic;
 use crate::terminal::pictures::packets::{Packets, Sent};
 
 /// The buffers asked for: one the terminal shows, one to write.
@@ -35,6 +36,38 @@ pub enum Next {
     Share { generation: u32, buffer: usize, whole: bool },
     /// Not before the terminal has said something, which wakes the loop.
     Wait,
+}
+
+/// What the loop times its frames by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pace {
+    /// The terminal says nothing of it.
+    Own,
+    Screen(Beat),
+    /// Nobody sees the screen.
+    Hidden,
+}
+
+/// The refreshes of the screen the terminal is on, in nanoseconds of the clock that doesn't
+/// jump: one it showed a frame at, and from each to the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Beat {
+    pub at: u64,
+    pub refresh: u64,
+}
+
+impl Beat {
+    /// What a refresh is taken for at least and at most, whatever the terminal says.
+    const REFRESH: [u64; 2] = [1_000_000, 1_000_000_000];
+
+    /// When a frame is to begin that follows one begun at `began`: at a refresh, so that it has
+    /// all the time to the next. One that began between two of them counts for the nearer.
+    pub fn after(self, began: u64) -> u64 {
+        let earliest = began.saturating_add(self.refresh / 2);
+        let since =
+            (earliest % self.refresh + self.refresh - self.at % self.refresh) % self.refresh;
+        earliest.saturating_add((self.refresh - since) % self.refresh)
+    }
 }
 
 /// Buffers for the screen, as they came.
@@ -132,6 +165,11 @@ pub struct Cells {
     waits: bool,
     /// Something changed that the loop has to look at.
     due: bool,
+    beat: Option<Beat>,
+    /// Nobody sees the screen.
+    hidden: bool,
+    /// The loop has something to draw once somebody does.
+    held: bool,
 }
 
 impl Cells {
@@ -164,6 +202,11 @@ impl State {
             Some(_) if cells.shown => Step::Shown,
             Some(_) => Step::Unused,
         }
+    }
+
+    #[cfg(test)]
+    pub fn heard(&self) -> (Option<Beat>, bool) {
+        (self.cells.beat, self.cells.hidden)
     }
 
     pub fn allow_cells(&mut self, allowed: bool) {
@@ -212,8 +255,49 @@ impl State {
         if let Some(ring) = &mut cells.ring {
             ring.taken = [0; MOST];
         }
+        // the window that comes says so if nobody sees it either
+        cells.hidden &= !matches!(over, Over::Nowhere);
         (cells.over, cells.whole) = (over, true);
         self.look_at_cells();
+    }
+
+    /// The terminal showed a frame, or the screen can be seen again. It wakes nobody who has
+    /// nothing to draw: when frames follow, the loop asks for the pace itself.
+    pub fn cells_next(&mut self, at: u64, refresh: u32) {
+        let cells = &mut self.cells;
+        let refresh = match refresh {
+            0 => cells.beat.map(|beat| beat.refresh),
+            _ => Some(u64::from(refresh).clamp(Beat::REFRESH[0], Beat::REFRESH[1])),
+        };
+        let at = if at == 0 { monotonic() } else { at };
+        cells.beat = refresh.map(|refresh| Beat { at, refresh });
+        cells.hidden = false;
+        if std::mem::take(&mut cells.held) {
+            self.look_at_cells();
+        }
+    }
+
+    pub fn cells_hidden(&mut self) {
+        self.cells.hidden = true;
+    }
+
+    /// Whether the screen shows cells of the app, and nobody sees them.
+    pub fn cells_unseen(&self) -> bool {
+        self.cells.shown && self.cells.leaving.is_none() && self.cells.hidden
+    }
+
+    /// What the loop times its next frame by. `waits`: it has one to make, and is woken when a
+    /// screen that is hidden now can be seen.
+    pub fn pace_of_cells(&mut self, waits: bool) -> Pace {
+        let cells = &mut self.cells;
+        let shown = cells.shown && cells.leaving.is_none();
+        cells.held = waits && shown && cells.hidden;
+        match cells.beat {
+            _ if !shown => Pace::Own,
+            _ if cells.hidden => Pace::Hidden,
+            Some(beat) => Pace::Screen(beat),
+            None => Pace::Own,
+        }
     }
 
     /// Says something of the screen's buffers, which is said over the first connection alone.
@@ -310,7 +394,7 @@ impl State {
     pub fn cells_gone(&mut self, generation: u32) {
         let cells = &mut self.cells;
         if cells.ring.take_if(|ring| ring.generation == generation).is_some() {
-            cells.came = None;
+            (cells.came, cells.beat) = (None, None);
             cells.gone += 1;
             if cells.gone >= TAKEN_BACK {
                 cells.refused = Refused::Always;
@@ -417,6 +501,7 @@ impl State {
         let cells = &mut self.cells;
         (cells.asked, cells.ring, cells.came) = (None, None, None);
         (cells.shown, cells.leaving, cells.waits) = (false, None, false);
+        cells.beat = None;
     }
 
     /// There is no connection any more, and what went over it is printed.

@@ -7,9 +7,11 @@ use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
 use super::{App, Ui, next_bit};
+use crate::anim::Clock;
 use crate::geom::Size;
 use crate::render::{CellBuffer, FramePacer, RenderResult, Renderer};
-use crate::terminal::pictures::cells::{Screen, Way};
+use crate::terminal::pictures::cells::{Pace, Screen, Way};
+use crate::terminal::pictures::monotonic;
 use crate::terminal::{KeyParser, Presenter, Terminal};
 
 /// How long a frame of the old screen may take before the terminal is handed on or entered
@@ -19,6 +21,13 @@ const DRAIN: Duration = Duration::from_secs(1);
 const ESC_WAIT: Duration = Duration::from_millis(16);
 /// How often watched values are asked for while nothing else wakes the loop.
 const LIVE_POLL: Duration = Duration::from_millis(250);
+/// The least time between two frames of a screen nobody sees. It may still be read, by a search
+/// or by another program.
+const UNSEEN: Duration = Duration::from_millis(250);
+
+fn nanos(time: Duration) -> u64 {
+    u64::try_from(time.as_nanos()).unwrap_or(u64::MAX)
+}
 
 pub(super) type Runner = Box<dyn FnMut(&mut Command) -> Option<i32>>;
 
@@ -26,7 +35,13 @@ pub(super) struct Host {
     terminal: Box<dyn Terminal>,
     pub(super) presenter: Presenter,
     pub(super) parser: KeyParser,
-    pacer: Option<FramePacer>,
+    pub(super) pacer: Option<FramePacer>,
+    /// What the terminal said of the next frame's time when the last turn ended.
+    pub(super) pace: Pace,
+    /// What the clock that doesn't jump showed when the `Ui`'s stood at 0, in nanoseconds.
+    pub(super) zero: u64,
+    /// No frame of a screen nobody sees goes out before this.
+    unseen_until: Duration,
     out: Vec<u8>,
     frames: u64,
     /// The screen where the terminal takes it without escape codes.
@@ -39,19 +54,27 @@ pub(super) struct Host {
 }
 
 impl Host {
-    /// Gets `cells` to the terminal, over memory it shares or with what is appended to `out`;
-    /// `None` when that has to be tried again.
+    /// Gets `cells` to the terminal at `now`, over memory it shares or with what is appended to
+    /// `out`; `None` when that has to be tried again.
     pub(super) fn show(
         &mut self,
         renderer: &mut Renderer,
         cells: &mut CellBuffer,
         out: &mut Vec<u8>,
+        now: Duration,
     ) -> Option<RenderResult> {
         match self.screen.way(Size::new(cells.width(), cells.height())) {
             Way::Wait => Some(RenderResult::default()),
             Way::Share(place) => {
                 let moved = renderer.take_moved();
-                self.screen.share(place, cells, renderer.caret, moved, &self.presenter)
+                let before = self.screen.frame();
+                let result =
+                    self.screen.share(place, cells, renderer.caret, moved, &self.presenter);
+                // one nobody took counts too: it is tried again
+                if self.screen.frame() != before && self.screen.unseen() {
+                    self.unseen_until = now.saturating_add(UNSEEN);
+                }
+                result
             }
             Way::Print { anew } => {
                 if anew {
@@ -70,6 +93,17 @@ impl Host {
     /// Whether [`Host::show`] has something to do though nothing changed.
     pub(super) fn due(&self) -> bool {
         self.screen.due()
+    }
+
+    /// Whether a frame waits, for nobody sees the screen and the last one was a moment ago.
+    pub(super) fn holds_back(&self, now: Duration) -> bool {
+        // nothing is held back that the terminal waits for
+        now < self.unseen_until && self.screen.unseen() && !self.due()
+    }
+
+    /// The `Ui`'s clock is `clock` from now on.
+    pub(super) fn set_clock(&mut self, clock: Clock) {
+        self.zero = monotonic().saturating_sub(nanos(clock.now()));
     }
 
     /// Before a frame is made: false when it has to wait, for the writer holds one that
@@ -131,7 +165,10 @@ impl<A: App> Ui<A> {
             terminal,
             presenter,
             parser: KeyParser::new(),
-            pacer: FramePacer::new(60.0),
+            pacer: FramePacer::new(self.frame_rate),
+            pace: Pace::Own,
+            zero: monotonic().saturating_sub(nanos(self.timers.clock.now())),
+            unseen_until: Duration::ZERO,
             out: Vec::new(),
             frames: 0,
             screen: self.gallery.screen(),
@@ -169,13 +206,19 @@ impl<A: App> Ui<A> {
             self.turn(app);
             let work = self.timers.clock.now().saturating_sub(started);
             let (busy, limit) = (self.frames_follow(), self.sleep_limit());
+            let beat = self.until_beat(started);
             let Some(host) = &mut self.host else { return };
             if self.quitting || host.terminal.closed() || host.presenter.ended() {
                 return;
             }
             // only frames that follow one another are paced: input ends a sleep at once
             if busy && let Some(pacer) = &mut host.pacer {
-                pacer.pace(work.as_secs_f64() * 1000.0, || host.terminal.resize_pending());
+                let (work, resized) =
+                    (work.as_secs_f64() * 1000.0, || host.terminal.resize_pending());
+                match beat {
+                    Some(left) => pacer.rest(work, left, resized),
+                    None => pacer.pace(work, resized),
+                }
             }
             if limit != Some(Duration::ZERO) {
                 host.terminal.wait(limit);
@@ -234,6 +277,30 @@ impl<A: App> Ui<A> {
             host.presenter.submit(&mut out, host.frames);
         }
         host.out = out;
+        let waits = self.pending() || self.ask_again || self.animating();
+        if let Some(host) = &mut self.host {
+            host.pace = host.screen.pace(waits);
+        }
+    }
+
+    /// How long a frame waits that follows one begun at `began`, where the screen's own beat is
+    /// known and followed.
+    pub(super) fn until_beat(&self, began: Duration) -> Option<Duration> {
+        let host = self.host.as_ref().filter(|_| self.follows_screen)?;
+        let Pace::Screen(beat) = host.pace else { return None };
+        let on_its_clock = |time| host.zero.saturating_add(nanos(time));
+        let next = beat.after(on_its_clock(began));
+        Some(Duration::from_nanos(next.saturating_sub(on_its_clock(self.timers.clock.now()))))
+    }
+
+    /// The time from frame to frame at the app's own rate.
+    pub(super) fn frame_time(&self) -> Duration {
+        Duration::from_nanos((1e9 / self.frame_rate) as u64)
+    }
+
+    /// Nobody sees the screen: nothing moves on it, and what changes gets there now and then.
+    fn unseen(&self) -> bool {
+        self.host.as_ref().is_some_and(|host| host.pace == Pace::Hidden)
     }
 
     fn hand_out_input(&mut self, app: &mut A, now: u64) {
@@ -275,10 +342,18 @@ impl<A: App> Ui<A> {
     pub(in crate::core) fn sleep_limit(&self) -> Option<Duration> {
         // keys can be left over: a paste nobody took behind the last mouse event
         let keys = self.host.as_ref().is_some_and(|host| host.parser.has_keys());
-        if self.frames_follow() || self.ask_again || keys {
+        let unseen = self.unseen();
+        if self.frames_follow() || self.ask_again && !unseen || keys {
             return Some(Duration::ZERO);
         }
-        let due = self.next_deadline();
+        let mut due = self.next_deadline();
+        if unseen && let Some(host) = &self.host {
+            let waits = self.pending() || self.ask_again;
+            // where a transition ends is a change like any other
+            let ends = [self.timers.next_end(), self.overlays.next_end()];
+            let held = waits.then_some(host.unseen_until);
+            due = ends.into_iter().chain([held, due]).flatten().min();
+        }
         let now = self.timers.clock.now();
         let mut due = due.map(|at| at.saturating_sub(now).max(Duration::from_millis(1)));
         if self.live_poll && self.watching() {
@@ -318,11 +393,16 @@ impl<A: App> Ui<A> {
 
     /// Whether the next frame has something to do without anything coming in.
     pub(super) fn frames_follow(&self) -> bool {
+        let leaving = self.host.as_ref().is_some_and(|host| host.screen.leaving());
+        leaving || !self.unseen() && (self.pending() || self.animating())
+    }
+
+    /// Whether something changed that is not on the screen yet.
+    fn pending(&self) -> bool {
         // marks under an overlay that hides them wait for it to close, and are no work until then
         let marked = next_bit(&self.dirty, self.first_painted()).is_some();
         let changed = self.needs_layout || self.tree_changed || self.resized;
-        let leaving = self.host.as_ref().is_some_and(|host| host.screen.leaving());
-        marked || changed || self.overlays.changed || self.unsent || leaving || self.animating()
+        marked || changed || self.overlays.changed || self.unsent
     }
 
     /// Waits until all that was sent is on the terminal, at most a second.

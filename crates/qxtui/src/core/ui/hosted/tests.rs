@@ -14,6 +14,8 @@ use crate::terminal::{
 };
 use crate::widgets::{Label, LiveLabel};
 
+mod beat;
+
 const MS: Duration = Duration::from_millis(1);
 
 #[derive(Default)]

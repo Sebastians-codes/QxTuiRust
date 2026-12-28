@@ -708,6 +708,9 @@ impl State {
     }
 
     pub fn next(&mut self, id: u32, frame: u64, at: u64, refresh: u32) {
+        if id == 0 {
+            return self.cells_next(at, refresh);
+        }
         let Some(p) = self.pictures.get_mut(&id).filter(|p| p.way == Way::Shared) else { return };
         p.hidden = false;
         p.gone = 0;
@@ -717,8 +720,11 @@ impl State {
         self.stirred = true;
     }
 
-    /// Nobody sees the picture `id`, or any for 0.
+    /// Nobody sees the picture `id`, or any and the screen itself for 0.
     pub fn hidden(&mut self, id: u32) {
+        if id == 0 {
+            self.cells_hidden();
+        }
         for (&this, p) in &mut self.pictures {
             p.hidden |= p.way == Way::Shared && (id == 0 || id == this);
         }
