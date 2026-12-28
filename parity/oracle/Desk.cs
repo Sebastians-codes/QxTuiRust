@@ -38,6 +38,19 @@ internal sealed class ScriptTerminal(int width, int height) : ITerminal
         return resized;
     }
 
+    /// <summary>Called when the app's buffer is finished, right before it is drawn.</summary>
+    public Action? Finished;
+
+    // the one question an app asks between the two
+    public bool Settling
+    {
+        get
+        {
+            Finished?.Invoke();
+            return false;
+        }
+    }
+
     public bool TryReadInput(out byte b) => _input.TryDequeue(out b);
     public void Write(ReadOnlySpan<byte> bytes) => Written.Write(bytes);
     public void Enter() => Said?.Invoke("enter");
@@ -66,6 +79,7 @@ internal sealed class Desk : IDisposable
             ClipboardWriter = Copied.Add,
             ClipboardReader = () => Clipboard,
         };
+        Terminal.Finished = () => LinedBlanks.Mark(App.Back);
     }
 
     public void Dispose() => App.Dispose();
