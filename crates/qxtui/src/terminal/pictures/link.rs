@@ -206,6 +206,8 @@ impl Talk<'_> {
                 if let Some(before) = self.moved.replace(Arc::new(moved)) {
                     before.hang_up();
                 }
+                // whatever its hello said, only the word on the first one brings the next
+                self.elsewhere = true;
                 state.link_between(self.session);
                 state.cells_go(self.session, Over::Nowhere);
                 self.due = Some(Instant::now() + ANSWER);

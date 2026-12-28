@@ -44,11 +44,17 @@ pub enum Zemes {
     Elsewhere,
     /// The same, and that connection comes only with a `Fault::Move`.
     Slow,
+    /// Over the first one, until a `Fault::Move`: its hello says nothing of it.
+    Moving,
 }
 
 impl Zemes {
     fn elsewhere(self) -> bool {
         matches!(self, Self::Elsewhere | Self::Slow)
+    }
+
+    fn moves(self) -> bool {
+        self.elsewhere() || self == Self::Moving
     }
 }
 
@@ -578,6 +584,7 @@ impl Server {
                 store: store.clone(),
                 knocking: Vec::new(),
                 first: None,
+                parted: false,
                 moved: None,
                 pictures: HashMap::new(),
                 refuse: 0,
@@ -618,6 +625,8 @@ struct Serving {
     /// Connections nobody has said hello on.
     knocking: Vec<Packets>,
     first: Option<Packets>,
+    /// It has sent the program to another one since.
+    parted: bool,
     moved: Option<Packets>,
     pictures: HashMap<u32, Shared>,
     refuse: u32,
@@ -757,7 +766,7 @@ impl Serving {
     }
 
     fn hang_up(&mut self) {
-        (self.first, self.moved) = (None, None);
+        (self.first, self.moved, self.parted) = (None, None, false);
         self.leave_cells(false);
         if let Some(glass) = &mut self.glass {
             glass.forget();
@@ -787,7 +796,7 @@ impl Serving {
         let (ours, theirs) = Packets::pair().unwrap();
         ours.send(&self.hello(false), &[]);
         first.send(&message(0x8008, 1, &[0, 0]), &[theirs.as_fd()]);
-        self.moved = Some(ours);
+        (self.moved, self.parted) = (Some(ours), true);
         if let Some(glass) = &mut self.glass {
             glass.moved();
         }
@@ -821,8 +830,8 @@ impl Serving {
                     }
                 }
             }
-            Fault::Move if self.zemes.elsewhere() => self.move_on(),
-            Fault::Unwatched if self.zemes.elsewhere() => {
+            Fault::Move if self.zemes.moves() => self.move_on(),
+            Fault::Unwatched if self.zemes.moves() => {
                 self.moved = None;
                 if let Some(glass) = &mut self.glass {
                     glass.moved();
@@ -834,7 +843,13 @@ impl Serving {
                 std::thread::sleep(std::time::Duration::from_millis(20));
                 self.move_on();
             }
-            Fault::Vanish => self.moved = None,
+            Fault::Vanish => {
+                self.moved = None;
+                if let Some(glass) = &mut self.glass {
+                    glass.moved();
+                }
+                self.forget();
+            }
             Fault::HangUp => {
                 self.knocking.clear();
                 self.hang_up();
@@ -933,6 +948,8 @@ impl Serving {
                 self.leave_cells(word(m, 12) == 1);
                 true
             }
+            // said before the program had read of the move
+            _ if self.zemes == Zemes::Moving && self.parted && on_first => true,
             _ if self.zemes.elsewhere() && !over_moved => {
                 self.broken("a picture over the first connection".into())
             }

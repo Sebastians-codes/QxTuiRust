@@ -457,12 +457,13 @@ enum Way {
     Changing(Zemes),
 }
 
-const WAYS: [Way; 5] = [
+const WAYS: [Way; 6] = [
     Way::Printed,
     Way::Shared(Zemes::Here),
     Way::Shared(Zemes::Elsewhere),
     Way::Changing(Zemes::Here),
     Way::Changing(Zemes::Elsewhere),
+    Way::Changing(Zemes::Moving),
 ];
 
 /// Answers what was in front of the user at each rest.
@@ -492,8 +493,8 @@ fn play(seed: u64, way: Way) -> Result<(Vec<Sight>, Counts), String> {
 fn every_way_shows_the_same_screen() {
     const SEEDS: u64 = 240;
     const THREADS: u64 = 8;
-    let run = |first: u64| -> Result<[Counts; 5], String> {
-        let mut all = [Counts::default(); 5];
+    let run = |first: u64| -> Result<[Counts; 6], String> {
+        let mut all = [Counts::default(); 6];
         for seed in (first..SEEDS).step_by(THREADS as usize) {
             let mut printed = None;
             for (all, way) in all.iter_mut().zip(WAYS) {
@@ -508,7 +509,7 @@ fn every_way_shows_the_same_screen() {
         }
         Ok(all)
     };
-    let mut all = [Counts::default(); 5];
+    let mut all = [Counts::default(); 6];
     std::thread::scope(|scope| {
         let threads: Vec<_> = (0..THREADS).map(|first| scope.spawn(move || run(first))).collect();
         for thread in threads {
@@ -517,14 +518,14 @@ fn every_way_shows_the_same_screen() {
         }
     });
     println!("{all:#?}");
-    let [printed, shared @ .., here, elsewhere] = all;
+    let [printed, here, elsewhere, changing @ ..] = all;
     assert_eq!(printed.whole + printed.parts, 0);
     // about half of what the scripts come to, for some of it hangs on who is first
-    for counts in shared {
+    for counts in [here, elsewhere] {
         assert!(counts.whole > 250 && counts.parts > 500 && counts.moves > 180, "{counts:?}");
         assert!(counts.lined > 700 && counts.copied > 180 && counts.torn > 10, "{counts:?}");
     }
-    for counts in [here, elsewhere] {
+    for counts in changing {
         assert!(counts.whole > 150 && counts.parts > 120 && counts.moves > 40, "{counts:?}");
         assert!(counts.lined > 250 && counts.copied > 80 && counts.torn > 5, "{counts:?}");
         assert!(counts.printed > 50 && counts.kept > 50, "{counts:?}");
@@ -532,8 +533,8 @@ fn every_way_shows_the_same_screen() {
 }
 
 /// An app at rest on cells from shared memory.
-fn sharing() -> Play {
-    let mut play = Play::new(Zemes::Here, true);
+fn sharing(zemes: Zemes) -> Play {
+    let mut play = Play::new(zemes, true);
     play.shares = true;
     play.rest().unwrap();
     play.shares = false;
@@ -551,9 +552,29 @@ impl Play {
     }
 }
 
+/// Whatever its first hello said of windows.
+#[test]
+fn cells_go_to_a_terminal_whose_window_is_gone_and_to_the_next_window() {
+    for zemes in [Zemes::Moving, Zemes::Elsewhere] {
+        let mut play = sharing(zemes);
+        play.shares = true;
+        for (n, fault) in [Fault::Move, Fault::Vanish, Fault::Move].into_iter().enumerate() {
+            play.far.fail(fault);
+            play.far.looked();
+            if fault == Fault::Vanish {
+                // longer than the terminal has to say what is next
+                std::thread::sleep(Duration::from_millis(1200));
+            }
+            play.act(Act::Say(0, n as u64)).unwrap();
+            play.rest().unwrap_or_else(|what| panic!("{zemes:?}, {n}: {what}"));
+        }
+        play.end().unwrap();
+    }
+}
+
 #[test]
 fn a_new_size_refused_on_the_way_back_to_escape_codes_is_printed() {
-    let mut play = sharing();
+    let mut play = sharing(Zemes::Here);
     play.on_the_way_back();
     play.far.fail(Fault::Refuse);
     play.ui.allow_shared_cells(true);
@@ -569,7 +590,7 @@ fn a_new_size_refused_on_the_way_back_to_escape_codes_is_printed() {
 
 #[test]
 fn a_lost_answer_on_the_way_back_to_escape_codes_is_not_waited_for() {
-    let mut play = sharing();
+    let mut play = sharing(Zemes::Here);
     play.on_the_way_back();
     assert_eq!(play.far.take(&play.handle.take_output()), "\x1b[?62;22c");
     assert!(play.far.shows_cells());
@@ -579,7 +600,7 @@ fn a_lost_answer_on_the_way_back_to_escape_codes_is_not_waited_for() {
 
 #[test]
 fn buffers_for_cells_that_never_come_are_not_waited_for() {
-    let mut play = sharing();
+    let mut play = sharing(Zemes::Here);
     play.far.fail(Fault::Ignore);
     play.act(Act::Resize(Size::new(30, 10))).unwrap();
     // the last cells, cut off, can look just as the new frame does

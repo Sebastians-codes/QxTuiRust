@@ -450,6 +450,28 @@ fn a_window_that_comes_late_still_gets_its_buffers() {
     }
 }
 
+/// Whatever the terminal's first hello said of windows.
+#[test]
+fn a_window_that_was_gone_for_long_gets_the_pictures_again() {
+    for zemes in [Zemes::Moving, Zemes::Elsewhere] {
+        let mut screen = Screen::new(manner(zemes), ALL);
+        let mut video = Video::new(&mut screen, Size::new(8, 8), Format::Bgrx);
+        let mut rng = Rng(5);
+        assert!(video.finish(&mut screen, &mut rng));
+        screen.far.fail(Fault::Move);
+        assert!(video.finish(&mut screen, &mut rng), "{zemes:?}");
+        assert_eq!(screen.way(video.id), Way::Shared);
+
+        screen.far.fail(Fault::Vanish);
+        assert!(screen.until(|s| s.way(video.id) == Way::Files), "{zemes:?}");
+        assert!(video.finish(&mut screen, &mut rng), "{zemes:?}");
+        screen.far.fail(Fault::Move);
+        assert!(screen.until(|s| s.way(video.id) == Way::Shared), "{zemes:?}");
+        assert!(video.finish(&mut screen, &mut rng), "{zemes:?}");
+        assert_eq!(screen.far.broken(), [""; 0]);
+    }
+}
+
 /// The window's connection may end at any moment, and only the screen's says what comes then.
 #[test]
 fn what_is_said_to_a_window_that_has_just_gone_does_not_end_the_screens_connection() {

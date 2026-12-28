@@ -22,7 +22,7 @@ impl Play {
 /// Answers how often the size changed at each step.
 fn sizes(seed: u64) -> Result<[usize; Step::COUNT], String> {
     let mut rng = Rng(seed);
-    let zemes = if rng.one_in(2) { Zemes::Here } else { Zemes::Elsewhere };
+    let zemes = [Zemes::Here, Zemes::Elsewhere, Zemes::Moving][rng.below(3) as usize];
     let mut play = Play::new(zemes, rng.one_in(2));
     let (mut size, mut before) = (SCREEN, SIZES[1]);
     let mut struck = [0; Step::COUNT];
