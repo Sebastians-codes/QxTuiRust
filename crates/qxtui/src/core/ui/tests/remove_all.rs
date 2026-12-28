@@ -161,6 +161,16 @@ impl Scene {
         id.cast()
     }
 
+    /// Four more items, under the first widget that is still there.
+    fn add(&mut self, dice: &mut Dice, first: usize) {
+        for name in first..first + 4 {
+            if let Some(&id) = self.ids.iter().find(|&&id| self.ui.store.find(id).is_some()) {
+                let item = self.item(name, dice);
+                self.ui.add(id, item);
+            }
+        }
+    }
+
     /// Everything that can be seen of it, over a few frames.
     fn state(&mut self) -> Vec<String> {
         let mut seen = Vec::new();
@@ -205,14 +215,10 @@ fn many_at_once_leave_what_one_by_one_leaves() {
                     scene.ui.remove(id);
                 }
             }
+            // added before anyone has heard, into places just freed
+            scene.add(&mut dice, 100);
             let mut seen = scene.state();
-            // the freed places are given out alike
-            for extra in 0..4 {
-                if let Some(&id) = scene.ids.iter().find(|&&id| scene.ui.store.find(id).is_some()) {
-                    let item = scene.item(100 + extra, &mut dice);
-                    scene.ui.add(id, item);
-                }
-            }
+            scene.add(&mut dice, 104);
             seen.extend(scene.state());
             ran.push(seen);
         }

@@ -612,14 +612,16 @@ impl<A: App> Ui<A> {
         self.stack.clear();
         self.stack.push(top as u32);
         while let Some(index) = self.stack.pop() {
+            // not those `remove_all` freed: a task queued for one would reach whoever gets its
+            // place next
+            let listed = &self.store.slots[index as usize].children;
+            self.stack.extend(listed.iter().filter(|&&child| self.store.holds(index, child)));
             let slot = &mut self.store.slots[index as usize];
             slot.flags &= !MOUNTED;
             slot.pos = NONE;
             if layer.is_none() && slot.rect.intersect(cover) != slot.rect {
                 vacate(&mut self.vacated, slot.rect, self.size);
             }
-            // one `remove_all` took out of this list is walked too, to no effect
-            self.stack.extend(slot.children.iter());
             let id = self.store.id(index);
             unfocused |= self.store.focus == Some(id);
             // nor may a gesture go on into it
