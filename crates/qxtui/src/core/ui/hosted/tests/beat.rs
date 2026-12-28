@@ -2,7 +2,7 @@
 //! as a terminal says when they are, and to what it says of being seen.
 
 use super::*;
-use crate::core::{ContextMenu, Id, MenuItem};
+use crate::core::{ContextMenu, Id, MenuItem, OverlaySettings};
 use crate::geom::Point;
 use crate::terminal::pictures::Step;
 use crate::terminal::pictures::tests::far::{Cards, Far, Fault, Manner, Zemes};
@@ -187,7 +187,7 @@ impl Stage {
 
     /// Everything there is to do at this moment.
     fn settle(&mut self) {
-        loop {
+        for _ in 0..1000 {
             let mut more = self.host.run_once();
             for (pane, view) in self.panes.iter_mut().zip(&mut self.host.views) {
                 more |= pane.take(&mut view.ui);
@@ -196,6 +196,7 @@ impl Stage {
                 return;
             }
         }
+        panic!("it runs in circles");
     }
 
     /// Lets time go by, with all that happens in it.
@@ -290,7 +291,11 @@ fn both_settings_can_change_while_something_moves() {
     stage.keeps(0, HZ144, true);
     stage.ui(0).follow_screen(false);
     stage.keeps(0, OWN, false);
+    let paced_to = |stage: &mut Stage| {
+        stage.ui(0).host.as_ref().unwrap().pacer.as_ref().unwrap().target_rate()
+    };
     stage.ui(0).set_frame_rate(Some(100.0));
+    assert_eq!(paced_to(&mut stage), 100.0);
     stage.keeps(0, 10_000_000, false);
     stage.ui(0).follow_screen(true);
     stage.keeps(0, HZ144, true);
@@ -298,8 +303,7 @@ fn both_settings_can_change_while_something_moves() {
     stage.keeps(0, HZ144, true);
     stage.ui(0).follow_screen(false);
     stage.keeps(0, OWN, false);
-    let pacer = stage.ui(0).host.as_ref().unwrap().pacer.as_ref().unwrap();
-    assert_eq!(pacer.target_rate(), 60.0);
+    assert_eq!(paced_to(&mut stage), 60.0);
 }
 
 #[test]
@@ -644,9 +648,14 @@ fn an_animation_that_ends_while_nobody_looks_is_shown_at_its_end() {
 #[test]
 fn a_menu_opened_while_nobody_looks_stands_open_and_closes() {
     let mut stage = Stage::new(Zemes::Here, Some(HZ240));
+    // slower than frames go out, so that only the end itself brings the last one
+    let (entrance, exit) = (600 * MS, 700 * MS);
+    let settings = OverlaySettings { animate: true, entrance, exit, ..Default::default() };
+    stage.ui(0).set_overlay_settings(settings);
     stage.hide();
     stage.panes[0].refresh = None;
     stage.panes[0].came.clear();
+    let begun = stage.now();
     let same = |stage: &mut Stage| {
         let drawn: Vec<_> = {
             let cells = stage.host.views[0].ui.screen();
@@ -656,17 +665,19 @@ fn a_menu_opened_while_nobody_looks_stands_open_and_closes() {
         let shown = stage.panes[0].far.visible();
         shown.cells().iter().map(|cell| cell.seen()).eq(drawn)
     };
+    let screen = |stage: &Stage| -> String { (0..SIZE.h).map(|y| stage.panes[0].row(y)).collect() };
     let items = vec![MenuItem::new("item", 0.5)];
     let menu = stage.ui(0).open(ContextMenu::new(items, Point::new(1, 1)));
     stage.on(Duration::from_secs(1));
-    assert!(same(&mut stage));
-    let screen = |stage: &Stage| -> String { (0..SIZE.h).map(|y| stage.panes[0].row(y)).collect() };
-    assert!(screen(&stage).contains("item"));
+    assert!(same(&mut stage) && screen(&stage).contains("item"));
+    assert_eq!(stage.panes[0].came.last(), Some(&(begun + entrance)));
     assert!(seldom(&stage.panes[0].came) && stage.panes[0].came.len() <= 3);
     assert_eq!(stage.next(), None);
+    let closed = stage.now();
     stage.ui(0).close(menu);
     stage.on(Duration::from_secs(1));
     assert!(same(&mut stage) && !screen(&stage).contains("item"));
+    assert_eq!(stage.panes[0].came.last(), Some(&(closed + exit)));
     assert!(seldom(&stage.panes[0].came) && stage.panes[0].came.len() <= 6);
     assert_eq!(stage.next(), None);
 }
