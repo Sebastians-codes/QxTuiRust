@@ -659,16 +659,18 @@ impl<A: App> Ui<A> {
         }
         // `leaving` has parents first
         self.tasks.extend(leaving.into_iter().rev().map(|id| Task::Detached(id, quiet)));
+        self.tree_changed = true;
+        self.needs_layout = true;
+        // What it opened closes first, and hands the keyboard back first: the latest to have
+        // had it wins. While it is still taken here, none of them does.
+        self.close_orphans(Some(top as u32));
         // keys must not go on into a widget that is off the screen
         if unfocused {
             self.blur();
         }
-        self.tree_changed = true;
-        self.needs_layout = true;
         if let Some(before) = layer {
             self.give_focus_back(before);
         }
-        self.close_orphans(Some(top as u32));
     }
 
     /// Blanks what was vacated and repaints whatever stays there.

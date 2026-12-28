@@ -1190,6 +1190,21 @@ fn the_loop_wakes_when_a_resting_pointer_is_due_its_tooltip() {
 }
 
 #[test]
+fn a_reattach_that_takes_a_hint_away_gives_the_keyboard_back() {
+    let (mut rig, _) = resting();
+    rig.ui.set_tooltip(rig.under, "tip");
+    rig.ui.focus(rig.under);
+    rig.move_to(30, 3);
+    rig.rest();
+    assert_eq!(rig.ui.overlay_count(), 1);
+    rig.ui.blur();
+
+    rig.ui.reattach();
+
+    assert_eq!(rig.ui.focused(), Some(rig.under));
+}
+
+#[test]
 fn a_tooltip_casts_no_shadow() {
     let (mut rig, _) = resting();
     let tint = Color::palette(52);
@@ -1675,6 +1690,62 @@ fn what_a_widget_opened_stays_its_own_while_hidden() {
     rig.ui.hide(modal);
     rig.ui.remove(widget);
     assert!(!rig.ui.show(modal));
+}
+
+#[test]
+fn what_closes_with_a_focused_widget_hands_the_keyboard_to_nobody() {
+    let (mut rig, _) = Rig::new(40, 12);
+    let top = rig.ui.parent(rig.under).unwrap();
+    let (widget, opened) = opener(true);
+    let widget = rig.ui.add(top, widget);
+    rig.ui.style_mut(widget).unwrap().height = Some(2);
+    rig.frame();
+    rig.ui.focus(rig.under);
+    let at = rig.ui.rect(widget);
+    rig.click(at.x, at.y);
+    let modal = opened.get().expect("a modal");
+    rig.ui.focus(widget);
+
+    rig.ui.detach(widget);
+    assert!(!rig.ui.is_open(modal));
+    assert_eq!(rig.ui.focused(), None);
+}
+
+#[test]
+fn what_was_under_the_pointer_in_a_hidden_overlay_comes_back_unmarked() {
+    let (mut rig, _) = Rig::new(30, 12);
+    let modal = rig.open(floating("m", "l"));
+    rig.frame();
+    rig.mouse(MouseKind::Press, 0, 15, 6);
+    rig.mouse(MouseKind::Motion, 0, 15, 6);
+    let marks = |ui: &Ui<Shell>| (ui.store.hovered, ui.store.pressed);
+    let (hovered, pressed) = marks(&rig.ui);
+    assert!(hovered.is_some() && hovered != Some(rig.under));
+    assert!(pressed.is_some() && pressed != Some(rig.under));
+
+    rig.ui.hide(modal);
+    rig.ui.show(modal);
+    rig.frame();
+    assert_eq!(marks(&rig.ui), (None, None));
+}
+
+#[test]
+fn a_pick_in_a_submenu_gives_the_keyboard_to_who_had_it_when_the_submenu_opened() {
+    let (mut rig, _) = Rig::new(40, 12);
+    let top = rig.ui.parent(rig.under).unwrap();
+    let later = rig.ui.add(top, opener(false).0);
+    rig.frame();
+    rig.ui.focus(rig.under);
+    rig.ui.open(menu(vec![MenuItem::sub("more", vec![item("deep")])], 1, 1));
+    rig.frame();
+    rig.ui.focus(later);
+    rig.key(&KeyEvent::of(Key::Enter));
+    rig.ui.blur();
+
+    rig.key(&KeyEvent::of(Key::Enter));
+
+    assert_eq!(rig.said(), ["deep"]);
+    assert_eq!(rig.ui.focused(), Some(later.into()));
 }
 
 #[test]

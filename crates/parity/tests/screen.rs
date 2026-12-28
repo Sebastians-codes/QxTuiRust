@@ -1737,8 +1737,8 @@ impl Made {
 struct Tree {
     nodes: Vec<Seen>,
     /// Selected folders mark their rows, which the C# gets wrong once the folder is above the
-    /// view or inside another selected one: such a tree has one node selected, in view
-    /// (parity/DIVERGENCES.md).
+    /// view, inside another selected one or behind a selected row of its own: such a tree has one
+    /// node selected, in view (parity/DIVERGENCES.md).
     descend: bool,
 }
 
@@ -1767,6 +1767,8 @@ struct Gen {
     /// folder closed over all of a selection is itself selected in the port
     /// (parity/DIVERGENCES.md). Flat trees are where several are.
     homing: bool,
+    /// Presses go wherever they please, with whatever is held, so they can select several.
+    anywhere: bool,
     /// The input script sends the mouse and no key.
     keyless: bool,
     /// Overlays fold in and out in this script.
@@ -1907,7 +1909,7 @@ impl Gen {
             // a flat tree has no folder to close over a selection, not even a shown root
             let root_shown = u8::from(!self.rng.one_in(3) && !self.flat);
             // nor do the input scripts, whose wheel and clicks go where they please
-            made.tree.descend = self.rng.one_in(2) && !(self.flat || self.homing);
+            made.tree.descend = self.rng.one_in(2) && !(self.flat || self.homing || self.anywhere);
             let bar = u8::from(!self.rng.one_in(4));
             let unfocused = u8::from(self.rng.one_in(2));
             let scroll_off = if self.rng.one_in(4) { self.rng.below(4) } else { 0 };
@@ -2202,6 +2204,7 @@ fn generator(seed: u64) -> Gen {
         flat: false,
         keyless: false,
         homing: false,
+        anywhere: false,
         keys: 0,
         jobs: Vec::new(),
         animate: false,
@@ -2890,6 +2893,7 @@ fn a_field_that_returns_has_its_list_with_it_as_the_csharp_one_does() {
 fn modals_menus_and_tooltips_look_and_answer_as_the_csharp_ones_do() {
     let mut oracle = Oracle::start();
     let mut g = generator(0x0a3);
+    g.anywhere = true;
     for _ in 0..1500 {
         g.made = vec![Made::new(None, 1)];
         (g.keys, g.jobs) = (0, Vec::new());

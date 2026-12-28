@@ -454,3 +454,27 @@ fn a_hosted_drag_put_back_on_an_edge_waits_for_the_next_beat() {
     host.run_once();
     assert_eq!(*log.borrow(), ["scroll b 1", "over b 4,3"]);
 }
+
+#[test]
+fn a_drag_brings_the_window_it_enters_to_the_front_where_it_stays() {
+    use crate::geom::Point;
+    use crate::widgets::{Backdrop, Modal};
+    let mut rig = Rig::new();
+    let mut window = |x| {
+        let mut modal = Modal::new("w").backdrop(Backdrop::None);
+        (modal.body_rows, modal.offset) = (1, Point::new(x, 0));
+        (modal.force_width, modal.force_height) = (Some(8), Some(4));
+        rig.ui.open(modal)
+    };
+    let (back, front) = (window(-6), window(6));
+    rig.ui.frame(&mut Quiet, &mut Vec::new());
+    let top = |rig: &Rig| rig.ui.overlay_at(1);
+    // between the two windows, so that the press raises neither
+    rig.send(MouseKind::Press, 0, 9, false);
+    rig.send(MouseKind::Motion, 0, 10, false);
+    assert_eq!(top(&rig), Some(front.into()));
+    rig.send(MouseKind::Motion, 0, 3, false);
+    assert_eq!(top(&rig), Some(back.into()));
+    rig.send(MouseKind::Release, 0, 3, false);
+    assert_eq!(top(&rig), Some(back.into()));
+}
