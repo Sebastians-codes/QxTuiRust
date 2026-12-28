@@ -137,6 +137,7 @@ impl Rig {
     /// A screen whose one widget fills it with `T`.
     fn new(width: i32, height: i32) -> (Self, Fill) {
         let mut ui = Ui::new(width, height);
+        ui.set_theme(Theme::NIGHT);
         ui.set_clock(Clock::Virtual(Duration::ZERO));
         ui.set_overlay_settings(OverlaySettings { animate: false, ..ui.overlay_settings() });
         let root = ui.root(Container::column());
@@ -2099,6 +2100,7 @@ fn composing_the_written_rows_gives_the_cells_of_composing_the_whole_screen() {
 #[test]
 fn a_new_theme_shows_in_a_shadow_over_rows_nothing_paints() {
     let mut ui: Ui<Shell> = Ui::new(30, 12);
+    ui.set_theme(Theme::NIGHT);
     ui.set_clock(Clock::Virtual(Duration::ZERO));
     ui.set_overlay_settings(OverlaySettings {
         animate: false,

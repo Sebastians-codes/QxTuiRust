@@ -199,7 +199,7 @@ fn the_control_colour_is_the_keywords_until_a_theme_sets_it() {
         Theme::NIGHT.syntax_color(TokenKind::Control)
     );
     let red = hex(0xff0000);
-    let file = read(r##"{ "colors": { "syntax.control": "#ff0000" } }"##);
+    let file = read(r##"{ "base": "night-rgb", "colors": { "syntax.control": "#ff0000" } }"##);
     assert_eq!(file.problems, [""; 0]);
     let file = file.theme.unwrap();
     assert_eq!(file.syntax_color(TokenKind::Control), red);
@@ -209,7 +209,9 @@ fn the_control_colour_is_the_keywords_until_a_theme_sets_it() {
     assert_eq!(control.of(TokenKind::Jump), p(9));
     assert_eq!(SyntaxColors { jump: p(5), ..control }.of(TokenKind::Jump), p(5));
     assert_eq!(file.syntax_color(TokenKind::Jump), red);
-    let both = read(r##"{ "colors": { "syntax.control": "#ff0000", "syntax.jump": "#00ff00" } }"##);
+    let both = read(
+        r##"{ "base": "night-rgb", "colors": { "syntax.control": "#ff0000", "syntax.jump": "#00ff00" } }"##,
+    );
     assert_eq!(both.problems, [""; 0]);
     assert_eq!(both.theme.unwrap().syntax_color(TokenKind::Jump), hex(0x00ff00));
 }
