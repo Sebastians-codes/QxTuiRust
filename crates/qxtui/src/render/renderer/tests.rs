@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::render::{CaretShape, TextStyle};
-use crate::testing::TerminalScreen;
+use crate::testing::{ScreenCell, TerminalScreen};
 
 const NONE: Color = Color::DEFAULT;
 
@@ -1058,15 +1058,9 @@ fn an_emoji_beside_anothers_right_half_is_drawn_as_itself() {
     }
 }
 
-/// A cell's character, whether it is a right half, its background and the ink's look.
-type Look = (char, bool, Color, Option<(Color, bool)>);
-
-/// Every cell of the screen as it looks: a blank's foreground and weight show nothing.
-fn looks(screen: &TerminalScreen) -> Vec<Look> {
-    (0..screen.height())
-        .flat_map(|y| (0..screen.width()).map(move |x| screen.get(x, y)))
-        .map(|c| (c.ch, c.pad, c.bg, (c.ch != ' ').then_some((c.fg, c.bold))))
-        .collect()
+/// Every cell of the screen as it looks.
+fn looks(screen: &TerminalScreen) -> Vec<ScreenCell> {
+    screen.cells().iter().map(|cell| cell.seen()).collect()
 }
 
 #[test]

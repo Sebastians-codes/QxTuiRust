@@ -261,7 +261,8 @@ fn reattaching_enters_again_and_repaints_everything() {
     b.ui.drain();
     let calls = seen.take();
     assert_eq!(calls[0], "enter");
-    assert_eq!(written(&calls), "\x1b[?2004h");
+    // the mode again, and whether the terminal there now takes shared cells
+    assert_eq!(written(&calls), "\x1b[?2004h\x1bP+q7a656d6573\x1b\\");
     b.turn();
     b.ui.drain();
     let out = written(&seen.take());

@@ -2,7 +2,8 @@
 //! Every number is little-endian; every message starts with its length, its type and how many
 //! descriptors came with it.
 
-use crate::Rect;
+use crate::render::shared::Moved;
+use crate::{Rect, Size};
 
 /// The longest message.
 pub const LONGEST: usize = 4096;
@@ -14,11 +15,16 @@ pub const VERSION: u16 = 1;
 pub const CARD: u32 = 1;
 pub const FENCE: u32 = 1 << 1;
 pub const PACE: u32 = 1 << 2;
+pub const CELLS: u32 = 1 << 4;
 pub const ELSEWHERE: u32 = 1 << 5;
 
 /// The kinds of buffers asked for: memory, and memory a graphics card draws into.
 pub const MEMORY: u32 = 1;
 pub const ON_CARD: u32 = 2;
+/// The kind of a ring that holds the screen's cells, and its format: the 12 bytes of
+/// [`Cell`](crate::render::Cell).
+pub const OF_CELLS: u32 = 4;
+pub const CELL: u32 = 1;
 
 /// The number of a card is that of its render node.
 const RENDER_NODE: u32 = 1;
@@ -112,6 +118,7 @@ pub enum Said {
         picture: u32,
         generation: u32,
         buffer: u32,
+        frame: u64,
     },
     Next {
         picture: u32,
@@ -158,12 +165,16 @@ pub fn read(m: &[u8], attached: usize) -> Option<Said> {
         0x8007..=0x8009 => 16,
         _ => return Some(Said::Unknown),
     };
+    if m.len() < shortest {
+        return None;
+    }
     let descriptors = match kind {
-        0x8002 => usize::from(u16_at(m, 16.min(m.len() - 2))),
+        // behind the buffers of cells comes the store of their texts
+        0x8002 => usize::from(u16_at(m, 16)) + usize::from(u32_at(m, 20) == OF_CELLS),
         0x8008 => 1,
         _ => 0,
     };
-    if m.len() < shortest || attached != descriptors {
+    if attached != descriptors {
         return None;
     }
     let (picture, generation) = (u32_at(m, 8), u32_at(m, 12));
@@ -191,7 +202,7 @@ pub fn read(m: &[u8], attached: usize) -> Option<Said> {
         }),
         0x8003 => Said::Refused { picture, generation, why: u32_at(m, 16) },
         0x8004 => Said::Gone { picture, generation },
-        0x8005 => Said::Free { picture, generation, buffer: u32_at(m, 16) },
+        0x8005 => Said::Free { picture, generation, buffer: u32_at(m, 16), frame: u64_at(m, 24) },
         0x8006 => {
             Said::Next { picture, frame: u64_at(m, 16), at: u64_at(m, 24), refresh: u32_at(m, 32) }
         }
@@ -248,7 +259,7 @@ impl Bytes {
 }
 
 pub fn hello(token: &Token) -> Bytes {
-    Bytes::new(0x0001).u32(VERSION.into()).u32(CARD | FENCE | PACE).put(token).done()
+    Bytes::new(0x0001).u32(VERSION.into()).u32(CARD | FENCE | PACE | CELLS).put(token).done()
 }
 
 /// Asks for memory, or for buffers that `card` can draw into: it has at most
@@ -297,6 +308,43 @@ pub fn drop(picture: u32) -> Bytes {
     Bytes::new(0x0004).u32(picture).u32(0).done()
 }
 
+/// Asks for `buffers` buffers that hold a screen of `size` cells each.
+pub fn cells(generation: u32, size: Size, buffers: u32) -> Bytes {
+    let m = Bytes::new(0x0005).u32(generation).u32(size.w as u32).u32(size.h as u32);
+    m.u32(buffers).u64(0).done()
+}
+
+/// Ends the cells. `printed`: the terminal's own screen shows the newest already; else it takes
+/// over the last whole frame.
+pub fn drop_cells(printed: bool) -> Bytes {
+    Bytes::new(0x0004).u32(0).u32(printed.into()).done()
+}
+
+/// The screen as it lies in a buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Screen {
+    pub generation: u32,
+    pub buffer: u32,
+    pub frame: u64,
+    /// When it was begun, on the monotonic clock.
+    pub began: u64,
+    /// How many runs of changed cells the buffer names; `None`: all of it changed.
+    pub runs: Option<u32>,
+    /// Where the cursor stands, if it shows.
+    pub cursor: Option<(u16, u16)>,
+    pub moved: Option<Moved>,
+}
+
+pub fn frame(s: &Screen) -> Bytes {
+    let (x, y) = s.cursor.unwrap_or_default();
+    let m = Bytes::new(0x0006).u32(s.generation).u32(s.buffer).u64(s.frame).u64(s.began);
+    let m = m.u32(s.runs.unwrap_or(0)).u32(s.runs.is_none().into());
+    let m = m.u32(x.into()).u32(y.into()).u32(s.cursor.is_some().into());
+    let m = m.u32(s.moved.is_some().into()).u64(0);
+    let Some(moved) = s.moved else { return m.done() };
+    m.u32(moved.first as u32).u32(moved.rows as u32).u32(moved.up as u32).u32(0).done()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,7 +362,7 @@ mod tests {
     fn what_is_said_lies_where_the_protocol_has_it() {
         let m = hello(b"0123456789abcdef0123456789abcdef");
         assert_eq!((head(&m), m.len()), ((48, 1, 0), 48));
-        assert_eq!((u32_at(&m, 8), u32_at(&m, 12), &m[16..20]), (1, 7, &b"0123"[..]));
+        assert_eq!((u32_at(&m, 8), u32_at(&m, 12), &m[16..20]), (1, 23, &b"0123"[..]));
 
         let wanted = Wanted {
             picture: 5,
@@ -352,6 +400,33 @@ mod tests {
 
         let m = drop(5);
         assert_eq!((head(&m), words(&m)), ((16, 4, 0), vec![5, 0]));
+    }
+
+    #[test]
+    fn what_is_said_of_cells_lies_where_the_protocol_has_it() {
+        let m = cells(3, Size::new(200, 50), 2);
+        assert_eq!((head(&m), words(&m)), ((32, 5, 0), vec![3, 200, 50, 2, 0, 0]));
+        assert_eq!(words(&drop_cells(false)), [0, 0]);
+        assert_eq!((head(&drop_cells(true)), words(&drop_cells(true))), ((16, 4, 0), vec![0, 1]));
+
+        let (number, began) = (1 << 32 | 9, 2 << 32 | 10);
+        let whole = Screen {
+            generation: 3,
+            buffer: 1,
+            frame: number,
+            began,
+            runs: None,
+            cursor: None,
+            moved: None,
+        };
+        let m = frame(&whole);
+        assert_eq!(head(&m), (64, 6, 0));
+        assert_eq!(words(&m), [3, 1, 9, 1, 10, 2, 0, 1, 0, 0, 0, 0, 0, 0]);
+        let moved = Some(Moved { first: 4, rows: 20, up: -3 });
+        let m = frame(&Screen { runs: Some(7), cursor: Some((12, 5)), moved, ..whole });
+        assert_eq!(head(&m), (80, 6, 0));
+        let body = [3, 1, 9, 1, 10, 2, 7, 0, 12, 5, 1, 1, 0, 0, 4, 20, -3i32 as u32, 0];
+        assert_eq!(words(&m), body);
     }
 
     fn said(kind: u16, attached: u16, body: &[u32]) -> Vec<u8> {
@@ -392,11 +467,20 @@ mod tests {
         // descriptors that got lost, or more than there are buffers
         assert_eq!(read(&said(0x8002, 3, &body), 2), None);
         assert_eq!(read(&said(0x8002, 2, &body), 2), None);
+        // two buffers of cells, and the store of their texts
+        let cells = [0, 6, 2, 4, 200, 50, 1, 2432, 64, 0, 0, 0, 1 << 20, 0, 4096, 0];
+        let Some(Said::Buffers(ring)) = read(&said(0x8002, 3, &cells), 3) else { panic!() };
+        assert_eq!((ring.picture, ring.count, ring.kind, ring.format), (0, 2, OF_CELLS, CELL));
+        assert_eq!(read(&said(0x8002, 2, &cells), 2), None);
 
         let short = [
             (0x8003, vec![5, 6, 2, 0], Said::Refused { picture: 5, generation: 6, why: 2 }),
             (0x8004, vec![5, 6, 8, 0], Said::Gone { picture: 5, generation: 6 }),
-            (0x8005, vec![5, 6, 2, 1, 9, 0], Said::Free { picture: 5, generation: 6, buffer: 2 }),
+            (
+                0x8005,
+                vec![5, 6, 2, 1, 9, 0],
+                Said::Free { picture: 5, generation: 6, buffer: 2, frame: 9 },
+            ),
             (
                 0x8006,
                 vec![5, 0, 9, 1, 7, 0, 16, 0],

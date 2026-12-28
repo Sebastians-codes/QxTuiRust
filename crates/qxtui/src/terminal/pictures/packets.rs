@@ -87,6 +87,16 @@ impl Packets {
         }
     }
 
+    /// Sends one message to a side that has to read. One that is over ends here too, whatever
+    /// it was that failed: whoever reads from it then finds out, and hears what comes instead.
+    pub fn say(&self, message: &[u8], attached: &[BorrowedFd<'_>]) -> Sent {
+        let sent = self.send(message, attached);
+        if sent == Sent::Over {
+            self.hang_up();
+        }
+        sent
+    }
+
     /// Takes the next message into `into`, its descriptors onto `attached`.
     pub fn receive(&self, into: &mut [u8], attached: &mut Vec<OwnedFd>) -> Got {
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_ATTACHED))];

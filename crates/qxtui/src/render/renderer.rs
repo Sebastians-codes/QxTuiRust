@@ -6,6 +6,7 @@
 use super::buffer::is_wide;
 use super::damage::{DamageRect, coalesce};
 use super::pool::Pool;
+use super::shared::Moved;
 use super::writer::{self, BLOCK, Block, Sink};
 use super::{Caret, Cell, CellBuffer, Style, image, lines, scan, width};
 use crate::{Color, Rect};
@@ -255,6 +256,25 @@ impl Renderer {
         self.scan_all = true;
     }
 
+    /// Whether `rect` is made of whole rows of the screen, as only those can move.
+    fn whole_rows(&self, rect: Rect) -> bool {
+        let across = rect.x == 0 && rect.right() == self.width;
+        across && rect.y >= 0 && rect.bottom() <= self.height
+    }
+
+    /// The rows that moved by the word of a widget: for who shows the next frame without
+    /// [`Renderer::render`].
+    pub fn take_moved(&mut self) -> Option<Moved> {
+        let (rect, up) = self.scroll.take()?;
+        self.whole_rows(rect).then_some(Moved { first: rect.y, rows: rect.h, up })
+    }
+
+    /// Somebody else changed what the terminal shows, its caret too: the next frame sends all.
+    pub fn forget(&mut self) {
+        self.resync = true;
+        (self.sent_caret, self.caret_shown) = (None, true);
+    }
+
     /// The caret the terminal was last sent, as far as the renderer knows.
     pub fn sent_caret(&self) -> Option<Caret> {
         self.sent_caret
@@ -299,14 +319,7 @@ impl Renderer {
         if let Some((r, delta)) = self.scroll.take() {
             // SU/SD move whole rows: a narrower rect shares them with its neighbours, which
             // would move on the terminal while prev says they stayed
-            if self.hardware_scroll
-                && !force_full
-                && !self.resync
-                && r.x == 0
-                && r.right() == self.width
-                && r.y >= 0
-                && r.bottom() <= self.height
-            {
+            if self.hardware_scroll && !force_full && !self.resync && self.whole_rows(r) {
                 self.shift_prev(r, delta);
                 scrolled = Some((r, delta));
             }
