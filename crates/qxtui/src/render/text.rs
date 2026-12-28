@@ -30,6 +30,7 @@ pub(crate) fn ellipsized(text: &str, max_width: i32) -> (&str, &'static str) {
     if width::of_text(text) <= max_width {
         return (text, "");
     }
+    // not even a mark of no width is kept beside it
     if max_width == 1 {
         return ("", "…");
     }

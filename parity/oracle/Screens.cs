@@ -141,6 +141,7 @@ internal static class Screens
         private readonly Dictionary<int, string> _labels = [];
         private readonly Dictionary<TreeNode, string> _details = [];
         private readonly HashSet<Widget> _hidden = [];
+        private readonly ManualResetEventSlim _work = new(false);
         private int _attaches;
 
         public World(int width, int height)
@@ -162,6 +163,7 @@ internal static class Screens
             App.WidgetError = (w, e) => Say($"widget error {Id(w)} {e.Message}");
             App.KeyPreview = k =>
             {
+                SayOwed();
                 Say($"preview {Control.Told(k)} {Held()}");
                 return k.Char == 'q' || FocusedFirst(k);
             };
@@ -178,6 +180,7 @@ internal static class Screens
             };
             App.MousePreview = m =>
             {
+                SayOwed();
                 Say($"mouse preview {Control.Told(m)}");
                 return m.Button == 1;
             };
@@ -198,7 +201,8 @@ internal static class Screens
             var stack = Overlays(App);
             Widget? around = focused.Parent;
             while (around is not null && !stack.Contains(around)) around = around.Parent;
-            if (around is null) return false;
+            // a prompt hands its field the key itself, keeping Enter and Esc
+            if (around is null || around is Prompt && key.Key is Key.Enter or Key.Escape) return false;
             var offered = false;
             for (int i = stack.Count - 1; i >= 0; i--)
             {
@@ -253,7 +257,13 @@ internal static class Screens
         private static string Hex(string text) =>
             Convert.ToHexStringLower(Encoding.UTF8.GetBytes(text));
 
-        private int Id(Widget widget) => _widgets.First(p => p.Value == widget).Key;
+        // a widget the script did not make, as a prompt's field, goes by the one it lies in
+        private int Id(Widget widget)
+        {
+            for (var at = widget; ; at = at.Parent!)
+                foreach (var pair in _widgets)
+                    if (pair.Value == at) return pair.Key;
+        }
 
         public void Run(Line l)
         {
@@ -591,6 +601,37 @@ internal static class Screens
                     break;
                 }
                 case "modal": OpenModal(l); break;
+                case "picker": OpenPicker(l); break;
+                case "prompt": OpenPrompt(l); break;
+                case "finder": OpenFinder(l); break;
+                // the original ranks and spins for a finder that is no longer on screen
+                // (parity/DIVERGENCES.md), so those are told nothing
+                case "fitems" or "fadd" or "floading":
+                {
+                    var finder = (Finder)_widgets[l.Int()];
+                    bool open = Overlays(App).Contains(finder);
+                    if (l.Verb == "floading")
+                    {
+                        bool loading = l.Bool();
+                        if (open) finder.Loading = loading;
+                        break;
+                    }
+                    var rows = Rows(l.Text());
+                    if (!open) break;
+                    if (l.Verb == "fitems") finder.SetItems(rows);
+                    else finder.AddItems(rows);
+                    break;
+                }
+                // previews and searches wait for this, as the port's held jobs do; then whatever
+                // runs off the frame thread has ended and posted what it found
+                case "work":
+                {
+                    _work.Set();
+                    SpinWait.SpinUntil(Idle);
+                    _work.Reset();
+                    break;
+                }
+                case "items": _texts[l.Int()] = l.Text(); break;
                 case "menu":
                 {
                     int x = l.Int(), y = l.Int();
@@ -688,6 +729,153 @@ internal static class Screens
             }
             string picked = spec;
             return new MenuItem(spec, Act: () => Say($"picked {picked}"), Enabled: enabled, Hint: hint, Key: key);
+        }
+
+        /// <summary>The port's widgets are heard after the call they speak in, so a
+        /// cancelled prompt's word follows the focus it gave back
+        /// (parity/DIVERGENCES.md).</summary>
+        private readonly List<string> _owed = [];
+
+        public void SayOwed()
+        {
+            foreach (var owed in _owed) Say(owed);
+            _owed.Clear();
+        }
+
+        private void OpenPicker(Line l)
+        {
+            int id = l.Int();
+            bool search = l.Bool(), creates = l.Bool(), commands = l.Bool(), stays = l.Bool();
+            string title = l.Text();
+            _texts[id] = l.Text();
+            IReadOnlyList<string> Lines() => _texts[id].Length == 0 ? [] : _texts[id].Split('|');
+            Picker picker = null!;
+            // unless it stays open, the port's closes before it is heard (parity/DIVERGENCES.md)
+            void Answer(string said)
+            {
+                if (!stays) App.PopOverlay(picker);
+                Say(said);
+            }
+            picker = new Picker(title, Lines,
+                (row, query) => Answer($"picked {id} {row} {query}"),
+                commands ? (c, row, query) => Say($"key {id} {(int)c} {row} {query}") : null,
+                search ? q => [.. Lines().Where(line => line.Contains(q, StringComparison.Ordinal))] : null,
+                creates ? name => Answer($"created {id} {name}") : null);
+            _widgets[id] = picker;
+            App.PushOverlay(picker);
+        }
+
+        private void OpenPrompt(Line l)
+        {
+            int id = l.Int();
+            bool secret = l.Bool();
+            string title = l.Text(), placeholder = l.Text(), text = l.Text();
+            var prompt = new Prompt(title, placeholder, answer => Say($"submit {id} {answer}"))
+            {
+                Secret = secret,
+                Text = text,
+                Cancelled = () => _owed.Add($"cancel {id}"),
+                Changed = now => Say($"changed {id} {now}"),
+            };
+            _widgets[id] = prompt;
+            _texts[id] = "";
+            App.PushOverlay(prompt);
+        }
+
+        private static bool Idle()
+        {
+            ThreadPool.GetAvailableThreads(out int free, out _);
+            ThreadPool.GetMaxThreads(out int most, out _);
+            return free == most && ThreadPool.PendingWorkItemCount == 0;
+        }
+
+        private static List<FinderItem> Rows(string spec) =>
+            [.. (spec.Length == 0 ? [] : spec.Split('|')).Select(Row)];
+
+        /// <summary>A row with the trimmings its text asks for.</summary>
+        private static FinderItem Row(string text)
+        {
+            int hash = text.IndexOf('#'), mark = text.IndexOf('^');
+            return new FinderItem(text)
+            {
+                Detail = hash < 0 ? null : text[(hash + 1)..],
+                Icon = text.StartsWith('*') ? "◆" : null,
+                IconColor = text.StartsWith("**", StringComparison.Ordinal) ? 9 : -1,
+                EmphasisFrom = text.LastIndexOf('/') + 1,
+                Completion = text.EndsWith('/') ? text : null,
+                Marks = mark < 0 ? null : [(mark, Math.Min(2, text.Length - mark))],
+            };
+        }
+
+        private static FinderPreview? PreviewOf(FinderItem item)
+        {
+            string text = item.Text;
+            if (text.StartsWith('z')) return null;
+            if (text.StartsWith('y')) throw new InvalidOperationException($"no preview of {text}");
+            int lines = 3 + text.Length * 3;
+            var code = string.Join('\n', Enumerable.Range(0, lines).Select(i =>
+                i % 5 == 4 ? $"\t/* {text} */\r" : $"var s{i} = \"{text}\" + {i}; // {text}"));
+            return new FinderPreview(code)
+            {
+                Language = text.Contains('c') ? "x.cs" : text.Contains('a') ? "markdown" : null,
+                Line = text.Length % 4 == 0 ? -1 : text.Length * 2 % lines,
+                Column = text.Length % 3 * 2,
+                Length = text.Length % 5,
+                FirstLineNumber = text.Length % 2 == 0 ? 1 : 97,
+                Title = text.Contains('#') ? $"of {text}" : null,
+            };
+        }
+
+        private static async Task Search(string query, FinderSink sink, CancellationToken cancel)
+        {
+            await Task.CompletedTask;
+            if (query.StartsWith('x')) throw new InvalidOperationException($"cannot search {query}");
+            for (int i = 0; i <= query.Length % 5; i++)
+            {
+                string prefix = i % 2 == 0 ? $"src/a{i}.cs:{i + 1}: " : $"tests/Edq.Tests/EditorBatteriesTests.cs:{i}: ";
+                string text = prefix + (i % 3 == 0 ? "" : "// some words that run on before ") + query + " and after it";
+                sink.Add(new FinderItem(text)
+                {
+                    EmphasisFrom = prefix.Length,
+                    Marks = [(text.IndexOf(query, prefix.Length, StringComparison.Ordinal), query.Length)],
+                });
+            }
+        }
+
+        private void OpenFinder(Line l)
+        {
+            int id = l.Int();
+            bool search = l.Bool(), when = l.Bool(), preview = l.Bool();
+            int limit = l.Int(), most = l.Int(), least = l.Int();
+            string title = l.Text(), items = l.Text();
+            var finder = new Finder(title)
+            {
+                RankInPlaceLimit = limit,
+                MaxResults = most,
+                MinSearchLength = least,
+                SearchDelay = TimeSpan.Zero,
+                Search = !search ? null : (query, sink, cancel) =>
+                {
+                    _work.Wait();
+                    return Search(query, sink, cancel);
+                },
+                SearchWhen = when ? q => q.StartsWith('a') : null,
+                // one that was overtaken gives up, as one that looks at its token does: what
+                // it would have answered is not kept
+                Preview = !preview ? null : (item, cancel) =>
+                {
+                    _work.Wait();
+                    cancel.ThrowIfCancellationRequested();
+                    return PreviewOf(item);
+                },
+                Picked = (item, query) => Say($"picked {id} {item.Text} {query}"),
+                Cancelled = () => _owed.Add($"cancel {id}"),
+                SelectionChanged = item => _events.Add($"selected {id} {item?.Text ?? "-"}"),
+            };
+            finder.SetItems(Rows(items));
+            _widgets[id] = finder;
+            _texts[id] = "";
+            App.PushOverlay(finder);
         }
 
         private void OpenModal(Line l)
@@ -1043,10 +1231,13 @@ internal static class Screens
 
         /// <summary>Whether anything animates as the port has it: the original also runs out,
         /// with nothing left to draw, the entrance of an overlay closed while opening, the fold
-        /// of one a resize dropped, and the flash of a widget a click destroyed.</summary>
+        /// of one a resize dropped, the flash of a widget a click destroyed, and the size glide of
+        /// a picker that has closed.</summary>
         [DynamicDependency(DynamicallyAccessedMemberTypes.All, "QxTui.Animation.AnimationScheduler", "QxTui")]
         [DynamicDependency(DynamicallyAccessedMemberTypes.All, "QxTui.Animation.AnimationScheduler.Running", "QxTui")]
         [DynamicDependency(DynamicallyAccessedMemberTypes.NonPublicFields, typeof(App))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.NonPublicFields, typeof(Picker))]
+        [DynamicDependency(DynamicallyAccessedMemberTypes.NonPublicFields, typeof(Eased))]
         private bool Animating()
         {
             const BindingFlags any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
@@ -1060,7 +1251,7 @@ internal static class Screens
                 T Read<T>(string name) => type.GetProperty(name, any) is { } property
                     ? (T)property.GetValue(run)!
                     : (T)type.GetField(name, any)!.GetValue(run)!;
-                if (Read<bool>("Discrete") || Read<bool>("Cancelled")) continue;
+                if (Read<bool>("Discrete") || Read<bool>("Cancelled") || Left(run)) continue;
                 var target = Read<Action<float>>("Write").Target;
                 var lasts = Read<TimeSpan>("Duration");
                 var easing = Read<Easing>("Easing");
@@ -1074,17 +1265,36 @@ internal static class Screens
             return false;
         }
 
+        /// <summary>Whether <paramref name="run"/> is the size glide of a picker no longer
+        /// open.</summary>
+        private bool Left(object run)
+        {
+            const BindingFlags own = BindingFlags.Instance | BindingFlags.NonPublic;
+            foreach (var picker in _widgets.Values.OfType<Picker>())
+            {
+                if (Overlays(App).Contains(picker) || _hidden.Contains(picker)) continue;
+                foreach (var name in (string[])["_easedW", "_easedH"])
+                {
+                    var eased = typeof(Picker).GetField(name, own)!.GetValue(picker)!;
+                    if (ReferenceEquals(typeof(Eased).GetField("_run", own)!.GetValue(eased), run))
+                        return true;
+                }
+            }
+            return false;
+        }
+
         private bool Destroyed(Widget widget)
         {
             if (_removed.Contains(widget)) return true;
             while (widget.Parent is { } parent) widget = parent;
-            return widget is Modal or ContextMenuPopup
+            return widget is Modal or ContextMenuPopup or Prompt or Picker or Finder
                 && !Overlays(App).Contains(widget) && !_hidden.Contains(widget);
         }
 
         public void Frame(Reply r)
         {
             App.RunFrame();
+            SayOwed();
             foreach (var said in _events) Say(said);
             _events.Clear();
             // the drag's timer runs all along here, in the port only at an edge
@@ -1100,7 +1310,13 @@ internal static class Screens
             _desk.Terminal.Written.ResetWrittenCount();
         }
 
-        public void Dispose() => _desk.Dispose();
+        public void Dispose()
+        {
+            // nothing left waiting for a script that is over
+            _work.Set();
+            SpinWait.SpinUntil(Idle);
+            _desk.Dispose();
+        }
     }
 
     public static void Run(Script script, Reply reply)
@@ -1117,7 +1333,7 @@ internal static class Screens
                         world = new World(l.Int(), l.Int());
                         break;
                     case "frame": world!.Frame(reply); break;
-                    default: world!.Run(l); break;
+                    default: world!.Run(l); world.SayOwed(); break;
                 }
             }
         }

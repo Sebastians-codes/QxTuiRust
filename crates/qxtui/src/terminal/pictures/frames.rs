@@ -3,8 +3,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::card::{Card, CardFrames};
 use super::kitty::{self, Body, Pixels};
-use super::memory::NamedFile;
+use super::memory::{Files, NamedFile};
 use super::message::MOST_RECTS;
 use super::pixels::{Held, scale, swap_in_place};
 use super::state::{Begun, Done, Made, Ready, Way};
@@ -36,8 +37,8 @@ pub struct Shown {
 
 /// Takes the frames of one video. The newest one wins: nothing queues.
 pub struct Frames {
-    shared: Arc<Shared>,
-    id: u32,
+    pub(super) shared: Arc<Shared>,
+    pub(super) id: u32,
     /// As the app wants it.
     pub(super) size: Size,
     format: Format,
@@ -121,6 +122,12 @@ impl Frames {
         }
     }
 
+    /// For a program whose graphics card draws the frames: they can stay there where the
+    /// terminal has Zemes.
+    pub fn on_card(self, card: Card) -> CardFrames {
+        CardFrames::new(self, card)
+    }
+
     /// Which frame was last on the screen, as far as the terminal says.
     pub fn shown(&self) -> Option<Shown> {
         self.shared.state().shown(self.id)
@@ -174,15 +181,7 @@ impl Frame<'_> {
     /// the frame shown before; none: all of it.
     pub fn show(mut self, changed: &[Rect]) -> u64 {
         let mut begun = self.begun.take().expect(HELD);
-        let whole = Rect::new(0, 0, begun.size.w, begun.size.h);
-        let mut parts = [Rect::default(); MOST_RECTS];
-        let mut count = 0;
-        if changed.len() <= MOST_RECTS {
-            for part in changed.iter().map(|r| r.intersect(whole)).filter(|r| !r.is_empty()) {
-                parts[count] = part;
-                count += 1;
-            }
-        }
+        let (parts, count) = parts_of(changed, begun.size);
         let mut format = self.of.format;
         if begun.way == Way::Shared && !format.blue_first() {
             let memory = Arc::get_mut(&mut begun.memory).expect("nobody else holds it");
@@ -190,7 +189,7 @@ impl Frame<'_> {
             format = if format.alpha() { Format::Bgra } else { Format::Bgrx };
         }
         let held = Held { memory: begun.memory, size: begun.size, stride: begun.stride, format };
-        let made = make(&held, begun.way, begun.file);
+        let made = make(&held, begun.way, begun.file, &self.of.shared.files);
         let done = Done {
             serial: begun.serial,
             index: begun.index,
@@ -212,15 +211,29 @@ impl Drop for Frame<'_> {
     }
 }
 
+/// The parts of a picture of `size` that `changed` names, and how many; none: all of it.
+pub fn parts_of(changed: &[Rect], size: Size) -> ([Rect; MOST_RECTS], usize) {
+    let whole = Rect::new(0, 0, size.w, size.h);
+    let mut parts = [Rect::default(); MOST_RECTS];
+    let mut count = 0;
+    if changed.len() <= MOST_RECTS {
+        for part in changed.iter().map(|r| r.intersect(whole)).filter(|r| !r.is_empty()) {
+            parts[count] = part;
+            count += 1;
+        }
+    }
+    (parts, count)
+}
+
 /// Makes of a finished picture what the terminal gets by `way`. `spare` is a file no longer
 /// read.
-pub fn make(held: &Held, way: Way, spare: Option<NamedFile>) -> Made {
+pub fn make(held: &Held, way: Way, spare: Option<NamedFile>, files: &Files) -> Made {
     match way {
         Way::Files => {
             let stride = held.size.w as usize * 4;
             let len = stride * held.size.h as usize;
             let spare = spare.filter(|file| file.memory.bytes().len() == len);
-            let Some(mut file) = spare.or_else(|| NamedFile::new(len).ok()) else {
+            let Some(mut file) = spare.or_else(|| files.make(len).ok()) else {
                 return Made::Nothing;
             };
             held.copy(file.memory.bytes_mut(), stride, Format::Rgba);

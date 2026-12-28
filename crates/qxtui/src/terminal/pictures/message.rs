@@ -11,11 +11,27 @@ pub const LONGEST: usize = 4096;
 pub const VERSION: u16 = 1;
 
 /// Feature bits.
+pub const CARD: u32 = 1;
+pub const FENCE: u32 = 1 << 1;
 pub const PACE: u32 = 1 << 2;
 pub const ELSEWHERE: u32 = 1 << 5;
 
-/// The kind of buffer asked for: memory.
+/// The kinds of buffers asked for: memory, and memory a graphics card draws into.
 pub const MEMORY: u32 = 1;
+pub const ON_CARD: u32 = 2;
+
+/// The number of a card is that of its render node.
+const RENDER_NODE: u32 = 1;
+
+/// Why buffers are refused, where it says that asking for them at another size is no use
+/// either: the format, the kind, and that there is no memory both cards can use.
+pub const NEVER: [u32; 3] = [3, 4, 6];
+
+/// The modifier of plain rows.
+pub const PLAIN: u64 = 0;
+
+/// Most modifiers in a `Picture`.
+pub const MOST_MODIFIERS: usize = 64;
 
 /// The two formats every terminal takes, as DRM names them.
 pub const XR24: u32 = 0x3432_5258;
@@ -40,6 +56,17 @@ pub struct Wanted {
     pub buffers: u32,
 }
 
+/// A graphics card that draws pictures, and how it can.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Card {
+    /// The device number (`st_rdev`) of its render node, `/dev/dri/renderD…`.
+    pub device: u64,
+    /// The DRM modifiers it can draw into for `XR24` and `AR24`, best first: only those with
+    /// one plane and without compression. A window that another card draws needs plain rows,
+    /// `0`, among them.
+    pub modifiers: Vec<u64>,
+}
+
 /// A ring the terminal made, as it lies in memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ring {
@@ -53,6 +80,8 @@ pub struct Ring {
     pub format: u32,
     pub stride: u32,
     pub offset: u64,
+    /// For buffers on a card.
+    pub modifier: u64,
     /// Bytes of one buffer.
     pub size: u64,
 }
@@ -66,6 +95,8 @@ pub enum Said {
         /// Longest sides; they say nothing where pictures go elsewhere.
         width: u32,
         height: u32,
+        /// The render node of the card that shows the pictures, where the terminal says it.
+        card: Option<u64>,
     },
     Buffers(Ring),
     Refused {
@@ -142,6 +173,7 @@ pub fn read(m: &[u8], attached: usize) -> Option<Said> {
             features: u32_at(m, 12),
             width: u32_at(m, 24),
             height: u32_at(m, 28),
+            card: (u32_at(m, 36) == RENDER_NODE).then(|| u64_at(m, 40)),
         },
         0x8002 => Said::Buffers(Ring {
             picture,
@@ -154,6 +186,7 @@ pub fn read(m: &[u8], attached: usize) -> Option<Said> {
             format: u32_at(m, 32),
             stride: u32_at(m, 36),
             offset: u64_at(m, 40),
+            modifier: u64_at(m, 48),
             size: u64_at(m, 56),
         }),
         0x8003 => Said::Refused { picture, generation, why: u32_at(m, 16) },
@@ -168,7 +201,7 @@ pub fn read(m: &[u8], attached: usize) -> Option<Said> {
     })
 }
 
-/// A message being written; none from here is longer.
+/// A message being written. Only a `Picture` with modifiers is longer.
 #[derive(Clone, Copy, Debug)]
 pub struct Bytes {
     bytes: [u8; 48 + 16 * MOST_RECTS],
@@ -185,8 +218,12 @@ impl std::ops::Deref for Bytes {
 
 impl Bytes {
     fn new(kind: u16) -> Self {
+        Self::with(kind, 0)
+    }
+
+    fn with(kind: u16, attached: u16) -> Self {
         let empty = Self { bytes: [0; 48 + 16 * MOST_RECTS], len: 4 };
-        empty.put(&kind.to_le_bytes()).put(&[0; 2])
+        empty.put(&kind.to_le_bytes()).put(&attached.to_le_bytes())
     }
 
     fn put(mut self, v: &[u8]) -> Self {
@@ -211,28 +248,46 @@ impl Bytes {
 }
 
 pub fn hello(token: &Token) -> Bytes {
-    Bytes::new(0x0001).u32(VERSION.into()).u32(PACE).put(token).done()
+    Bytes::new(0x0001).u32(VERSION.into()).u32(CARD | FENCE | PACE).put(token).done()
 }
 
-pub fn picture(w: &Wanted) -> Bytes {
-    let m = Bytes::new(0x0002).u32(w.picture).u32(w.generation).u32(MEMORY);
+/// Asks for memory, or for buffers that `card` can draw into: it has at most
+/// [`MOST_MODIFIERS`].
+pub fn picture(w: &Wanted, card: Option<&Card>) -> Vec<u8> {
+    let (device, modifiers) = card.map_or((0, &[][..]), |card| (card.device, &card.modifiers));
+    debug_assert!(modifiers.len() <= MOST_MODIFIERS);
+    let (kind, number) = if card.is_some() { (ON_CARD, RENDER_NODE) } else { (MEMORY, 0) };
+    let m = Bytes::new(0x0002).u32(w.picture).u32(w.generation).u32(kind);
     let m = m.u32(w.width).u32(w.height).u32(w.format).u32(0).u32(w.alpha);
-    m.u64(0).u64(0).u32(0).u32(w.buffers).u32(0).u32(0).done()
+    let m = m.u64(0).u64(device).u32(number).u32(w.buffers).u32(modifiers.len() as u32).u32(0);
+    let mut m = m.to_vec();
+    m.extend(modifiers.iter().flat_map(|modifier| modifier.to_le_bytes()));
+    let len = m.len() as u32;
+    m[..4].copy_from_slice(&len.to_le_bytes());
+    m
 }
 
-/// `changed` are at most [`MOST_RECTS`] parts of the picture; none: all of it.
-pub fn ready(
-    picture: u32,
-    generation: u32,
-    buffer: u32,
-    frame: u64,
-    began: u64,
-    changed: &[Rect],
-) -> Bytes {
-    debug_assert!(changed.len() <= MOST_RECTS);
-    let m = Bytes::new(0x0003).u32(picture).u32(generation).u32(buffer).u32(0);
-    let mut m = m.u64(frame).u64(began).u32(changed.len() as u32).u32(0);
-    for r in changed {
+/// A frame that is there, or that the card still draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Told<'a> {
+    pub picture: u32,
+    pub generation: u32,
+    pub buffer: u32,
+    pub frame: u64,
+    /// When it was begun, on the monotonic clock.
+    pub began: u64,
+    /// At most [`MOST_RECTS`] parts of the picture; none: all of it.
+    pub changed: &'a [Rect],
+    /// Whether a descriptor goes with it that says when the frame is done.
+    pub fenced: bool,
+}
+
+pub fn ready(t: &Told<'_>) -> Bytes {
+    debug_assert!(t.changed.len() <= MOST_RECTS);
+    let m = Bytes::with(0x0003, t.fenced.into());
+    let m = m.u32(t.picture).u32(t.generation).u32(t.buffer).u32(t.fenced.into());
+    let mut m = m.u64(t.frame).u64(t.began).u32(t.changed.len() as u32).u32(0);
+    for r in t.changed {
         m = [r.x, r.y, r.w, r.h].iter().fold(m, |m, &v| m.u32(v as u32));
     }
     m.done()
@@ -259,7 +314,7 @@ mod tests {
     fn what_is_said_lies_where_the_protocol_has_it() {
         let m = hello(b"0123456789abcdef0123456789abcdef");
         assert_eq!((head(&m), m.len()), ((48, 1, 0), 48));
-        assert_eq!((u32_at(&m, 8), u32_at(&m, 12), &m[16..20]), (1, PACE, &b"0123"[..]));
+        assert_eq!((u32_at(&m, 8), u32_at(&m, 12), &m[16..20]), (1, 7, &b"0123"[..]));
 
         let wanted = Wanted {
             picture: 5,
@@ -270,14 +325,30 @@ mod tests {
             alpha: 1,
             buffers: 3,
         };
-        let m = picture(&wanted);
+        let m = picture(&wanted, None);
         assert_eq!((head(&m), m.len()), ((72, 2, 0), 72));
         assert_eq!(words(&m), [5, 6, 1, 7, 8, AR24, 0, 1, 0, 0, 0, 0, 0, 3, 0, 0]);
 
-        let m = ready(5, 6, 2, 1 << 32 | 9, 10, &[Rect::new(1, 2, 3, 4)]);
+        let card = Card { device: 1 << 32 | 226, modifiers: vec![3 << 56 | 1, 0] };
+        let m = picture(&wanted, Some(&card));
+        assert_eq!((head(&m), m.len()), ((88, 2, 0), 88));
+        let body = [5, 6, 2, 7, 8, AR24, 0, 1, 0, 0, 226, 1, 1, 3, 2, 0, 1, 3 << 24, 0, 0];
+        assert_eq!(words(&m), body);
+        let most = Card { device: 1, modifiers: vec![0; MOST_MODIFIERS] };
+        assert!(picture(&wanted, Some(&most)).len() <= LONGEST);
+
+        let changed = &[Rect::new(1, 2, 3, 4)][..];
+        let (frame, began) = (1 << 32 | 9, 10);
+        let told =
+            Told { picture: 5, generation: 6, buffer: 2, frame, began, changed, fenced: false };
+        let m = ready(&told);
         assert_eq!((head(&m), m.len()), ((64, 3, 0), 64));
         assert_eq!(words(&m), [5, 6, 2, 0, 9, 1, 10, 0, 1, 0, 1, 2, 3, 4]);
-        assert_eq!(ready(5, 6, 2, 9, 0, &[Rect::default(); MOST_RECTS]).len(), 304);
+        let m = ready(&Told { fenced: true, ..told });
+        assert_eq!((head(&m), m.len()), ((64, 3, 1), 64));
+        assert_eq!(words(&m), [5, 6, 2, 1, 9, 1, 10, 0, 1, 0, 1, 2, 3, 4]);
+        let most = ready(&Told { changed: &[Rect::default(); MOST_RECTS], ..told });
+        assert_eq!(most.len(), 304);
 
         let m = drop(5);
         assert_eq!((head(&m), words(&m)), ((16, 4, 0), vec![5, 0]));
@@ -293,10 +364,16 @@ mod tests {
     #[test]
     fn what_the_terminal_says_is_read() {
         let m = said(0x8001, 0, &[1, 36, 0, 0, 800, 600, 4, 0, 0, 0, 1, 0]);
-        let hello = Said::Hello { version: 1, features: 36, width: 800, height: 600 };
-        assert_eq!(read(&m, 0), Some(hello));
+        let hello =
+            |card| Some(Said::Hello { version: 1, features: 36, width: 800, height: 600, card });
+        assert_eq!(read(&m, 0), hello(None));
+        let m = said(0x8001, 0, &[1, 36, 0, 0, 800, 600, 4, 1, 226, 1, 0, 0]);
+        assert_eq!(read(&m, 0), hello(Some(1 << 32 | 226)));
+        // a number of a kind that means nothing here
+        let m = said(0x8001, 0, &[1, 36, 0, 0, 800, 600, 4, 2, 226, 1, 0, 0]);
+        assert_eq!(read(&m, 0), hello(None));
 
-        let body = [5, 6, 3, 1, 70, 80, XR24, 320, 64, 0, 0, 0, 25_664, 0];
+        let body = [5, 6, 3, 1, 70, 80, XR24, 320, 64, 0, 9, 3 << 24, 25_664, 0];
         let ring = Ring {
             picture: 5,
             generation: 6,
@@ -308,6 +385,7 @@ mod tests {
             format: XR24,
             stride: 320,
             offset: 64,
+            modifier: 3 << 56 | 9,
             size: 25_664,
         };
         assert_eq!(read(&said(0x8002, 3, &body), 3), Some(Said::Buffers(ring)));

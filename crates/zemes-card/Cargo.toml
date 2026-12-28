@@ -1,0 +1,15 @@
+[package]
+name = "zemes-card"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Shows frames drawn with Vulkan in a terminal, on the terminal's own card where it can."
+
+[lints]
+workspace = true
+
+[dependencies]
+ash = "0.38"
+qxtui = { path = "../qxtui" }
+rustix.workspace = true

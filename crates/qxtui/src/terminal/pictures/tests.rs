@@ -4,11 +4,14 @@ pub mod far;
 
 use std::time::{Duration, Instant};
 
+use rustix::event::{EventfdFlags, eventfd};
+
+use super::memory::Mapped;
 use super::pixels::Held;
 use super::state::Way;
 use super::*;
 use crate::render::{CellBuffer, image};
-use far::{Far, Fault, Manner, Zemes};
+use far::{Cards, DEVICE, Far, Fault, Manner, WINDOW, Zemes};
 
 const BG: Color = Color::palette(5);
 const PLACE: Rect = Rect::new(1, 1, 8, 4);
@@ -117,10 +120,60 @@ fn rgba(held: &Held) -> Vec<u8> {
     bytes
 }
 
+/// Where a video's frames go in.
+enum Feed {
+    Plain(Frames),
+    Card(CardFrames),
+}
+
+impl std::ops::Deref for Feed {
+    type Target = Frames;
+
+    fn deref(&self) -> &Frames {
+        match self {
+            Self::Plain(frames) | Self::Card(CardFrames(frames)) => frames,
+        }
+    }
+}
+
+impl std::ops::DerefMut for Feed {
+    fn deref_mut(&mut self) -> &mut Frames {
+        match self {
+            Self::Plain(frames) | Self::Card(CardFrames(frames)) => frames,
+        }
+    }
+}
+
+/// A frame as an app's card would draw it: it takes a while.
+struct Drawing {
+    into: Mapped,
+    offset: usize,
+    stride: usize,
+    pixels: Held,
+    format: Format,
+}
+
+impl Drawing {
+    fn new(frame: &CardFrame<'_>, pixels: Held) -> Self {
+        let ring = frame.ring();
+        assert_eq!((ring.window, ring.size), (Some(WINDOW), pixels.size));
+        assert!(ring.modifier == 7 && ring.offset == 128 && ring.stride.is_multiple_of(256));
+        let (offset, stride) = (ring.offset as usize, ring.stride as usize);
+        let fd = ring.buffers[frame.buffer()].try_clone().unwrap();
+        let into = Mapped::sealed(fd, offset + stride * ring.size.h as usize).unwrap();
+        Self { into, offset, stride, pixels, format: ring.format }
+    }
+
+    fn draw(mut self) {
+        let into = &mut self.into.bytes_mut()[self.offset..];
+        self.pixels.copy(into, self.stride, self.format);
+    }
+}
+
 /// A video and what it should look like.
 struct Video {
     id: u32,
-    frames: Frames,
+    frames: Feed,
     format: Format,
     /// Frame by frame, by their numbers: what is in a buffer can be as old as these.
     drawn: Vec<(u64, Size, Vec<u8>)>,
@@ -130,7 +183,26 @@ impl Video {
     fn new(screen: &mut Screen, size: Size, format: Format) -> Self {
         let (id, frames) = screen.pictures.video(size, format);
         screen.add(id);
-        Self { id, frames, format, drawn: Vec::new() }
+        Self { id, frames: Feed::Plain(frames), format, drawn: Vec::new() }
+    }
+
+    fn on_card(screen: &mut Screen, size: Size, format: Format) -> Self {
+        let (id, frames) = screen.pictures.video(size, format);
+        screen.add(id);
+        let card = Card { device: DEVICE, modifiers: vec![7, 0] };
+        Self { id, frames: Feed::Card(frames.on_card(card)), format, drawn: Vec::new() }
+    }
+
+    fn begin(&mut self) -> Option<Target<'_>> {
+        match &mut self.frames {
+            Feed::Plain(frames) => frames.begin().map(Target::Memory),
+            Feed::Card(frames) => frames.begin(),
+        }
+    }
+
+    /// Whether frames go into buffers on the card now; `None` while there is no room.
+    fn is_on_card(&mut self) -> Option<bool> {
+        self.begin().map(|target| matches!(target, Target::Card(_)))
     }
 
     fn last(&self) -> Option<Held> {
@@ -140,8 +212,12 @@ impl Video {
 
     /// Draws a frame that differs from the last in one part, and only what the buffer lacks.
     fn draw(&mut self, rng: &mut Rng) -> bool {
-        let Some(mut frame) = self.frames.begin() else { return false };
-        let size = frame.size();
+        let target = match &mut self.frames {
+            Feed::Plain(frames) => frames.begin().map(Target::Memory),
+            Feed::Card(frames) => frames.begin(),
+        };
+        let Some(target) = target else { return false };
+        let size = target.size();
         let wide = size.w as usize * 4;
         let noise = |rng: &mut Rng| [0; 4].map(|_| rng.next(256) as u8);
         let mut now = match self.drawn.last() {
@@ -159,6 +235,15 @@ impl Video {
             }
         }
         let same_size = self.drawn.last().is_some_and(|(_, was, _)| *was == size);
+        let changed = if same_size && rng.next(2) == 0 { &[part][..] } else { &[] };
+        let mut frame = match target {
+            Target::Memory(frame) => frame,
+            Target::Card(frame) => {
+                let number = by_card(frame, size, self.format, &now, changed, rng);
+                self.drawn.push((number, size, now));
+                return true;
+            }
+        };
         let age = frame.age() as usize;
         let before = (age > 0).then(|| {
             // the frame that is in there, by its number; numbers may be left out in between
@@ -176,10 +261,29 @@ impl Video {
                 None => row.copy_from_slice(want),
             }
         }
-        let number =
-            if same_size && rng.next(2) == 0 { frame.show(&[part]) } else { frame.show(&[]) };
+        let number = frame.show(changed);
         self.drawn.push((number, size, now));
         true
+    }
+
+    /// Draws the last frame again where nobody but the app's card has its pixels.
+    fn draw_what_is_lost(&mut self, rng: &mut Rng) {
+        let Feed::Card(frames) = &mut self.frames else { return };
+        let Some((number, size, now)) = self.drawn.last_mut() else { return };
+        if !frames.lost() || frames.size() != *size {
+            return;
+        }
+        match frames.begin() {
+            Some(Target::Card(frame)) if frame.ring().size == *size => {
+                *number = by_card(frame, *size, self.format, now, &[], rng);
+            }
+            Some(Target::Memory(mut frame)) if frame.size() == *size => {
+                let wide = size.w as usize * 4;
+                frame.rows().zip(now.chunks(wide)).for_each(|(row, now)| row.copy_from_slice(now));
+                *number = frame.show(&[]);
+            }
+            _ => {}
+        }
     }
 
     /// Draws one more frame as soon as that can be done.
@@ -190,25 +294,52 @@ impl Video {
                 && self.frames.size() == size
                 && self.draw(rng)
         });
-        drawn && self.stands(screen)
+        drawn && self.stands(screen, rng)
     }
 
-    fn stands(&mut self, screen: &mut Screen) -> bool {
+    fn stands(&mut self, screen: &mut Screen, rng: &mut Rng) -> bool {
         let last = self.last().unwrap();
         screen.until(|screen| {
             // what a terminal lost without a word is noticed only by those who ask
             if screen.far.manner.only_whole {
                 self.frames.wait(Duration::ZERO);
             }
+            self.draw_what_is_lost(rng);
             screen.shows(self.id, &last)
         })
     }
 }
 
+/// Shows `now` once it is drawn, or right away with the word that says when.
+fn by_card(
+    frame: CardFrame<'_>,
+    size: Size,
+    format: Format,
+    now: &[u8],
+    changed: &[Rect],
+    rng: &mut Rng,
+) -> u64 {
+    let drawing = Drawing::new(&frame, Held::of(&Still::pixels(size, format, now)).unwrap());
+    if rng.next(2) == 0 {
+        drawing.draw();
+        return frame.show(changed);
+    }
+    let done = eventfd(0, EventfdFlags::CLOEXEC).unwrap();
+    let ours = done.try_clone().unwrap();
+    let takes = Duration::from_micros(rng.next(3000).into());
+    std::thread::spawn(move || {
+        std::thread::sleep(takes);
+        drawing.draw();
+        rustix::io::write(ours, &1u64.to_ne_bytes()).unwrap();
+    });
+    frame.show_when(done, changed)
+}
+
 const ALL: Ways = Ways { shared: true, files: true, text: true, blocks: true };
 
 fn manner(zemes: Zemes) -> Manner {
-    Manner { kitty: true, files: true, zemes, silent: false, only_whole: false }
+    let cards = Cards::Fenced;
+    Manner { kitty: true, files: true, zemes, cards, silent: false, only_whole: false }
 }
 
 /// The ways a picture can go, each with a terminal it goes that way in.
@@ -289,6 +420,28 @@ fn a_connection_that_leads_nowhere_costs_only_a_moment() {
 }
 
 #[test]
+fn a_window_that_comes_late_still_gets_its_buffers() {
+    // within the second the terminal has for its answer, and long after
+    for late in [0, 1100] {
+        let mut screen = Screen::new(manner(Zemes::Slow), ALL);
+        let mut video = Video::new(&mut screen, Size::new(8, 8), Format::Bgrx);
+        let mut rng = Rng(5);
+        assert!(screen.until(|s| s.way(video.id) == Way::Files));
+        std::thread::sleep(Duration::from_millis(late));
+        assert!(video.finish(&mut screen, &mut rng), "{late}");
+        assert_eq!(screen.way(video.id), Way::Files);
+
+        screen.far.fail(Fault::Move);
+        assert!(screen.until(|s| s.way(video.id) == Way::Shared), "{late}");
+        // the frame that is there goes over by itself, and its image goes
+        let last = video.last().unwrap();
+        assert!(screen.until(|s| s.shows(video.id, &last) && s.far.keeps() == 1), "{late}");
+        assert!(video.finish(&mut screen, &mut rng), "{late}");
+        assert_eq!(screen.far.broken(), [""; 0]);
+    }
+}
+
+#[test]
 fn a_terminal_that_takes_only_whole_images_gets_them() {
     let mut screen = Screen::new(Manner { only_whole: true, ..manner(Zemes::No) }, ALL);
     let mut video = Video::new(&mut screen, Size::new(8, 8), Format::Bgrx);
@@ -318,7 +471,7 @@ fn an_answer_that_gets_lost_spoils_no_later_image() {
             video.frames.size() == one && (!patient || wait == Wait::Draw)
         }));
         assert!(video.draw(&mut rng));
-        assert!(video.stands(&mut screen), "{patient}");
+        assert!(video.stands(&mut screen, &mut rng), "{patient}");
         assert_eq!(screen.far.images, "TTT", "{patient}");
         assert_eq!(screen.far.broken(), [""; 0]);
     }
@@ -403,7 +556,7 @@ fn a_late_answer_counts_for_its_own_image() {
         assert!(screen.until(|_| video.draw(&mut rng)));
         assert!(screen.until(|s| s.far.images.len() == 2 + forgotten));
         screen.far.let_go(usize::MAX);
-        assert!(video.stands(&mut screen), "forgotten: {forgotten}");
+        assert!(video.stands(&mut screen, &mut rng), "forgotten: {forgotten}");
         assert_eq!(screen.way(video.id), Way::Files);
     }
 }
@@ -423,7 +576,7 @@ fn what_is_said_of_files_is_not_taken_for_text() {
     screen.far.let_go(2);
     assert!(screen.until(|s| s.way(video.id) == Way::Text && s.far.images.len() == 4));
     screen.far.let_go(usize::MAX);
-    assert!(video.stands(&mut screen));
+    assert!(video.stands(&mut screen, &mut rng));
     for _ in 0..30 {
         screen.turn();
         std::thread::sleep(Duration::from_millis(1));
@@ -459,6 +612,142 @@ fn an_image_is_not_taken_off_with_the_one_before_it() {
     }
 }
 
+#[test]
+fn a_card_draws_into_buffers_of_the_terminals_card() {
+    for cards in [Cards::Fenced, Cards::Unfenced] {
+        for format in FORMATS {
+            let mut rng = Rng(9);
+            let mut screen = Screen::new(Manner { cards, ..manner(Zemes::Here) }, ALL);
+            let mut video = Video::on_card(&mut screen, Size::new(37, 21), format);
+            assert!(screen.until(|_| video.is_on_card() == Some(true)));
+            let mut rings = Vec::new();
+            for n in 0..12 {
+                if n == 6 {
+                    video.frames.resize(Size::new(12, 30));
+                }
+                assert!(video.finish(&mut screen, &mut rng), "{cards:?} {format:?} {n}");
+                let Some(Target::Card(frame)) = video.begin() else { panic!("frame {n}") };
+                rings.push(frame.ring().id);
+                assert_eq!(frame.ring().format.alpha(), format.alpha());
+                assert!(frame.ring().format.blue_first());
+            }
+            rings.dedup();
+            assert_eq!(rings.len(), 2, "a ring has its number for as long as it is there");
+            assert_eq!(screen.far.broken(), [""; 0]);
+        }
+    }
+}
+
+/// The first asks for buffers again at another size, the others only in another window.
+#[test]
+fn without_buffers_on_the_card_frames_go_into_shared_memory() {
+    let not_here = [Some(Fault::RefuseCard(6)), Some(Fault::RefuseCard(4)), Some(Fault::Misfit)];
+    let cases = [(Some(Fault::RefuseCard(1)), true)].into_iter();
+    for (fault, again) in cases.chain(not_here.map(|f| (f, false))).chain([(None, false)]) {
+        let mut rng = Rng(3);
+        let mut screen = Screen::new(manner(Zemes::Elsewhere), ALL);
+        let mut first = Video::on_card(&mut screen, Size::new(9, 9), Format::Bgrx);
+        assert!(first.finish(&mut screen, &mut rng));
+        if let Some(fault) = fault {
+            screen.far.fail(fault);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut video = Video::on_card(&mut screen, Size::new(8, 8), Format::Rgbx);
+        if fault.is_none() {
+            // the driver won't have them
+            screen.until(|_| match video.begin() {
+                Some(Target::Card(frame)) => {
+                    frame.unusable();
+                    true
+                }
+                _ => false,
+            });
+        }
+        assert!(video.finish(&mut screen, &mut rng), "{fault:?}");
+        assert_eq!(video.is_on_card(), Some(false), "{fault:?}");
+        assert_eq!(screen.way(video.id), Way::Shared, "{fault:?}");
+        assert_eq!(first.is_on_card(), Some(true), "{fault:?}");
+
+        video.frames.resize(Size::new(14, 8));
+        assert!(video.finish(&mut screen, &mut rng), "{fault:?}");
+        assert_eq!(video.is_on_card(), Some(again), "{fault:?}");
+
+        screen.far.fail(Fault::Move);
+        let there = |video: &mut Video| video.is_on_card() == Some(true);
+        assert!(screen.until(|_| there(&mut video) && there(&mut first)), "{fault:?}");
+        assert!(video.finish(&mut screen, &mut rng), "{fault:?}");
+        assert_eq!(screen.far.broken(), [""; 0]);
+    }
+}
+
+#[test]
+fn buffers_on_the_card_that_never_come_give_way_to_other_ways() {
+    let mut rng = Rng(4);
+    let mut screen = Screen::new(manner(Zemes::Here), ALL);
+    let mut first = Video::on_card(&mut screen, Size::new(9, 9), Format::Bgrx);
+    assert!(first.finish(&mut screen, &mut rng));
+    screen.far.fail(Fault::Ignore);
+    std::thread::sleep(Duration::from_millis(50));
+    let mut video = Video::on_card(&mut screen, Size::new(8, 8), Format::Bgrx);
+    assert!(screen.until(|s| s.way(video.id) == Way::Files));
+    assert!(video.finish(&mut screen, &mut rng));
+}
+
+#[test]
+fn a_frame_on_the_card_that_is_gone_is_asked_for_again() {
+    let mut rng = Rng(5);
+    let mut screen = Screen::new(manner(Zemes::Here), ALL);
+    let mut video = Video::on_card(&mut screen, Size::new(8, 8), Format::Bgrx);
+    let lost = |video: &Video| matches!(&video.frames, Feed::Card(frames) if frames.lost());
+    // the number of the buffers on the card, or none for memory
+    let ring = |video: &mut Video| match video.begin() {
+        Some(Target::Card(frame)) => Some(Some(frame.ring().id)),
+        Some(Target::Memory(_)) => Some(None),
+        None => None,
+    };
+    assert!(lost(&video), "there was none yet");
+    assert!(video.finish(&mut screen, &mut rng));
+    assert!(!lost(&video));
+    // the third time in a row there is no trusting the card, and memory does
+    for n in 0..3 {
+        let before = ring(&mut video);
+        assert!(matches!(before, Some(Some(_))), "{n}");
+        screen.far.fail(Fault::TakeBack);
+        let mut now = None;
+        assert!(screen.until(|_| {
+            now = ring(&mut video);
+            now.is_some() && now != before
+        }));
+        assert_eq!(now.flatten().is_some(), n < 2, "{n}");
+        assert!(lost(&video), "{n}");
+    }
+    assert!(video.stands(&mut screen, &mut rng));
+    assert_eq!(screen.far.broken(), [""; 0]);
+}
+
+#[test]
+fn a_thread_still_at_work_at_the_end_leaves_no_file() {
+    let pictures = Pictures::default();
+    let held = pictures.0.files.make(10).unwrap();
+    pictures.close();
+    assert!(!held.path().exists());
+}
+
+/// The picture stays with what was shown last, and no buffer gets lost.
+#[test]
+fn a_frame_of_the_card_that_is_dropped_is_never_seen() {
+    let mut rng = Rng(6);
+    let mut screen = Screen::new(manner(Zemes::Here), ALL);
+    let mut video = Video::on_card(&mut screen, Size::new(8, 8), Format::Bgrx);
+    assert!(video.finish(&mut screen, &mut rng));
+    let last = video.last().unwrap();
+    for _ in 0..10 {
+        assert!(video.is_on_card() == Some(true));
+    }
+    assert!(screen.shows(video.id, &last));
+    assert!(video.finish(&mut screen, &mut rng));
+}
+
 /// Whatever fails at whatever time, by whichever way: in the end the terminal shows the last
 /// frame of every video, and every still.
 #[test]
@@ -486,6 +775,7 @@ fn scenario(seed: u64) {
             kitty: rng.next(4) > 0,
             files,
             zemes: rng.of(&zemes),
+            cards: rng.of(&[Cards::No, Cards::Fenced, Cards::Unfenced]),
             silent: rng.next(10) == 0,
             // as text it takes five seconds to be noticed
             only_whole: files && rng.next(6) == 0,
@@ -497,7 +787,8 @@ fn scenario(seed: u64) {
     let mut videos: Vec<Video> = Vec::new();
     for _ in 0..1 + rng.next(2) {
         let (size, format) = (size(rng), rng.of(&FORMATS));
-        videos.push(Video::new(&mut screen, size, format));
+        let new = if rng.next(2) == 0 { Video::new } else { Video::on_card };
+        videos.push(new(&mut screen, size, format));
     }
     let mut stills: Vec<(u32, Held)> = Vec::new();
     let mut second = Some(second);
@@ -551,7 +842,9 @@ fn scenario(seed: u64) {
             _ => {
                 use Fault::*;
                 let faults = [Refuse, TakeBack, Move, Unwatched, HangUp, Stall, Hide, Lose];
-                screen.far.fail(rng.of(&faults));
+                let on_card = [RefuseCard(1), RefuseCard(6), Misfit];
+                let faults = if rng.next(4) == 0 { &on_card[..] } else { &faults };
+                screen.far.fail(rng.of(faults));
             }
         }
     }
@@ -559,7 +852,7 @@ fn scenario(seed: u64) {
     for video in &mut videos {
         // a last frame that was drawn before all that has to be there as well as a new one
         if video.last().is_some_and(|last| last.size == video.frames.size) && rng.next(2) == 0 {
-            assert!(video.stands(&mut screen), "{:?} {first:?}", screen.way(video.id));
+            assert!(video.stands(&mut screen, rng), "{:?} {first:?}", screen.way(video.id));
         } else {
             assert!(video.finish(&mut screen, rng), "{:?} {first:?}", screen.way(video.id));
         }

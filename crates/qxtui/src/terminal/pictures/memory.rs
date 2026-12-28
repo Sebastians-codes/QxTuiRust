@@ -8,6 +8,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rustix::fs::SealFlags;
 use rustix::mm::{MapFlags, ProtFlags};
@@ -69,36 +70,81 @@ impl Drop for Mapped {
     }
 }
 
+/// The files one screen's pictures lie in. At the end of an app one may be in the hands of a
+/// thread that never comes to drop it, so [`Files::close`] takes all their names away.
+#[derive(Clone, Debug, Default)]
+pub struct Files(Arc<Mutex<Names>>);
+
+#[derive(Debug, Default)]
+struct Names {
+    closed: bool,
+    paths: Vec<PathBuf>,
+}
+
 /// A file in memory only this user can read, for a terminal that is told its path. It goes when
 /// this is dropped.
 #[derive(Debug)]
 pub struct NamedFile {
+    of: Files,
     path: PathBuf,
     pub memory: Mapped,
 }
 
-impl NamedFile {
-    pub fn new(len: usize) -> io::Result<Self> {
+impl Files {
+    fn names(&self) -> MutexGuard<'_, Names> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn make(&self, len: usize) -> io::Result<NamedFile> {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let n = COUNT.fetch_add(1, Ordering::Relaxed);
         let path = PathBuf::from(format!("/dev/shm/qxtui-{}-{n}", std::process::id()));
+        let file = self.open(&path)?;
+        let memory = fill(&file, len).inspect_err(|_| self.remove(&path))?;
+        Ok(NamedFile { of: self.clone(), path, memory })
+    }
+
+    fn open(&self, path: &Path) -> io::Result<File> {
+        // held while the file comes to be, or it could do so right after a `close`
+        let mut names = self.names();
+        if names.closed {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
         // one of an ended process with the same number
-        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path);
         let mut how = OpenOptions::new();
-        let file = how.read(true).write(true).create_new(true).mode(0o600).open(&path)?;
-        let memory = Self::fill(&file, len).inspect_err(|_| {
-            let _ = std::fs::remove_file(&path);
-        })?;
-        Ok(Self { path, memory })
+        let file = how.read(true).write(true).create_new(true).mode(0o600).open(path)?;
+        names.paths.push(path.to_owned());
+        Ok(file)
     }
 
-    fn fill(file: &File, len: usize) -> io::Result<Mapped> {
-        // room taken now: in a full /dev/shm a write to the mapping would end the process
-        let size = u64::try_from(len).map_err(io::Error::other)?;
-        rustix::fs::fallocate(file, rustix::fs::FallocateFlags::empty(), 0, size)?;
-        Mapped::new(file, len)
+    fn remove(&self, path: &Path) {
+        let mut names = self.names();
+        if let Some(at) = names.paths.iter().position(|its| its == path) {
+            let _ = std::fs::remove_file(path);
+            names.paths.swap_remove(at);
+        }
     }
 
+    /// Takes the names of all files away; what still holds one can go on using it. No more
+    /// are made.
+    pub fn close(&self) {
+        let mut names = self.names();
+        names.closed = true;
+        for path in names.paths.drain(..) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn fill(file: &File, len: usize) -> io::Result<Mapped> {
+    // room taken now: in a full /dev/shm a write to the mapping would end the process
+    let size = u64::try_from(len).map_err(io::Error::other)?;
+    rustix::fs::fallocate(file, rustix::fs::FallocateFlags::empty(), 0, size)?;
+    Mapped::new(file, len)
+}
+
+impl NamedFile {
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -106,7 +152,7 @@ impl NamedFile {
 
 impl Drop for NamedFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        self.of.remove(&self.path);
     }
 }
 
@@ -136,11 +182,28 @@ mod tests {
 
     #[test]
     fn a_named_file_is_there_as_long_as_it_is_held() {
-        let mut file = NamedFile::new(10).unwrap();
+        let mut file = Files::default().make(10).unwrap();
         file.memory.bytes_mut().copy_from_slice(b"0123456789");
         let path = file.path().to_owned();
         assert_eq!(std::fs::read(&path).unwrap(), b"0123456789");
         drop(file);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn no_name_outlives_the_close() {
+        let files = Files::default();
+        let mut held = files.make(10).unwrap();
+        files.close();
+        assert!(!held.path().exists());
+        held.memory.bytes_mut().fill(1);
+        assert!(files.make(10).is_err());
+
+        // a later file by that name is another one's
+        let path = held.path().to_owned();
+        std::fs::write(&path, b"other").unwrap();
+        drop(held);
+        assert!(path.exists());
+        std::fs::remove_file(path).unwrap();
     }
 }

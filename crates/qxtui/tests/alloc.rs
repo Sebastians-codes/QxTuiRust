@@ -8,11 +8,11 @@ use qxtui::core::{App, Styled, Ui};
 use qxtui::geom::Size;
 use qxtui::render::CellBuffer;
 use qxtui::render::status_line::{StatusItem, StatusLine};
-use qxtui::terminal::HeadlessTerminal;
+use qxtui::terminal::{HeadlessTerminal, KeyEvent};
 use qxtui::text::syntax::{SyntaxLines, for_name};
 use qxtui::widgets::{
-    BarButton, Container, Label, Menu, MenuBar, Modal, Suggestion, TabStrip, TextField, TreeItem,
-    TreeView,
+    BarButton, Container, Finder, FinderItem, FinderPreview, Label, Menu, MenuBar, Modal, Picker,
+    Prompt, Suggestion, TabStrip, TextField, TreeItem, TreeView,
 };
 
 struct Counting;
@@ -150,6 +150,76 @@ fn whole_frames_of_a_tree_a_field_and_a_modal_are_drawn_without_allocating() {
             ui.invalidate(filter);
             ui.invalidate(tree);
             ui.invalidate(name);
+            ui.frame(&mut app, &mut out);
+        }
+    });
+    assert_eq!((steady, painted), (0, 0));
+}
+
+#[test]
+fn whole_frames_of_a_long_list_and_a_prompt_are_drawn_without_allocating() {
+    let (mut ui, mut app) = (Ui::new(80, 24), Game::default());
+    ui.root(Label::new("x"));
+    let items = (0..100_000).map(|i| format!("item {i}")).collect();
+    let list = ui.open(Picker::new("pick", items).search(|query, items: &[String], out| {
+        let held = items.iter().enumerate().filter(|(_, item)| item.contains(query));
+        out.extend(held.map(|(i, _)| i as u32));
+    }));
+    let prompt = ui.open(Prompt::new("name", "a name"));
+    let mut out = Vec::with_capacity(1 << 20);
+    for _ in 0..3 {
+        ui.invalidate_all();
+        ui.frame(&mut app, &mut out);
+    }
+    let steady = allocations(|| {
+        for _ in 0..100 {
+            out.clear();
+            ui.frame(&mut app, &mut out);
+        }
+    });
+    let painted = allocations(|| {
+        for _ in 0..100 {
+            out.clear();
+            ui.invalidate(list);
+            ui.invalidate(prompt);
+            ui.frame(&mut app, &mut out);
+        }
+    });
+    assert_eq!((steady, painted), (0, 0));
+}
+
+#[test]
+fn whole_frames_of_a_finder_with_a_long_list_and_a_preview_are_drawn_without_allocating() {
+    let (mut ui, mut app) = (Ui::new(120, 30), Game::default());
+    ui.root(Label::new("x"));
+    ui.hold_jobs();
+    let mut finder = Finder::new("Files").preview(|item, _| {
+        let language = Some("x.cs".to_owned());
+        let text = format!("var found = \"{}\"; // here", item.text);
+        Some(FinderPreview { language, line: Some(0), ..FinderPreview::new(text) })
+    });
+    finder.set_items((0..100_000).map(|i| FinderItem::new(format!("src/item{i}.cs"))).collect());
+    let finder = ui.open(finder);
+    let mut out = Vec::with_capacity(1 << 20);
+    ui.frame(&mut app, &mut out);
+    // a query, so that the matched letters are lit
+    ui.dispatch_key(&mut app, &KeyEvent::of_char('7'));
+    for _ in 0..4 {
+        ui.frame(&mut app, &mut out);
+        ui.run_held_jobs();
+    }
+    ui.invalidate_all();
+    ui.frame(&mut app, &mut out);
+    let steady = allocations(|| {
+        for _ in 0..100 {
+            out.clear();
+            ui.frame(&mut app, &mut out);
+        }
+    });
+    let painted = allocations(|| {
+        for _ in 0..100 {
+            out.clear();
+            ui.invalidate(finder);
             ui.frame(&mut app, &mut out);
         }
     });

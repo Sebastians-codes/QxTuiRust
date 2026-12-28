@@ -387,6 +387,8 @@ impl<A: App> Ui<A> {
             let release = MouseEvent {
                 kind: MouseKind::Release,
                 button: self.mouse.pressed_button,
+                px: MouseEvent::LOST,
+                py: MouseEvent::LOST,
                 ..*event
             };
             // past `mouse_to`: a widget holding the press hears of its end even when it
