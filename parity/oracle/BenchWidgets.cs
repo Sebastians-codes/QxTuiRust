@@ -64,14 +64,15 @@ internal static class BenchWidgets
             return resized;
         }
 
-        public bool TryReadInput(out byte b) { b = 0; return false; }
+        public readonly Queue<byte> Input = new();
+        public bool TryReadInput(out byte b) => Input.TryDequeue(out b);
         public void Write(ReadOnlySpan<byte> bytes) => Written.Write(bytes);
         public void Enter() { }
         public void Exit() { }
         public void Dispose() { }
     }
 
-    private sealed class State
+    internal sealed class State
     {
         public readonly Sink Term = new();
         public readonly VirtualTimeSource Clock = new();
@@ -98,7 +99,7 @@ internal static class BenchWidgets
 
     private static Label Reads(State s, int i) => new(() => s.Texts[i]);
 
-    private static State Build(bool deep, int width, int height)
+    internal static State Build(bool deep, int width, int height)
     {
         var s = new State { Root = Column() };
         var tree = Column();

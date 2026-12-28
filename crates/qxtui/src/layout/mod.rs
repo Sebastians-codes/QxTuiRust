@@ -14,6 +14,20 @@ pub use placement::near;
 
 use crate::geom::{Rect, Size};
 
+/// Removes the one `item` of `list`, looking from both ends at once: who empties a long list
+/// takes it from one of them, and must not walk past all the others for each.
+pub(crate) fn take_out<T: PartialEq>(list: &mut Vec<T>, item: T) {
+    let len = list.len();
+    for near in 0..len.div_ceil(2) {
+        for at in [near, len - 1 - near] {
+            if list[at] == item {
+                list.remove(at);
+                return;
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Direction {
     Row,
@@ -257,9 +271,7 @@ impl Layout {
         if let Some(parent) = self.node_mut(id).parent.take() {
             let children = &mut self.node_mut(parent).children;
             // a node is under its parent once
-            if let Some(at) = children.iter().position(|&c| c == id) {
-                children.remove(at);
-            }
+            take_out(children, id);
         }
     }
 
@@ -381,6 +393,22 @@ impl Layout {
         let at = id.index as usize;
         self.set_rect(at, rect);
         self.layout_children(at, content);
+    }
+
+    /// [`Layout::place`] even when the rect is the one it had: for when what is under it may
+    /// have changed.
+    pub fn fill(&mut self, id: NodeId, rect: Rect, content: &mut impl Content) {
+        self.stalled = false;
+        self.node(id);
+        let at = id.index as usize;
+        self.set_rect(at, rect);
+        self.layout_children(at, content);
+    }
+
+    /// Puts a node at a rect and leaves its children to be placed one by one.
+    pub fn pin(&mut self, id: NodeId, rect: Rect) {
+        self.node(id);
+        self.set_rect(id.index as usize, rect);
     }
 
     /// How tall the node wants to be at a width: its own height, else what its children add up

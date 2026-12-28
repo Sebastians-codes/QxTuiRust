@@ -10,23 +10,31 @@ use std::time::Duration;
 use crate::anim::{Clock, Scheduler};
 use crate::core::canvas::Canvas;
 use crate::core::jobs::message;
+use crate::core::keyboard::KeyboardState;
 use crate::core::theme::{Theme, ThemeRole};
 use crate::core::widget::{Cx, Erased, Flags, Node, Place, View, Widget};
-use crate::layout::{Content, Layout, NodeId, Style};
+use crate::layout::{Content, Layout, NodeId, Style, take_out};
 use crate::render::{Cell, CellBuffer, RenderResult, Renderer, Style as CellStyle, TextStyle};
 use crate::terminal::{KeyEvent, MouseEvent, restore};
 use crate::{Rect, Size};
 
 mod clipboard;
 mod drag;
+mod held;
 mod input;
+mod menu;
 mod mouse;
+mod overlay;
 mod resize;
+mod rest;
 mod run;
 mod time;
+mod tip;
 mod work;
 
-pub use drag::{Drag, DragData, DropEffect};
+pub use drag::{Drag, DragData, DropEffect, Lift};
+pub use menu::{ContextMenu, MenuItem};
+pub use overlay::{Overlay, OverlaySettings};
 pub use resize::Resizable;
 use time::{Due, Timer};
 pub use work::Sender;
@@ -197,10 +205,13 @@ pub(crate) struct Store<A: App> {
     /// Under the pointer, and held down by a button. May be stale.
     pub(crate) hovered: Option<WidgetId>,
     pub(crate) pressed: Option<WidgetId>,
+    pub(crate) keys: KeyboardState,
     /// Out while a handler is handed it.
     pub(crate) drag: Option<Drag>,
     /// Where the pointer last was, in cells.
     pub(crate) pointer: Option<crate::Point>,
+    /// [`OverlaySettings::at_top`], for the widgets that place a box.
+    pub(crate) overlays_at_top: bool,
 }
 
 impl<A: App> Store<A> {
@@ -243,7 +254,7 @@ struct Buried<A: App> {
 }
 
 /// What a widget is owed as soon as the app is at hand.
-enum Task {
+enum Task<M> {
     Mounted(WidgetId, bool),
     /// With whether it left inside [`Ui::quietly`].
     Detached(WidgetId, bool),
@@ -252,7 +263,11 @@ enum Task {
     DescendantFocused(WidgetId, WidgetId),
     FocusChanged(Option<WidgetId>),
     DragStarted,
-    DragCancel,
+    DragCancel(Box<Drag>),
+    /// A message for the app, from a widget that has to say it behind what is already waiting.
+    Update(M),
+    /// A held key let go of by the `Ui` itself.
+    KeyRelease(KeyEvent),
 }
 
 pub struct Ui<A: App> {
@@ -264,7 +279,7 @@ pub struct Ui<A: App> {
     root: u32,
 
     said: VecDeque<(WidgetId, Box<dyn Any>)>,
-    tasks: VecDeque<Task>,
+    tasks: VecDeque<Task<A::Msg>>,
     buried: HashMap<WidgetId, Buried<A>>,
     quiet: u32,
     /// How many widgets and updates are running: what they say waits for them to return.
@@ -277,6 +292,7 @@ pub struct Ui<A: App> {
     /// The widgets whose `watch` is to be asked.
     watchers: Vec<u32>,
     tree_changed: bool,
+    keyboard: held::Protocol,
     /// How many updates have run.
     updates: u32,
     /// An update ran after the watches were asked: they are asked again at once.
@@ -286,11 +302,14 @@ pub struct Ui<A: App> {
     size: Size,
     tab_cycles: bool,
     mouse: mouse::Mouse,
+    overlays: overlay::Overlays,
+    rest: rest::Rest<A>,
     /// From a drag's start to its end, whether it is at home or handed to a handler.
     dragging: bool,
     clipboard: clipboard::Clipboard,
     /// Who gives the keyboard up once what was said has been heard, if it still has it.
     let_go: Option<WidgetId>,
+    drag_serial: u32,
 
     /// A resize the next frame has to take on.
     resized: bool,
@@ -396,8 +415,10 @@ impl<A: App> Ui<A> {
                 focus: None,
                 hovered: None,
                 pressed: None,
+                keys: KeyboardState::new(),
                 drag: None,
                 pointer: None,
+                overlays_at_top: false,
             },
             layout: Layout::new(),
             node_slots: Vec::new(),
@@ -417,10 +438,14 @@ impl<A: App> Ui<A> {
             needs_layout: false,
             size: Size::new(width, height),
             tab_cycles: true,
+            keyboard: held::Protocol::default(),
             mouse: mouse::Mouse::default(),
+            overlays: overlay::Overlays::default(),
+            rest: rest::Rest::default(),
             dragging: false,
             clipboard: clipboard::Clipboard::default(),
             let_go: None,
+            drag_serial: 0,
             resized: false,
             base: CellBuffer::new(width, height),
             renderer: Renderer::new(width, height),
@@ -525,6 +550,10 @@ impl<A: App> Ui<A> {
 
     /// Puts a subtree on screen: every widget of it hears of it and paints from nothing.
     fn mount(&mut self, top: u32) {
+        if !self.overlays.hidden.is_empty() {
+            let id = self.store.id(top);
+            self.overlays.hidden.retain(|h| h.0 != id);
+        }
         self.stack.clear();
         self.stack.push(top);
         while let Some(index) = self.stack.pop() {
@@ -549,7 +578,11 @@ impl<A: App> Ui<A> {
         }
         let quiet = self.quiet > 0;
         let cover = self.store.slots[top].rect;
-        vacate(&mut self.vacated, cover, self.size);
+        // an overlay's cells are its own: taking its layer away uncovers what is below
+        let layer = self.drop_layer(top as u32);
+        if layer.is_none() {
+            vacate(&mut self.vacated, cover, self.size);
+        }
         let mut leaving = Vec::new();
         let mut unfocused = false;
         self.stack.clear();
@@ -558,7 +591,7 @@ impl<A: App> Ui<A> {
             let slot = &mut self.store.slots[index as usize];
             slot.flags &= !MOUNTED;
             slot.pos = NONE;
-            if slot.rect.intersect(cover) != slot.rect {
+            if layer.is_none() && slot.rect.intersect(cover) != slot.rect {
                 vacate(&mut self.vacated, slot.rect, self.size);
             }
             self.stack.extend(slot.children.iter());
@@ -581,6 +614,10 @@ impl<A: App> Ui<A> {
         }
         self.tree_changed = true;
         self.needs_layout = true;
+        if let Some(before) = layer {
+            self.give_focus_back(before);
+        }
+        self.close_orphans();
     }
 
     /// Blanks what was vacated and repaints whatever stays there.
@@ -611,18 +648,24 @@ impl<A: App> Ui<A> {
     pub fn remove(&mut self, id: impl Into<WidgetId>) {
         let Some(index) = self.store.find(id.into()) else { return };
         let parent = self.store.slots[index].parent;
+        // what a closing overlay says still finds who opened it
+        let id = self.store.id(index as u32);
+        let kept = self.overlays.hidden.iter().find(|h| h.0 == id).and_then(|h| h.1);
+        let owner = self.overlays.owner_of(index as u32).or(kept);
         self.unmount(index);
         self.unlink(index);
         self.layout.remove(self.store.slots[index].node);
         if self.root == index as u32 {
             self.root = NONE;
         }
-        let parent = (parent != NONE).then(|| self.store.id(parent));
+        let parent = (parent != NONE).then(|| self.store.id(parent)).or(owner);
         let mut doomed = vec![(index as u32, parent)];
         while let Some((index, parent)) = doomed.pop() {
             let id = self.store.id(index);
             let slot = &mut self.store.slots[index as usize];
             doomed.extend(slot.children.drain(..).map(|child| (child, Some(id))));
+            self.rest.forget(id);
+            self.overlays.hidden.retain(|h| h.0 != id);
             let widget = slot.widget.take();
             let connect = slot.connect.take();
             self.buried.insert(id, Buried { widget, connect, parent });
@@ -641,15 +684,15 @@ impl<A: App> Ui<A> {
         }
         self.forget_timers();
         self.work.forget(&self.store);
+        // an opener that was off the screen leaves what it had hidden
+        self.close_orphans();
     }
 
     fn unlink(&mut self, index: usize) {
         let parent = self.store.slots[index].parent;
         if parent != NONE {
             let children = &mut self.store.slots[parent as usize].children;
-            if let Some(at) = children.iter().position(|&c| c == index as u32) {
-                children.remove(at);
-            }
+            take_out(children, index as u32);
             self.store.slots[index].parent = NONE;
             self.layout.detach(self.store.slots[index].node);
         }
@@ -658,6 +701,11 @@ impl<A: App> Ui<A> {
     /// Takes a widget out of the tree and keeps it, to [`Ui::attach`] again.
     pub fn detach(&mut self, id: impl Into<WidgetId>) {
         let Some(index) = self.store.find(id.into()) else { return };
+        // an overlay is kept as one, and stays its opener's
+        if self.overlays.layer_of(index as u32).is_some() {
+            let kept = (self.store.id(index as u32), self.overlays.owner_of(index as u32));
+            self.overlays.hidden.push(kept);
+        }
         self.unmount(index);
         self.unlink(index);
         if self.root == index as u32 {
@@ -984,7 +1032,12 @@ impl<A: App> Ui<A> {
         }
     }
 
-    fn run_task(&mut self, app: &mut A, task: Task) {
+    /// Hands `message` to the app once everything already waiting has been delivered.
+    fn hand_on(&mut self, message: A::Msg) {
+        self.tasks.push_back(Task::Update(message));
+    }
+
+    fn run_task(&mut self, app: &mut A, task: Task<A::Msg>) {
         match task {
             Task::Mounted(id, quiet) => {
                 self.quiet += u32::from(quiet);
@@ -1004,14 +1057,21 @@ impl<A: App> Ui<A> {
             }
             Task::FocusChanged(to) => self.with_app(app, |app, ui| app.focus_changed(ui, to)),
             Task::DragStarted => self.resolve_drag(app),
-            Task::DragCancel => self.end_cancelled(app),
+            Task::DragCancel(drag) => self.end_drag(app, *drag, DropEffect::None),
+            Task::Update(message) => {
+                self.running += 1;
+                app.update(self, message);
+                self.running -= 1;
+            }
+            Task::KeyRelease(key) => self.hand_out_release(app, &key),
         }
     }
 
     /// The widget above, whether or not either of the two is still here.
     fn above(&self, id: WidgetId) -> Option<WidgetId> {
         if self.store.find(id).is_some() {
-            return self.parent(id);
+            let index = self.store.find(id)?;
+            return self.parent(id).or_else(|| self.overlays.owner_of(index as u32));
         }
         self.buried.get(&id)?.parent
     }
@@ -1046,7 +1106,7 @@ impl<A: App> Ui<A> {
 
     /// The cells as the last frame left them.
     pub fn screen(&self) -> &CellBuffer {
-        &self.base
+        self.overlays.shown().unwrap_or(&self.base)
     }
 
     /// Brings the screen up to date and appends to `out` what the terminal has to be sent:
@@ -1072,25 +1132,37 @@ impl<A: App> Ui<A> {
             self.settle_at = None;
         }
         self.tick_timers(app);
+        self.rest_due(app);
+        self.overlays.tick(self.timers.clock.now());
         if self.tree_changed {
             self.rebuild_order();
         }
         self.ask_again = false;
         // after the order, so that a widget new in this frame is asked in it
         self.check_watches(app);
-        let laid_out = self.needs_layout;
-        if laid_out {
+        self.arrange_overlays(app);
+        let relayout = self.overlays.take_relayout();
+        let laid_out = self.needs_layout || relayout.is_some();
+        if self.needs_layout {
             self.lay_out(app);
+        } else if let Some(first) = relayout {
+            // the base is where it was: a window dragged over it costs it nothing
+            self.take_rects(first);
         }
         let painted = self.paint(app);
         let mut result = RenderResult::default();
         if settled {
             self.renderer.request_clear();
         }
-        if painted || laid_out || settled || self.unsent {
+        let changed = std::mem::take(&mut self.overlays.changed);
+        if painted || laid_out || settled || changed {
+            self.compose_layers(changed);
+        }
+        if painted || laid_out || settled || changed || self.unsent {
             self.unsent = !self.host.as_ref().is_none_or(|host| host.make_way(&mut self.renderer));
             if !self.unsent {
-                result = self.renderer.render(&mut self.base, out, false);
+                let cells = self.overlays.composed().unwrap_or(&mut self.base);
+                result = self.renderer.render(cells, out, false);
             }
         }
         let updates = self.updates;
@@ -1106,6 +1178,7 @@ impl<A: App> Ui<A> {
         self.renderer.resize(self.size.w, self.size.h);
         self.invalidate_all();
         self.needs_layout = true;
+        self.overlays.resize(self.size);
     }
 
     fn check_watches(&mut self, app: &A) {
@@ -1158,15 +1231,13 @@ impl<A: App> Ui<A> {
         if self.root != NONE {
             self.stack.push(self.root);
         }
-        while let Some(index) = self.stack.pop() {
-            let at = self.order.len();
-            let slot = &mut self.store.slots[index as usize];
-            slot.pos = at as u32;
-            self.order.push(index);
-            if slot.flags & NEVER_WATCHES == 0 {
-                self.watchers.push(index);
-            }
-            self.stack.extend(slot.children.iter().rev());
+        self.order_subtree();
+        // then each overlay's, bottom to top
+        for layer in 0..self.overlays.len() {
+            let start = self.order.len();
+            self.stack.push(self.overlays.root(layer));
+            self.order_subtree();
+            self.overlays.set_range(layer, start, self.order.len());
         }
         self.dirty.clear();
         self.dirty.resize(self.order.len().div_ceil(64), 0);
@@ -1177,22 +1248,42 @@ impl<A: App> Ui<A> {
         }
     }
 
+    /// What `stack` holds and everything under it, parents first.
+    fn order_subtree(&mut self) {
+        while let Some(index) = self.stack.pop() {
+            let at = self.order.len();
+            let slot = &mut self.store.slots[index as usize];
+            slot.pos = at as u32;
+            self.order.push(index);
+            if slot.flags & NEVER_WATCHES == 0 {
+                self.watchers.push(index);
+            }
+            self.stack.extend(slot.children.iter().rev());
+        }
+    }
+
     fn lay_out(&mut self, app: &A) {
         self.needs_layout = false;
         if self.root == NONE {
             self.base.clear();
             self.epoch += 1;
             self.vacated.clear();
-            return;
+        } else {
+            let root = self.store.slots[self.root as usize].node;
+            let now = self.timers.clock.now();
+            let mut content =
+                Measure { store: &mut self.store, node_slots: &self.node_slots, app, now };
+            self.layout.compute(root, self.size.w, self.size.h, &mut content);
         }
-        let root = self.store.slots[self.root as usize].node;
-        let now = self.timers.clock.now();
-        let mut content =
-            Measure { store: &mut self.store, node_slots: &self.node_slots, app, now };
-        self.layout.compute(root, self.size.w, self.size.h, &mut content);
 
+        self.take_rects(0);
+    }
+
+    /// Takes the last pass's rects to the widgets from `first` in the paint order on, and
+    /// blanks what they left.
+    fn take_rects(&mut self, first: usize) {
         self.moved.clear();
-        for &index in &self.order {
+        for &index in &self.order[first..] {
             let slot = &mut self.store.slots[index as usize];
             if !self.layout.changed(slot.node) {
                 continue;
@@ -1206,7 +1297,14 @@ impl<A: App> Ui<A> {
             let to = self.store.slots[index as usize].rect;
             self.mark(index as usize);
             if from != to {
-                vacate(&mut self.vacated, from, self.size);
+                match self.layer_holding(self.store.id(index)) {
+                    None => vacate(&mut self.vacated, from, self.size),
+                    // the layer's own cells, which all of it paints again
+                    Some(layer) => {
+                        self.overlays.buf_mut(layer).fill_rect(from, Cell::EMPTY);
+                        self.mark(self.overlays.root(layer) as usize);
+                    }
+                }
                 if self.store.slots[index as usize].flags & SEEN != 0 {
                     let id = self.store.id(index);
                     self.tasks.push_back(Task::Resized(id, from, to));
@@ -1258,6 +1356,10 @@ impl<A: App> Ui<A> {
         let mut from = 0;
         // one reading for the pass: it costs about as much as painting a label
         let now = self.timers.clock.now();
+        // under an overlay that hides it the base keeps its marks, for when it shows again
+        if self.base_blocked() {
+            from = self.overlays.range(0).start;
+        }
         while let Some(at) = next_bit(&self.dirty, from) {
             from = at + 1;
             self.dirty[at / 64] &= !(1 << (at % 64));
@@ -1287,21 +1389,30 @@ impl<A: App> Ui<A> {
             let area = rect.intersect(limit);
             let intact = slot.flags & HELD != 0 && slot.painted == (area, ui.epoch);
             let clip = if slot.parent == NONE { rect } else { area };
-            let before = ui.base.set_clip(clip);
+            let layer = ui.layer_holding(id);
+            let cells = match layer {
+                Some(layer) => {
+                    ui.overlays.changed = true;
+                    ui.overlays.buf_mut(layer)
+                }
+                None => &mut ui.base,
+            };
+            let before = cells.set_clip(clip);
             let mut hint = None;
-            let mut canvas = Canvas::new(&mut ui.base, rect, clip, &ui.store.theme, &mut hint);
+            let mut canvas = Canvas::new(cells, rect, clip, &ui.store.theme, &mut hint);
             let view =
                 View { app, store: &ui.store, slot: index, now, intact, watches: true.into() };
             let failed = guarded::<A, ()>(|| widget.paint(&view, &mut canvas)).err();
             if let Some(what) = &failed {
                 paint_error(&mut canvas, widget.name(), what);
             }
-            ui.base.set_clip(before);
-            if let Some((rect, delta)) = hint {
+            cells.set_clip(before);
+            // a hint names rows of the screen, which an overlay's cells are not
+            if let (None, Some((rect, delta))) = (layer, hint) {
                 ui.renderer.scroll_hint(rect, delta);
             }
             if off {
-                dim(&mut ui.base, area, &ui.store.theme);
+                dim(cells, area, &ui.store.theme);
             }
             Some((area, off, failed))
         });

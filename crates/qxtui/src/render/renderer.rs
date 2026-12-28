@@ -186,7 +186,10 @@ impl Renderer {
     /// Keeps what the terminal shows now, so that the next frame can be taken back with
     /// [`Renderer::undo`]. It copies the screen: for when that frame may have to wait.
     pub fn hold(&mut self) {
-        self.held.clone_from(&self.prev);
+        // still so after an undo: nothing has been rendered since
+        if self.holds != Held::Now {
+            self.held.clone_from(&self.prev);
+        }
         self.holds = Held::Now;
     }
 
@@ -199,7 +202,7 @@ impl Renderer {
     /// is compared with what was there before it, and repaints all if that one was to.
     pub fn undo(&mut self) {
         let Held::Before { resync, clear } = self.holds else { return };
-        self.holds = Held::Nothing;
+        self.holds = Held::Now;
         self.prev.clone_from(&self.held);
         self.forget_caret();
         self.scan_all = true;
@@ -218,6 +221,7 @@ impl Renderer {
             return;
         }
         self.prev.copy_from_slice(content.cells());
+        self.holds = Held::Nothing;
         self.resync = false;
         self.scan_all = true;
     }
@@ -225,6 +229,7 @@ impl Renderer {
     /// Takes the size and content of `back`, which kept its content through a resize: only
     /// what widgets paint from now on is sent.
     pub fn resize_to_content(&mut self, back: &CellBuffer) {
+        self.holds = Held::Nothing;
         (self.width, self.height) = (back.width(), back.height());
         self.prev.clear();
         self.prev.extend_from_slice(back.cells());

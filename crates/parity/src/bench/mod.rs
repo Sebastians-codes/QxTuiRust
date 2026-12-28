@@ -6,6 +6,7 @@ mod input;
 mod latency;
 mod layout;
 mod loops;
+mod overlays;
 mod paint;
 mod render;
 mod text;
@@ -39,6 +40,7 @@ pub fn scenes() -> Vec<(String, Build)> {
         widgets::scenes(),
         events::scenes(),
         typed::scenes(),
+        overlays::scenes(),
         loops::scenes(),
     ] {
         scenes.extend(more);

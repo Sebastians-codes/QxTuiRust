@@ -455,7 +455,7 @@ fn a_row_dragged_onto_a_folder_is_told_of_with_where() {
     let tree = TreeView::new(project())
         .drag_source(|_: &Mine, keys: &[Name]| {
             let payload = Box::new(keys.to_vec());
-            Some(DragData { payload, label: keys.join(" "), count: 1 })
+            Some(DragData { payload, label: keys.join(" "), count: 1, lift: None })
         })
         .accept_drop(|_: &Mine, _, onto: Option<&Name>| match onto {
             Some(&"src") => DropEffect::Move,
@@ -471,6 +471,21 @@ fn a_row_dragged_onto_a_folder_is_told_of_with_where() {
         onto: Some("src"),
         effect: DropEffect::Move,
     }));
+}
+
+#[test]
+fn a_dragged_row_travels_with_the_pointer() {
+    let tree = TreeView::new(project()).drag_source(|_: &Mine, keys: &[Name]| {
+        let payload = Box::new(keys.to_vec());
+        Some(DragData { payload, label: "a label".into(), count: 1, lift: None })
+    });
+    let mut desk = Desk::new(tree, 20, 10);
+    desk.frame();
+    let pressed = desk.row(4);
+    desk.send(MouseKind::Press, 5, 4, false, false);
+    desk.send(MouseKind::Motion, 5, 8, false, false);
+    desk.frame();
+    assert_eq!(desk.row(8), pressed);
 }
 
 fn motion(desk: &mut Desk, x: i32, y: i32) {

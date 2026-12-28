@@ -3,11 +3,13 @@
 mod container;
 mod label;
 pub mod line_edit;
+mod modal;
 pub mod text_field;
 pub mod tree_view;
 pub mod vscroll;
 
 pub use container::Container;
 pub use label::{Label, LabelLook, LabelText, LiveLabel};
+pub use modal::{Backdrop, Modal, ModalEvent};
 pub use text_field::{TextEvent, TextField};
 pub use tree_view::{TreeEvent, TreeItem, TreeView};

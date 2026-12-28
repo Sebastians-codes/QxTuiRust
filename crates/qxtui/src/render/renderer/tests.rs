@@ -1164,3 +1164,44 @@ fn a_big_frame_with_little_changed_is_remembered_whole() {
         back.clear();
     }
 }
+
+#[test]
+fn a_frame_taken_back_leaves_what_was_there_to_compare_with_again_and_again() {
+    let mut r = renderer(6, 1);
+    let mut b = CellBuffer::new(6, 1);
+    text(&mut b, 0, 0, "first", NONE, NONE);
+    frame(&mut r, &mut b);
+    let mut sent = Vec::new();
+    for word in ["fresh", "frost", "fires"] {
+        r.undo();
+        r.hold();
+        text(&mut b, 0, 0, word, NONE, NONE);
+        sent.push(frame(&mut r, &mut b));
+    }
+    // none of them was sent: each is told apart from "first" alone
+    let mut alone = renderer(6, 1);
+    let mut c = CellBuffer::new(6, 1);
+    text(&mut c, 0, 0, "first", NONE, NONE);
+    frame(&mut alone, &mut c);
+    text(&mut c, 0, 0, "fires", NONE, NONE);
+    assert_eq!(sent[2], frame(&mut alone, &mut c));
+}
+
+#[test]
+fn content_taken_over_after_a_frame_was_taken_back_is_what_is_held() {
+    let mut r = renderer(6, 1);
+    let mut b = CellBuffer::new(6, 1);
+    frame(&mut r, &mut b);
+    r.hold();
+    text(&mut b, 0, 0, "lost", NONE, NONE);
+    frame(&mut r, &mut b);
+    r.undo();
+    let mut shown = CellBuffer::new(6, 1);
+    text(&mut shown, 0, 0, "shown", NONE, NONE);
+    r.adopt_prev(&shown);
+    r.hold();
+    frame(&mut r, &mut b);
+    r.undo();
+    // compared with "shown" again, not with what was held before it
+    assert_eq!(frame(&mut r, &mut shown), "");
+}

@@ -71,9 +71,10 @@ impl<A: App> Ui<A> {
         self.timers.next_deadline()
     }
 
-    /// Whether a transition runs, so that every frame has something to do.
+    /// Whether a transition runs, or an overlay is growing open or folding shut: every frame
+    /// has something to do.
     pub fn animating(&self) -> bool {
-        self.timers.has_continuous()
+        self.timers.has_continuous() || self.overlays.animating()
     }
 
     fn list(&mut self, interval: Duration, once: bool, to: To<A>) -> AnimId {

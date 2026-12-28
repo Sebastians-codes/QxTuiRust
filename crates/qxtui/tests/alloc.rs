@@ -4,9 +4,13 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use qxtui::Rect;
+use qxtui::core::{App, Ui};
+use qxtui::geom::Size;
 use qxtui::render::CellBuffer;
 use qxtui::render::status_line::{StatusItem, StatusLine};
+use qxtui::terminal::HeadlessTerminal;
 use qxtui::text::syntax::{SyntaxLines, for_name};
+use qxtui::widgets::Label;
 
 struct Counting;
 
@@ -76,4 +80,38 @@ fn typing_inside_a_word_is_highlighted_without_allocating() {
         });
     }
     assert_eq!(made, 0);
+}
+
+#[derive(Default)]
+struct Game {
+    held: usize,
+}
+
+impl App for Game {
+    type Msg = ();
+
+    fn update(&mut self, _ui: &mut Ui<Self>, (): ()) {}
+}
+
+#[test]
+fn keys_held_going_down_and_up_are_taken_without_allocating() {
+    let (mut ui, mut app) = (Ui::new(20, 4), Game::default());
+    ui.root(Label::new("x"));
+    let terminal = HeadlessTerminal::new(Size { w: 20, h: 4 }).unwrap();
+    let term = terminal.handle();
+    ui.connect(terminal).unwrap();
+    ui.key_releases(true);
+    ui.turn(&mut app);
+    term.input(b"\x1b[?31u");
+    ui.turn(&mut app);
+    // twelve go down together, repeat and come up again
+    let keys = |kind: u8| (0..12).map(|k| format!("\x1b[{};1:{kind}u", 97 + k)).collect::<String>();
+    let steps = [keys(1), keys(2), keys(3)];
+    let mut made = 0;
+    for round in 0..9 {
+        term.input(steps[round % 3].as_bytes());
+        made = made * u64::from(round % 3 != 0) + allocations(|| ui.turn(&mut app));
+        app.held = app.held.max(ui.keys().count());
+    }
+    assert_eq!((app.held, made), (12, 0));
 }

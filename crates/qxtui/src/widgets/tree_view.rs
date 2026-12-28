@@ -12,7 +12,7 @@ use std::hash::Hash;
 
 use crate::core::canvas::Canvas;
 use crate::core::theme::ThemeRole;
-use crate::core::{App, Cx, Drag, DragData, DropEffect, Flags, Styled, View, Widget};
+use crate::core::{App, Cx, Drag, DragData, DropEffect, Flags, Lift, Styled, View, Widget};
 use crate::render::{TextStyle, width};
 use crate::terminal::keys::{Key, KeyEvent};
 use crate::terminal::{MouseEvent, MouseKind};
@@ -421,11 +421,15 @@ impl<K: Clone + Eq + Hash + 'static> TreeView<K> {
         cx.ui.repaint();
     }
 
-    fn begin_drag<A: App>(&mut self, cx: &mut Cx<'_, A, TreeEvent<K>>, at: Point) {
+    fn begin_drag<A: App>(&mut self, cx: &mut Cx<'_, A, TreeEvent<K>>, grab: Point, at: Point) {
         let roots = self.model.selected_roots();
         let data = self.source.as_ref().and_then(|source| source(&*cx.app, &roots));
         if let Some(mut data) = data {
             data.count = data.count.max(roots.len());
+            // the row that was pressed travels, without the scrollbar beside it
+            let rect = cx.ui.rect();
+            let w = (rect.w - i32::from(self.show_scrollbar)).max(1);
+            data.lift.get_or_insert(Lift { area: Rect::new(rect.x, grab.y, w, 1), grab });
             let me = cx.ui.me();
             cx.ui.begin_drag(me, data, at);
         }
@@ -519,7 +523,7 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
                 {
                     self.armed = None;
                     self.collapse_to = None;
-                    self.begin_drag(cx, Point::new(event.x, event.y));
+                    self.begin_drag(cx, from, Point::new(event.x, event.y));
                     return true;
                 }
                 self.drag_thumb(cx, event);

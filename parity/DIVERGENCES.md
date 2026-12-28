@@ -104,6 +104,29 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   write says nothing about the output. Parity writes no empty text.
   Test: `writing_nothing_says_nothing_about_the_output` (`terminal/stream.rs`). Agreed by the
   overseer.
+- **Entering a far end that reads nothing** (`Terminal/StreamTerminal.cs:234`). The C# writes
+  `Enter` on the calling thread, so a reattach to such an end hangs the frame loop. The port
+  gives it as long as leaving has, then closes the terminal. Test:
+  `entering_a_far_end_that_reads_nothing_ends_and_closes` (`terminal/stream.rs`). Agreed by the
+  overseer.
+- **Focus lost right behind a press** (`Core/App.cs:2516`). The C# lets go of the held keys
+  before it applies the batch's keys, so one pressed just before the focus left, and read with
+  it, stays held for good. The port keeps the loss's place among the keys: those before it are
+  let go, those after it stay. The screen parity sends a focus loss only ahead of a batch's
+  keys. Test: `focus_lost_lets_go_of_the_keys_before_it_and_keeps_those_after`
+  (`core/ui/tests/held.rs`).
+- **Releases confirmed by a terminal that is gone** (`Core/App.cs`, `Reattach`;
+  `Terminal/KeyParser.cs`, `ForgetProbes`). The C# goes on holding
+  `KeyReleasesAvailable`, so on a terminal that reports none a typed key stays held for good.
+  The port forgets the answer on reattach, and on connecting another terminal, where it also
+  lets go of the keys; the query sent brings it back. The screen parity has the new terminal
+  answer at once. Test: `another_terminal_has_to_confirm_releases_again`
+  (`core/ui/tests/held.rs`).
+- **Releases told after the call** (`Core/App.cs`, `ReleaseAllKeys`). `Reattach`,
+  `RunExternal` and `KeyReleases = false` call the release handlers inside the call. The port
+  cannot, with the app borrowed: they are called once the handler that made the call has
+  returned, still before the next key. `key_releases_available` is already false in them after
+  releases are turned off or a reattach. The screen parity delivers them around those calls.
 
 
 ## Cells and painting
@@ -373,6 +396,24 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   such a widget under it (`parity/oracle/Screens.cs`).
   Test: `a_widget_taken_out_under_the_pointer_comes_back_neither_hovered_nor_pressed`. Agreed
   by the overseer.
+- **Closed before it was drawn** (`Core/ContextMenuPopup.cs`, `MenuRect`, a C# bug). With
+  animated overlays, one closed before its first frame folds shut from a box worked out against
+  an empty screen: a menu's is one cell in the top left corner, blanked for a frame. The port
+  leaves nothing. The overlay scripts draw a frame after every step when overlays are animated
+  (`crates/parity/tests/screen.rs`).
+  Test: `a_popup_closed_before_it_was_drawn_leaves_no_trace`. Agreed by the overseer.
+- **Not there until it is drawn** (`Core/App.cs`, `TopMostAt`, a C# bug). An overlay gets its
+  rect in the first frame after it is pushed. A mouse event read before that frame passes it by,
+  so a press reaches whatever lies under a modal that has just opened. The port's overlays have
+  the screen's size from the moment they open. The overlay scripts draw a frame after every
+  input (`crates/parity/tests/screen.rs`).
+  Test: `a_modal_blocks_the_mouse_before_it_is_first_drawn`. Agreed by the overseer.
+- **Hidden while opening** (`Core/App.cs`, `PushOverlay`, a C# bug). An overlay taken away
+  with its entrance under way and pushed again is still driven by the first entrance, which
+  writes after the new one: it comes back part open and is whole early. The port opens it
+  afresh. The overlay scripts let the first entrance end before they show an overlay again
+  (`crates/parity/tests/screen.rs`).
+  Test: `an_overlay_hidden_while_opening_starts_over_when_shown`. Agreed by the overseer.
 
 ## Tree view
 

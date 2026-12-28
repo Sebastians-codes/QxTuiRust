@@ -2,6 +2,7 @@
 
 use crate::core::theme::{Theme, ThemeRole};
 use crate::render::frame::{self, BoxStyle};
+use crate::render::key_hints::{self, HintColors};
 use crate::render::{Cell, CellBuffer, Style, TextStyle, text, width, wrap};
 use crate::{Color, Rect, Size};
 
@@ -161,6 +162,15 @@ impl<'a> Canvas<'a> {
         let at = Rect::new(self.screen_x(x), self.screen_y(y), w, h);
         let border = border.unwrap_or(self.theme.border);
         frame::draw(self.buf, at, style, border, title.map(|t| (t, look)));
+    }
+
+    /// A shortcut, as written or as key caps (see [`Theme::key_hints`]); answers its width.
+    pub fn key_hint(&mut self, x: i32, y: i32, hint: &str, colors: HintColors) -> i32 {
+        if y < 0 || y >= self.rect.h {
+            return 0;
+        }
+        let (x, y) = (self.screen_x(x), self.screen_y(y));
+        key_hints::draw(self.buf, self.clip, x, y, hint, self.theme.key_hints, colors)
     }
 
     /// A horizontal rule of `glyph`.

@@ -10,8 +10,34 @@ use super::{Build, Scene};
 
 const WORDS: [&str; 7] = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta"];
 
-struct State {
+pub(super) struct State {
     texts: Vec<&'static str>,
+}
+
+impl State {
+    /// The change of the `one` scenes, on the wide tree.
+    pub(super) fn change_one(&mut self, frame: usize) {
+        self.texts[137] = WORDS[frame % WORDS.len()];
+    }
+}
+
+/// The wide tree, not yet framed.
+pub(super) fn wide((width, height): (i32, i32)) -> (State, Ui<State>) {
+    let mut ui: Ui<State> = Ui::new(width, height);
+    let root = ui.root(Container::column());
+    let tree = ui.add(root, Container::column().grow(1.0));
+    rows(&mut ui, tree, height);
+    (State { texts: (0..1000).map(|i| WORDS[i % WORDS.len()]).collect() }, ui)
+}
+
+/// 50 rows of 20 labels, growing in height with the screen to cover it.
+fn rows(ui: &mut Ui<State>, tree: Id<Container>, height: i32) {
+    for r in 0..50 {
+        let row = ui.add(tree, Container::row().height(height / 50));
+        for c in 0..20 {
+            ui.add(row, label(r * 20 + c).grow(1.0));
+        }
+    }
 }
 
 impl App for State {
@@ -66,12 +92,7 @@ fn build(deep: bool, (width, height): (i32, i32), change: Change) -> Box<dyn Sce
             at = ui.add(at, next);
         }
     } else {
-        for r in 0..50 {
-            let row = ui.add(tree, Container::row().height(height / 50));
-            for c in 0..20 {
-                ui.add(row, label(r * 20 + c).grow(1.0));
-            }
-        }
+        rows(&mut ui, tree, height);
     }
     let mut app = State { texts: (0..count).map(|i| WORDS[i % WORDS.len()]).collect() };
     let mut out = Vec::with_capacity(1 << 20);
