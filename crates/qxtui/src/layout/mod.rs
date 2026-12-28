@@ -331,6 +331,8 @@ impl Layout {
         let mut children = std::mem::take(&mut self.node_mut(parent).children);
         children.retain(|&child| self.alive(child));
         self.node_mut(parent).children = children;
+        // what is left takes the room
+        self.touch(parent);
     }
 
     fn alive(&self, id: NodeId) -> bool {
