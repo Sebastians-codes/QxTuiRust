@@ -13,6 +13,7 @@ mod menu_bar;
 mod modal;
 mod picker;
 mod prompt;
+mod settings;
 mod split;
 mod tab_strip;
 pub mod text_field;
@@ -26,9 +27,10 @@ pub use menu_bar::{BarButton, BarEvent, Menu, MenuBar};
 pub use modal::{Backdrop, Modal, ModalEvent};
 pub use picker::{Picker, PickerEvent};
 pub use prompt::{Prompt, PromptEvent};
+pub use settings::{Setting, SettingsEvent, SettingsSection, SettingsView};
 pub use split::{Split, SplitEvent};
 pub use tab_strip::{TabDrag, TabStrip, TabsEvent};
-pub use text_field::{TextEvent, TextField};
+pub use text_field::{Suggestion, TextEvent, TextField};
 pub use tree_view::{TreeEvent, TreeItem, TreeView};
 
 /// What a title or a line counts for in the size of an overlay's box: its columns, or as the

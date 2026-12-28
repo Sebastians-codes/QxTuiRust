@@ -6,9 +6,10 @@ use super::{TextEvent, TextField};
 use crate::Color;
 use crate::anim::Clock;
 use crate::core::theme::ThemeRole;
-use crate::core::{App, Id, Ui};
+use crate::core::{App, Id, Styled, Ui};
 use crate::terminal::keys::{Key, KeyEvent};
 use crate::terminal::{MouseEvent, MouseKind};
+use crate::widgets::{Container, Suggestion};
 
 #[derive(Default)]
 struct Mine {
@@ -394,4 +395,236 @@ fn a_held_button_selects_no_further_once_the_focus_is_gone() {
     desk.frame();
     desk.mouse(MouseKind::Motion, 6);
     assert_eq!(desk.view().selected_text(), None);
+}
+
+const WORDS: [&str; 4] = ["apple", "apricot", "banana", "applesauce"];
+
+fn completing() -> Desk {
+    let field = TextField::new().suggest(|_: &Mine, text| {
+        let fits = WORDS.iter().filter(|w| w.starts_with(text) && **w != text);
+        fits.map(|&word| word.into()).collect()
+    });
+    Desk::in_a_column(field)
+}
+
+impl Desk {
+    /// A field one row high at the top of a 30 by 10 screen.
+    fn in_a_column(field: TextField) -> Self {
+        let mut ui = Ui::new(30, 10);
+        ui.set_clock(Clock::Virtual(Duration::ZERO));
+        let root = ui.root(Container::column());
+        let field = ui.add(root, field.height(1));
+        ui.on(field, Some);
+        ui.focus(field);
+        let mut desk = Self { app: Mine::default(), ui, field };
+        desk.frame();
+        desk
+    }
+}
+
+impl Desk {
+    fn types(&mut self, text: &str) {
+        text.chars().for_each(|c| self.key(KeyEvent::of_char(c)));
+    }
+
+    fn pointer(&mut self, kind: MouseKind, button: u8, x: i32, y: i32) {
+        let event = MouseEvent {
+            x,
+            y,
+            button: button.into(),
+            kind,
+            px: -1,
+            py: -1,
+            shift: false,
+            ctrl: false,
+            alt: false,
+        };
+        self.ui.dispatch_mouse(&mut self.app, &event);
+        self.frame();
+    }
+
+    fn click(&mut self, button: u8, x: i32, y: i32) {
+        self.pointer(MouseKind::Press, button, x, y);
+        self.pointer(MouseKind::Release, button, x, y);
+    }
+
+    fn offered(&mut self) -> Vec<String> {
+        self.view().suggestions().iter().map(|s| s.text.clone()).collect()
+    }
+
+    fn submitted(&self) -> Vec<&str> {
+        let submitted = self.app.told.iter().filter_map(|event| match event {
+            TextEvent::Submitted(text) => Some(text.as_str()),
+            TextEvent::Changed(_) => None,
+        });
+        submitted.collect()
+    }
+}
+
+#[test]
+fn typing_shows_matches_under_the_field() {
+    let mut desk = completing();
+    desk.types("ap");
+    assert_eq!(desk.offered(), ["apple", "apricot", "applesauce"]);
+    assert!(desk.row(1).contains("apple"), "{:?}", desk.row(1));
+    assert!(desk.row(2).contains("apricot"), "{:?}", desk.row(2));
+}
+
+#[test]
+fn down_and_tab_complete_and_ask_again_then_enter_submits() {
+    let mut desk = completing();
+    desk.types("ap");
+    desk.key(KeyEvent::of(Key::Down));
+    desk.key(KeyEvent::of(Key::Tab));
+    assert_eq!(desk.view().text(), "apple");
+    assert_eq!(desk.offered(), ["applesauce"]);
+    assert_eq!(desk.ui.focused(), Some(desk.field.into()));
+    desk.key(KeyEvent::of(Key::Enter));
+    assert_eq!(desk.submitted(), ["apple"]);
+}
+
+#[test]
+fn enter_on_a_highlighted_suggestion_submits_it() {
+    let mut desk = completing();
+    desk.types("ap");
+    desk.key(KeyEvent::of(Key::Down));
+    desk.key(KeyEvent::of(Key::Down));
+    desk.key(KeyEvent::of(Key::Enter));
+    assert_eq!(desk.submitted(), ["apricot"]);
+    assert!(desk.offered().is_empty());
+}
+
+#[test]
+fn escape_closes_the_list() {
+    let mut desk = completing();
+    desk.types("ap");
+    desk.key(KeyEvent::of(Key::Escape));
+    assert!(desk.offered().is_empty());
+    assert_eq!(desk.view().text(), "ap");
+    assert_eq!(desk.row(1).trim(), "");
+}
+
+#[test]
+fn clicking_a_suggestion_picks_and_submits() {
+    let mut desk = completing();
+    desk.types("ap");
+    desk.click(0, 2, 2);
+    assert_eq!(desk.submitted(), ["apricot"]);
+    assert_eq!(desk.view().text(), "apricot");
+}
+
+#[test]
+fn the_list_goes_with_the_focus_and_comes_back_with_it() {
+    let mut desk = completing();
+    desk.types("ap");
+    desk.ui.blur();
+    desk.frame();
+    assert_eq!(desk.row(1).trim(), "");
+    desk.ui.focus(desk.field);
+    desk.frame();
+    assert!(desk.row(1).contains("apple"), "{:?}", desk.row(1));
+}
+
+#[test]
+fn the_right_click_menu_cuts_copies_pastes_and_selects_all() {
+    let mut desk = Desk::in_a_column(TextField::new());
+    let clipboard = Rc::new(RefCell::new(String::new()));
+    let (write, read) = (clipboard.clone(), clipboard.clone());
+    desk.ui.set_clipboard(
+        move |text| *write.borrow_mut() = text.to_owned(),
+        move || Some(read.borrow().clone()),
+    );
+    desk.view().set_text("hello");
+    desk.frame();
+    let pick = |desk: &mut Desk, downs: usize| {
+        desk.click(2, 3, 0);
+        (0..downs).for_each(|_| desk.key(KeyEvent::of(Key::Down)));
+        desk.key(KeyEvent::of(Key::Enter));
+        assert_eq!(desk.ui.overlay_count(), 0);
+    };
+    // nothing selected: cut and copy are passed over, so the menu starts at paste
+    pick(&mut desk, 1);
+    assert_eq!(desk.view().selection(), Some(0..5));
+    pick(&mut desk, 1);
+    assert_eq!(*clipboard.borrow(), "hello");
+    assert_eq!(desk.view().text(), "hello");
+    pick(&mut desk, 0);
+    assert_eq!(desk.view().text(), "");
+    pick(&mut desk, 0);
+    assert_eq!(desk.view().text(), "hello");
+    let changed = |text: &str| TextEvent::Changed(text.to_owned());
+    assert_eq!(desk.app.told, [changed(""), changed("hello")]);
+}
+
+#[test]
+fn a_masked_field_offers_no_cut_or_copy() {
+    let mut desk = Desk::in_a_column(TextField::new().mask('•'));
+    desk.view().set_text("secret");
+    desk.view().select_all();
+    desk.frame();
+    desk.click(2, 3, 0);
+    let shown = (0..10).map(|y| desk.row(y)).collect::<String>();
+    assert!(shown.contains("cut"), "{shown}");
+    desk.key(KeyEvent::of(Key::Enter));
+    // the first row that can be picked is paste
+    assert_eq!(desk.view().text(), "secret");
+}
+
+#[test]
+fn a_field_that_returns_has_its_list_with_it() {
+    let offer = |_: &Mine, text: &str| vec![Suggestion::from(format!("{text}ple"))];
+    let mut desk = Desk::in_a_column(TextField::new().suggest(offer));
+    desk.types("ap");
+    desk.key(KeyEvent::of(Key::Down));
+    let (field, root) = (desk.field, desk.ui.parent(desk.field).expect("a column"));
+    desk.ui.detach(field);
+    desk.frame();
+    desk.ui.attach(root, field);
+    desk.ui.focus(field);
+    desk.frame();
+    assert!((0..30).any(|x| desk.ui.screen().get(x, 1).is_some_and(|cell| cell.ch() == 'p')));
+    desk.key(KeyEvent::of(Key::Enter));
+    assert_eq!(desk.submitted(), ["apple"]);
+}
+
+#[test]
+fn suggestions_are_asked_of_the_app_as_it_is() {
+    let kept = |app: &Mine, text: &str| vec![Suggestion::from(format!("{text}{}", app.told.len()))];
+    let mut desk = Desk::in_a_column(TextField::new().suggest(kept));
+    desk.types("ab");
+    // the app has heard of both letters but the last when it is asked
+    assert_eq!(desk.offered(), ["ab1"]);
+}
+
+#[test]
+fn a_press_on_the_part_of_the_list_past_the_screen_is_not_the_list_s() {
+    let offer = |_: &Mine, _: &str| ["ab", "ac", "ad", "ae"].map(Suggestion::from).to_vec();
+    let mut desk = Desk::new(TextField::new().suggest(offer), 20, 2);
+    desk.types("a");
+    assert_eq!(desk.offered(), ["ab", "ac", "ad", "ae"]);
+    // four rows with no room below or above lie over the field, the third and fourth past
+    // the screen
+    desk.click(0, 2, 2);
+    assert_eq!(desk.submitted(), Vec::<&str>::new());
+}
+
+#[test]
+fn a_field_moved_about_between_two_frames_has_one_list_or_none() {
+    let offer = |_: &Mine, _: &str| vec![Suggestion::from("apple")];
+    let mut desk = Desk::in_a_column(TextField::new().suggest(offer));
+    desk.types("a");
+    let parent = desk.ui.parent(desk.field).unwrap();
+    for _ in 0..3 {
+        desk.ui.detach(desk.field);
+        desk.ui.attach(parent, desk.field);
+    }
+    desk.ui.focus(desk.field);
+    desk.frame();
+    assert_eq!(desk.ui.overlay_count(), 1);
+    assert_eq!(desk.offered(), ["apple"]);
+    desk.ui.detach(desk.field);
+    desk.ui.attach(parent, desk.field);
+    desk.ui.detach(desk.field);
+    desk.frame();
+    assert_eq!(desk.ui.overlay_count(), 0);
 }

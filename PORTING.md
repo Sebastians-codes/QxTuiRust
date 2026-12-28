@@ -53,12 +53,13 @@ First those xidian and Edi use, then the rest.
 
 | C# | Rust | parity | state |
 |---|---|---|---|
-| Widgets/TextField | widgets/{text_field,line_edit} | screen, lineedit | wip: edit menu, suggestions, copy toast |
+| Widgets/TextField | widgets/{text_field,line_edit} | screen, lineedit | wip: copy toast |
 | Widgets/{VScroll, TreeView} | widgets/{vscroll,tree_view} | screen | wip: opening a folder under a resting drag, click flash, pixel thumb, hardware scroll on by terminal name |
 | Widgets/Split | widgets/split | screen | done |
-| Widgets/{Prompt, Picker} | widgets/{prompt,picker} | screen | done but for the field's right-click menu |
+| Widgets/{Prompt, Picker} | widgets/{prompt,picker} | screen | done; the field's right-click menu is not in the parity script yet |
 | Widgets/Finder | widgets/finder | screen | done |
 | Widgets/{MenuBar, TabStrip} | widgets/{menu_bar,tab_strip} | screen | done |
+| Widgets/SettingsView | widgets/settings | screen | done |
 
 Plasma brings its allocation case with it: a steady frame makes none (`PlasmaTests.cs:175`), in
 `crates/qxtui/tests/alloc.rs`.

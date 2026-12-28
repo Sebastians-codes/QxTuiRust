@@ -460,6 +460,15 @@ The editing itself is a plain struct, `LineEdit` (text, cursor, selection, undo)
 wraps it, and a widget that draws its own field (prompt, picker, finder, xidian's and Edi's
 filter boxes) holds one and hands it keys.
 
+A field completes with `.suggest(|app: &A, text: &str| …)`, which is asked with the app and
+answers `Suggestion`s (a text, and a label where the two differ). The list is an overlay the
+field opens: Down and Up move in it, Tab accepts, a click or Enter submits one, Escape closes it.
+
+A row of a right-click menu can act inside the widget whose `menu` offered it, where an
+ordinary `MenuItem` only sends the app a message: `MenuItem::own("copy", n)`, and picking it
+asks that widget `MenuPicked(n)` through `asked`. The field's cut, copy, paste and select all
+are such rows.
+
 A composite hears its children:
 
 ```rust

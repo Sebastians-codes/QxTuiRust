@@ -23,6 +23,9 @@ pub struct Overlay {
     pub raises: bool,
     /// Pastes for [`Ui::paste_into_focused`] go to it, though the keyboard is elsewhere.
     pub takes_paste: bool,
+    /// Closed because the widget that opened it left, it leaves what the pointer is over as
+    /// it is: for a list that is part of its opener more than a thing of its own.
+    pub keeps_hover: bool,
 }
 
 impl Default for Overlay {
@@ -35,6 +38,7 @@ impl Default for Overlay {
             animates: true,
             raises: true,
             takes_paste: false,
+            keeps_hover: false,
         }
     }
 }
@@ -597,7 +601,13 @@ impl<A: App> Ui<A> {
                 hidden.filter(|h| h.1.is_some_and(gone)).map(|h| h.0).next()
             });
             let Some(root) = orphan else { return };
+            let layer = self.store.find(root).and_then(|i| self.overlays.layer_of(i as u32));
+            let keeps = layer.is_some_and(|l| self.overlays.layers[l].what.keeps_hover);
+            let hovered = self.store.hovered;
             self.remove(root);
+            if keeps {
+                self.store.hovered = hovered.filter(|&id| self.store.find(id).is_some());
+            }
         }
     }
 

@@ -653,3 +653,34 @@ fn a_press_on_the_scrollbar_column_selects_nothing_when_all_rows_fit() {
     assert_eq!(desk.view().offset(), 0);
     assert!(desk.app.told.is_empty());
 }
+
+#[test]
+fn a_hint_is_about_one_node_and_there_is_none_below_the_last() {
+    let mut desk = Desk::new(TreeView::new(folder("r", [leaf("a")])), 20, 6);
+    desk.ui.set_tooltip(desk.tree, "about it");
+    let hover = |desk: &mut Desk, y| {
+        let event = MouseEvent {
+            x: 3,
+            y,
+            button: 3,
+            kind: MouseKind::Motion,
+            px: -1,
+            py: -1,
+            shift: false,
+            ctrl: false,
+            alt: false,
+        };
+        desk.ui.dispatch_mouse(&mut desk.app, &event);
+        desk.frame();
+        desk.ui.rest_deadline().is_some()
+    };
+    assert!(hover(&mut desk, 0));
+    assert!(!hover(&mut desk, 4));
+    assert!(hover(&mut desk, 1));
+
+    // shown for one node, it starts over on the next
+    desk.ui.set_clock(Clock::Virtual(Duration::from_secs(5)));
+    desk.frame();
+    assert!(desk.ui.rest_deadline().is_none());
+    assert!(hover(&mut desk, 0));
+}
