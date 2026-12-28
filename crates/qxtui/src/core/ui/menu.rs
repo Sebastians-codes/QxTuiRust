@@ -288,7 +288,7 @@ impl<A: App> Widget<A> for ContextMenu<A> {
                 }
             }
         }
-        canvas.frame(b, &BoxStyle::ROUNDED, None, Some(&self.title), None);
+        canvas.frame_clipped(b, &BoxStyle::ROUNDED, None, Some(&self.title), None);
         let rows = (b.h - 2).max(0) as usize;
         let mark = TextStyle { fg: dim, bg: panel, bold: false };
         if self.scroll > 0 {

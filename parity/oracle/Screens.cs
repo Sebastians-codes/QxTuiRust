@@ -1,3 +1,4 @@
+using QxTui.Reactive;
 using QxTui.Terminal;
 using System.Collections;
 using System.Collections.Concurrent;
@@ -378,6 +379,30 @@ internal static class Screens
                 case "clipboard": _desk.Clipboard = l.Text(); break;
                 case "field": Field(l); break;
                 case "split": Split(l); break;
+                case "strip": Strip(l); break;
+                case "tabsel":
+                {
+                    int id = l.Int();
+                    _setting = true;
+                    _selected[id].Set(l.Int());
+                    _setting = false;
+                    break;
+                }
+                case "titles":
+                {
+                    int id = l.Int();
+                    var titles = _titles[id];
+                    titles.Clear();
+                    for (int n = l.Int(); n > 0; n--) titles.Add(l.Text());
+                    _widgets[id].Invalidate();
+                    break;
+                }
+                case "tabat":
+                {
+                    int id = l.Int(), x = l.Int();
+                    Say($"tab at {id} {x} {((TabStrip)_widgets[id]).TabAt(x)}");
+                    break;
+                }
                 case "ratio": ((Split)_widgets[l.Int()]).Ratio.Value = l.Int() / 100f; break;
                 case "mins":
                 {
@@ -642,6 +667,65 @@ internal static class Screens
             _widgets[id] = w;
             if (_widgets[parent] is Modal modal) modal.Body = w;
             else _widgets[parent].AddChild(w);
+        }
+
+        private readonly Dictionary<int, List<string>> _titles = [];
+        private readonly Dictionary<int, Signal<int>> _selected = [];
+        // the script's own selecting is no news
+        private bool _setting;
+
+        private void Strip(Line l)
+        {
+            int id = l.Int(), parent = l.Int();
+            int width = l.Int(), height = l.Int(), grow = l.Int();
+            bool closable = l.Bool(), addable = l.Bool(), movable = l.Bool(), dragOut = l.Bool();
+            bool focusable = l.Bool(), tips = l.Bool(), accepts = l.Bool();
+            var titles = new List<string>();
+            for (int n = l.Int(); n > 0; n--) titles.Add(l.Text());
+            var selected = new Signal<int>(0);
+            int was = 0;
+            selected.Subscribe(i =>
+            {
+                // the wheel over a strip with no tabs selects -1 here, and nothing in the port
+                // (parity/DIVERGENCES.md)
+                if (i < 0)
+                {
+                    selected.Set(was);
+                    return;
+                }
+                if (!_setting && i != was) _events.Add($"tab selected {id} {i}");
+                was = i;
+            });
+            var strip = new TabStrip(selected, () => titles) { DragOut = dragOut, Focusable = focusable };
+            if (closable)
+                strip.Closed = i =>
+                {
+                    if ((uint)i >= (uint)titles.Count) return;
+                    _events.Add($"tab closed {id} {i}");
+                    titles.RemoveAt(i);
+                };
+            if (addable) strip.Added = () => _events.Add($"tab added {id}");
+            if (movable)
+                strip.Moved = (from, to) =>
+                {
+                    _events.Add($"tab moved {id} {from} {to}");
+                    var title = titles[from];
+                    titles.RemoveAt(from);
+                    titles.Insert(to, title);
+                };
+            if (tips)
+                strip.TooltipOf = item => (int)item < titles.Count ? $"tip {titles[(int)item]}" : null;
+            if (accepts)
+            {
+                strip.Accepts = s => s.Payload is TabDrag ? DropEffect.Copy : DropEffect.None;
+                strip.DroppedAt = (s, slot) => _events.Add($"tab dropped {id} {slot}");
+            }
+            Size(strip, width, height, grow, 0);
+            _texts[id] = "";
+            _titles[id] = titles;
+            _selected[id] = selected;
+            _widgets[id] = strip;
+            _widgets[parent].AddChild(strip);
         }
 
         private void Split(Line l)

@@ -321,7 +321,7 @@ impl<A: App> Widget<A> for Modal<A> {
                 }
             }
         }
-        canvas.frame(b, &BoxStyle::ROUNDED, Some(border), Some(&self.title), Some(title));
+        canvas.frame_clipped(b, &BoxStyle::ROUNDED, Some(border), Some(&self.title), Some(title));
         let ink = Color::palette(232);
         canvas.text(b.right() - 4, b.y, " x ", TextStyle { fg: ink, bg: danger, bold: true });
         let look = TextStyle { fg: text, bg: panel, bold: false };

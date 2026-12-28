@@ -519,3 +519,7 @@ selected throughout, wider than the fault needs; flat trees cover several.
   faster than a double click. Tests: `keeps_both_panes_their_minimum_and_a_double_click_resets`,
   `only_two_clicks_close_together_reset`, `a_drag_and_a_click_after_it_do_not_reset`,
   `a_drag_that_comes_back_is_not_a_click`, `a_release_off_the_cell_taken_is_not_a_click`.
+- **The wheel over a strip with no tabs** (`Widgets/TabStrip.cs`, a C# bug). A turn down sets
+  `Selected` to -1, and tells whoever listens. The port leaves the selection; the oracle script
+  puts the C#'s back. Test: `the_wheel_over_a_strip_with_no_tabs_leaves_the_selection`.
+  Put to the overseer.

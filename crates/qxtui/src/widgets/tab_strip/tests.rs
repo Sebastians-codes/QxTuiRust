@@ -56,13 +56,7 @@ impl Widget<Mine> for Target {
         }
     }
 
-    fn dropped(
-        &mut self,
-        cx: &mut Cx<'_, Mine, ()>,
-        drag: &Drag,
-        _at: Point,
-        _effect: DropEffect,
-    ) {
+    fn dropped(&mut self, cx: &mut Cx<'_, Mine, ()>, drag: &Drag, _at: Point, _effect: DropEffect) {
         cx.app.got = drag.payload().downcast_ref::<TabDrag>().copied();
     }
 }
@@ -253,4 +247,25 @@ fn tabs_have_their_own_tooltips_and_the_middle_button_closes() {
     desk.mouse(MouseKind::Press, 1, 8, 0);
     desk.mouse(MouseKind::Release, 1, 8, 0);
     assert_eq!(desk.app.titles, ["one", "three"]);
+}
+
+#[test]
+fn the_wheel_over_a_strip_with_no_tabs_leaves_the_selection() {
+    let mut desk = Desk::new(&[], 20, |_| {});
+    desk.mouse(MouseKind::WheelDown, 0, 3, 0);
+    assert_eq!(desk.selected(), 0);
+    assert!(desk.app.said.is_empty(), "{:?}", desk.app.said);
+}
+
+#[test]
+fn a_tooltip_on_a_low_screen_keeps_the_frame_that_fits() {
+    let mut desk = Desk::new(&["one"], 20, |s| s.tooltips = vec!["tip".to_owned()]);
+    desk.ui.resize(20, 2);
+    desk.frames();
+    desk.mouse(MouseKind::Motion, 3, 1, 0);
+    desk.ui.clock_mut().advance(Duration::from_secs(2));
+    desk.frames();
+    let screen = desk.ui.screen();
+    let row: String = (0..20).map(|x| screen.get(x, 0).unwrap().ch()).collect();
+    assert!(row.contains('╭') && row.contains('╮'), "{row}");
 }

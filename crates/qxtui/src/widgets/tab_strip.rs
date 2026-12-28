@@ -284,18 +284,20 @@ impl TabStrip {
     }
 
     fn select<A: App>(&mut self, cx: &mut Cx<'_, A, TabsEvent>, index: usize) {
-        if index != self.selected && index < self.titles.len() {
+        if index != self.selected {
             self.set_selected(index);
             cx.ui.emit(TabsEvent::Selected(index));
             cx.ui.repaint();
         }
     }
 
-    /// One tab to the left or right of the selected one.
+    /// One tab to the left or right of the selected one. Right of no tabs there is none.
     fn step<A: App>(&mut self, cx: &mut Cx<'_, A, TabsEvent>, back: bool) {
-        let last = self.titles.len().saturating_sub(1);
-        let next = if back { self.selected.saturating_sub(1) } else { self.selected + 1 };
-        self.select(cx, next.min(last));
+        if back {
+            self.select(cx, self.selected.saturating_sub(1));
+        } else if let Some(last) = self.titles.len().checked_sub(1) {
+            self.select(cx, self.selected.saturating_add(1).min(last));
+        }
     }
 }
 
@@ -325,9 +327,6 @@ impl<A: App> Widget<A> for TabStrip {
 
     fn prepare(&mut self, cx: &mut Cx<'_, A, TabsEvent>) {
         self.width = cx.ui.rect().w;
-        if self.area().overflow {
-            self.first = self.first.min(self.last_first());
-        }
     }
 
     fn paint(&mut self, cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
@@ -346,6 +345,8 @@ impl<A: App> Widget<A> for TabStrip {
         let title_fg = theme.get(ThemeRole::Title);
         let area = self.area();
         if area.overflow {
+            // here and not at a change: the titles may have become fewer since
+            self.first = self.first.min(self.last_first());
             let fg = if self.first > 0 { title_fg } else { dim };
             canvas.text(0, 0, "‹ ", style(fg, strip, false));
         }
