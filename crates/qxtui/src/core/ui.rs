@@ -213,6 +213,8 @@ pub(crate) struct Store<A: App> {
     pub(crate) keys: KeyboardState,
     /// Out while a handler is handed it.
     pub(crate) drag: Option<Drag>,
+    /// Where the pointer last was, in cells.
+    pub(crate) pointer: Option<crate::Point>,
     /// [`OverlaySettings::at_top`], for the widgets that place a box.
     pub(crate) overlays_at_top: bool,
 }
@@ -313,6 +315,8 @@ pub struct Ui<A: App> {
     modes: Vec<&'static [u8]>,
     /// Whether a paste nobody else takes goes to the focused widget.
     paste_into_inputs: bool,
+    /// Who gives the keyboard up once what was said has been heard, if it still has it.
+    let_go: Option<WidgetId>,
     drag_serial: u32,
     drag_scroll: drag::AutoScroll,
 
@@ -427,6 +431,7 @@ impl<A: App> Ui<A> {
                 flashing: Vec::new(),
                 keys: KeyboardState::new(),
                 drag: None,
+                pointer: None,
                 overlays_at_top: false,
             },
             layout: Layout::new(),
@@ -456,6 +461,7 @@ impl<A: App> Ui<A> {
             notifier: None,
             modes: Vec::new(),
             paste_into_inputs: false,
+            let_go: None,
             drag_serial: 0,
             drag_scroll: drag::AutoScroll::default(),
             resized: false,
@@ -613,6 +619,7 @@ impl<A: App> Ui<A> {
             self.store.hovered.take_if(|held| *held == id);
             self.store.pressed.take_if(|held| *held == id);
             self.mouse.resizing.take_if(|resize| resize.id == id);
+            self.drag_scroll.forget(id);
             if let Some(drag) = &mut self.store.drag {
                 drag.forget(id);
             }
@@ -911,7 +918,7 @@ impl<A: App> Ui<A> {
             return;
         }
         self.store.slots[index].flags ^= DISABLED;
-        if self.focused().is_some_and(|id| !self.enabled(id)) {
+        if !enabled && self.focused().is_some_and(|id| !self.enabled(id)) {
             self.blur();
         }
         self.stack.clear();
@@ -961,6 +968,12 @@ impl<A: App> Ui<A> {
 
     pub fn size(&self) -> Size {
         self.size
+    }
+
+    /// Lets the terminal scroll what a widget says has moved, where it is as wide as the
+    /// screen: only for a terminal known to do it cleanly.
+    pub fn set_hardware_scroll(&mut self, on: bool) {
+        self.renderer.hardware_scroll = on;
     }
 
     /// The terminal's size, which the next frame takes on. Below one cell counts as one.
@@ -1024,6 +1037,10 @@ impl<A: App> Ui<A> {
                 self.run_task(app, task);
             } else if let Some((from, event)) = self.said.pop_front() {
                 self.deliver(app, from, event);
+            } else if let Some(id) = self.let_go.take() {
+                if self.focused() == Some(id) {
+                    self.set_focus(None);
+                }
             } else {
                 break;
             }
@@ -1401,7 +1418,8 @@ impl<A: App> Ui<A> {
                 None => &mut ui.base,
             };
             let before = cells.set_clip(clip);
-            let mut canvas = Canvas::new(cells, rect, clip, &ui.store.theme);
+            let mut hint = None;
+            let mut canvas = Canvas::new(cells, rect, clip, &ui.store.theme, &mut hint);
             let view =
                 View { app, store: &ui.store, slot: index, now, intact, watches: true.into() };
             let failed = guarded::<A, ()>(|| widget.paint(&view, &mut canvas)).err();
@@ -1409,6 +1427,10 @@ impl<A: App> Ui<A> {
                 paint_error(&mut canvas, widget.name(), what);
             }
             cells.set_clip(before);
+            // a hint names rows of the screen, which an overlay's cells are not
+            if let (None, Some((rect, delta))) = (layer, hint) {
+                ui.renderer.scroll_hint(rect, delta);
+            }
             if off {
                 dim(cells, area, &ui.store.theme);
             }

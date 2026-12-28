@@ -13,14 +13,38 @@ pub struct Canvas<'a> {
     rect: Rect,
     clip: Rect,
     theme: &'a Theme,
+    hint: &'a mut Option<(Rect, i32)>,
 }
 
 impl<'a> Canvas<'a> {
     /// `rect` is the widget's place in the buffer and `clip` what of it shows, less when a
     /// parent cuts it off. Text keeps to `clip`; the rest is held by the buffer's own clip,
     /// which whoever paints a widget sets to the same.
-    pub fn new(buf: &'a mut CellBuffer, rect: Rect, clip: Rect, theme: &'a Theme) -> Self {
-        Self { buf, rect, clip, theme }
+    /// What [`Canvas::scroll_hint`] says is left in `hint`, for the renderer.
+    pub fn new(
+        buf: &'a mut CellBuffer,
+        rect: Rect,
+        clip: Rect,
+        theme: &'a Theme,
+        hint: &'a mut Option<(Rect, i32)>,
+    ) -> Self {
+        Self { buf, rect, clip, theme, hint }
+    }
+
+    /// This canvas with text also kept inside `area`: a widget's inside, when it has a margin.
+    pub fn clipped(&mut self, area: Rect) -> Canvas<'_> {
+        let at = Rect::new(self.screen_x(area.x), self.screen_y(area.y), area.w, area.h);
+        let clip = self.clip.intersect(at);
+        let (buf, hint) = (&mut *self.buf, &mut *self.hint);
+        Canvas { buf, rect: self.rect, clip, theme: self.theme, hint }
+    }
+
+    /// Says that the widget holds what it held at its last paint, moved `delta` rows
+    /// (positive: up), so that the terminal may scroll it rather than be sent it again.
+    pub fn scroll_hint(&mut self, delta: i32) {
+        if delta != 0 {
+            *self.hint = Some((self.rect, delta));
+        }
     }
 
     pub fn width(&self) -> i32 {
@@ -178,6 +202,26 @@ impl<'a> Canvas<'a> {
         }
         let (x, y) = (self.screen_x(x), self.screen_y(y));
         self.buf.get_mut(x, y)
+    }
+
+    /// Softly lights the cells of `area`: a backdrop on the plain ones, and those with a colour
+    /// of their own a step toward the text's, so that the colour shows through.
+    pub fn hover_band(&mut self, area: Rect) {
+        const LIFT: f32 = 0.1;
+        let bg = self.color(ThemeRole::Faint);
+        let text = self.color(ThemeRole::Text);
+        let toward = if text.is_rgb() { text } else { Color::rgb(255, 255, 255) };
+        for y in area.y.max(0)..area.bottom().min(self.rect.h) {
+            for x in area.x.max(0)..area.right().min(self.rect.w) {
+                if let Some(cell) = self.cell(x, y) {
+                    if cell.bg.is_default() {
+                        cell.bg = bg;
+                    } else if cell.bg.is_rgb() {
+                        cell.bg = cell.bg.mix(toward, LIFT);
+                    }
+                }
+            }
+        }
     }
 
     /// Adds `style` to a run of cells already written.

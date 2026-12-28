@@ -40,7 +40,7 @@ is designed before this starts.
 | Widgets/{Container, Label} | widgets/{container,label} | ui | done |
 | The whole screen, driven by a script (`parity/oracle/Screens.cs`) | core/ui | screen | wip: cells, bytes, resize, keys, mouse, paste, timers, messages, jobs, external programs, reattach, held keys |
 | Core/KeyboardState (`app.Keys`): held keys, and their releases when the terminal is handed on | core/{keyboard,ui} | screen | done; `TerminalFocused`, `TerminalFocusChanged` to come |
-| Core/Clipboard, copying a selection, pastes into the focused input | core/{clipboard,ui} | clipboard | done; the "copied N characters" toast comes with the toasts, the input's own selection and paste with TextField, pastes into an open picker or finder with those; Windows left out |
+| Core/Clipboard, copying a selection, pastes into the focused input | core/{clipboard,ui} | clipboard | done; the "copied N characters" toast comes with the toasts, pastes into an open picker or finder with those; Windows left out |
 | Core/{AppHost, CoreScheduler}: several apps on a thread, the work beside them | core/ui/hosted | scheduler | done; a timer cancelled by an earlier one of its pass stays unrun (DIVERGENCES) |
 | Core/FileWatcher | core/watch | (tests) | done on Linux; elsewhere it cannot be made |
 | Core/DesktopNotify | core/{notify,ui/notice} | (tests) | done; a toast's `desktop` flag and the app-wide one come with the toasts |
@@ -48,10 +48,12 @@ is designed before this starts.
 
 ## 3. Widgets (after 2)
 
-`widgets/line_edit` is the editing half of Widgets/TextField, drawn by no one yet; parity
-`lineedit`.
-
 First those xidian and Edi use, then the rest.
+
+| C# | Rust | parity | state |
+|---|---|---|---|
+| Widgets/TextField | widgets/{text_field,line_edit} | screen, lineedit | wip: edit menu, suggestions, copy toast |
+| Widgets/{VScroll, TreeView} | widgets/{vscroll,tree_view} | screen | wip: opening a folder under a resting drag, click flash, pixel thumb, hardware scroll on by terminal name |
 
 Plasma brings its allocation case with it: a steady frame makes none (`PlasmaTests.cs:175`), in
 `crates/qxtui/tests/alloc.rs`.

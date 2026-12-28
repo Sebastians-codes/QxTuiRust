@@ -579,6 +579,21 @@ impl<'a, A: App> View<'a, A> {
         self.intact
     }
 
+    /// The widget being looked at from.
+    pub fn me(&self) -> WidgetId {
+        self.store.id(self.slot)
+    }
+
+    /// Where the pointer last was, in cells.
+    pub fn pointer(&self) -> Option<Point> {
+        self.store.pointer
+    }
+
+    /// The drag in progress. `None` inside the handlers that are handed it.
+    pub fn drag(&self) -> Option<&'a Drag> {
+        self.store.drag.as_ref()
+    }
+
     /// The keys held now.
     pub fn keys(&self) -> &'a KeyboardState {
         &self.store.keys

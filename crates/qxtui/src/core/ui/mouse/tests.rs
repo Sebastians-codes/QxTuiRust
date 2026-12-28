@@ -357,6 +357,20 @@ fn an_axis_that_may_not_be_resized_keeps_stretching() {
 }
 
 #[test]
+fn what_may_be_resized_is_read_as_it_is_at_the_release() {
+    let (mut rig, a, _) = Rig::two(Flags::default());
+    rig.ui.set_resizable(a, Resizable::Both);
+    rig.press(2, 8, 1);
+    rig.motion(2, 6, 1);
+    rig.frame();
+    assert_eq!(rig.ui.rect(a).w, 8);
+    rig.ui.set_resizable(a, Resizable::Height);
+    rig.release(2, 6, 1);
+    rig.frame();
+    assert_eq!(rig.ui.style(a).unwrap().width, None);
+}
+
+#[test]
 fn the_resize_is_the_nearest_resizable_widgets_and_a_fixed_neighbour_gives_way() {
     let (mut rig, a, b) = Rig::two(Flags::default());
     let style = rig.ui.style_mut(b).unwrap();

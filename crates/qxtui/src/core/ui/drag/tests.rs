@@ -274,6 +274,15 @@ fn one_that_does_not_scroll_is_asked_and_left() {
 }
 
 #[test]
+fn one_taken_off_the_screen_under_a_resting_drag_is_not_scrolled() {
+    let mut rig = Rig::new();
+    rig.pick_up();
+    rig.hold(14, 3);
+    rig.ui.detach(rig.b);
+    assert_eq!(rig.pass(70), Vec::<String>::new());
+}
+
+#[test]
 fn a_drag_off_every_edge_wakes_nothing_and_the_beats_it_slept_through_are_over() {
     let mut rig = Rig::new();
     rig.pick_up();

@@ -20,6 +20,11 @@ impl<A: App> Ui<A> {
         }
     }
 
+    /// Has `id` give the keyboard up, if it has it by then, once what was said has been heard.
+    pub(crate) fn let_go(&mut self, id: WidgetId) {
+        self.let_go = Some(id);
+    }
+
     /// Takes the keyboard from whoever has it.
     pub fn blur(&mut self) {
         self.set_focus(None);

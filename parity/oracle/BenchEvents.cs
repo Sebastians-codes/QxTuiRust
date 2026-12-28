@@ -1,4 +1,5 @@
 using System.Buffers;
+using QxTui.Animation;
 using QxTui.Core;
 using QxTui.Layout;
 using QxTui.Render;
@@ -94,9 +95,10 @@ internal static class BenchEvents
     {
         var sink = new Sink(200 * scale, 60 * scale);
         var (root, focused) = build();
-        var app = new App(sink, root.Node, targetFps: 60, asyncPresenting: false);
+        var clock = new VirtualTimeSource();
+        var app = new App(sink, root.Node, targetFps: 60, time: clock, asyncPresenting: false);
         if (focused is not null) app.Focus(focused);
-        app.RunFrame();
+        BenchWidgets.Settle(app, clock);
         return frame =>
         {
             sink.Written.ResetWrittenCount();
