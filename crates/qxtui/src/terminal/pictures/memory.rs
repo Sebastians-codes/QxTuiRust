@@ -4,13 +4,15 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 
-use rustix::fs::SealFlags;
+use rustix::fs::{FileType, FlockOperation, Mode, OFlags, SealFlags};
+use rustix::io::Errno;
 use rustix::mm::{MapFlags, ProtFlags};
 
 /// A file's bytes, mapped to be read and written. This process owns the mapping; the other side
@@ -70,6 +72,11 @@ impl Drop for Mapped {
     }
 }
 
+/// Where the files lie, and how their names begin. Every file of this name is locked by the
+/// program that made it for as long as that runs, which is what [`sweep`] goes by.
+const FOLDER: &str = "/dev/shm";
+const NAME: &str = "qxtui-picture-";
+
 /// The files one screen's pictures lie in. At the end of an app one may be in the hands of a
 /// thread that never comes to drop it, so [`Files::close`] takes all their names away.
 #[derive(Clone, Debug, Default)]
@@ -88,6 +95,8 @@ pub struct NamedFile {
     of: Files,
     path: PathBuf,
     pub memory: Mapped,
+    /// Holds the lock that says this program still runs.
+    _locked: File,
 }
 
 impl Files {
@@ -96,26 +105,36 @@ impl Files {
     }
 
     pub fn make(&self, len: usize) -> io::Result<NamedFile> {
-        static COUNT: AtomicU32 = AtomicU32::new(0);
-        let n = COUNT.fetch_add(1, Ordering::Relaxed);
-        let path = PathBuf::from(format!("/dev/shm/qxtui-{}-{n}", std::process::id()));
-        let file = self.open(&path)?;
+        static SWEPT: Once = Once::new();
+        SWEPT.call_once(sweep);
+        let (path, file) = self.open()?;
         let memory = fill(&file, len).inspect_err(|_| self.remove(&path))?;
-        Ok(NamedFile { of: self.clone(), path, memory })
+        Ok(NamedFile { of: self.clone(), path, memory, _locked: file })
     }
 
-    fn open(&self, path: &Path) -> io::Result<File> {
+    fn open(&self) -> io::Result<(PathBuf, File)> {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
         // held while the file comes to be, or it could do so right after a `close`
         let mut names = self.names();
         if names.closed {
             return Err(io::ErrorKind::NotConnected.into());
         }
-        // one of an ended process with the same number
-        let _ = std::fs::remove_file(path);
-        let mut how = OpenOptions::new();
-        let file = how.read(true).write(true).create_new(true).mode(0o600).open(path)?;
-        names.paths.push(path.to_owned());
-        Ok(file)
+        loop {
+            let n = COUNT.fetch_add(1, Ordering::Relaxed);
+            let path = Path::new(FOLDER).join(format!("{NAME}{}-{n}", std::process::id()));
+            let mut how = OpenOptions::new();
+            match how.read(true).write(true).create_new(true).mode(0o600).open(&path) {
+                Ok(file) if lock(&file)? => {
+                    names.paths.push(path.clone());
+                    return Ok((path, file));
+                }
+                // another program swept it before it was locked
+                Ok(_) => {}
+                // a program with the same number, ended or in another container
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
     }
 
     fn remove(&self, path: &Path) {
@@ -135,6 +154,36 @@ impl Files {
             let _ = std::fs::remove_file(path);
         }
     }
+}
+
+/// Locks a file that still has its name. False when another program holds it or took the name.
+fn lock(file: impl AsFd) -> io::Result<bool> {
+    match rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive) {
+        // looked at under the lock: from here on nobody else takes the name away
+        Ok(()) => Ok(rustix::fs::fstat(&file)?.st_nlink > 0),
+        Err(Errno::WOULDBLOCK) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Takes away the files of programs that a signal ended: the kernel let go of their locks.
+fn sweep() {
+    let Ok(all) = std::fs::read_dir(FOLDER) else { return };
+    for entry in all.flatten() {
+        if entry.file_name().as_bytes().starts_with(NAME.as_bytes()) {
+            let _ = take_away_if_left(&entry.path());
+        }
+    }
+}
+
+fn take_away_if_left(path: &Path) -> io::Result<()> {
+    // anyone may put anything there: a link is not followed, a pipe not waited for
+    let how = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = rustix::fs::open(path, how, Mode::empty())?;
+    let about = rustix::fs::fstat(&file)?;
+    let ours = about.st_uid == rustix::process::geteuid().as_raw()
+        && FileType::from_raw_mode(about.st_mode) == FileType::RegularFile;
+    if ours && lock(&file)? { std::fs::remove_file(path) } else { Ok(()) }
 }
 
 fn fill(file: &File, len: usize) -> io::Result<Mapped> {
@@ -201,9 +250,71 @@ mod tests {
 
         // a later file by that name is another one's
         let path = held.path().to_owned();
-        std::fs::write(&path, b"other").unwrap();
+        let other = File::create(&path).unwrap();
+        assert!(lock(&other).unwrap());
         drop(held);
         assert!(path.exists());
         std::fs::remove_file(path).unwrap();
+    }
+
+    const HOLDER: &str = "QXTUI_TEST_HOLDS_A_FILE";
+
+    /// Nothing by itself: the program the next test ends.
+    #[test]
+    fn a_program_that_holds_a_file() {
+        if std::env::var_os(HOLDER).is_some() {
+            let file = Files::default().make(10).unwrap();
+            eprintln!("{}", file.path().display());
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+    }
+
+    #[test]
+    fn a_killed_programs_file_is_swept_and_a_running_ones_is_not() {
+        use std::io::BufRead;
+        let mut program = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg("terminal::pictures::memory::tests::a_program_that_holds_a_file")
+            .env(HOLDER, "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = io::BufReader::new(program.stderr.take().unwrap()).lines();
+        let path = said.find_map(|l| l.ok().filter(|l| l.starts_with(FOLDER))).unwrap();
+        let ours = Files::default().make(10).unwrap();
+        sweep();
+        assert!(Path::new(&path).exists());
+        assert!(ours.path().exists());
+        program.kill().unwrap();
+        program.wait().unwrap();
+        assert!(Path::new(&path).exists());
+        sweep();
+        assert!(!Path::new(&path).exists());
+        assert!(ours.path().exists());
+    }
+
+    #[test]
+    fn only_a_file_of_that_name_is_swept() {
+        let id = std::process::id();
+        let link = format!("{FOLDER}/{NAME}{id}-link");
+        let old = format!("{FOLDER}/qxtui-{id}-0");
+        std::fs::write(&old, b"in use, by a program that locks nothing").unwrap();
+        std::os::unix::fs::symlink(&old, &link).unwrap();
+        sweep();
+        let left = [&old, &link].map(|p| std::fs::symlink_metadata(p).is_ok());
+        for path in [&old, &link] {
+            let _ = std::fs::remove_file(path);
+        }
+        assert_eq!(left, [true, true]);
+    }
+
+    #[test]
+    fn a_file_swept_before_it_was_locked_is_not_used() {
+        let path = format!("{FOLDER}/{NAME}{}-early", std::process::id());
+        let made = File::create(&path).unwrap();
+        take_away_if_left(Path::new(&path)).unwrap();
+        assert!(!Path::new(&path).exists());
+        assert!(!lock(&made).unwrap());
     }
 }
