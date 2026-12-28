@@ -658,7 +658,7 @@ fn a_press_on_the_scrollbar_column_selects_nothing_when_all_rows_fit() {
 fn a_hint_is_about_one_node_and_there_is_none_below_the_last() {
     let mut desk = Desk::new(TreeView::new(folder("r", [leaf("a")])), 20, 6);
     desk.ui.set_tooltip(desk.tree, "about it");
-    let mut hover = |y| {
+    let hover = |desk: &mut Desk, y| {
         let event = MouseEvent {
             x: 3,
             y,
@@ -674,7 +674,13 @@ fn a_hint_is_about_one_node_and_there_is_none_below_the_last() {
         desk.frame();
         desk.ui.rest_deadline().is_some()
     };
-    assert!(hover(0));
-    assert!(!hover(4));
-    assert!(hover(1));
+    assert!(hover(&mut desk, 0));
+    assert!(!hover(&mut desk, 4));
+    assert!(hover(&mut desk, 1));
+
+    // shown for one node, it starts over on the next
+    desk.ui.set_clock(Clock::Virtual(Duration::from_secs(5)));
+    desk.frame();
+    assert!(desk.ui.rest_deadline().is_none());
+    assert!(hover(&mut desk, 0));
 }
