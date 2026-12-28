@@ -4,8 +4,8 @@
 use super::*;
 use crate::core::{ContextMenu, Id, MenuItem, OverlaySettings};
 use crate::geom::Point;
-use crate::terminal::pictures::Step;
 use crate::terminal::pictures::tests::far::{Cards, Far, Fault, Manner, Zemes};
+use crate::terminal::pictures::{Step, monotonic};
 use crate::testing::TerminalScreen;
 
 const SIZE: Size = Size { w: 20, h: 4 };
@@ -455,7 +455,10 @@ fn a_beat_ends_with_what_it_was_of_and_outlasts_a_move() {
         }
         stage.ui(0).allow_shared_cells(false);
         stage.keeps(0, OWN, false);
+        stage.panes[0].far.looked();
         stage.ui(0).allow_shared_cells(true);
+        stage.shared_without_a_word();
+        stage.keeps(0, OWN, false);
         stage.turns_to(HZ144);
         stage.keeps(0, HZ144, true);
         stage.panes[0].far.fail(Fault::HangUp);
@@ -507,8 +510,12 @@ fn an_app_that_runs_alone_keeps_to_the_screen_too() {
         handle.input(far.take(&handle.take_output()).as_bytes());
         thread::sleep(MS);
     }
+    let said = monotonic();
     far.shows(0, 5_000_000);
     wait(|| ui.gallery.link().heard().0.is_some());
+    // when it was shown is not known: the word itself tells
+    let beat = ui.gallery.link().heard().0.unwrap();
+    assert!((said..=monotonic()).contains(&beat.at), "{beat:?}, said at {said}");
     // one frame a second would take it to the second one at the least
     ui.set_frame_rate(Some(1.0));
     let transition = Transition { duration: 100 * MS, ..Transition::default() };
