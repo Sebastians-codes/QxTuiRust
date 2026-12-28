@@ -1714,6 +1714,25 @@ fn what_was_under_the_pointer_in_a_hidden_overlay_comes_back_unmarked() {
 }
 
 #[test]
+fn a_pick_in_a_submenu_gives_the_keyboard_to_who_had_it_when_the_submenu_opened() {
+    let (mut rig, _) = Rig::new(40, 12);
+    let top = rig.ui.parent(rig.under).unwrap();
+    let later = rig.ui.add(top, opener(false).0);
+    rig.frame();
+    rig.ui.focus(rig.under);
+    rig.ui.open(menu(vec![MenuItem::sub("more", vec![item("deep")])], 1, 1));
+    rig.frame();
+    rig.ui.focus(later);
+    rig.key(&KeyEvent::of(Key::Enter));
+    rig.ui.blur();
+
+    rig.key(&KeyEvent::of(Key::Enter));
+
+    assert_eq!(rig.said(), ["deep"]);
+    assert_eq!(rig.ui.focused(), Some(later.into()));
+}
+
+#[test]
 fn an_overlay_closed_while_opening_animates_no_longer_than_its_fold() {
     let (mut rig, _) = Rig::new(20, 6);
     rig.ui.set_overlay_settings(OverlaySettings { animate: true, ..rig.ui.overlay_settings() });

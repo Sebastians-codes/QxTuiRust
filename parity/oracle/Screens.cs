@@ -105,18 +105,20 @@ internal static class Screens
             Clickable = true;
         }
 
-        private ContextMenuPopup? _menu;
+        private readonly List<ContextMenuPopup> _menus = [];
 
         public override void OnClick(Point local)
         {
-            _menu = new ContextMenuPopup(_items(), Rect.X + local.X, Rect.Y + local.Y, "");
-            App?.PushOverlay(_menu);
+            var menu = new ContextMenuPopup(_items(), Rect.X + local.X, Rect.Y + local.Y, "");
+            _menus.Add(menu);
+            App?.PushOverlay(menu);
         }
 
         // as the port has it: what a widget opened goes when the widget does
         public override void OnDetach()
         {
-            if (_menu is { } menu) App?.PopOverlay(menu);
+            foreach (var menu in _menus.ToArray()) App?.PopOverlay(menu);
+            _menus.Clear();
         }
 
         public override void Render(CellBuffer buffer) { }
