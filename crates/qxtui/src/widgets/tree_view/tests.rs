@@ -241,6 +241,15 @@ fn a_selected_folder_above_the_view_marks_the_rows_under_it() {
 }
 
 #[test]
+fn a_selected_row_inside_a_selected_folder_does_not_end_its_mark() {
+    let tree = folder("r", [folder("f", [leaf("x"), leaf("y")])]);
+    let mut desk = Desk::new(TreeView::new(tree).without_root(), 20, 3);
+    desk.view().select_nodes([&"f", &"x"]);
+    desk.frame();
+    assert!(desk.row(2).starts_with('▏'), "{:?}", desk.row(2));
+}
+
+#[test]
 fn a_very_long_tree_scrolls_to_any_row() {
     let rows = (0..100_000).map(|i| TreeItem::new(i, format!("row {i}")));
     let tree = rows.fold(TreeItem::new(-1, "root"), TreeItem::child);

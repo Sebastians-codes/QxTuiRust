@@ -239,6 +239,11 @@ impl<A: App> Ui<A> {
         let Some(mut drag) = self.store.drag.take() else { return };
         let mut at = self.target_at(app, drag.at.x, drag.at.y);
         self.drag_scroll.hit = at;
+        if self.overlays.settings.drag_raises
+            && let Some(id) = at
+        {
+            self.raise(id, true);
+        }
         let (mut target, mut effect, mut hint) = (None, DropEffect::None, None);
         while let Some(id) = at {
             drag.hint = None;

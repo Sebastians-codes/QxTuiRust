@@ -105,18 +105,20 @@ internal static class Screens
             Clickable = true;
         }
 
-        private ContextMenuPopup? _menu;
+        private readonly List<ContextMenuPopup> _menus = [];
 
         public override void OnClick(Point local)
         {
-            _menu = new ContextMenuPopup(_items(), Rect.X + local.X, Rect.Y + local.Y, "");
-            App?.PushOverlay(_menu);
+            var menu = new ContextMenuPopup(_items(), Rect.X + local.X, Rect.Y + local.Y, "");
+            _menus.Add(menu);
+            App?.PushOverlay(menu);
         }
 
         // as the port has it: what a widget opened goes when the widget does
         public override void OnDetach()
         {
-            if (_menu is { } menu) App?.PopOverlay(menu);
+            foreach (var menu in _menus.ToArray()) App?.PopOverlay(menu);
+            _menus.Clear();
         }
 
         public override void Render(CellBuffer buffer) { }
@@ -679,6 +681,7 @@ internal static class Screens
                     var w = _widgets[l.Int()];
                     if (!Overlays(App).Contains(w)) break;
                     App.PopOverlay(w, dispose: false);
+                    Unmarked(w);
                     _hidden.Add(w);
                     break;
                 }
@@ -1001,6 +1004,14 @@ internal static class Screens
         }
 
         private static bool Stale(Widget w) => w.Hovered || w.Pressed || w.Children.Any(Stale);
+
+        // as the port has it: what is hidden under the pointer keeps no hover or press
+        // (parity/DIVERGENCES.md)
+        private static void Unmarked(Widget w)
+        {
+            (w.Hovered, w.Pressed) = (false, false);
+            foreach (var child in w.Children) Unmarked(child);
+        }
 
         private void Add(Line l)
         {
