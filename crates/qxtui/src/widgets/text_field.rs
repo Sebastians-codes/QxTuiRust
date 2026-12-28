@@ -105,8 +105,13 @@ impl TextField {
     /// after every change to it and after a click. Up and Down pick one, Tab puts it in (and
     /// asks again, so a path can be completed folder by folder), a click or Enter submits it,
     /// Esc closes the list.
-    pub fn suggest(mut self, suggest: impl FnMut(&str) -> Vec<Suggestion> + 'static) -> Self {
-        self.suggest.ask = Some(Box::new(suggest));
+    pub fn suggest<A: 'static>(
+        mut self,
+        mut suggest: impl FnMut(&A, &str) -> Vec<Suggestion> + 'static,
+    ) -> Self {
+        self.suggest.ask = Some(Box::new(move |app: &dyn Any, text: &str| {
+            app.downcast_ref::<A>().map_or_else(Vec::new, |app| suggest(app, text))
+        }));
         self
     }
 
@@ -124,7 +129,7 @@ impl TextField {
     pub fn refresh_suggestions<A: App>(&mut self, cx: &mut Cx<'_, A, TextEvent>) {
         let focused = cx.ui.focused() == Some(cx.ui.me());
         let text = self.edit.text();
-        if !self.suggest.refresh(focused.then_some(text)) {
+        if !self.suggest.refresh(cx.app, focused.then_some(text)) {
             return;
         }
         if self.popup.is_some_and(|popup| cx.ui.is_open(popup)) {
@@ -220,7 +225,7 @@ impl TextField {
     }
 
     fn close_suggestions<A: App>(&mut self, cx: &mut Cx<'_, A, TextEvent>) {
-        if self.suggest.refresh(None) {
+        if self.suggest.refresh(cx.app, None) {
             self.show_suggestions(cx);
         }
     }
@@ -397,6 +402,15 @@ impl<A: App> Widget<A> for TextField {
             self.dragging = false;
         } else if self.blink.is_none() {
             self.blink = Some(cx.ui.every(0, BLINK));
+        }
+    }
+
+    fn mounted(&mut self, cx: &mut Cx<'_, A, TextEvent>) {
+        // the list closed when the field left the screen, and what it offered still stands:
+        // Enter would submit a row nobody sees
+        if !self.suggest.items.is_empty() {
+            let me = cx.ui.me();
+            self.popup = Some(cx.ui.open(SuggestionPopup::new(me)));
         }
     }
 

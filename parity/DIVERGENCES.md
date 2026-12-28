@@ -93,6 +93,19 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   an overlay no longer, where the C# would hold it as both. Tests: `core/ui/tests/moves.rs`.
   Asked for by the overseer.
 
+- **A list closes with the field that leaves** (`Widgets/TextField.cs`, `SuggestionPopup`). The
+  original keeps one list for as long as the field lives, so a field moved or removed and put
+  back still has it. The port closes it with the field and opens another when the field comes
+  back with something to offer: that one comes in again, lies on top of the other overlays and
+  takes the hover anew. The text field scripts let the list settle before they move such a field
+  (`crates/parity/tests/screen.rs`).
+  Test: `a_field_that_returns_has_its_list_with_it`.
+- **No press past the screen** (`Widgets/TextField.cs`, `SuggestionPopup.HitTest`). The original
+  takes a press on the part of a list that hangs past the screen's edge; the port only answers
+  for what is on screen. The scripts keep the pointer on screen where a field suggests
+  (`crates/parity/tests/screen.rs`).
+  Test: `a_press_on_the_part_of_the_list_past_the_screen_is_not_the_list_s`.
+
 ## Keys and terminal
 
 - **A character past U+FFFF is one `KeyEvent`.** C# holds a UTF-16 unit per key, so an emoji,

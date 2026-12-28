@@ -468,7 +468,7 @@ fn add_typed(ui: &mut Ui<Texts>, app: &mut Texts, verb: &str, l: &mut Line) {
         let words = l.text().to_owned();
         let mark = l.text().to_owned();
         if !words.is_empty() {
-            field = field.suggest(move |text| {
+            field = field.suggest(move |_: &Texts, text| {
                 words
                     .split('|')
                     .filter(|word| !word.is_empty() && word.starts_with(text))
@@ -2531,9 +2531,9 @@ fn fields_and_trees_take_keys_and_mouse_as_the_csharp_ones_do() {
         // nor does a list hanging past the screen take a press out there
         g.held_in = suggests;
         let steps: Vec<String> = (0..24).filter_map(|_| g.editing_step()).collect();
-        // the port closes a list with the field that leaves and opens another at its return,
-        // which comes in again; the original keeps its one for good, even coming in with
-        // nothing to show
+        // the port closes a list with the field that leaves, and a field that returns with
+        // suggestions opens another, which comes in again; the original keeps its one for
+        // good, even coming in with nothing to show
         let moves = |line: &str| line.starts_with("remove ") || line.starts_with("attach ");
         if suggests && steps.iter().flat_map(|step| step.split('\n')).any(moves) {
             script.push("overlays 0 1 0");
@@ -2561,6 +2561,37 @@ fn fields_and_trees_take_keys_and_mouse_as_the_csharp_ones_do() {
         let (script, want) = without_refused(&script, want);
         assert_replies(&script, &want, &port(&script));
     }
+}
+
+#[test]
+fn a_field_that_returns_has_its_list_with_it_as_the_csharp_one_does() {
+    let mut oracle = Oracle::start();
+    let mut script = Script::new("screen");
+    for line in [
+        "new 20 8",
+        "overlays 0 1 0",
+        r#"field 1 0 -1 1 0 0 "" "" "apple|apricot" """#,
+        "focus 1",
+        "frame",
+        r#"input "ap""#,
+        "frame",
+        r#"input "\u{1b}[B""#,
+        "frame",
+        "detach 1",
+        "frame",
+        "attach 0 1",
+        "focus 1",
+        "frame",
+        r#"input "\u{d}""#,
+        "frame",
+    ] {
+        script.push(line);
+    }
+    let mut want: Reply = oracle.ask(&script);
+    for bytes in want.iter_mut().skip(1).step_by(3) {
+        *bytes = unparked(std::mem::take(bytes));
+    }
+    assert_replies(&script, &want, &port(&script));
 }
 
 #[test]

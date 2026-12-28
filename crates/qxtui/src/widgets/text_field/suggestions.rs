@@ -1,5 +1,6 @@
 //! The completions a text field offers, and the list of them under it.
 
+use std::any::Any;
 use std::fmt;
 
 use super::TextField;
@@ -36,7 +37,7 @@ impl<T: Into<String>> From<T> for Suggestion {
     }
 }
 
-type Source = Box<dyn FnMut(&str) -> Vec<Suggestion>>;
+type Source = Box<dyn FnMut(&dyn Any, &str) -> Vec<Suggestion>>;
 
 /// A field's completions, as they stand.
 #[derive(Default)]
@@ -48,10 +49,10 @@ pub(super) struct Suggest {
 
 impl Suggest {
     /// Asks for those of `text`, or has none; whether that changed what is shown.
-    pub fn refresh(&mut self, text: Option<&str>) -> bool {
+    pub fn refresh(&mut self, app: &dyn Any, text: Option<&str>) -> bool {
         let had = !self.items.is_empty();
         self.items = match (&mut self.ask, text) {
-            (Some(ask), Some(text)) => ask(text),
+            (Some(ask), Some(text)) => ask(app, text),
             _ => Vec::new(),
         };
         self.highlight = None;

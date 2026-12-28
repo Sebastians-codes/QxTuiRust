@@ -258,7 +258,7 @@ fn a_menu_bar_and_a_tab_strip_are_drawn_without_allocating() {
 fn a_field_s_suggestions_are_drawn_without_allocating() {
     let (mut ui, mut app) = (Ui::new(40, 12), Game::default());
     let root = ui.root(Container::column());
-    let words = |text: &str| {
+    let words = |_: &Game, text: &str| {
         let longer = ["apple", "apricot and a label far wider than the field is"];
         longer.iter().map(|word| Suggestion::from(format!("{text}{word}"))).collect()
     };

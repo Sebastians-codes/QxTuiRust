@@ -9,7 +9,7 @@ use crate::core::theme::ThemeRole;
 use crate::core::{App, Id, Styled, Ui};
 use crate::terminal::keys::{Key, KeyEvent};
 use crate::terminal::{MouseEvent, MouseKind};
-use crate::widgets::Container;
+use crate::widgets::{Container, Suggestion};
 
 #[derive(Default)]
 struct Mine {
@@ -400,7 +400,7 @@ fn a_held_button_selects_no_further_once_the_focus_is_gone() {
 const WORDS: [&str; 4] = ["apple", "apricot", "banana", "applesauce"];
 
 fn completing() -> Desk {
-    let field = TextField::new().suggest(|text| {
+    let field = TextField::new().suggest(|_: &Mine, text| {
         let fits = WORDS.iter().filter(|w| w.starts_with(text) && **w != text);
         fits.map(|&word| word.into()).collect()
     });
@@ -568,4 +568,42 @@ fn a_masked_field_offers_no_cut_or_copy() {
     desk.key(KeyEvent::of(Key::Enter));
     // the first row that can be picked is paste
     assert_eq!(desk.view().text(), "secret");
+}
+
+#[test]
+fn a_field_that_returns_has_its_list_with_it() {
+    let offer = |_: &Mine, text: &str| vec![Suggestion::from(format!("{text}ple"))];
+    let mut desk = Desk::in_a_column(TextField::new().suggest(offer));
+    desk.types("ap");
+    desk.key(KeyEvent::of(Key::Down));
+    let (field, root) = (desk.field, desk.ui.parent(desk.field).expect("a column"));
+    desk.ui.detach(field);
+    desk.frame();
+    desk.ui.attach(root, field);
+    desk.ui.focus(field);
+    desk.frame();
+    assert!((0..30).any(|x| desk.ui.screen().get(x, 1).is_some_and(|cell| cell.ch() == 'p')));
+    desk.key(KeyEvent::of(Key::Enter));
+    assert_eq!(desk.submitted(), ["apple"]);
+}
+
+#[test]
+fn suggestions_are_asked_of_the_app_as_it_is() {
+    let kept = |app: &Mine, text: &str| vec![Suggestion::from(format!("{text}{}", app.told.len()))];
+    let mut desk = Desk::in_a_column(TextField::new().suggest(kept));
+    desk.types("ab");
+    // the app has heard of both letters but the last when it is asked
+    assert_eq!(desk.offered(), ["ab1"]);
+}
+
+#[test]
+fn a_press_on_the_part_of_the_list_past_the_screen_is_not_the_list_s() {
+    let offer = |_: &Mine, _: &str| ["ab", "ac", "ad", "ae"].map(Suggestion::from).to_vec();
+    let mut desk = Desk::new(TextField::new().suggest(offer), 20, 2);
+    desk.types("a");
+    assert_eq!(desk.offered(), ["ab", "ac", "ad", "ae"]);
+    // four rows with no room below or above lie over the field, the third and fourth past
+    // the screen
+    desk.click(0, 2, 2);
+    assert_eq!(desk.submitted(), Vec::<&str>::new());
 }
