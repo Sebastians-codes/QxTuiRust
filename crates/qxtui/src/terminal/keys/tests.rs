@@ -428,6 +428,45 @@ fn probe_replies_are_read_and_forgotten() {
 }
 
 #[test]
+fn answers_about_pictures_are_handed_on_in_order() {
+    let socket = "1;00112233445566778899aabbccddeeff;unix:/run/user/1000/a-terminal/12345.pictures";
+    let hex: String = socket.bytes().map(|b| format!("{b:02x}")).collect();
+    let name = "7A656d6573";
+    let bytes = format!(
+        "\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;EPERM:no\x1b\\\x1bP1+r{name}={hex}\x1b\\\x1b[?62;22c\
+         \x1b_Gi=77,I=5;OK\x1b\\\x1b_GI=5;OK\x1b\\\x1bP0+r{name}\x1b\\\x1bP1+r544e=78\x1b\\\
+         \x1bP1+r{name}=7\x1b\\"
+    );
+    let want = [
+        Reply::Image { id: KITTY_QUERY_ID, ok: true },
+        Reply::Image { id: KITTY_FILE_QUERY_ID, ok: false },
+        Reply::Capability(socket.into()),
+        Reply::Attributes,
+        Reply::Image { id: 77, ok: true },
+    ];
+    for cut in 0..bytes.len() {
+        let mut p = KeyParser::new();
+        p.feed(&bytes.as_bytes()[..cut], 0);
+        p.feed(&bytes.as_bytes()[cut..], 0);
+        let got: Vec<Reply> = std::iter::from_fn(|| p.take_reply()).collect();
+        assert_eq!(got, want, "cut at {cut}");
+        assert_eq!(p.read_key(), None);
+    }
+}
+
+#[test]
+fn answers_nobody_reads_do_not_pile_up() {
+    let mut p = KeyParser::new();
+    for _ in 0..10_000 {
+        p.feed(b"\x1b[?62;22c", 0);
+    }
+    assert!(std::iter::from_fn(|| p.take_reply()).count() < 1000);
+    p.feed(b"\x1b[?62;22c", 0);
+    p.forget_probes();
+    assert_eq!(p.take_reply(), None);
+}
+
+#[test]
 fn a_paste_is_the_same_however_the_bytes_were_cut() {
     let all = "\x1b[200~a~b~~\x1b[201\x1b[20~201~räk\x1b[201~x".as_bytes();
     for cut in 0..=all.len() {

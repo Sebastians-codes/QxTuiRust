@@ -11,6 +11,7 @@ use crate::anim::{Clock, Scheduler};
 use crate::core::canvas::Canvas;
 use crate::core::jobs::message;
 use crate::core::keyboard::KeyboardState;
+use crate::core::pictures::{Gallery, Looks};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::core::widget::{Cx, Erased, Flags, Node, Place, View, Widget};
 use crate::layout::{Content, Layout, NodeId, Style, take_out};
@@ -213,6 +214,7 @@ pub(crate) struct Store<A: App> {
     pub(crate) keys: KeyboardState,
     /// Out while a handler is handed it.
     pub(crate) drag: Option<Drag>,
+    pub(crate) looks: Looks,
     /// Where the pointer last was, in cells.
     pub(crate) pointer: Option<crate::Point>,
     /// [`OverlaySettings::at_top`], for the widgets that place a box.
@@ -220,7 +222,7 @@ pub(crate) struct Store<A: App> {
 }
 
 impl<A: App> Store<A> {
-    fn find(&self, id: WidgetId) -> Option<usize> {
+    pub(crate) fn find(&self, id: WidgetId) -> Option<usize> {
         let slot = self.slots.get(id.index as usize)?;
         (id.ui == self.tag && slot.generation == id.generation && slot.flags & LIVE != 0)
             .then_some(id.index as usize)
@@ -282,7 +284,7 @@ enum Task<M> {
 }
 
 pub struct Ui<A: App> {
-    store: Store<A>,
+    pub(super) store: Store<A>,
     layout: Layout,
     /// The slot behind each layout node, by the node's index.
     node_slots: Vec<u32>,
@@ -340,6 +342,7 @@ pub struct Ui<A: App> {
     /// The app's timers and everything that fires once; [`Due::Listed`] names a place here.
     listed: Vec<Option<Timer<A>>>,
     work: work::Work<A>,
+    pub(super) gallery: Gallery,
     /// The terminal, once one is connected.
     host: Option<Box<run::Host>>,
     /// Declared after `host`: it may wait for a tool, and the terminal is given back first.
@@ -445,6 +448,7 @@ impl<A: App> Ui<A> {
                 flashing: Vec::new(),
                 keys: KeyboardState::new(),
                 drag: None,
+                looks: Looks::default(),
                 pointer: None,
                 overlays_at_top: false,
             },
@@ -487,6 +491,7 @@ impl<A: App> Ui<A> {
             spare: Some(Scheduler::new(Clock::default())),
             listed: Vec::new(),
             work: work::Work::default(),
+            gallery: Gallery::default(),
             host: None,
             runner: None,
             quitting: false,
@@ -942,6 +947,18 @@ impl<A: App> Ui<A> {
         }
     }
 
+    pub(super) fn now(&self) -> Duration {
+        self.timers.clock.now()
+    }
+
+    /// Paints all of the widget again, whatever it could keep.
+    pub(super) fn repaint_whole(&mut self, id: WidgetId) {
+        if let Some(index) = self.store.find(id) {
+            self.store.slots[index].flags &= !HELD;
+            self.mark(index);
+        }
+    }
+
     fn mark(&mut self, index: usize) {
         let slot = &mut self.store.slots[index];
         slot.flags |= DIRTY;
@@ -1215,6 +1232,7 @@ impl<A: App> Ui<A> {
         }
         self.tick_timers(app);
         self.drag_scroll_due(app);
+        self.follow_pictures();
         self.rest_due(app);
         self.overlays.tick(self.timers.clock.now());
         if self.tree_changed {
@@ -1482,7 +1500,8 @@ impl<A: App> Ui<A> {
             };
             let before = cells.set_clip(clip);
             let mut hint = None;
-            let mut canvas = Canvas::new(cells, rect, clip, &ui.store.theme, &mut hint);
+            let mut canvas = Canvas::new(cells, rect, clip, &ui.store.theme, &mut hint)
+                .with_pictures(ui.gallery.brush());
             let view =
                 View { app, store: &ui.store, slot: index, now, intact, watches: true.into() };
             let failed = guarded::<A, ()>(|| widget.paint(&view, &mut canvas)).err();
@@ -1497,6 +1516,7 @@ impl<A: App> Ui<A> {
             if off {
                 dim(cells, area, &ui.store.theme);
             }
+            ui.gallery.painted_by(id, intact);
             Some((area, off, failed))
         });
         let (Some(Some((area, off, failed))), Some(i)) = (drawn, self.store.find(id)) else {
