@@ -62,6 +62,9 @@ impl<A: App> Ui<A> {
             let index = self.store.find(id)?;
             let slot = &self.store.slots[index];
             if slot.resizable != Resizable::No {
+                if self.flags(id).keeps_size {
+                    return None;
+                }
                 // an overlay's rect is the whole screen: only its own box can be taken hold of
                 let rect = match self.overlays.layer_of(index as u32) {
                     Some(_) => self.own_box(app, index)?,
