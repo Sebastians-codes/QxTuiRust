@@ -216,6 +216,9 @@ pub fn write(theme: &Theme, name: Option<&str>) -> String {
             lines.push(format!("    \"{role}\": \"{}\"", format(color)));
         }
     }
+    if let Some(color) = theme.overlay {
+        lines.push(format!("    \"overlay\": \"{}\"", format(color)));
+    }
     for &kind in &TokenKind::ALL[1..] {
         lines.push(format!("    \"{}\": \"{}\"", kind.role(), format(theme.syntax_color(kind))));
     }
@@ -314,6 +317,7 @@ fn set(theme: &mut Theme, key: &str, color: Color) {
         "panel" => theme.panel_bg = color,
         "field" => theme.field = Some(color),
         "shadow" => theme.shadow = Some(color),
+        "overlay" => theme.overlay = Some(color),
         syntax if syntax.starts_with("syntax.") => _ = theme.custom.insert(low.into_owned(), color),
         // an app's or a plugin's role keeps its spelling
         _ => _ = theme.custom.insert(key.to_owned(), color),
@@ -335,6 +339,7 @@ fn lookup(theme: &Theme, role: &str) -> Option<Color> {
         "panel" => ThemeRole::PanelBg,
         "field" => ThemeRole::Field,
         "shadow" => return theme.shadow,
+        "overlay" => return theme.overlay,
         other => {
             return match TokenKind::ALL[1..].iter().find(|k| k.role() == other) {
                 Some(&kind) => Some(theme.syntax_color(kind)),

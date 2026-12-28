@@ -27,15 +27,19 @@ impl Resizable {
 /// A resize under way: of a widget layout sizes, or of an overlay's own box.
 pub(super) struct Resize {
     pub(super) id: WidgetId,
-    /// The pointer's cell at the last step.
+    /// The pointer's cell and the size when it took hold. Every step is counted from these:
+    /// several motions may come before a layout, and the rects are then the old ones.
     from: Point,
     size: Size,
+    /// The size last asked for.
+    asked: Option<Size>,
+    /// The sizes of every node a step may change, as they were at the start.
+    was: Vec<(NodeId, Option<i32>, Option<i32>)>,
     /// Whether the pointer's way along x and y grows the widget: the edge nearest the grab
     /// follows it.
     sign: Point,
     /// What the style said before: given back to the axes that may not be resized.
     style: (Option<i32>, Option<i32>),
-    applied: bool,
     /// It is the widget's [`Widget::resize_box`], kept about its centre.
     boxed: bool,
     centre: Point,
@@ -89,7 +93,8 @@ impl<A: App> Ui<A> {
             size: Size::new(rect.w, rect.h),
             sign: Point::new(sign(at.x, centre.x), sign(at.y, centre.y)),
             style: (None, None),
-            applied: false,
+            asked: None,
+            was: Vec::new(),
             boxed: own.is_some(),
             centre,
         };
@@ -113,6 +118,14 @@ impl<A: App> Ui<A> {
         if if parent_row { how.width() } else { how.height() } {
             style.grow = 0.0;
         }
+        let mut at = node;
+        while let Some(parent) = self.layout.parent(at) {
+            for &child in self.layout.children(parent) {
+                let style = self.layout.style(child);
+                resize.was.push((child, style.width, style.height));
+            }
+            at = parent;
+        }
         self.needs_layout = true;
         Some(resize)
     }
@@ -129,17 +142,27 @@ impl<A: App> Ui<A> {
             moved(resize.size.w, resize.sign.x, to.x, resize.from.x),
             moved(resize.size.h, resize.sign.y, to.y, resize.from.y),
         );
-        resize.from = to;
-        if size == resize.size && resize.applied {
+        let original = self.overlays.settings.original_look;
+        if original {
+            (resize.from, resize.size) = (to, size);
+        }
+        if resize.asked == Some(size) {
             return;
         }
-        resize.size = size;
-        resize.applied = true;
+        resize.asked = Some(size);
+        // the original look comes with the original's counting, which the scripts compare
+        for &(node, width, height) in resize.was.iter().filter(|_| !original) {
+            if self.layout.has(node) {
+                let style = self.layout.style_mut(node);
+                (style.width, style.height) = (width, height);
+            }
+        }
         let slot = &self.store.slots[index];
         // the axes as they are now: a handler may have changed them since the grab
-        let (node, rect, how) = (slot.node, slot.rect, slot.resizable);
-        let dw = if how.width() { size.w - rect.w } else { 0 };
-        let dh = if how.height() { size.h - rect.h } else { 0 };
+        let (node, how) = (slot.node, slot.resizable);
+        let start = if original { Size::new(slot.rect.w, slot.rect.h) } else { resize.size };
+        let dw = if how.width() { size.w - start.w } else { 0 };
+        let dh = if how.height() { size.h - start.h } else { 0 };
         let style = self.layout.style_mut(node);
         if dw != 0 {
             style.width = Some(size.w);

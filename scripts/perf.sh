@@ -17,14 +17,19 @@ for scene; do
         diff-different | *1920x540) warm=5 frames=60 ;;
         *) warm=200 frames=2000 ;;
     esac
-    a=$($cs bench "$scene" $warm $frames)
+    # a look- scene has no twin: beside it, the original's time for its own look
+    look=0
+    twin=$scene
+    case $scene in look-*) look=1 twin=overlay-${scene#look-} ;; esac
+    a=$($cs bench "$twin" $warm $frames)
     b=$($rs "$scene" $warm $frames)
-    echo "$a $b" | awk -v scene="$scene" '{
+    echo "$a $b" | awk -v scene="$scene" -v look=$look '{
         verdict = ""
-        if ($4 != $10 || $5 != $11) verdict = " DIFFERENT BYTES"
-        else if ($7 > $1) verdict = " SLOWER"
+        if (!look && ($4 != $10 || $5 != $11)) verdict = " DIFFERENT BYTES"
+        else if (!look && $7 > $1) verdict = " SLOWER"
         if ($6 == 0 && $12 > 0) verdict = verdict " ALLOCATES"
-        printf "%-22s %12.1f %12.1f %6.2f %12d %12d%s\n", scene, $1 / 1000, $7 / 1000, $7 / $1, $6, $12, verdict
+        note = look ? " (C#: its own look)" : ""
+        printf "%-22s %12.1f %12.1f %6.2f %12d %12d%s%s\n", scene, $1 / 1000, $7 / 1000, $7 / $1, $6, $12, verdict, note
         exit verdict != ""
     }' || failed=1
 done

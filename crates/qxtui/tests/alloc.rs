@@ -4,13 +4,13 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use qxtui::Rect;
-use qxtui::core::{App, Ui};
+use qxtui::core::{App, Styled, Ui};
 use qxtui::geom::Size;
 use qxtui::render::CellBuffer;
 use qxtui::render::status_line::{StatusItem, StatusLine};
 use qxtui::terminal::HeadlessTerminal;
 use qxtui::text::syntax::{SyntaxLines, for_name};
-use qxtui::widgets::Label;
+use qxtui::widgets::{Container, Label, Modal, TextField, TreeItem, TreeView};
 
 struct Counting;
 
@@ -114,4 +114,41 @@ fn keys_held_going_down_and_up_are_taken_without_allocating() {
         app.held = app.held.max(ui.keys().count());
     }
     assert_eq!((app.held, made), (12, 0));
+}
+
+#[test]
+fn whole_frames_of_a_tree_a_field_and_a_modal_are_drawn_without_allocating() {
+    let (mut ui, mut app) = (Ui::new(80, 24), Game::default());
+    let root = ui.root(Container::column());
+    let filter = ui.add(root, TextField::new().placeholder("filter"));
+    let mut notes = TreeItem::new(0, "notes");
+    notes.children = (1..40).map(|i| TreeItem::new(i, format!("note {i}"))).collect();
+    let tree = ui.add(root, TreeView::new(notes).grow(1.0));
+    let mut modal = Modal::new("New note").chip("ok").chip("cancel");
+    modal.body_rows = 1;
+    let modal = ui.open(modal);
+    let name = ui.add(modal, TextField::new().placeholder("name"));
+    ui.focus(name);
+    let mut out = Vec::with_capacity(1 << 20);
+    for _ in 0..3 {
+        ui.invalidate_all();
+        ui.frame(&mut app, &mut out);
+    }
+    // one with nothing new, then one that paints the three again
+    let steady = allocations(|| {
+        for _ in 0..100 {
+            out.clear();
+            ui.frame(&mut app, &mut out);
+        }
+    });
+    let painted = allocations(|| {
+        for _ in 0..100 {
+            out.clear();
+            ui.invalidate(filter);
+            ui.invalidate(tree);
+            ui.invalidate(name);
+            ui.frame(&mut app, &mut out);
+        }
+    });
+    assert_eq!((steady, painted), (0, 0));
 }

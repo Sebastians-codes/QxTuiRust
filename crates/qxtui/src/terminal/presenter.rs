@@ -323,10 +323,15 @@ impl Presenter {
 
     /// Waits, at most `limit`, until all that was submitted is on the terminal.
     pub fn drain(&self, limit: Duration) {
-        let until = Instant::now() + limit;
+        // none: a limit past the end of the clock
+        let until = Instant::now().checked_add(limit);
         let mut state = self.shared.state();
         while (state.has_work() || state.writing) && !state.ended {
-            let Some(left) = until.checked_duration_since(Instant::now()) else { return };
+            let now = Instant::now();
+            let left = until.map_or(Duration::MAX, |until| until.saturating_duration_since(now));
+            if left.is_zero() {
+                return;
+            }
             state.waiters += 1;
             let woken = self.shared.done.wait_timeout(state, left);
             state = woken.unwrap_or_else(PoisonError::into_inner).0;
@@ -680,6 +685,15 @@ mod tests {
         assert_eq!(stale, CHUNK);
         assert_eq!(writes[1..], [CUT.to_vec(), b"NEW".to_vec()]);
         assert_eq!(presenter.presented(), 1);
+    }
+
+    #[test]
+    fn a_drain_may_wait_for_as_long_as_it_takes() {
+        let sink = Sink::default();
+        let presenter = sink.presenter();
+        submit(&presenter, b"WHOLE", 1);
+        presenter.drain(Duration::MAX);
+        assert_eq!(presenter.written_id(), 1);
     }
 
     #[test]

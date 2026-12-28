@@ -219,6 +219,8 @@ pub(crate) struct Store<A: App> {
     pub(crate) pointer: Option<crate::Point>,
     /// [`OverlaySettings::at_top`], for the widgets that place a box.
     pub(crate) overlays_at_top: bool,
+    /// [`OverlaySettings::original_look`], likewise.
+    pub(crate) original_look: bool,
 }
 
 impl<A: App> Store<A> {
@@ -451,6 +453,7 @@ impl<A: App> Ui<A> {
                 looks: Looks::default(),
                 pointer: None,
                 overlays_at_top: false,
+                original_look: false,
             },
             layout: Layout::new(),
             node_slots: Vec::new(),
@@ -1043,6 +1046,8 @@ impl<A: App> Ui<A> {
 
     pub fn set_theme(&mut self, theme: Theme) {
         self.store.theme = theme;
+        // a shadow reaches rows that no widget paints
+        self.overlays.lay_again();
         self.invalidate_all();
     }
 
@@ -1257,7 +1262,7 @@ impl<A: App> Ui<A> {
         }
         let changed = std::mem::take(&mut self.overlays.changed);
         if painted || laid_out || settled || changed {
-            self.compose_layers(changed);
+            self.compose_layers();
         }
         if painted || laid_out || settled || changed || self.unsent {
             self.unsent = !self.host.as_ref().is_none_or(|host| host.make_way(&mut self.renderer));
@@ -1450,17 +1455,19 @@ impl<A: App> Ui<A> {
         (slot.limit, slot.off)
     }
 
+    /// Where painting starts: under an overlay that hides it the base keeps its marks, for
+    /// when it shows again.
+    fn first_painted(&self) -> usize {
+        if self.base_blocked() { self.overlays.range(0).start } else { 0 }
+    }
+
     /// Paints what is dirty, parents before children. `true` when anything was.
     fn paint(&mut self, app: &mut A) -> bool {
         self.pass += 1;
         let mut any = false;
-        let mut from = 0;
+        let mut from = self.first_painted();
         // one reading for the pass: it costs about as much as painting a label
         let now = self.timers.clock.now();
-        // under an overlay that hides it the base keeps its marks, for when it shows again
-        if self.base_blocked() {
-            from = self.overlays.range(0).start;
-        }
         while let Some(at) = next_bit(&self.dirty, from) {
             from = at + 1;
             self.dirty[at / 64] &= !(1 << (at % 64));
@@ -1504,6 +1511,7 @@ impl<A: App> Ui<A> {
                 .with_pictures(ui.gallery.brush());
             let view =
                 View { app, store: &ui.store, slot: index, now, intact, watches: true.into() };
+            canvas.overlaid = layer.is_some() && !ui.store.original_look;
             let failed = guarded::<A, ()>(|| widget.paint(&view, &mut canvas)).err();
             if let Some(what) = &failed {
                 paint_error(&mut canvas, widget.name(), what);

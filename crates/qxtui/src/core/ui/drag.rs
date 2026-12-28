@@ -310,7 +310,7 @@ impl<A: App> Ui<A> {
         }
         self.scroll_edge(hit)?;
         let beats = u32::try_from(heard + 1).ok()?;
-        Some(from + every.saturating_mul(beats))
+        Some(from.saturating_add(every.saturating_mul(beats)))
     }
 
     /// For the loop as it wakes: it sleeps through the beats while the pointer is off every
