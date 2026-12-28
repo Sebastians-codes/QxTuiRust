@@ -7,7 +7,7 @@ use std::io;
 use std::time::Duration;
 
 use qxtui::core::canvas::Canvas;
-use qxtui::core::theme::ThemeRole;
+use qxtui::core::theme::{ShadowStyle, Theme, ThemeRole};
 use qxtui::core::{
     App, ContextMenu, Cx, DragData, DropEffect, Flags, Id, MenuItem, OverlaySettings, Resizable,
     Styled, Ui, View, Widget, WidgetId,
@@ -16,13 +16,127 @@ use qxtui::render::TextStyle;
 use qxtui::render::frame::BoxStyle;
 use qxtui::terminal::{Key, KeyEvent, MouseEvent, MouseKind, PosixTerminal};
 use qxtui::widgets::{
-    Container, Label, LiveLabel, Modal, ModalEvent, Split, TextEvent, TextField, TreeEvent,
-    TreeItem, TreeView,
+    Container, Label, LiveLabel, Modal, ModalEvent, Setting, SettingsSection, SettingsView, Split,
+    TextEvent, TextField, TreeEvent, TreeItem, TreeView,
 };
 use qxtui::{Color, Point, Size};
 
 const ROOT: u32 = 0;
 const DELAYS: [u64; 3] = [700, 200, 1500];
+const THEMES: [(&str, &str); 9] = [
+    ("Night", "dark"),
+    ("Night RGB", "dark"),
+    ("Mono", "dark"),
+    ("Paper", "light"),
+    ("Harbour", "dark"),
+    ("Moss", "dark"),
+    ("Ember", "dark"),
+    ("Chalk", "light"),
+    ("Sand", "light"),
+];
+
+/// Ten colours in the order [`Theme::new`] takes them.
+fn hues(colors: [u32; 10]) -> Theme {
+    let rgb = |c: u32| Color::rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
+    Theme::new(colors.map(rgb), None)
+}
+
+fn theme(at: usize) -> Theme {
+    // border, title, text, dim, faint, accent, success, warning, danger, panel
+    let light = |accent: u32, panel: u32| {
+        let ink = [0x202124, 0x2b2d31, 0x62666d, 0xd6d8dc, accent];
+        let [title, text, dim, faint, accent] = ink;
+        let colors =
+            [0xc4c7cc, title, text, dim, faint, accent, 0x1a7f37, 0x9a6700, 0xc5221f, panel];
+        let mut theme = hues(colors);
+        // a block of shadow is a grey slab on a light ground
+        theme.shadow_style = ShadowStyle::Soft;
+        // and so is a soft one that darkens toward black
+        theme.shadow = Some(Color::rgb(0x9a, 0x9c, 0xa0));
+        theme
+    };
+    let dark = |accent: u32, panel: u32| {
+        hues([
+            0x454a55, 0xf0f2f5, 0xd5d8de, 0x8b919c, 0x333844, accent, 0x7fd88f, 0xe5c07b, 0xe06c75,
+            panel,
+        ])
+    };
+    match at {
+        0 => Theme::NIGHT,
+        1 => Theme::NIGHT_RGB,
+        2 => Theme::MONO,
+        3 => light(0x0b63ce, 0xfbfbfc),
+        4 => dark(0x5cc8c2, 0x0f1b24),
+        5 => dark(0x9ccc65, 0x141b14),
+        6 => dark(0xff9e64, 0x1c1512),
+        7 => light(0x6a3fb5, 0xf4f5f7),
+        _ => light(0xa04a00, 0xf6f0e4),
+    }
+}
+
+/// What the settings page changes.
+#[derive(Clone, Copy)]
+struct Prefs {
+    theme: usize,
+    settings: OverlaySettings,
+    delay: usize,
+}
+
+fn settings_page() -> SettingsView<Demo> {
+    let look =
+        Setting::list("Theme", THEMES.map(|t| t.0), |app: &Demo| app.prefs.theme, Msg::Theme)
+            .marks(THEMES.map(|t| t.1))
+            .description("Each one shows as you move to it.");
+    let delay = Setting::choice(
+        "Tooltip delay",
+        ["Short", "Medium", "Long"],
+        |app: &Demo| [1, 0, 2].iter().position(|&d| d == app.prefs.delay).unwrap_or(1),
+        |at| Msg::Delay([1, 0, 2][at.min(2)]),
+    )
+    .description("How long the pointer rests before a hint shows.");
+    let exit = Setting::number(
+        "Fade out",
+        0..=1200,
+        |app: &Demo| app.prefs.settings.exit.as_millis() as i32,
+        Msg::Exit,
+    )
+    .step(20)
+    .unit("ms")
+    .description("How long a closed pop-up takes to go.");
+    SettingsView::new(
+        "Settings",
+        vec![
+            SettingsSection::new("Appearance", vec![look]),
+            SettingsSection::new(
+                "Motion",
+                vec![
+                    Setting::toggle(
+                        "Animations",
+                        |app: &Demo| app.prefs.settings.animate,
+                        Msg::Animate,
+                    )
+                    .description("Pop-ups fade in and out."),
+                    Setting::toggle(
+                        "Shadows",
+                        |app: &Demo| app.prefs.settings.shadows,
+                        Msg::Shadows,
+                    )
+                    .description("A shade under whatever lies over the page."),
+                    exit,
+                    delay,
+                ],
+            ),
+            SettingsSection::new(
+                "Data",
+                vec![
+                    Setting::action("Sample notes", "Restore", || Msg::Restore)
+                        .description("Brings back the notes the demo starts with."),
+                ],
+            ),
+        ],
+    )
+    .draft(|| Msg::SettingsDone(true), || Msg::SettingsDone(false))
+}
 
 struct Note {
     id: u32,
@@ -89,6 +203,14 @@ enum Msg {
     Close(Id<Modal<Demo>>),
     MenuAtCursor,
     MenuAtCorner,
+    Settings,
+    Theme(usize),
+    Animate(bool),
+    Shadows(bool),
+    Exit(i32),
+    Delay(usize),
+    Restore,
+    SettingsDone(bool),
 }
 
 struct Demo {
@@ -98,8 +220,9 @@ struct Demo {
     selected: u32,
     next: u32,
     said: String,
-    settings: OverlaySettings,
-    delay: usize,
+    prefs: Prefs,
+    /// What they were when the settings page opened, to put back on cancel.
+    before: Prefs,
     corner: usize,
     tree: Id<TreeView<u32>>,
     field: Id<TextField>,
@@ -241,8 +364,9 @@ impl Demo {
     }
 
     fn apply_settings(&mut self, ui: &mut Ui<Self>) {
-        ui.set_overlay_settings(self.settings);
-        ui.set_default_tooltip_delay(Duration::from_millis(DELAYS[self.delay]));
+        ui.set_theme(theme(self.prefs.theme));
+        ui.set_overlay_settings(self.prefs.settings);
+        ui.set_default_tooltip_delay(Duration::from_millis(DELAYS[self.prefs.delay]));
     }
 }
 
@@ -251,6 +375,43 @@ impl App for Demo {
 
     fn update(&mut self, ui: &mut Ui<Self>, msg: Msg) {
         match msg {
+            Msg::Settings => {
+                self.before = self.prefs;
+                ui.open(settings_page());
+            }
+            Msg::Theme(at) => {
+                self.prefs.theme = at.min(THEMES.len() - 1);
+                self.apply_settings(ui);
+            }
+            Msg::Animate(on) => {
+                self.prefs.settings.animate = on;
+                self.apply_settings(ui);
+            }
+            Msg::Shadows(on) => {
+                self.prefs.settings.shadows = on;
+                self.apply_settings(ui);
+            }
+            Msg::Exit(ms) => {
+                self.prefs.settings.exit = Duration::from_millis(ms.max(0) as u64);
+                self.apply_settings(ui);
+            }
+            Msg::Delay(at) => {
+                self.prefs.delay = at.min(DELAYS.len() - 1);
+                self.apply_settings(ui);
+            }
+            Msg::Restore => {
+                self.folders = sample();
+                self.rebuild(ui);
+                self.say("notes restored");
+            }
+            Msg::SettingsDone(keep) => {
+                if keep {
+                    self.say("settings saved");
+                } else {
+                    self.prefs = self.before;
+                    self.apply_settings(ui);
+                }
+            }
             Msg::Filter(text) => {
                 self.filter = text;
                 self.rebuild(ui);
@@ -422,23 +583,27 @@ impl App for Demo {
                     }
                 });
             }
+            Key::F4 => {
+                self.prefs.theme = if self.prefs.theme == 3 { 0 } else { 3 };
+                self.apply_settings(ui);
+            }
             Key::F5 => {
-                self.settings.animate = !self.settings.animate;
+                self.prefs.settings.animate = !self.prefs.settings.animate;
                 self.apply_settings(ui);
             }
             Key::F6 => {
-                self.settings.shadows = !self.settings.shadows;
+                self.prefs.settings.shadows = !self.prefs.settings.shadows;
                 self.apply_settings(ui);
             }
             Key::F7 => {
-                let slow = self.settings.entrance < Duration::from_millis(500);
+                let slow = self.prefs.settings.entrance < Duration::from_millis(500);
                 let (entrance, exit) = if slow { (1500, 1200) } else { (180, 140) };
-                self.settings.entrance = Duration::from_millis(entrance);
-                self.settings.exit = Duration::from_millis(exit);
+                self.prefs.settings.entrance = Duration::from_millis(entrance);
+                self.prefs.settings.exit = Duration::from_millis(exit);
                 self.apply_settings(ui);
             }
             Key::F8 => {
-                self.delay = (self.delay + 1) % DELAYS.len();
+                self.prefs.delay = (self.prefs.delay + 1) % DELAYS.len();
                 self.apply_settings(ui);
             }
             Key::F9 => panic!("a panic asked for with F9: the terminal must be as it was"),
@@ -456,6 +621,7 @@ impl App for Demo {
                 'd' => self.update(ui, Msg::AskDelete),
                 'm' => self.update(ui, Msg::MenuAtCursor),
                 'c' => self.update(ui, Msg::MenuAtCorner),
+                ',' => self.update(ui, Msg::Settings),
                 '/' => ui.focus(self.field),
                 _ => {}
             },
@@ -570,8 +736,8 @@ const GUIDE: &[(&str, &str)] = &[
     ("Drag", "a note onto a folder"),
     ("", "hold at tree's top/bottom"),
     ("Flash", "click a button quickly"),
-    ("Look", "F5 motion, F6 shadows"),
-    ("", "F7 slow motion"),
+    ("Look", ", settings, F4 theme"),
+    ("", "F5 F6 motion, F7 slow"),
     ("Leave", "q or Ctrl+C, F9 panics"),
 ];
 
@@ -595,6 +761,7 @@ impl Widget<Demo> for Guide {
 }
 
 fn build(ui: &mut Ui<Demo>) -> Demo {
+    ui.set_ground(Some(ThemeRole::PanelBg));
     let root = ui.root(Container::column());
     let header = ui.add(root, Label::new(" Notes: a QxTui demo").fg(ThemeRole::Title));
     // a split keeps shares, so these give the side panes their widths on the screen they open on
@@ -652,10 +819,10 @@ fn build(ui: &mut Ui<Demo>) -> Demo {
             let _ = write!(
                 out,
                 " motion {}  shadows {}  exit {} ms  tooltip {} ms  {}",
-                on(app.settings.animate),
-                on(app.settings.shadows),
-                app.settings.exit.as_millis(),
-                DELAYS[app.delay],
+                on(app.prefs.settings.animate),
+                on(app.prefs.settings.shadows),
+                app.prefs.settings.exit.as_millis(),
+                DELAYS[app.prefs.delay],
                 app.said,
             );
         })
@@ -693,8 +860,12 @@ fn build(ui: &mut Ui<Demo>) -> Demo {
         selected: 101,
         next: 1000,
         said: String::new(),
-        settings: OverlaySettings { animate: true, shadows: true, ..OverlaySettings::default() },
-        delay: 0,
+        prefs: Prefs {
+            theme: 0,
+            settings: OverlaySettings { animate: true, shadows: true, ..Default::default() },
+            delay: 0,
+        },
+        before: Prefs { theme: 0, settings: OverlaySettings::default(), delay: 0 },
         corner: 0,
         tree,
         field,

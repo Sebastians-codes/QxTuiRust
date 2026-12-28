@@ -1,24 +1,22 @@
 //! A settings page: sections of switches, choices, numbers and buttons, with a search line.
 
-use std::fmt::Write as _;
+use std::cell::Cell as Flag;
 use std::ops::{Range, RangeInclusive};
 
 use crate::core::canvas::Canvas;
-use crate::core::theme::ThemeRole;
 use crate::core::{App, Cx, Flags, Styled, View, Widget};
-use crate::render::frame::BoxStyle;
-use crate::render::{Cell, TextStyle, chars, grapheme, text, width, wrap};
+use crate::render::{Cell, TextStyle, chars, grapheme, wrap};
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
 use crate::{Color, Rect};
 
-/// Dark text on the accent background.
-const DARK: Color = Color::palette(232);
-const HINT: &str = "↑↓ move  ←→ change  Space toggle  Esc close";
-/// What the keys do while the search holds text, in as many columns.
-const SEARCH_HINT: &str = "↑↓ move  ←→ change  Enter toggle  Esc clear";
+/// The options of a list in view at once.
+const LINES: usize = 7;
 
 type Get<A, T> = Box<dyn Fn(&A) -> T>;
 type Set<A, T> = Box<dyn Fn(T) -> <A as App>::Msg>;
+
+mod look;
+mod original;
 
 /// One setting on a [`SettingsView`]: a title, what it does, and a control. The app keeps the
 /// value: the page asks `get` for it as it draws, and sends [`App::update`] what `set` makes
@@ -52,6 +50,17 @@ enum Control<A: App> {
     Action {
         label: String,
         run: Box<dyn Fn() -> A::Msg>,
+    },
+    List {
+        options: Vec<String>,
+        /// What stands beside each option, where there is something to say.
+        marks: Vec<String>,
+        get: Get<A, usize>,
+        set: Set<A, usize>,
+        /// The first option in view.
+        top: usize,
+        /// The value the view was last scrolled to show.
+        seen: Option<usize>,
     },
 }
 
@@ -101,6 +110,30 @@ impl<A: App> Setting<A> {
         run: impl Fn() -> A::Msg + 'static,
     ) -> Self {
         Self::with(title, Control::Action { label: label.into(), run: Box::new(run) })
+    }
+
+    /// One of many options, by its index: a list, a few of them in view, the chosen one
+    /// marked. Keys and clicks choose, and each choice is sent as it is made, so the app can
+    /// show it at once; the wheel only scrolls.
+    pub fn list(
+        title: impl Into<String>,
+        options: impl IntoIterator<Item = impl Into<String>>,
+        get: impl Fn(&A) -> usize + 'static,
+        set: impl Fn(usize) -> A::Msg + 'static,
+    ) -> Self {
+        let options = options.into_iter().map(Into::into).collect();
+        let (get, set) = (Box::new(get), Box::new(set));
+        let list = Control::List { options, marks: Vec::new(), get, set, top: 0, seen: None };
+        Self::with(title, list)
+    }
+
+    /// A note beside each option of a list ("dark", "light"), in the options' order. Nothing
+    /// for the other kinds.
+    pub fn marks(mut self, notes: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        if let Control::List { marks, .. } = &mut self.control {
+            *marks = notes.into_iter().map(Into::into).collect();
+        }
+        self
     }
 
     pub fn description(mut self, description: impl Into<String>) -> Self {
@@ -164,6 +197,12 @@ enum RowKind {
     Title,
     /// A wrapped line: these bytes of the description.
     Description(Range<usize>),
+    /// The blank under a section's title.
+    Head,
+    /// The control, where it does not fit beside the title.
+    Control,
+    /// A line of a list: this one of those in view.
+    Choices(usize),
     Gap,
 }
 
@@ -185,6 +224,14 @@ enum Press {
     Cycle(Entry, usize, bool),
     Step(Entry, bool),
     Run(Entry),
+    Save,
+    Cancel,
+}
+
+/// What a page with a draft sends: to keep it, or to put the old values back.
+struct Draft<A: App> {
+    save: Box<dyn Fn() -> A::Msg>,
+    cancel: Box<dyn Fn() -> A::Msg>,
 }
 
 /// A settings page, as a desktop app's preferences window: a search line, the sections down
@@ -195,6 +242,8 @@ enum Press {
 /// between settings, Left and Right change the one chosen, Space or Enter flips it or runs it,
 /// Page Up and Down move a page, Esc clears the search and then closes. A click on a section
 /// goes to it, on a control works it, the wheel scrolls.
+///
+/// A page given a [`draft`](SettingsView::draft) has Save and Cancel besides.
 ///
 /// Opened with [`Ui::open`](crate::core::Ui::open) it draws a centred box of at most
 /// `max_width` by `max_height`; placed in a layout, it fills its rect.
@@ -218,9 +267,18 @@ pub struct SettingsView<A: App> {
     follow: bool,
     /// Whether it is over the screen, as of the last frame.
     over: bool,
-    /// The list as rows, and the width it was laid out for.
+    /// The list as rows, and the width and look it was laid out for.
     rows: Vec<Row>,
-    rows_width: Option<i32>,
+    rows_for: Option<(i32, bool)>,
+    draft: Option<Draft<A>>,
+    /// Whether the draft has been saved or cancelled since it last changed.
+    answered: Flag<bool>,
+    /// The button at the foot that has the keys.
+    foot: Option<usize>,
+    /// Where the pointer is, from the widget's top left.
+    pointer: Option<(i32, i32)>,
+    /// What the pointer lights: the entry it is on and what a press there would hit.
+    lit: (Option<usize>, Option<Rect>),
     // as drawn, from the widget's top left
     list: Rect,
     presses: Vec<(Rect, Press)>,
@@ -246,7 +304,12 @@ impl<A: App> SettingsView<A> {
             follow: true,
             over: false,
             rows: Vec::new(),
-            rows_width: None,
+            rows_for: None,
+            draft: None,
+            answered: Flag::new(false),
+            foot: None,
+            pointer: None,
+            lit: (None, None),
             list: Rect::default(),
             presses: Vec::new(),
             under: Vec::new(),
@@ -255,6 +318,20 @@ impl<A: App> SettingsView<A> {
         };
         view.search();
         view
+    }
+
+    /// Makes what is chosen on the page a draft, with Save and Cancel at its foot (Tab and a
+    /// click reach them, Ctrl+S saves). The page sends `save` or `cancel` exactly once for it:
+    /// every other way out sends `cancel`, be it Esc, the cross, a click beside the box or the
+    /// app closing it. Each choice still sends its own message, so the app keeps the draft and
+    /// the old values, and can show a choice before it is kept.
+    pub fn draft(
+        mut self,
+        save: impl Fn() -> A::Msg + 'static,
+        cancel: impl Fn() -> A::Msg + 'static,
+    ) -> Self {
+        self.draft = Some(Draft { save: Box::new(save), cancel: Box::new(cancel) });
+        self
     }
 
     /// What is typed in the search line.
@@ -315,7 +392,9 @@ impl<A: App> SettingsView<A> {
                 }
             }
         }
-        self.rows_width = None;
+        // rows index into `shown`, and the wheel may come before the next frame lays them
+        self.rows.clear();
+        self.rows_for = None;
     }
 
     /// The box it takes of `screen` while over it.
@@ -334,6 +413,7 @@ impl<A: App> SettingsView<A> {
     }
 
     fn set(&self, cx: &mut Cx<'_, A, SettingsEvent>, entry: Entry, message: A::Msg) {
+        self.answered.set(false);
         cx.ui.hand_on(message);
         cx.ui.emit(SettingsEvent::Changed { section: entry.section, item: entry.item });
     }
@@ -347,7 +427,21 @@ impl<A: App> SettingsView<A> {
                 self.set(cx, entry, set(next));
             }
             Control::Action { run, .. } => cx.ui.hand_on(run()),
-            Control::Number { .. } => {}
+            Control::Number { .. } | Control::List { .. } => {}
+        }
+    }
+
+    /// Saves or cancels the draft; a page over the screen goes away with it.
+    fn answer(&mut self, cx: &mut Cx<'_, A, SettingsEvent>, keep: bool) {
+        let Some(draft) = &self.draft else { return };
+        if !self.answered.replace(true) {
+            cx.ui.hand_on(if keep { (draft.save)() } else { (draft.cancel)() });
+        }
+        let me = cx.ui.me();
+        if cx.ui.is_open(me) {
+            cx.ui.close(me);
+        } else if !keep {
+            cx.ui.emit(SettingsEvent::Closed);
         }
     }
 
@@ -359,7 +453,7 @@ impl<A: App> SettingsView<A> {
                     self.set(cx, entry, set(up));
                 }
             }
-            Control::Choice { options, get, set } => {
+            Control::Choice { options, get, set } | Control::List { options, get, set, .. } => {
                 let now = get(cx.app);
                 let next = if up { now.saturating_add(1) } else { now.saturating_sub(1) };
                 let next = next.min(options.len().saturating_sub(1));
@@ -388,14 +482,17 @@ impl<A: App> SettingsView<A> {
             Press::Choose(at) => self.choose(at),
             Press::Flip(entry) => self.activate(cx, entry),
             Press::Pick(entry, pick) => {
-                if let Control::Choice { get, set, .. } = &self.setting(entry).control
+                if let Control::Choice { get, set, .. } | Control::List { get, set, .. } =
+                    &self.setting(entry).control
                     && get(cx.app) != pick
                 {
                     self.set(cx, entry, set(pick));
                 }
             }
             Press::Cycle(entry, shown, up) => {
-                if let Control::Choice { options, set, .. } = &self.setting(entry).control {
+                if let Control::Choice { options, set, .. } | Control::List { options, set, .. } =
+                    &self.setting(entry).control
+                {
                     if up && shown + 1 < options.len() {
                         self.set(cx, entry, set(shown + 1));
                     } else if !up && shown > 0 {
@@ -427,29 +524,39 @@ impl<A: App> SettingsView<A> {
                     cx.ui.hand_on(run());
                 }
             }
+            Press::Save => self.answer(cx, true),
+            Press::Cancel => self.answer(cx, false),
         }
     }
 
     /// The list as rows at a width: each section's title, then each setting's title and its
-    /// wrapped description, a blank row after each.
-    fn lay_rows(&mut self, width: i32) {
-        if self.rows_width == Some(width) {
+    /// wrapped description, a blank row after each. The port's look adds a blank under a
+    /// section's title, a row for a control that does not fit beside its title, and a list's
+    /// lines.
+    fn lay_rows(&mut self, width: i32, original: bool) {
+        if self.rows_for == Some((width, original)) {
             return;
         }
-        self.rows_width = Some(width);
+        self.rows_for = Some((width, original));
         self.rows.clear();
         let mut section = None;
         for (at, entry) in self.shown.iter().enumerate() {
             let mut row = |kind, entry| self.rows.push(Row { kind, entry });
+            let setting = &self.sections[entry.section].items[entry.item];
             if section != Some(entry.section) {
                 if section.is_some() {
                     row(RowKind::Gap, None);
                 }
                 section = Some(entry.section);
                 row(RowKind::Section, Some(at));
+                if !original {
+                    row(RowKind::Head, Some(at));
+                }
             }
             row(RowKind::Title, Some(at));
-            let setting = &self.sections[entry.section].items[entry.item];
+            if !original && look::needs_row(setting, width) {
+                row(RowKind::Control, Some(at));
+            }
             if let Some(description) = setting.description.as_deref().filter(|d| !d.is_empty()) {
                 for line in wrap::wrap(description, (width - 4).max(10)) {
                     // every line is a part of what was wrapped
@@ -457,12 +564,51 @@ impl<A: App> SettingsView<A> {
                     row(RowKind::Description(from..from + line.len()), Some(at));
                 }
             }
+            if let Control::List { options, .. } = &setting.control
+                && !original
+            {
+                (0..options.len().min(LINES))
+                    .for_each(|line| row(RowKind::Choices(line), Some(at)));
+            }
             row(RowKind::Gap, Some(at));
         }
     }
 
+    /// The wheel over a list's lines scrolls the list; `false` when it has no further to go
+    /// that way, or the pointer is on none.
+    fn scroll_list(&mut self, y: i32, down: bool) -> bool {
+        let Some(row) = usize::try_from(y - self.list.y).ok().map(|r| r + self.scroll) else {
+            return false;
+        };
+        let Some(Row { kind: RowKind::Choices(_), entry: Some(at) }) = self.rows.get(row) else {
+            return false;
+        };
+        let entry = self.shown[*at];
+        let control = &mut self.sections[entry.section].items[entry.item].control;
+        let Control::List { options, top, .. } = control else { return false };
+        let last = options.len().saturating_sub(LINES);
+        let to = if down { (*top + 1).min(last) } else { top.saturating_sub(1) };
+        let moved = to != *top;
+        *top = to;
+        moved
+    }
+
+    /// Where the pointer is now, and whether that lights something else.
+    fn point(&mut self, x: i32, y: i32) -> bool {
+        self.pointer = Some((x, y));
+        let row = usize::try_from(y - self.list.y).ok().map(|r| r + self.scroll);
+        let inside = self.list.contains(x, y);
+        let entry = row.filter(|_| inside).and_then(|r| self.rows.get(r)).and_then(|r| r.entry);
+        let at = |(r, _): &&(Rect, Press)| r.contains(x, y);
+        let area = self.presses.iter().rev().find(at).map(|&(r, _)| r);
+        let was = std::mem::replace(&mut self.lit, (entry, area));
+        was != self.lit
+    }
+
     /// Scrolls the chosen setting into view, its section's title with it where it has it.
-    fn keep_in_view(&mut self, height: usize) {
+    /// `value` is the line of its list that holds the value: in a view too low for the whole
+    /// setting, that is the line that stays.
+    fn keep_in_view(&mut self, height: usize, value: Option<usize>) {
         if !self.follow {
             return;
         }
@@ -470,6 +616,9 @@ impl<A: App> SettingsView<A> {
         let title = |r: &Row| r.entry == selected && matches!(r.kind, RowKind::Title);
         let Some(mut first) = self.rows.iter().position(title) else { return };
         let last = self.rows.iter().rposition(|r| r.entry == selected).unwrap_or(first);
+        if first > 0 && matches!(self.rows[first - 1].kind, RowKind::Head) {
+            first -= 1;
+        }
         if first > 0 && matches!(self.rows[first - 1].kind, RowKind::Section) {
             first -= 1;
         }
@@ -478,237 +627,11 @@ impl<A: App> SettingsView<A> {
         } else if last >= self.scroll + height {
             self.scroll = first.min((last + 1).saturating_sub(height));
         }
-    }
-
-    fn paint_search(&self, canvas: &mut Canvas<'_>, inner: Rect, original: bool) {
-        let (bg, border) = (canvas.color(ThemeRole::PanelBg), canvas.color(ThemeRole::Border));
-        let Rect { x, y, w, .. } = inner;
-        let typed = !self.filter.is_empty();
-        let says = if typed && !original { SEARCH_HINT } else { HINT };
-        let hint = width::of_text(says);
-        let show_hint = w - hint > 30;
-        let mark = if typed { ThemeRole::Accent } else { ThemeRole::Dim };
-        canvas.text(x + 1, y, "⌕", plain(canvas.color(mark), bg));
-        if typed {
-            let room = w - 6 - if show_hint { hint } else { 0 };
-            let style = plain(canvas.color(ThemeRole::Title), bg);
-            let (kept, tail) = text::ellipsized(&self.filter, room);
-            canvas.text(x + 3, y, kept, style);
-            if !tail.is_empty() {
-                canvas.text(x + 3 + width::of_text(kept), y, tail, style);
-            }
-            let before = if original {
-                width::of_text(&self.filter)
-            } else {
-                width::of_text(kept) + width::of_text(tail)
-            };
-            let caret = x + 3 + before;
-            if caret < x + w {
-                canvas.text(caret, y, "▏", plain(canvas.color(ThemeRole::Accent), bg));
-            }
-        } else {
-            canvas.text(x + 3, y, "Search settings", plain(canvas.color(ThemeRole::Faint), bg));
-        }
-        if show_hint {
-            canvas.text(x + w - hint - 1, y, says, plain(canvas.color(ThemeRole::Faint), bg));
-        }
-        for x in x..x + w {
-            canvas.text(x, y + 1, "─", plain(border, bg));
-        }
-    }
-
-    /// The sections down the left of `body`, those the search leaves something of.
-    fn paint_sections(&mut self, canvas: &mut Canvas<'_>, body: Rect, width: i32) {
-        let bg = canvas.color(ThemeRole::PanelBg);
-        let current = self.shown.get(self.selected).map(|e| e.section);
-        let mut y = body.y + 1;
-        let mut at = 0;
-        while at < self.shown.len() && y < body.bottom() {
-            let section = self.shown[at].section;
-            let on = current == Some(section);
-            let row_bg = if on { canvas.color(ThemeRole::Field) } else { bg };
-            if on {
-                let text = canvas.color(ThemeRole::Text);
-                fill(canvas, Rect::new(body.x, y, width, 1), text, row_bg);
-                canvas.text(body.x, y, "▎", plain(canvas.color(ThemeRole::Accent), row_bg));
-            }
-            let role = if on { ThemeRole::Title } else { ThemeRole::Text };
-            let style = TextStyle { fg: canvas.color(role), bg: row_bg, bold: on };
-            canvas.text_fit(body.x + 2, y, width - 3, &self.sections[section].title, style);
-            self.presses.push((Rect::new(body.x, y, width, 1), Press::Choose(at)));
-            y += 1;
-            while at < self.shown.len() && self.shown[at].section == section {
-                at += 1;
-            }
-        }
-        let border = canvas.color(ThemeRole::Border);
-        for y in body.y..body.bottom() {
-            canvas.text(body.x + width, y, "│", plain(border, bg));
-        }
-    }
-
-    /// Draws a setting's control at the right end of `span`, its row from where the list
-    /// begins, and says where the control starts.
-    fn paint_control(
-        &mut self,
-        cx: &View<'_, A>,
-        canvas: &mut Canvas<'_>,
-        entry: Entry,
-        span: Rect,
-        selected: bool,
-    ) -> i32 {
-        let (left, right, y) = (span.x, span.right(), span.y);
-        let accent = canvas.color(ThemeRole::Accent);
-        let track = canvas.color(ThemeRole::Faint);
-        let text = canvas.color(ThemeRole::Text);
-        let title = canvas.color(ThemeRole::Title);
-        let value_fg = if selected { title } else { text };
-        let setting = &self.sections[entry.section].items[entry.item];
-        match &setting.control {
-            // a switch: the knob at the left on a grey track, at the right on the accent
-            Control::Toggle { get, .. } => {
-                let on = get(cx.app);
-                let x = right - 5;
-                let style = TextStyle {
-                    fg: if on { DARK } else { text },
-                    bg: if on { accent } else { track },
-                    bold: true,
-                };
-                canvas.text(x, y, if on { "   ● " } else { " ●   " }, style);
-                self.presses.push((Rect::new(x, y, 5, 1), Press::Flip(entry)));
-                x
-            }
-            Control::Choice { options, get, .. } => {
-                let current = get(cx.app).min(options.len().saturating_sub(1));
-                let strip = options.iter().map(|o| width::of_text(o) + 3).sum::<i32>() - 1;
-                let strip = strip.max(0);
-                if strip > ((right - left) / 2).max(24) {
-                    let value = options.get(current).map_or("", String::as_str);
-                    // both arrows look live, though one does nothing at either end
-                    let back = (true, Press::Cycle(entry, current, false));
-                    let forth = (true, Press::Cycle(entry, current, true));
-                    return paint_cycler(
-                        canvas,
-                        &mut self.presses,
-                        &mut self.line,
-                        value,
-                        value_fg,
-                        (right, y),
-                        [back, forth],
-                    );
-                }
-                let start = right - strip;
-                let mut x = start;
-                let dim = canvas.color(ThemeRole::Dim);
-                for (i, option) in options.iter().enumerate() {
-                    let on = i == current;
-                    let fg = if on { DARK } else { value_fg };
-                    let style = TextStyle { fg, bg: if on { accent } else { track }, bold: on };
-                    let wide = width::of_text(option) + 2;
-                    pieces(canvas, &mut self.line, x, y, &[" ", option, " "], style);
-                    self.presses.push((Rect::new(x, y, wide, 1), Press::Pick(entry, i)));
-                    x += wide;
-                    if i + 1 < options.len() {
-                        let edge = if on || i + 1 == current { " " } else { "│" };
-                        canvas.text(x, y, edge, plain(dim, track));
-                        x += 1;
-                    }
-                }
-                start
-            }
-            Control::Number { min, max, unit, get, .. } => {
-                let now = get(cx.app);
-                self.number.clear();
-                // a String takes any write
-                let _ = match unit {
-                    Some(unit) => write!(self.number, "{now} {unit}"),
-                    None => write!(self.number, "{now}"),
-                };
-                let back = (now > *min, Press::Step(entry, false));
-                let forth = (now < *max, Press::Step(entry, true));
-                paint_cycler(
-                    canvas,
-                    &mut self.presses,
-                    &mut self.line,
-                    &self.number,
-                    value_fg,
-                    (right, y),
-                    [back, forth],
-                )
-            }
-            Control::Action { label, .. } => {
-                let wide = width::of_text(label) + 2;
-                let x = right - wide;
-                let style = TextStyle {
-                    fg: if selected { DARK } else { title },
-                    bg: if selected { accent } else { track },
-                    bold: selected,
-                };
-                pieces(canvas, &mut self.line, x, y, &[" ", label, " "], style);
-                self.presses.push((Rect::new(x, y, wide, 1), Press::Run(entry)));
-                x
-            }
-        }
-    }
-
-    /// The settings on the right: the rows of `list` in view.
-    fn paint_list(&mut self, cx: &View<'_, A>, canvas: &mut Canvas<'_>, list: Rect) {
-        let bg = canvas.color(ThemeRole::PanelBg);
-        let height = usize::try_from(list.h).unwrap_or(0);
-        self.lay_rows(list.w);
-        self.keep_in_view(height);
-        self.scroll = self.scroll.min(self.rows.len().saturating_sub(height));
-        let drawn = Rect::new(list.x - 1, list.y, list.w + 2, list.h);
-        let mut canvas = canvas.clipped(drawn);
-        let end = self.rows.len().min(self.scroll + height);
-        for r in self.scroll..end {
-            let y = list.y + (r - self.scroll) as i32;
-            let entry = self.rows[r].entry;
-            let selected = entry == Some(self.selected)
-                && matches!(self.rows[r].kind, RowKind::Title | RowKind::Description(_));
-            let row_bg = if selected { canvas.color(ThemeRole::Field) } else { bg };
-            if selected {
-                let text = canvas.color(ThemeRole::Text);
-                fill(&mut canvas, Rect::new(list.x - 1, y, list.w + 1, 1), text, row_bg);
-                canvas.text(list.x - 1, y, "▎", plain(canvas.color(ThemeRole::Accent), row_bg));
-            }
-            let Some(at) = entry else { continue };
-            let entry = self.shown[at];
-            match self.rows[r].kind {
-                RowKind::Section => {
-                    let fg = canvas.color(ThemeRole::Accent);
-                    let title = &self.sections[entry.section].title;
-                    canvas.text(list.x + 1, y, title, TextStyle { fg, bg, bold: true });
-                }
-                RowKind::Title => {
-                    let span = Rect::new(list.x - 1, y, list.w, 1);
-                    let from = self.presses.len();
-                    let control = self.paint_control(cx, &mut canvas, entry, span, selected);
-                    // what the list cuts off takes no press
-                    if !cx.original_look() {
-                        for (area, _) in &mut self.presses[from..] {
-                            *area = area.intersect(drawn);
-                        }
-                    }
-                    let role = if selected { ThemeRole::Title } else { ThemeRole::Text };
-                    let style = TextStyle { fg: canvas.color(role), bg: row_bg, bold: true };
-                    let room = (control - list.x - 3).max(0);
-                    let title = &self.sections[entry.section].items[entry.item].title;
-                    canvas.text_fit(list.x + 1, y, room, title, style);
-                    // a press on the row left of its control chooses it
-                    let row = Rect::new(list.x - 1, y, control - list.x, 1);
-                    self.under.push((row, Press::Choose(at)));
-                }
-                RowKind::Description(ref bytes) => {
-                    let setting = &self.sections[entry.section].items[entry.item];
-                    let line = setting.description.as_deref().map_or("", |d| &d[bytes.clone()]);
-                    let style = plain(canvas.color(ThemeRole::Dim), row_bg);
-                    canvas.text(list.x + 1, y, line, style);
-                    let row = Rect::new(list.x - 1, y, list.w + 1, 1);
-                    self.under.push((row, Press::Choose(at)));
-                }
-                RowKind::Gap => {}
-            }
+        let holds = |r: &Row| {
+            r.entry == selected && matches!(r.kind, RowKind::Choices(l) if Some(l) == value)
+        };
+        if let Some(row) = self.rows.iter().position(holds) {
+            self.scroll = self.scroll.clamp((row + 1).saturating_sub(height), row);
         }
     }
 }
@@ -750,39 +673,6 @@ fn pieces(
     canvas.text(x, y, line, style);
 }
 
-/// ‹ value › ending before `right`, the value at least a few columns wide; answers where it
-/// starts. Each arrow says whether it leads anywhere and what a press on it does.
-fn paint_cycler(
-    canvas: &mut Canvas<'_>,
-    presses: &mut Vec<(Rect, Press)>,
-    line: &mut String,
-    value: &str,
-    value_fg: Color,
-    (right, y): (i32, i32),
-    [(can_back, back), (can_forth, forth)]: [(bool, Press); 2],
-) -> i32 {
-    const LEAST: i32 = 4;
-    let track = canvas.color(ThemeRole::Faint);
-    let text = canvas.color(ThemeRole::Text);
-    let columns = width::of_text(value);
-    let wide = columns.max(LEAST);
-    // centred, the odd column before it
-    let before = if columns < LEAST { (LEAST - columns + 1) / 2 } else { 0 };
-    let x = right - (wide + 6);
-    let arrow = |can: bool| plain(if can { text } else { track }, track);
-    canvas.text(x, y, " ‹ ", arrow(can_back));
-    let style = TextStyle { fg: value_fg, bg: track, bold: true };
-    // at most three blanks to either side of the shortest values
-    const BLANKS: &str = "    ";
-    let blanks = |count: i32| &BLANKS[..usize::try_from(count).unwrap_or(0)];
-    let after = wide - before - columns;
-    pieces(canvas, line, x + 3, y, &[blanks(before), value, blanks(after)], style);
-    canvas.text(x + 3 + wide, y, " › ", arrow(can_forth));
-    presses.push((Rect::new(x, y, 3, 1), back));
-    presses.push((Rect::new(x + 3 + wide, y, 3, 1), forth));
-    x
-}
-
 impl<A: App> Styled for SettingsView<A> {}
 
 impl<A: App> Widget<A> for SettingsView<A> {
@@ -795,10 +685,17 @@ impl<A: App> Widget<A> for SettingsView<A> {
     fn mounted(&mut self, cx: &mut Cx<'_, A, SettingsEvent>) {
         let me = cx.ui.me();
         self.over = cx.ui.is_open(me);
+        // shown again, the page is owed its answer again
+        self.answered.set(false);
         cx.ui.focus(me);
     }
 
     fn detached(&mut self, cx: &mut Cx<'_, A, SettingsEvent>) {
+        if let Some(draft) = &self.draft
+            && !self.answered.replace(true)
+        {
+            cx.ui.hand_on((draft.cancel)());
+        }
         cx.ui.emit(SettingsEvent::Closed);
     }
 
@@ -820,13 +717,48 @@ impl<A: App> Widget<A> for SettingsView<A> {
         let me = cx.ui.me();
         let over = cx.ui.is_open(me);
         let chosen = self.chosen();
+        let original = cx.ui.overlay_settings().original_look;
+        // a value changed from the keys is one to see, wherever the wheel has gone
+        if !original && matches!(key.key, Key::Left | Key::Right | Key::Home | Key::End) {
+            self.follow = true;
+        }
         let page = isize::try_from((self.list.h / 3).max(1)).unwrap_or(1);
+        if self.draft.is_some() {
+            if key.ch == '\u{13}' || key.ctrl && (key.ch == 's' || key.base == 's') {
+                self.answer(cx, true);
+                return true;
+            }
+            match key.key {
+                // the list, then Save, then Cancel, and round
+                // the original's look draws no buttons to go to
+                Key::Tab | Key::BackTab if !original => {
+                    let at = self.foot.map_or(0, |b| b + 1);
+                    let back = key.key == Key::BackTab || key.shift;
+                    let next = if back { (at + 2) % 3 } else { (at + 1) % 3 };
+                    self.foot = next.checked_sub(1);
+                    return true;
+                }
+                Key::Left | Key::Right if self.foot.is_some() => {
+                    self.foot = Some(usize::from(key.key == Key::Right));
+                    return true;
+                }
+                Key::Enter | Key::Space if self.foot.is_some() => {
+                    self.answer(cx, self.foot == Some(0));
+                    return true;
+                }
+                Key::Escape => {}
+                // any other key goes back to the list
+                _ => self.foot = None,
+            }
+        }
         match key.key {
             Key::Escape => {
                 if !self.filter.is_empty() {
                     self.set_filter("");
                 } else if over {
                     cx.ui.close(me);
+                } else if self.draft.is_some() {
+                    self.answer(cx, false);
                 } else {
                     cx.ui.emit(SettingsEvent::Closed);
                 }
@@ -856,6 +788,18 @@ impl<A: App> Widget<A> for SettingsView<A> {
                 self.choose(self.shown.len().saturating_sub(1));
                 return true;
             }
+            Key::Home | Key::End => {
+                if let Some(entry) = chosen
+                    && let Control::List { options, get, set, .. } = &self.setting(entry).control
+                {
+                    let last = options.len().saturating_sub(1);
+                    let to = if key.key == Key::Home { 0 } else { last };
+                    if get(cx.app) != to {
+                        self.set(cx, entry, set(to));
+                    }
+                    return true;
+                }
+            }
             Key::Left | Key::Right => {
                 if let Some(entry) = chosen {
                     self.nudge(cx, entry, key.key == Key::Right);
@@ -870,7 +814,6 @@ impl<A: App> Widget<A> for SettingsView<A> {
             }
             // a space flips the chosen setting, unless a search is being typed: then it is text
             Key::Space => {
-                let original = cx.ui.overlay_settings().original_look;
                 let flips = chosen.filter(|&e| {
                     let flips = matches!(
                         self.setting(e).control,
@@ -921,14 +864,17 @@ impl<A: App> Widget<A> for SettingsView<A> {
         let over = cx.ui.is_open(me);
         let rect = cx.ui.rect();
         let (x, y) = (event.x - rect.x, event.y - rect.y);
+        let original = cx.ui.overlay_settings().original_look;
+        let relit = !original && self.point(x, y);
         match event.kind {
+            MouseKind::Motion if relit => cx.ui.repaint(),
             MouseKind::WheelUp | MouseKind::WheelDown if self.list.contains(x, y) => {
-                self.scroll = if event.kind == MouseKind::WheelDown {
-                    self.scroll + 3
-                } else {
-                    self.scroll.saturating_sub(3)
-                };
-                self.follow = false;
+                let down = event.kind == MouseKind::WheelDown;
+                if original || !self.scroll_list(y, down) {
+                    self.scroll =
+                        if down { self.scroll + 3 } else { self.scroll.saturating_sub(3) };
+                    self.follow = false;
+                }
                 cx.ui.repaint();
                 return true;
             }
@@ -937,6 +883,7 @@ impl<A: App> Widget<A> for SettingsView<A> {
                 let found =
                     self.presses.iter().rev().find(at).or_else(|| self.under.iter().find(at));
                 if let Some(&(_, press)) = found {
+                    self.foot = None;
                     self.pressed(cx, press);
                     cx.ui.repaint();
                 } else if over {
@@ -956,82 +903,10 @@ impl<A: App> Widget<A> for SettingsView<A> {
     fn paint(&mut self, cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
         self.presses.clear();
         self.under.clear();
-        let screen = canvas.bounds();
-        let b = if self.over { self.box_in(screen) } else { screen };
-        let bg = canvas.color(ThemeRole::PanelBg);
-        let text_fg = canvas.color(ThemeRole::Text);
-        fill(canvas, b, text_fg, bg);
-        let mut canvas = canvas.clipped(b);
-        let canvas = &mut canvas;
-        let border = canvas.color(ThemeRole::Border);
-        let mut inner = b;
-        if self.over {
-            canvas.frame_clipped(b, &BoxStyle::ROUNDED, Some(border), None, None);
-            let title = TextStyle { fg: canvas.color(ThemeRole::Title), bg, bold: true };
-            // short of the cross and the corner
-            let (kept, tail) = if cx.original_look() {
-                (&self.title[..], "")
-            } else {
-                text::ellipsized(&self.title, (b.w - 8).max(0))
-            };
-            pieces(canvas, &mut self.line, b.x + 2, b.y, &[" ", kept, tail, " "], title);
-            const CLOSE: &str = " × ";
-            let x = b.right() - 4;
-            canvas.text(x, b.y, CLOSE, plain(canvas.color(ThemeRole::Dim), bg));
-            self.presses.push((Rect::new(x, b.y, 3, 1), Press::Close));
-            inner = Rect::new(b.x + 1, b.y + 1, b.w - 2, b.h - 2);
-        }
-        if inner.w < 10 || inner.h < 4 {
-            return;
-        }
-
-        self.paint_search(canvas, inner, cx.original_look());
-        if self.over {
-            canvas.text(b.x, inner.y + 1, "├", plain(border, bg));
-            canvas.text(b.right() - 1, inner.y + 1, "┤", plain(border, bg));
-        }
-
-        self.selected = self.selected.min(self.shown.len().saturating_sub(1));
-        let body = Rect::new(inner.x, inner.y + 2, inner.w, inner.h - 2);
-        let mut left = 0;
-        if self.sections_width > 0 && inner.w > self.sections_width.saturating_add(30) {
-            left = self.sections_width;
-            self.paint_sections(canvas, body, left);
-            if self.over {
-                canvas.text(inner.x + left, inner.y + 1, "┬", plain(border, bg));
-                canvas.text(inner.x + left, b.bottom() - 1, "┴", plain(border, bg));
-            }
-            left += 1;
-        }
-
-        self.list = Rect::new(inner.x + left + 1, body.y, inner.w - left - 2, body.h);
-        if self.shown.is_empty() {
-            let style = plain(canvas.color(ThemeRole::Dim), bg);
-            let (x, y) = (self.list.x + 1, body.y + 1);
-            self.line.clear();
-            self.line.extend(["No settings match \"", &self.filter, "\""]);
-            let (kept, tail) = if cx.original_look() {
-                (&self.line[..], "")
-            } else {
-                text::ellipsized(&self.line, inner.right() - x)
-            };
-            canvas.text(x, y, kept, style);
-            if !tail.is_empty() {
-                canvas.text(x + width::of_text(kept), y, tail, style);
-            }
-            return;
-        }
-        self.paint_list(cx, canvas, self.list);
-
-        // where the list is, when it is longer than the view
-        let height = usize::try_from(body.h).unwrap_or(0);
-        if self.rows.len() > height {
-            let thumb = (height * height / self.rows.len()).max(1);
-            let top = (height - thumb) * self.scroll / (self.rows.len() - height);
-            let style = plain(canvas.color(ThemeRole::Faint), bg);
-            for y in top..top + thumb {
-                canvas.text(inner.right() - 1, body.y + y as i32, "▐", style);
-            }
+        if cx.original_look() {
+            self.paint_original(cx, canvas);
+        } else {
+            self.paint_port(cx, canvas);
         }
     }
 }

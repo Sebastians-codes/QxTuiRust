@@ -487,6 +487,32 @@ fn a_second_paint_finds_its_cells_and_a_theme_change_loses_them() {
 }
 
 #[test]
+fn a_ground_fills_what_is_left_to_the_terminal_and_a_theme_takes_its_place() {
+    let mut b = Bench::new(10, 3);
+    let root = b.ui.root(Container::column());
+    b.ui.add(root, b.probe('a').height(1));
+    let theme = |panel| {
+        let mut theme = Theme::MONO;
+        theme.panel_bg = panel;
+        theme
+    };
+    let grounds = |b: &mut Bench| {
+        b.frame();
+        // a cell the widget paints, and one nothing paints
+        [(0, 0), (0, 2)].map(|(x, y)| b.ui.screen().get(x, y).expect("there").bg)
+    };
+    let (paper, ink) = (crate::Color::palette(255), crate::Color::palette(233));
+    b.ui.set_theme(theme(paper));
+    assert_eq!(grounds(&mut b), [crate::Color::DEFAULT; 2], "off unless asked for");
+    b.ui.set_ground(Some(ThemeRole::PanelBg));
+    assert_eq!(grounds(&mut b), [paper; 2]);
+    b.ui.set_theme(theme(ink));
+    assert_eq!(grounds(&mut b), [ink; 2]);
+    b.ui.set_theme(theme(crate::Color::DEFAULT));
+    assert_eq!(grounds(&mut b), [crate::Color::DEFAULT; 2], "a see-through panel");
+}
+
+#[test]
 fn a_parents_repaint_loses_the_childs_cells_unless_it_survives_it() {
     let mut b = Bench::new(10, 3);
     let parent = b.ui.root(b.probe('p'));
