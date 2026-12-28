@@ -714,4 +714,5 @@ mod host;
 #[cfg(test)]
 mod loop_edges;
 mod loop_work;
+mod moves;
 mod remove_all;

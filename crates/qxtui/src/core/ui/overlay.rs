@@ -511,18 +511,21 @@ impl<A: App> Ui<A> {
         Some(layer.focus_before)
     }
 
-    /// Closes what the widgets that left had opened.
-    pub(super) fn close_orphans(&mut self) {
+    /// Closes what widgets that are gone had opened, and with `left`, what it and the
+    /// widgets under it had, as they go off the screen. Only those: an overlay opened by a
+    /// widget that was off the screen already stays until that one is destroyed.
+    pub(super) fn close_orphans(&mut self, left: Option<u32>) {
         loop {
+            let gone = |owner: WidgetId| self.store.find(owner).is_none();
+            let leaves = |owner| left.is_some_and(|top| self.store.within(owner, top));
             let orphan = self
                 .overlays
                 .layers
                 .iter()
-                .find(|layer| layer.owner.is_some_and(|owner| !self.is_mounted(owner)))
+                .find(|layer| layer.owner.is_some_and(|owner| gone(owner) || leaves(owner)))
                 .map(|layer| self.store.id(layer.root));
             // a hidden one stays while its opener is only off the screen
             let orphan = orphan.or_else(|| {
-                let gone = |owner: WidgetId| self.store.find(owner).is_none();
                 let hidden = self.overlays.hidden.iter();
                 hidden.filter(|h| h.1.is_some_and(gone)).map(|h| h.0).next()
             });
