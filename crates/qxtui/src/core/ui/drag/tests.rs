@@ -8,6 +8,7 @@ use crate::core::canvas::Canvas;
 use crate::core::ui::hosted::AppHost;
 use crate::core::{Cx, Flags, Styled, View, Widget};
 use crate::geom::Size;
+use crate::render;
 use crate::terminal::{HeadlessTerminal, Key, KeyEvent, MouseKind};
 use crate::widgets::Container;
 
@@ -223,6 +224,60 @@ fn the_ghost_says_how_many_more_come_with_it() {
     let screen = rig.ui.screen();
     let row: String = (0..20).map(|x| screen.get(x, 1).expect("on screen").ch()).collect();
     assert!(row.contains(" +10 "), "{row:?}");
+}
+
+/// Underlined words, each with its line's colour, one a row.
+struct Words(Vec<(&'static str, Color)>);
+
+impl Styled for Words {}
+
+impl Widget<Quiet> for Words {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, Quiet>, canvas: &mut Canvas<'_>) {
+        for (y, &(word, line)) in (0..).zip(&self.0) {
+            canvas.text(0, y, word, TextStyle::default());
+            for x in 0..word.len() as i32 {
+                canvas.cell(x, y).expect("inside").set_style(render::Style::UNDERLINE);
+            }
+            canvas.underline(0, y, word.len() as i32, line);
+        }
+    }
+}
+
+#[test]
+fn a_lifted_item_keeps_the_colour_of_its_underline_and_takes_no_other() {
+    const RED: Color = Color::rgb(255, 0, 0);
+    const BLUE: Color = Color::rgb(0, 0, 255);
+    const NONE: Color = Color::DEFAULT;
+    let mut ui = Ui::<Quiet>::new(12, 5);
+    ui.set_overlay_settings(OverlaySettings { animate: false, ..ui.overlay_settings() });
+    let rows = [("red", RED), ("plain", NONE), ("a blue one", BLUE), ("another", NONE)];
+    let words = ui.root(Words(rows.to_vec()));
+    ui.frame(&mut Quiet, &mut Vec::new());
+    let line = |ui: &Ui<Quiet>, y| [1, 2, 3].map(|x| ui.screen().underline(x, y));
+    for (from, color) in [(0, RED), (1, NONE), (2, BLUE)] {
+        let area = Rect::new(0, from, 3, 1);
+        let lift = Some(Lift { area, grab: Point::new(0, 0) });
+        let data = DragData { payload: Box::new(()), label: String::new(), count: 1, lift };
+        assert!(ui.begin_drag(words, data, Point::new(1, from)));
+        // over a blue line, over one of the text's colour, over nothing, and back
+        for y in [2, 3, 4, 2] {
+            let (px, py, shift, ctrl, alt) = (-1, -1, false, false, false);
+            let kind = MouseKind::Motion;
+            let event = MouseEvent { x: 1, y, button: 0, kind, px, py, shift, ctrl, alt };
+            ui.dispatch_mouse(&mut Quiet, &event);
+            ui.frame(&mut Quiet, &mut Vec::new());
+            let shown = [1, 2, 3].map(|x| ui.screen().get(x, y).unwrap());
+            let word: String = shown.iter().map(Cell::ch).collect();
+            assert_eq!(word, rows[from as usize].0[..3], "row {from} over {y}");
+            assert!(shown.iter().all(|cell| cell.style() == render::Style::UNDERLINE));
+            assert_eq!(line(&ui, y), [color; 3], "row {from} over {y}");
+        }
+        ui.cancel_drag();
+        ui.frame(&mut Quiet, &mut Vec::new());
+        assert_eq!(line(&ui, 2), [BLUE; 3]);
+    }
 }
 
 impl Rig {

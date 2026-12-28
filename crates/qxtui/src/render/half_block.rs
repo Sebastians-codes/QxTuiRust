@@ -111,7 +111,7 @@ mod tests {
             s.set_pixel(px, py, Color::palette(color));
         }
         s.draw(&mut buf);
-        *buf.get(x, 1).expect("a cell")
+        buf.get(x, 1).expect("a cell")
     }
 
     #[test]

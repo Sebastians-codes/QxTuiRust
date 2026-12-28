@@ -139,7 +139,7 @@ mod tests {
         paint(&mut part, rect, clip, &held, BG);
         for (x, y) in (0..4).flat_map(|y| (0..9).map(move |x| (x, y))) {
             let blank = Cell::default();
-            let want = if clip.contains(x, y) { whole.get(x, y).unwrap() } else { &blank };
+            let want = if clip.contains(x, y) { whole.get(x, y).unwrap() } else { blank };
             assert_eq!(part.get(x, y).unwrap(), want, "{x} {y}");
         }
     }

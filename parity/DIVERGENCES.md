@@ -633,7 +633,9 @@ selected throughout, wider than the fault needs; flat trees cover several.
   brings nothing back. Tests: `closing_a_folder_takes_what_it_hides_out_of_the_selection`,
   `a_folder_that_hides_all_of_the_selection_is_selected_instead`. Agreed by the overseer.
 - **A node that goes away** hands the cursor, and the anchor, to its next sibling, else the one
-  before, else its parent. Test:
+  before, else its parent, and is no longer selected. In the C# its row stays selected, so
+  whatever node comes into that row is drawn selected, on the selection's background. A script
+  whose reload takes the selected node away selects the first row again. Test:
   `a_node_that_goes_hands_the_cursor_to_the_next_then_the_one_before_then_its_parent`. Agreed by the overseer.
 - **The mark on what a selected folder holds** is there when the folder is scrolled above the
   view, and under a selected folder inside a selected folder. The C# drops it in both. Test:

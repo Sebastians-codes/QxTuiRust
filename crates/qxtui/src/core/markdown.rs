@@ -111,7 +111,7 @@ mod tests {
     }
 
     fn cell(buffer: &CellBuffer, x: i32, y: i32) -> Cell {
-        *buffer.get(x, y).expect("in the buffer")
+        buffer.get(x, y).expect("in the buffer")
     }
 
     #[test]

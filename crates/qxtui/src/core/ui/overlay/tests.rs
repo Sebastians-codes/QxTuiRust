@@ -323,6 +323,47 @@ fn the_screen_behind_a_dimming_modal_goes_on_painting_and_stays_faint() {
     assert_eq!((rig.ch(0, 0), rig.fg(0, 0)), ('T', dim));
 }
 
+/// A word with a line in a colour of its own under it.
+struct Lined;
+
+impl Styled for Lined {}
+
+impl Widget<Shell> for Lined {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, Shell>, canvas: &mut Canvas<'_>) {
+        for x in 0..3 {
+            if let Some(at) = canvas.cell(x, 0) {
+                *at = Cell::new('u', Color::DEFAULT, Color::DEFAULT).styled(CellStyle::UNDERLINE);
+            }
+        }
+        canvas.underline(0, 0, 3, Color::rgb(200, 0, 0));
+    }
+}
+
+#[test]
+fn a_dimming_modal_fades_an_underlines_own_colour_once_and_gives_it_back() {
+    let (mut rig, _) = Rig::new(30, 12);
+    let under = rig.under;
+    let word = rig.ui.add(under, Lined);
+    let style = rig.ui.style_mut(word).unwrap();
+    (style.width, style.height) = (Some(3), Some(1));
+    let line = |rig: &Rig| [2, 3].map(|x| rig.ui.screen().underline(x, 0));
+    let bright = Color::rgb(200, 0, 0);
+    rig.frame();
+    assert_eq!(line(&rig), [bright, Color::DEFAULT]);
+    let modal = rig.open(Modal::new("t").line("x"));
+    let faint = bright.faded(rig.ui.theme().fade_into(), 0.5);
+    for _ in 0..3 {
+        rig.frame();
+        assert_eq!(line(&rig), [faint, Color::DEFAULT]);
+        rig.ui.invalidate(word);
+    }
+    rig.ui.close(modal);
+    rig.frame();
+    assert_eq!(line(&rig), [bright, Color::DEFAULT]);
+}
+
 #[test]
 fn the_screen_beside_a_floating_box_goes_on_painting_and_stays_under_it() {
     let (mut rig, base) = Rig::new(30, 12);

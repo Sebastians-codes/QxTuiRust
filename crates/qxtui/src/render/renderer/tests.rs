@@ -251,13 +251,23 @@ fn a_run_of_text_ends_where_the_underline_colour_changes() {
     let mut r = renderer(6, 1);
     let mut b = CellBuffer::new(6, 1);
     let lined = plain_cell('a', ink(1), ink(2)).styled(Style::UNDERLINE);
-    for x in 0..6 {
-        let mut cell = lined;
-        cell.underline = ink(3 + u8::from(x >= 3));
-        put(&mut b, x, 0, cell);
-    }
+    fill(&mut b, 0, 0, 6, 1, lined);
+    b.set_underline(Rect::new(0, 0, 3, 1), ink(3));
+    b.set_underline(Rect::new(3, 0, 3, 1), ink(4));
     let drawn = frame(&mut r, &mut b);
     assert!(drawn.contains("58;5;3maaa\x1b[58;5;4maaa"), "{drawn:?}");
+}
+
+#[test]
+fn a_repeated_cell_ends_where_the_underline_colour_changes() {
+    let mut r = renderer(20, 1);
+    r.use_rep = true;
+    let mut b = CellBuffer::new(20, 1);
+    fill(&mut b, 0, 0, 20, 1, plain_cell('a', ink(1), ink(2)).styled(Style::UNDERLINE));
+    b.set_underline(Rect::new(0, 0, 10, 1), ink(3));
+    b.set_underline(Rect::new(10, 0, 10, 1), ink(4));
+    let drawn = frame(&mut r, &mut b);
+    assert!(drawn.contains("58;5;3ma\x1b[9b\x1b[58;5;4ma\x1b[9b"), "{drawn:?}");
 }
 
 #[test]
@@ -320,11 +330,10 @@ fn an_underlines_colour_is_sent_once_and_only_where_a_line_is_drawn() {
     let mut back = CellBuffer::new(20, 2);
     let mut r = Renderer::new(20, 2);
     for (x, ch) in "abcd".chars().enumerate() {
-        let mut cell =
-            plain_cell(ch, NONE, NONE).styled(Style::UNDERLINE.with(Style::CURLY_UNDERLINE));
-        cell.underline = Color::rgb(240, 60, 60);
-        put(&mut back, x as i32, 0, cell);
+        let wavy = Style::UNDERLINE.with(Style::CURLY_UNDERLINE);
+        put(&mut back, x as i32, 0, plain_cell(ch, NONE, NONE).styled(wavy));
     }
+    back.set_underline(Rect::new(0, 0, 4, 1), Color::rgb(240, 60, 60));
     put(&mut back, 5, 0, plain_cell('e', NONE, NONE));
     put(&mut back, 7, 0, plain_cell('f', NONE, NONE).styled(Style::UNDERLINE));
     let s = frame(&mut r, &mut back);
@@ -668,21 +677,30 @@ fn the_diff_finds_exactly_the_cells_that_changed() {
     let mut r = renderer(w, h);
     let mut back = CellBuffer::new(w, h);
     frame(&mut r, &mut back);
-    let mut last = back.cells().to_vec();
+    let look = |b: &CellBuffer| -> Vec<(Cell, Color)> {
+        let at = |i: usize| (i as i32 % w, i as i32 / w);
+        let line = |i| b.underline(at(i).0, at(i).1);
+        b.cells().iter().enumerate().map(|(i, &cell)| (cell, line(i))).collect()
+    };
+    let mut last = look(&back);
     for _ in 0..200 {
         for _ in 0..rng.below(40) {
-            let i = rng.below((w * h) as u32) as usize;
-            let cell = &mut back.cells_mut()[i];
+            let (x, y) = (rng.below(w as u32) as i32, rng.below(h as u32) as i32);
+            let cell = back.get_mut(x, y).expect("inside");
             match rng.below(4) {
                 0 => cell.set_ch(char::from(b'a' + rng.below(26) as u8)),
                 1 => cell.fg = ink(rng.below(8) as u8),
                 2 => cell.set_style(Style::from_bits(cell.style().bits() ^ Style::BOLD.bits())),
-                _ => cell.underline = ink(rng.below(3) as u8),
+                _ => {
+                    let color = [NONE, ink(0), ink(1)][rng.below(3) as usize];
+                    back.set_underline(Rect::new(x, y, 1 + rng.below(4) as i32, 1), color);
+                }
             }
         }
-        let expected = back.cells().iter().zip(&last).filter(|(a, b)| a != b).count();
+        let new = look(&back);
+        let expected = new.iter().zip(&last).filter(|(a, b)| a != b).count();
         assert_eq!(render(&mut r, &mut back).1.dirty_cells, expected);
-        last = back.cells().to_vec();
+        last = new;
     }
 }
 
@@ -1185,6 +1203,25 @@ fn a_frame_taken_back_leaves_what_was_there_to_compare_with_again_and_again() {
     frame(&mut alone, &mut c);
     text(&mut c, 0, 0, "fires", NONE, NONE);
     assert_eq!(sent[2], frame(&mut alone, &mut c));
+}
+
+#[test]
+fn a_frame_taken_back_takes_its_underline_colours_back() {
+    let mut r = renderer(6, 1);
+    let mut b = CellBuffer::new(6, 1);
+    fill(&mut b, 0, 0, 6, 1, plain_cell('a', NONE, NONE).styled(Style::UNDERLINE));
+    b.set_underline(Rect::new(0, 0, 6, 1), ink(3));
+    frame(&mut r, &mut b);
+    r.hold();
+    b.set_underline(Rect::new(0, 0, 6, 1), ink(4));
+    let lost = frame(&mut r, &mut b);
+    assert!(lost.contains("58;5;4maaaaaa"), "{lost:?}");
+    r.undo();
+    assert_eq!(frame(&mut r, &mut b), lost);
+    r.undo();
+    // nothing to send: the terminal still shows the first colour
+    b.set_underline(Rect::new(0, 0, 6, 1), ink(3));
+    assert_eq!(frame(&mut r, &mut b), "");
 }
 
 #[test]

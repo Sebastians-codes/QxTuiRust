@@ -13,6 +13,7 @@ pub mod grapheme;
 pub mod half_block;
 pub mod image;
 pub mod key_hints;
+mod lines;
 mod marks;
 pub mod pacer;
 mod pool;
