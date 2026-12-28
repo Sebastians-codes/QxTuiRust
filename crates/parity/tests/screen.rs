@@ -2825,13 +2825,30 @@ impl Gen {
 
     /// The lines of a page's sections, and the titles of its settings.
     fn page(&mut self) -> (String, Vec<String>) {
-        const OPTIONS: &[&str] = &["a", "b", "On", "Off", "Top", "Bottom", "é", "", "A longer one"];
+        // no value under four columns whose UTF-16 units are not its columns: the original pads by
+        // the units (parity/DIVERGENCES.md)
+        const OPTIONS: &[&str] = &[
+            "a",
+            "b",
+            "On",
+            "Off",
+            "Top",
+            "Bottom",
+            "é",
+            "",
+            "A longer one",
+            "中文版本",
+            // wider than a narrow list
+            "the first of two rather long options",
+        ];
         let (mut parts, mut titles) = (Vec::new(), Vec::new());
         for _ in 0..self.rng.below(4) {
             parts.push(format!("={}", self.phrase(2)));
             let count = if self.rng.one_in(8) { 14 } else { self.rng.below(5) };
             for _ in 0..count {
-                let title = self.phrase(3);
+                // some too long for their row
+                let most = if self.rng.one_in(8) { 9 } else { 3 };
+                let title = self.phrase(most);
                 let description = if self.rng.one_in(3) { String::new() } else { self.phrase(14) };
                 let keywords = if self.rng.one_in(4) { self.phrase(2) } else { String::new() };
                 let head = format!("{title};{description};{keywords}");
@@ -2862,7 +2879,8 @@ impl Gen {
         (parts.join("|"), titles)
     }
 
-    fn page_step(&mut self, id: usize, titles: &[String], right: i32) -> String {
+    /// `tall` says that the search holds a character of more than one UTF-16 unit.
+    fn page_step(&mut self, id: usize, titles: &[String], right: i32, tall: &mut bool) -> String {
         const KEYS: &[&str] = &[
             "\x1b[A",
             "\x1b[B",
@@ -2891,7 +2909,12 @@ impl Gen {
         ];
         match self.rng.below(16) {
             0..=6 => {
-                let key = self.rng.pick(KEYS);
+                let mut key = self.rng.pick(KEYS);
+                // the original takes one UTF-16 unit of such a search, not the character
+                // (parity/DIVERGENCES.md)
+                if *tall && *key == "\x7f" {
+                    key = &"a";
+                }
                 Self::said(key) + "\nframe"
             }
             7..=11 => {
@@ -2914,7 +2937,12 @@ impl Gen {
                 }
             }
             12 => {
-                let filter = if self.rng.one_in(4) { String::new() } else { self.phrase(2) };
+                let mut filter = if self.rng.one_in(4) { String::new() } else { self.phrase(2) };
+                // characters of more than one UTF-16 unit, which only Backspace treats apart
+                *tall = self.rng.one_in(6);
+                if *tall {
+                    filter += self.rng.pick(&["e\u{301}", "👍", "👍🏽"]);
+                }
                 format!("sfilter {id} {}\nframe", Script::quote(&filter))
             }
             13 => {
@@ -2955,17 +2983,19 @@ fn settings_pages_look_and_answer_as_the_csharp_ones_do() {
         let most_wide = g.rng.pick(&[104, 104, 104, 60, 40, 12]).to_owned();
         let most_high = g.rng.pick(&[40, 40, 20, 10, 3]).to_owned();
         let side = g.rng.pick(&[22, 22, 22, 0, 8, 40]).to_owned();
-        let title = g.phrase(2);
+        let most = if g.rng.one_in(6) { 12 } else { 2 };
+        let title = g.phrase(most);
         script.push(format!(
             "settings 1 {parent} {grow} {most_wide} {most_high} {side} {} {}",
             Script::quote(&title),
             Script::quote(&spec)
         ));
         script.push("frame");
+        let mut tall = false;
         for _ in 0..20 {
             // the box's right edge, where it is over the screen
             let wide = if parent < 0 { most_wide.min(g.size.0 - 4) } else { g.size.0 };
-            let lines = g.page_step(1, &titles, (g.size.0 + wide) / 2);
+            let lines = g.page_step(1, &titles, (g.size.0 + wide) / 2, &mut tall);
             for line in lines.split('\n') {
                 script.push(line);
                 if line.starts_with("input ") {

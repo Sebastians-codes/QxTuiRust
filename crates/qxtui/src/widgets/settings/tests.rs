@@ -306,6 +306,35 @@ fn typing_searches_and_esc_clears_then_closes() {
 }
 
 #[test]
+fn backspace_takes_one_character_as_drawn_out_of_the_search() {
+    let mut rig = Rig::new();
+    rig.send("ae\u{301}👍🏽".as_bytes());
+    rig.send(b"\x7f");
+    assert_eq!(rig.page().filter(), "ae\u{301}");
+    rig.send(b"\x7f");
+    assert_eq!(rig.page().filter(), "a");
+}
+
+#[test]
+fn a_short_value_is_centred_by_the_columns_it_fills() {
+    let size = Setting::choice(
+        "Size",
+        ["an option too long for segments", "你"],
+        |a: &Editor| a.status,
+        Msg::Status,
+    );
+    let rig = Rig::open(
+        100,
+        30,
+        SettingsView::new("Settings", vec![SettingsSection::new("Editor", vec![size])]),
+    );
+    let (_, y) = rig.at("‹");
+    // two columns in a room of four: one blank to either side, the row holding a second
+    // blank for the wide character's other half
+    assert!(rig.row(y).contains("‹  你   ›"), "{:?}", rig.row(y));
+}
+
+#[test]
 fn every_word_must_be_found_in_any_case() {
     let mut rig = Rig::new();
     // a number takes no space of its own, so it goes into the search
@@ -383,4 +412,57 @@ fn a_page_in_a_layout_fills_its_place_and_stays_on_esc() {
     rig.send(ESCAPE);
     assert_eq!(rig.app.closed, 1);
     assert!(rig.shows("Search settings"));
+}
+
+#[test]
+fn space_is_search_text_while_the_search_holds_some() {
+    let mut rig = Rig::new();
+    assert!(rig.shows("Space toggle  Esc close"));
+    rig.send(b"word wrap");
+    assert!(!rig.app.wrap);
+    assert_eq!(rig.page().filter(), "word wrap");
+    assert!(rig.shows("Enter toggle  Esc clear"));
+    rig.send(b"\r");
+    assert!(rig.app.wrap);
+}
+
+#[test]
+fn a_press_beside_the_list_changes_nothing_of_it() {
+    let options = ["the first of two rather long options", "and the other one, just as long"];
+    let font = Setting::choice("Font", options, |a: &Editor| a.status, Msg::Status);
+    let page = SettingsView::new("Settings", vec![SettingsSection::new("Editor", vec![font])]);
+    let mut rig = Rig::open(64, 20, page);
+    let (_, y) = rig.at("›");
+    let (border, _) = rig.at("┬");
+    // the control, cut off, begins left of the list
+    for x in 0..=border {
+        rig.click((x, y));
+        assert_eq!(rig.app.status, 1, "a press at {x}");
+    }
+}
+
+#[test]
+fn an_arrow_brings_a_number_from_outside_its_range_inside() {
+    let mut rig = Rig::new();
+    for (from, arrow, to) in [(-500, "›", 100), (-500, "‹", 100), (5000, "›", 2000)] {
+        rig.app.delay = from;
+        rig.frame();
+        let (_, y) = rig.at("ms");
+        let row = rig.row(y);
+        let x = row.chars().take_while(|&c| c.to_string() != arrow).count() as i32;
+        rig.click((x, y));
+        assert_eq!(rig.app.delay, to, "from {from} by {arrow}");
+    }
+}
+
+#[test]
+fn what_is_too_long_is_cut_inside_the_box() {
+    let title = "a title much too long for the box it stands on";
+    let mut rig = Rig::open(40, 20, SettingsView::new(title, sections()));
+    let (_, top) = rig.at("×");
+    assert!(rig.row(top).trim_end().ends_with("…  × ╮"), "{:?}", rig.row(top));
+    rig.send(b"nothing is called anything like this at all");
+    let (_, y) = rig.at("No settings match");
+    assert!(rig.row(y).trim_end().ends_with("…│"), "{:?}", rig.row(y));
+    assert!(rig.shows("…▏"));
 }

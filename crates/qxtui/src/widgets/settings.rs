@@ -7,13 +7,15 @@ use crate::core::canvas::Canvas;
 use crate::core::theme::ThemeRole;
 use crate::core::{App, Cx, Flags, Styled, View, Widget};
 use crate::render::frame::BoxStyle;
-use crate::render::{Cell, TextStyle, chars, text, width, wrap};
+use crate::render::{Cell, TextStyle, chars, grapheme, text, width, wrap};
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
 use crate::{Color, Rect};
 
 /// Dark text on the accent background.
 const DARK: Color = Color::palette(232);
 const HINT: &str = "↑↓ move  ←→ change  Space toggle  Esc close";
+/// What the keys do while the search holds text, in as many columns.
+const SEARCH_HINT: &str = "↑↓ move  ←→ change  Enter toggle  Esc clear";
 
 type Get<A, T> = Box<dyn Fn(&A) -> T>;
 type Set<A, T> = Box<dyn Fn(T) -> <A as App>::Msg>;
@@ -401,7 +403,10 @@ impl<A: App> SettingsView<A> {
                     }
                 }
             }
-            // an arrow stops at its bound, and never brings a value from outside back inside
+            // as the arrow keys: from outside the range it goes inside
+            Press::Step(entry, up) if !cx.ui.overlay_settings().original_look => {
+                self.nudge(cx, entry, up);
+            }
             Press::Step(entry, up) => {
                 if let Control::Number { min, max, step, get, set, .. } =
                     &self.setting(entry).control
@@ -475,12 +480,13 @@ impl<A: App> SettingsView<A> {
         }
     }
 
-    fn paint_search(&self, canvas: &mut Canvas<'_>, inner: Rect) {
+    fn paint_search(&self, canvas: &mut Canvas<'_>, inner: Rect, original: bool) {
         let (bg, border) = (canvas.color(ThemeRole::PanelBg), canvas.color(ThemeRole::Border));
         let Rect { x, y, w, .. } = inner;
-        let hint = width::of_text(HINT);
-        let show_hint = w - hint > 30;
         let typed = !self.filter.is_empty();
+        let says = if typed && !original { SEARCH_HINT } else { HINT };
+        let hint = width::of_text(says);
+        let show_hint = w - hint > 30;
         let mark = if typed { ThemeRole::Accent } else { ThemeRole::Dim };
         canvas.text(x + 1, y, "⌕", plain(canvas.color(mark), bg));
         if typed {
@@ -491,7 +497,12 @@ impl<A: App> SettingsView<A> {
             if !tail.is_empty() {
                 canvas.text(x + 3 + width::of_text(kept), y, tail, style);
             }
-            let caret = x + 3 + width::of_text(&self.filter);
+            let before = if original {
+                width::of_text(&self.filter)
+            } else {
+                width::of_text(kept) + width::of_text(tail)
+            };
+            let caret = x + 3 + before;
             if caret < x + w {
                 canvas.text(caret, y, "▏", plain(canvas.color(ThemeRole::Accent), bg));
             }
@@ -499,7 +510,7 @@ impl<A: App> SettingsView<A> {
             canvas.text(x + 3, y, "Search settings", plain(canvas.color(ThemeRole::Faint), bg));
         }
         if show_hint {
-            canvas.text(x + w - hint - 1, y, HINT, plain(canvas.color(ThemeRole::Faint), bg));
+            canvas.text(x + w - hint - 1, y, says, plain(canvas.color(ThemeRole::Faint), bg));
         }
         for x in x..x + w {
             canvas.text(x, y + 1, "─", plain(border, bg));
@@ -647,7 +658,8 @@ impl<A: App> SettingsView<A> {
         self.lay_rows(list.w);
         self.keep_in_view(height);
         self.scroll = self.scroll.min(self.rows.len().saturating_sub(height));
-        let mut canvas = canvas.clipped(Rect::new(list.x - 1, list.y, list.w + 2, list.h));
+        let drawn = Rect::new(list.x - 1, list.y, list.w + 2, list.h);
+        let mut canvas = canvas.clipped(drawn);
         let end = self.rows.len().min(self.scroll + height);
         for r in self.scroll..end {
             let y = list.y + (r - self.scroll) as i32;
@@ -670,7 +682,14 @@ impl<A: App> SettingsView<A> {
                 }
                 RowKind::Title => {
                     let span = Rect::new(list.x - 1, y, list.w, 1);
+                    let from = self.presses.len();
                     let control = self.paint_control(cx, &mut canvas, entry, span, selected);
+                    // what the list cuts off takes no press
+                    if !cx.original_look() {
+                        for (area, _) in &mut self.presses[from..] {
+                            *area = area.intersect(drawn);
+                        }
+                    }
                     let role = if selected { ThemeRole::Title } else { ThemeRole::Text };
                     let style = TextStyle { fg: canvas.color(role), bg: row_bg, bold: true };
                     let room = (control - list.x - 3).max(0);
@@ -849,14 +868,15 @@ impl<A: App> Widget<A> for SettingsView<A> {
                 }
                 return true;
             }
-            // a space flips the chosen setting; after a word it may also be part of the search
+            // a space flips the chosen setting, unless a search is being typed: then it is text
             Key::Space => {
+                let original = cx.ui.overlay_settings().original_look;
                 let flips = chosen.filter(|&e| {
                     let flips = matches!(
                         self.setting(e).control,
                         Control::Toggle { .. } | Control::Action { .. }
                     );
-                    self.filter.is_empty() || flips && !self.filter.ends_with(' ')
+                    self.filter.is_empty() || original && flips && !self.filter.ends_with(' ')
                 });
                 if let Some(entry) = flips {
                     self.activate(cx, entry);
@@ -870,7 +890,13 @@ impl<A: App> Widget<A> for SettingsView<A> {
                         let end = shorter.trim_end().len();
                         shorter.truncate(shorter[..end].rfind(' ').map_or(0, |i| i + 1));
                     } else {
-                        shorter.pop();
+                        // one character as drawn, as a text field takes
+                        let (mut end, mut last) = (0, 0);
+                        while end < shorter.len() {
+                            last = end;
+                            end += grapheme::first(&shorter[end..]);
+                        }
+                        shorter.truncate(last);
                     }
                     self.set_filter(shorter);
                 }
@@ -942,7 +968,13 @@ impl<A: App> Widget<A> for SettingsView<A> {
         if self.over {
             canvas.frame_clipped(b, &BoxStyle::ROUNDED, Some(border), None, None);
             let title = TextStyle { fg: canvas.color(ThemeRole::Title), bg, bold: true };
-            pieces(canvas, &mut self.line, b.x + 2, b.y, &[" ", &self.title, " "], title);
+            // short of the cross and the corner
+            let (kept, tail) = if cx.original_look() {
+                (&self.title[..], "")
+            } else {
+                text::ellipsized(&self.title, (b.w - 8).max(0))
+            };
+            pieces(canvas, &mut self.line, b.x + 2, b.y, &[" ", kept, tail, " "], title);
             const CLOSE: &str = " × ";
             let x = b.right() - 4;
             canvas.text(x, b.y, CLOSE, plain(canvas.color(ThemeRole::Dim), bg));
@@ -953,7 +985,7 @@ impl<A: App> Widget<A> for SettingsView<A> {
             return;
         }
 
-        self.paint_search(canvas, inner);
+        self.paint_search(canvas, inner, cx.original_look());
         if self.over {
             canvas.text(b.x, inner.y + 1, "├", plain(border, bg));
             canvas.text(b.right() - 1, inner.y + 1, "┤", plain(border, bg));
@@ -976,8 +1008,17 @@ impl<A: App> Widget<A> for SettingsView<A> {
         if self.shown.is_empty() {
             let style = plain(canvas.color(ThemeRole::Dim), bg);
             let (x, y) = (self.list.x + 1, body.y + 1);
-            let parts = ["No settings match \"", &self.filter, "\""];
-            pieces(canvas, &mut self.line, x, y, &parts, style);
+            self.line.clear();
+            self.line.extend(["No settings match \"", &self.filter, "\""]);
+            let (kept, tail) = if cx.original_look() {
+                (&self.line[..], "")
+            } else {
+                text::ellipsized(&self.line, inner.right() - x)
+            };
+            canvas.text(x, y, kept, style);
+            if !tail.is_empty() {
+                canvas.text(x + width::of_text(kept), y, tail, style);
+            }
             return;
         }
         self.paint_list(cx, canvas, self.list);
