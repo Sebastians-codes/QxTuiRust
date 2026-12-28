@@ -11,6 +11,8 @@ use crate::{Color, Point};
 pub struct Overlay {
     /// Nothing below is painted while it is open: it hides or dims the whole screen.
     pub blocks_base: bool,
+    /// What lies below it, beside its box, is faded and stays in sight.
+    pub dims: bool,
     /// A press beside its box closes it and does nothing else.
     pub outside_closes: bool,
     /// It casts a shadow, where the app has shadows on.
@@ -25,6 +27,7 @@ impl Default for Overlay {
     fn default() -> Self {
         Self {
             blocks_base: false,
+            dims: false,
             outside_closes: false,
             shadow: true,
             animates: true,
@@ -44,6 +47,11 @@ pub struct OverlaySettings {
     pub shadows: bool,
     /// Boxes keep to the top of the screen, for an app that draws in a band of the terminal.
     pub at_top: bool,
+    /// Overlays without the solid ground, the fading backdrop and the roomier modal, and a
+    /// right drag counted step by step, for the
+    /// scripts that compare the screen with a program that has none of them.
+    #[doc(hidden)]
+    pub original_look: bool,
 }
 
 impl Default for OverlaySettings {
@@ -54,6 +62,7 @@ impl Default for OverlaySettings {
             exit: Duration::from_millis(140),
             shadows: false,
             at_top: false,
+            original_look: false,
         }
     }
 }
@@ -81,6 +90,33 @@ struct Layer {
     end: usize,
     /// In front of the ghost of the drag with this serial.
     over_drag: Option<u32>,
+    /// Tells it from another that had its root and its place.
+    serial: u64,
+    /// Rows its buffer had written before the marks were last taken: what has to be blanked
+    /// when the buffer is used again.
+    written: Vec<bool>,
+}
+
+impl Layer {
+    /// Its buffer, with every row it ever wrote marked.
+    fn into_buf(mut self) -> CellBuffer {
+        for (y, _) in self.written.iter().enumerate().filter(|(_, written)| **written) {
+            self.buf.mark_row(y as i32);
+        }
+        self.buf
+    }
+}
+
+/// How a layer is laid: with the rows that were written, all its cells on the screen follow
+/// from.
+#[derive(PartialEq)]
+struct Placed {
+    serial: u64,
+    /// What of its buffer is shown, `None` while it has painted nothing.
+    rect: Option<Rect>,
+    within: Rect,
+    shadow: bool,
+    fades: bool,
 }
 
 /// What travels with the pointer during a drag: an overlay as the others are, but one that
@@ -98,6 +134,8 @@ struct DragLayer {
 struct Ghost {
     buf: CellBuffer,
     rects: Vec<Rect>,
+    /// What of the screen stands on the overlays' ground.
+    boxed: Rect,
     shadow: bool,
     closed: Duration,
     from: f32,
@@ -117,6 +155,12 @@ pub(super) struct Overlays {
     live: bool,
     /// Rows the overlays covered in the last frame.
     rows: Vec<bool>,
+    /// The layers as the last frame laid them.
+    laid: Vec<Placed>,
+    /// The last frame also showed a ghost or what a drag carries, which `laid` says
+    /// nothing of.
+    passing: bool,
+    layers_opened: u64,
     /// The layers or what they cover changed, whether or not a widget painted.
     pub(super) changed: bool,
     /// A box or a body moved: the overlays are to be laid out, whatever the base needs.
@@ -125,6 +169,8 @@ pub(super) struct Overlays {
     pub(super) hidden: Vec<(WidgetId, Option<WidgetId>)>,
     // kept for their capacity
     rects: Vec<Rect>,
+    placing: Vec<Placed>,
+    changed_rows: Vec<bool>,
     /// Buffers of layers that left, for the ones to come: a screen of cells is too much to
     /// allocate each time something opens.
     spare: Vec<CellBuffer>,
@@ -152,6 +198,12 @@ impl Overlays {
         if self.spare.len() < 2 {
             self.spare.push(buf);
         }
+    }
+
+    /// For what the look of a layer follows from beside its cells and how it lies: the
+    /// next frame is composed whole.
+    pub(super) fn lay_again(&mut self) {
+        self.laid.clear();
     }
 
     /// Where the overlays start in the paint order, when they were laid out on their own.
@@ -208,6 +260,7 @@ impl Overlays {
     pub(super) fn resize(&mut self, size: Size) {
         for layer in &mut self.layers {
             layer.buf.resize(size.w, size.h, false);
+            layer.written.clear();
         }
         self.ghosts.clear();
         if let Some(drag) = &mut self.drag {
@@ -351,6 +404,8 @@ impl<A: App> Ui<A> {
     pub fn set_overlay_settings(&mut self, settings: OverlaySettings) {
         self.overlays.settings = settings;
         self.store.overlays_at_top = settings.at_top;
+        self.store.original_look = settings.original_look;
+        self.overlays.lay_again();
         self.overlays.changed = true;
         self.needs_layout = true;
     }
@@ -413,7 +468,10 @@ impl<A: App> Ui<A> {
         let what = self.overlay_of(index);
         let animates = self.overlays.settings.animate && what.animates;
         let buf = self.overlays.blank(size);
+        self.overlays.layers_opened += 1;
         self.overlays.layers.push(Layer {
+            serial: self.overlays.layers_opened,
+            written: Vec::new(),
             root: index,
             what,
             owner: owner.filter(|&o| self.store.find(o).is_some()),
@@ -471,7 +529,9 @@ impl<A: App> Ui<A> {
         let shadow = self.shadows_under(&rects);
         let from = if layer.opened.take().is_some() { layer.reveal } else { 1.0 };
         let closed = self.timers.clock.now();
-        let ghost = Ghost { buf: layer.buf, rects, shadow, closed, from, reveal: from };
+        // the ghost of a drag is all box
+        let boxed = Rect::new(0, 0, self.size.w, self.size.h);
+        let ghost = Ghost { buf: layer.buf, rects, boxed, shadow, closed, from, reveal: from };
         self.overlays.ghosts.push(ghost);
     }
 
@@ -490,39 +550,46 @@ impl<A: App> Ui<A> {
         let shadow = rects.as_ref().is_some_and(|rects| self.casts_shadow(slot, rects));
         let is_tip = self.is_tip(slot);
         let layer = self.overlays.layers.remove(at);
+        let focus_before = layer.focus_before;
+        let from = if layer.opened.is_some() { layer.reveal } else { 1.0 };
+        let boxed = layer.boxed.unwrap_or(Rect::new(0, 0, self.size.w, self.size.h));
+        let buf = layer.into_buf();
         if let Some(rects) = rects {
             // it folds shut from wherever it had got to
-            let from = if layer.opened.is_some() { layer.reveal } else { 1.0 };
             self.overlays.ghosts.push(Ghost {
-                buf: layer.buf,
+                buf,
                 rects,
+                boxed,
                 shadow,
                 closed: self.timers.clock.now(),
                 from,
                 reveal: from,
             });
         } else {
-            self.overlays.keep(layer.buf);
+            self.overlays.keep(buf);
         }
         self.overlays.changed = true;
         if !is_tip {
             self.reset_hover();
         }
-        Some(layer.focus_before)
+        Some(focus_before)
     }
 
-    /// Closes what the widgets that left had opened.
-    pub(super) fn close_orphans(&mut self) {
+    /// Closes what widgets that are gone had opened, and with `left`, what it and the
+    /// widgets under it had, as they go off the screen. Only those: an overlay opened by a
+    /// widget that was off the screen already stays until that one is destroyed.
+    pub(super) fn close_orphans(&mut self, left: Option<u32>) {
         loop {
+            let gone = |owner: WidgetId| self.store.find(owner).is_none();
+            let leaves = |owner| left.is_some_and(|top| self.store.within(owner, top));
             let orphan = self
                 .overlays
                 .layers
                 .iter()
-                .find(|layer| layer.owner.is_some_and(|owner| !self.is_mounted(owner)))
+                .find(|layer| layer.owner.is_some_and(|owner| gone(owner) || leaves(owner)))
                 .map(|layer| self.store.id(layer.root));
             // a hidden one stays while its opener is only off the screen
             let orphan = orphan.or_else(|| {
-                let gone = |owner: WidgetId| self.store.find(owner).is_none();
                 let hidden = self.overlays.hidden.iter();
                 hidden.filter(|h| h.1.is_some_and(gone)).map(|h| h.0).next()
             });
@@ -531,7 +598,7 @@ impl<A: App> Ui<A> {
         }
     }
 
-    fn is_mounted(&self, id: WidgetId) -> bool {
+    pub(super) fn is_mounted(&self, id: WidgetId) -> bool {
         self.store.find(id).is_some_and(|i| self.store.slots[i].flags & MOUNTED != 0)
     }
 
@@ -556,7 +623,12 @@ impl<A: App> Ui<A> {
     /// Whether an overlay hides the screen below it.
     pub(super) fn base_blocked(&self) -> bool {
         let mut layers = 0..self.overlays.len();
-        layers.any(|i| self.overlay_of(self.overlays.root(i)).blocks_base)
+        layers.any(|i| self.hides_below(self.overlays.root(i)))
+    }
+
+    fn hides_below(&self, slot: u32) -> bool {
+        let what = self.overlay_of(slot);
+        what.blocks_base || what.dims && self.overlays.settings.original_look
     }
 
     /// The cells an overlay's layer shows, from the box of its last frame.
@@ -574,7 +646,7 @@ impl<A: App> Ui<A> {
         if !layer.arranged {
             return;
         }
-        if self.overlay_of(slot).blocks_base {
+        if self.hides_below(slot) {
             rects.push(screen);
             return;
         }
@@ -633,9 +705,9 @@ impl<A: App> Ui<A> {
     }
 
     /// Puts together the cells to send: nothing to do while the base's own are those, else
-    /// the base with the overlays laid over it. Only the rows that can differ are redone.
-    /// `changed`: whether the overlays may look different from the last frame's.
-    pub(super) fn compose_layers(&mut self, changed: bool) {
+    /// the base with the overlays laid over it. Only the rows that can differ are redone:
+    /// those the base or a layer wrote, while the layers lie as they did.
+    pub(super) fn compose_layers(&mut self) {
         let Ui { overlays, base, size, .. } = self;
         if overlays.layers.is_empty() && overlays.ghosts.is_empty() && overlays.drag.is_none() {
             if std::mem::take(&mut overlays.live) {
@@ -661,31 +733,39 @@ impl<A: App> Ui<A> {
             back.resize(size.w, size.h, false);
             overlays.live = false;
         }
-        overlays.rows.resize(size.h as usize, false);
-        // a ghost under a drag is painted as it is laid, so only without one is it known to
-        // be as it was
-        let apart = overlays.live
-            && !changed
-            && overlays.drag.is_none()
-            && overlays
-                .rows
-                .iter()
-                .zip(base.row_dirty())
-                .all(|(&covered, &dirty)| !(covered && dirty));
-        if apart {
-            // what changed lies beside the overlays: they are still on the last frame's cells
-            for y in 0..size.h as usize {
-                if base.row_dirty()[y] {
-                    back.copy_row(base, y);
-                    back.mark_row(y as i32);
-                }
+        let height = size.h as usize;
+        overlays.rows.resize(height, false);
+
+        let mut placing = std::mem::take(&mut self.overlays.placing);
+        self.place_layers(&mut placing);
+        let Ui { overlays, base, .. } = self;
+        let passing = !overlays.ghosts.is_empty() || overlays.drag.is_some();
+        let same = overlays.live && !passing && !overlays.passing && overlays.laid == placing;
+        overlays.placing = std::mem::replace(&mut overlays.laid, placing);
+        overlays.passing = passing;
+
+        // taken back to the base: the rows written and, unless the layers lie as they did,
+        // those they covered
+        let mut changed = std::mem::take(&mut overlays.changed_rows);
+        changed.clear();
+        changed.extend_from_slice(base.row_dirty());
+        for layer in &mut overlays.layers {
+            layer.written.resize(height, false);
+            let rows = changed.iter_mut().zip(&mut layer.written);
+            for ((changed, written), &dirty) in rows.zip(layer.buf.row_dirty()) {
+                *changed |= dirty;
+                *written |= dirty;
             }
-            base.clear_dirty();
-            return;
+            layer.buf.clear_dirty();
         }
-        // taken back to the base: the rows it painted and the rows overlays covered
-        for y in 0..size.h as usize {
-            if !overlays.live || base.row_dirty()[y] || overlays.rows[y] {
+        let back = overlays.back.as_mut().expect("made above");
+        for (y, &written) in changed.iter().enumerate() {
+            let redone = if same {
+                written
+            } else {
+                !overlays.live || base.row_dirty()[y] || overlays.rows[y]
+            };
+            if redone {
                 back.copy_row(base, y);
                 if overlays.live || base.row_dirty()[y] {
                     back.mark_row(y as i32);
@@ -694,20 +774,59 @@ impl<A: App> Ui<A> {
         }
         overlays.live = true;
         base.clear_dirty();
-        self.lay_over();
+        if same {
+            let mut at = 0;
+            while at < height {
+                let run = changed[at..].iter().take_while(|&&changed| changed).count();
+                if run > 0 {
+                    self.lay_over(Rect::new(0, at as i32, self.size.w, run as i32));
+                }
+                at += run + 1;
+            }
+        } else {
+            self.overlays.rows.fill(false);
+            self.lay_over(Rect::new(0, 0, self.size.w, self.size.h));
+        }
+        self.overlays.changed_rows = changed;
     }
 
-    /// Ghosts first, then the overlays from the bottom, each narrowed to how far it is open
-    /// and casting its shadow first.
-    fn lay_over(&mut self) {
+    fn place_layers(&mut self, placing: &mut Vec<Placed>) {
+        placing.clear();
+        let original = self.overlays.settings.original_look;
+        let mut rects = std::mem::take(&mut self.overlays.rects);
+        for at in 0..self.overlays.len() {
+            let slot = self.overlays.root(at);
+            rects.clear();
+            self.add_painted_rects(slot, &mut rects);
+            let shadow = self.casts_shadow(slot, &rects);
+            let fades = !original && !rects.is_empty() && self.overlay_of(slot).dims;
+            let layer = &self.overlays.layers[at];
+            placing.push(Placed {
+                serial: layer.serial,
+                rect: rects.first().map(|&rect| reveal(rect, layer.reveal)),
+                within: layer.boxed.unwrap_or(Rect::new(0, 0, self.size.w, self.size.h)),
+                shadow,
+                fades,
+            });
+        }
+        self.overlays.rects = rects;
+    }
+
+    /// Ghosts first, then the overlays from the bottom, each narrowed to how far it is open,
+    /// fading what is below and casting its shadow first. Writes within `band` only.
+    fn lay_over(&mut self, band: Rect) {
         let Some(mut back) = self.overlays.back.take() else { return };
-        self.overlays.rows.fill(false);
         let mut rows = std::mem::take(&mut self.overlays.rows);
         let mut rects = std::mem::take(&mut self.overlays.rects);
+        let original = self.overlays.settings.original_look;
+        back.set_clip(band);
+        let theme = &self.store.theme;
+        let ground = if original { Color::DEFAULT } else { theme.overlay_ground() };
         for ghost in &self.overlays.ghosts {
             for &rect in &ghost.rects {
-                let shade = ghost.shadow.then_some(&self.store.theme);
-                lay(&mut back, &ghost.buf, reveal(rect, ghost.reveal), shade, &mut rows);
+                let shade = ghost.shadow.then_some(Shade { theme, original });
+                let on = Ground { color: ground, within: ghost.boxed };
+                lay(&mut back, &ghost.buf, reveal(rect, ghost.reveal), band, shade, on, &mut rows);
             }
         }
         let mut drag = self.overlays.drag.take();
@@ -718,21 +837,21 @@ impl<A: App> Ui<A> {
             if at == under.unwrap_or(self.overlays.len())
                 && let Some(layer) = &mut drag
             {
-                self.lay_drag(layer, &mut back, &mut rects, &mut rows);
+                self.lay_drag(layer, &mut back, band, &mut rects, &mut rows);
             }
-            if at == self.overlays.len() {
-                break;
+            let Some(placed) = self.overlays.laid.get(at) else { break };
+            let theme = &self.store.theme;
+            if placed.fades {
+                fade(&mut back, band, theme);
+                rows.fill(true);
             }
-            let slot = self.overlays.root(at);
-            rects.clear();
-            self.add_painted_rects(slot, &mut rects);
-            let shadow = self.casts_shadow(slot, &rects);
-            let layer = &self.overlays.layers[at];
-            for &rect in &rects {
-                let shade = shadow.then_some(&self.store.theme);
-                lay(&mut back, &layer.buf, reveal(rect, layer.reveal), shade, &mut rows);
+            if let Some(rect) = placed.rect {
+                let shade = placed.shadow.then_some(Shade { theme, original });
+                let on = Ground { color: ground, within: placed.within };
+                lay(&mut back, &self.overlays.layers[at].buf, rect, band, shade, on, &mut rows);
             }
         }
+        back.reset_clip();
         self.overlays.drag = drag;
         self.overlays.back = Some(back);
         self.overlays.rows = rows;
@@ -743,6 +862,7 @@ impl<A: App> Ui<A> {
         &self,
         layer: &mut DragLayer,
         back: &mut CellBuffer,
+        band: Rect,
         rects: &mut Vec<Rect>,
         rows: &mut [bool],
     ) {
@@ -750,20 +870,39 @@ impl<A: App> Ui<A> {
         rects.clear();
         self.paint_drag_ghost(drag, &mut layer.buf, rects, &mut layer.line);
         let shadow = self.shadows_under(rects);
+        let original = self.overlays.settings.original_look;
+        let theme = &self.store.theme;
+        let color = if original { Color::DEFAULT } else { theme.overlay_ground() };
         for &rect in rects.iter() {
-            let shade = shadow.then_some(&self.store.theme);
-            lay(back, &layer.buf, reveal(rect, layer.reveal), shade, rows);
+            let shade = shadow.then_some(Shade { theme, original });
+            let on = Ground { color, within: rect };
+            lay(back, &layer.buf, reveal(rect, layer.reveal), band, shade, on, rows);
         }
     }
 }
 
-/// Lays `rect` of `src` over `dst`, with a shadow below it when there is a theme to take it
-/// from, and notes the rows written.
+/// Where a default background means `color`; no colour, nowhere.
+#[derive(Clone, Copy)]
+struct Ground {
+    color: Color,
+    within: Rect,
+}
+
+#[derive(Clone, Copy)]
+struct Shade<'a> {
+    theme: &'a Theme,
+    original: bool,
+}
+
+/// Lays `rect` of `src` over `dst`, on its ground and with a shadow below it, and notes the
+/// rows written. `band` is `dst`'s clip, which a blit does not keep to by itself.
 fn lay(
     dst: &mut CellBuffer,
     src: &CellBuffer,
     rect: Rect,
-    shadow: Option<&Theme>,
+    band: Rect,
+    shadow: Option<Shade<'_>>,
+    on: Ground,
     rows: &mut [bool],
 ) {
     if rect.w <= 0 || rect.h <= 0 {
@@ -775,12 +914,71 @@ fn lay(
             rows[y as usize] = true;
         }
     };
-    if let Some(theme) = shadow {
-        shade(dst, rect, theme);
+    if let Some(shadow) = shadow {
+        shade(dst, rect, shadow);
         touched(rect.y + 1, rect.bottom() + 1);
     }
-    dst.blit_from(src, rect);
+    dst.blit_from(src, rect.intersect(band));
+    ground(dst, rect.intersect(on.within), on.color);
     touched(rect.y, rect.bottom());
+}
+
+fn ground(dst: &mut CellBuffer, area: Rect, color: Color) {
+    if color.is_default() {
+        return;
+    }
+    for y in area.y.max(0)..area.bottom().min(dst.height()) {
+        for x in area.x.max(0)..area.right().min(dst.width()) {
+            if let Some(cell) = dst.get_mut(x, y)
+                && cell.bg.is_default()
+            {
+                cell.bg = color;
+            }
+        }
+    }
+}
+
+/// Makes the rows of `band` faint: text and coloured grounds fade, a default ground stays the
+/// terminal's own, as nothing darkens what shows through it.
+fn fade(dst: &mut CellBuffer, band: Rect, theme: &Theme) {
+    let into = theme.fade_into();
+    let ink = theme.dim;
+    // cells come in runs of one look, so a colour is worked out once a run
+    let memo = |last: &mut (Color, Color), color: Color| {
+        if last.0 != color {
+            *last = (color, color.faded(into, 0.5));
+        }
+        last.1
+    };
+    let mut fgs = (Color::DEFAULT, Color::DEFAULT);
+    let mut bgs = (Color::DEFAULT, Color::DEFAULT);
+    for y in band.y..band.bottom() {
+        for x in 0..dst.width() {
+            let Some(cell) = dst.get_mut(x, y) else { continue };
+            // a picture cannot be made faint, and left bright it would not be behind
+            if cell.place().is_some() {
+                *cell = Cell::new(' ', Color::DEFAULT, cell.bg);
+            }
+            cell.bg = memo(&mut bgs, cell.bg);
+            let blank = cell.ch() == ' ' && !cell.is_pad() && cell.style() == CellStyle::NONE;
+            if blank {
+                continue;
+            }
+            if !cell.fg.is_default() {
+                cell.fg = memo(&mut fgs, cell.fg);
+            } else if !ink.is_default() {
+                cell.fg = ink;
+            } else {
+                cell.set_style(cell.style().with(CellStyle::FAINT));
+            }
+            cell.set_style(cell.style().without(CellStyle::BOLD));
+            let line = dst.underline(x, y);
+            if !line.is_default() {
+                dst.set_underline(Rect::new(x, y, 1, 1), line.faded(into, 0.5));
+            }
+        }
+        dst.mark_row(y);
+    }
 }
 
 /// Cells are tall: two columns read as one row's depth.
@@ -788,30 +986,30 @@ const SHADOW_W: i32 = 2;
 
 /// Darkens what is below a rect's lower right edge: a strip down its right side and one row
 /// along its bottom.
-fn shade(dst: &mut CellBuffer, r: Rect, theme: &Theme) {
+fn shade(dst: &mut CellBuffer, r: Rect, Shade { theme, original }: Shade<'_>) {
     let (right, bottom) = (r.right(), r.bottom());
     if theme.shadow_style == ShadowStyle::Soft {
         let shade = theme.shadow.unwrap_or(Color::rgb(0, 0, 0));
         for y in r.y + 1..bottom {
-            soft(dst, right, y, '▌', shade);
+            soft(dst, right, y, '▌', shade, original);
         }
         for x in r.x + 1..right {
-            soft(dst, x, bottom, '▀', shade);
+            soft(dst, x, bottom, '▀', shade, original);
         }
-        soft(dst, right, bottom, '▘', shade);
+        soft(dst, right, bottom, '▘', shade, original);
         return;
     }
     for y in r.y + 1..=bottom {
         for k in 0..SHADOW_W {
-            darken(dst, right + k, y, theme.shadow);
+            darken(dst, right + k, y, theme.shadow, original);
         }
     }
     for x in r.x + SHADOW_W..right {
-        darken(dst, x, bottom, theme.shadow);
+        darken(dst, x, bottom, theme.shadow, original);
     }
 }
 
-fn darken(dst: &mut CellBuffer, x: i32, y: i32, tint: Option<Color>) {
+fn darken(dst: &mut CellBuffer, x: i32, y: i32, tint: Option<Color>, original: bool) {
     let Some(cell) = dst.get_mut(x, y) else { return };
     // a picture's cells name it by their colour: darkening would name another
     if cell.place().is_some() {
@@ -824,11 +1022,18 @@ fn darken(dst: &mut CellBuffer, x: i32, y: i32, tint: Option<Color>) {
             cell.fg = toward(cell.fg, shadow);
         }
     } else {
+        // on the terminal's own background no shadow shows, so darkening what stands there
+        // would only spoil stray characters
+        if cell.bg.is_default() && !original {
+            return;
+        }
         // the terminal's own background stays: it may be see-through, and black would punch
         // a block through it
         for color in [&mut cell.bg, &mut cell.fg] {
             if !color.is_default() {
-                *color = halved(*color);
+                // a palette colour gone to black would take the text on it along
+                *color =
+                    if original { halved(*color) } else { color.faded(Color::rgb(0, 0, 0), 0.5) };
             }
         }
     }
@@ -837,7 +1042,7 @@ fn darken(dst: &mut CellBuffer, x: i32, y: i32, tint: Option<Color>) {
 
 /// A soft shadow's cell: a blank one takes the half block in the shadow's colour, one with
 /// text keeps it, a little dimmer.
-fn soft(dst: &mut CellBuffer, x: i32, y: i32, edge: char, shade: Color) {
+fn soft(dst: &mut CellBuffer, x: i32, y: i32, edge: char, shade: Color, original: bool) {
     let Some(cell) = dst.get_mut(x, y) else { return };
     if cell.place().is_some() {
         return;
@@ -849,6 +1054,9 @@ fn soft(dst: &mut CellBuffer, x: i32, y: i32, edge: char, shade: Color) {
         cell.fg = fg;
         cell.set_style(CellStyle::default());
     } else {
+        if cell.bg.is_default() && !original {
+            return;
+        }
         if mixes(cell.fg) {
             cell.fg = Color::mix(cell.fg, shade, 0.35);
         }

@@ -1,7 +1,6 @@
-# Shared pictures for terminals
+# Zemes: shared pictures for terminals
 
-Version 1, **draft**: nothing implements it yet, and anything here may still change. `framelink` is
-a working name.
+Version 1, **draft**: anything here may still change.
 
 A program in a terminal shows pictures, video or a game without sending pixels through the
 terminal's text stream. The terminal makes a few buffers and hands them to the program; the program
@@ -25,7 +24,7 @@ This text is enough to implement either side, together with the "Unicode placeho
 | `FENCE` | takes a frame the card is still drawing (§5.3) | |
 | `PACE` | says when to draw the next frame (§5.4) | |
 | `ENCODED` | takes a still picture as a PNG file (§5.5) | |
-| `CELLS` | takes changed text cells (annex A) | |
+| `CELLS` | takes a program's whole screen as cells (annex A) | |
 
 A terminal with only the needed part is a complete one. It needs no graphics card and no particular
 graphics library.
@@ -38,13 +37,13 @@ It decides by the terminal's answers only, never by the terminal's name or versi
 The program asks through the terminal with XTGETTCAP, the name in hexadecimal:
 
 ```
-ESC P + q 6672616d656c696e6b ESC \            "framelink"
+ESC P + q 7a656d6573 ESC \            "zemes"
 ```
 
 A terminal that has the protocol answers with name and value in hexadecimal, separated by `=`:
 
 ```
-ESC P 1 + r 6672616d656c696e6b = <value> ESC \
+ESC P 1 + r 7a656d6573 = <value> ESC \
 ```
 
 (The spaces are for reading; none are sent.) Before it is turned into hexadecimal, the value is
@@ -82,7 +81,9 @@ one packet, and buffers travel as descriptors beside it (`SCM_RIGHTS`). Other sy
   the other runs as the same user (`SO_PEERCRED`).
 - The program speaks first, with `Hello` and the token. The terminal answers `Hello`, or `End` and
   hangs up.
-- **T4.** Nothing before a good `Hello` may cost the terminal more than reading one message.
+- **T4.** Until a good `Hello` the terminal only reads, one message at a time, and keeps nothing
+  of them. It skips messages it doesn't know, as everywhere, and SHOULD hang up when no `Hello`
+  has come within a second.
 - **P5.** Until `Hello` has come, and for good if it hasn't within a second, the program uses its
   other ways.
 
@@ -102,7 +103,11 @@ process never needs this.
 - **T5.** A terminal MUST NOT let two of its processes read the same connection: they would take
   each other's messages.
 - **T6.** A terminal that will only take pictures after a `Move` sets `ELSEWHERE` in its first
-  `Hello`. It then MUST send `Move`, or `Hidden` for picture 0 while nobody looks, or `End`.
+  `Hello`. It then MUST send `Move`, or `Hidden` for picture 0 while nobody looks, or `End`. The
+  limits in that `Hello` are 0 and say nothing: the one behind the `Move` has them.
+- When a moved connection hangs up and the first is still open, the part that drew is gone, not the
+  screen. The program waits for the next word on the first one (`Move`, `Hidden` or `End`), and uses
+  another way if none has come within a second.
 
 Several windows on one screen are the terminal's own affair. The program sees one: a buffer is free
 when the last window is done with it, and the next frame is wanted when any window wants it.
@@ -182,9 +187,10 @@ Sent again with a new generation when the size or anything else changes.
 | 32 | 8 | when the program began the frame, in nanoseconds (§5.4); 0: not said |
 | 40 | 4 | n: rectangles that follow, 0 to 16 |
 | 44 | 4 | zero |
-| 48 | 16 n | what changed since the frame sent before: x, y, width, height, 4 bytes each. None: all of it |
+| 48 | 16 n | what changed since the frame sent before: x, y, width, height, 4 bytes each. None: all of it (T14) |
 
-**`Drop`, 0x0004**, 16 bytes: the picture is over, its buffers and its last frame can go.
+**`Drop`, 0x0004**, 16 bytes: the picture is over, its buffers and its last frame can go. A picture
+told later under the same number is a new one, its generations and frames start anew.
 
 | Offset | Size | |
 |---|---|---|
@@ -206,7 +212,7 @@ Sent again with a new generation when the size or anything else changes.
 | 32 | 4 | how many pictures at a time |
 | 36 | 4 | what kind of number the card below is; 0: not said |
 | 40 | 8 | the card that shows the pictures (§5.2) |
-| 48 | 4 | the number of this connection (annex A) |
+| 48 | 4 | zero |
 | 52 | 4 | n: formats that follow, beyond the two of §4.4 |
 | 56 | 4 n | the formats |
 
@@ -334,10 +340,14 @@ to the terminal, `Free` gives it back.
   a larger ring to get around it.
 - **T13.** `Ready` for a generation older than the current one (§4.2), or for one that `Gone` took
   back, is ignored: the two crossed, and its buffers went with it. `Ready` for the current one
-  counts, also while a newer `Picture` waits for its answer. `Ready` for a buffer that doesn't exist
-  or isn't the program's is answered with `End`.
+  counts, also while a newer `Picture` waits for its answer. What can't come from two messages
+  crossing is answered with `End`, why 4: `Ready` for a picture the terminal wasn't told of, for a
+  generation newer than the current one, for a buffer that doesn't exist or isn't the program's, or
+  with a frame number not larger than the last; `Picture` with the number 0, a width or height of 0,
+  or a generation not larger than the last one asked for.
 - **T14.** Rectangles are a hint. One that reaches outside the picture makes the whole frame count
-  as changed.
+  as changed. So does being the first frame of a generation, whatever it says: there is none before
+  it that its rectangles could be told against, and a program SHOULD name none.
 - **T15.** When a new generation becomes current, the terminal shows the last frame of the old one,
   scaled into the same cells, until the first of the new one is done. Nothing flickers.
 - **T16.** No picture may hold up another one, or the terminal's text, keys and other screens. That
@@ -462,68 +472,210 @@ program                                     terminal
   hangs up
 ```
 
-## Annex A. Changed cells (`CELLS`), a sketch
+## Annex A. The screen in shared memory (`CELLS`)
 
-Not part of version 1 until it is shown to be worth it. It is written down so that it needs no
-second protocol: the same connection, ring and words, for a program that already knows which cells
-of its screen changed. It then needn't write them as escape codes for the terminal to parse again.
+An optional part, like `CARD`: on when both `Hello`s have it. A trial program drew with it; its
+numbers stand in PICTURES.md, §7. No terminal has it yet.
 
-Two things differ from pictures. Cells belong to the terminal's *screen*, so they go to whoever
-keeps that, and over the first connection, never a moved one. And a frame of cells holds only what
-changed, so none may be passed over: T11 doesn't apply, and a program without a free buffer waits
-with its next frame.
+A program that knows which cells of its screen changed writes them as escape codes, and the terminal
+parses them, stores them and compares them once more. Here the program's screen lies in the ring
+itself: it paints into one buffer, says which runs of cells changed, and whoever draws hands just
+those to the graphics card.
 
-**`Cells`, 0x0005**, 24 bytes: generation (offset 8), columns (12), rows (16), buffers wanted (20),
-4 bytes each. The terminal answers `Buffers` or `Refused` with picture 0; the buffers are kind 4,
-memory as in §5.1, each large enough for every cell of that size.
+It is a picture made of cells. Every buffer holds the **whole** screen, so a frame may be passed
+over, and whoever in the terminal wants to read the screen finds all of it there. All messages use
+picture 0.
 
-**The mark.** There is no `Ready`. The program writes the frame and then puts a mark into its
-ordinary output:
+- **P16.** Only for a program that has the alternate screen on (`ESC [ ? 1049 h`), and only while it
+  has. Lines for the history are printed.
+- **T29.** The terminal gives cells only to a program whose own terminal is this screen's pty. With
+  `script`, a recorder or a multiplexer in between, the text has to go through them.
+- **T30.** What it shows MUST be what it shows for the same cells printed: fonts and their
+  fallbacks, ligatures, lines, selection, links, search, placeholder cells (§6). A terminal that
+  can't leaves `CELLS` out of its `Hello`.
+- **P17.** The other way stays complete: whatever a program shows here it can also print, and the
+  screen is then the same.
 
-```
-ESC _ framelink;<connection>;<generation>;<buffer>;<frame> ESC \
-```
+### A.1 Which connection
 
-in decimal, the connection's number from the terminal's `Hello`. The frame takes effect where the
-mark stands, between the output before it and the output after it, also when some of that comes from
-another program on the same screen. `Free` comes over the connection.
+What a screen *is* belongs to the part of the terminal that keeps it, what it *looks like* now to
+the part that draws (§3.1).
 
-**A frame in its buffer:**
+- **The first connection** carries `Cells`, `Buffers`, `Refused`, `Gone` and `Drop`. The part behind
+  it makes the buffers and hands them on to whoever draws. So a window that ends, or another that
+  comes, costs no buffer.
+- **`Frame` and `Free`** go over the connection the last `Move` brought; without one, or after it
+  hung up, over the first.
+- **T35.** A terminal with `CELLS` MUST take frames on the first connection too, also with
+  `ELSEWHERE`. With nobody to draw it notes which buffer is the newest and frees the others.
+- **P22.** When the connection for frames changes, every buffer is the program's again. It sends its
+  newest screen there as a new frame of which all changed.
+- `Hidden` for picture 0 speaks of pictures only. A screen nobody looks at may still be read, by a
+  search or another program, so frames go on.
+- **P23.** A program MUST NOT leave its connections open to the programs it starts (close-on-exec):
+  the terminal would not see it end.
+
+### A.2 Messages
+
+**`Cells`, 0x0005**, 32 bytes: "give me buffers for my screen". Again, with a new generation, when
+the size changes.
 
 | Offset | Size | |
 |---|---|---|
-| 0 | 4 | r: how many runs |
-| 4 | 4 | c: how many cells, all runs together |
-| 8 | 4 | t: bytes of text |
-| 12 | 4 | zero |
-| 16 | 8 r | the runs: row, first column, number of cells, zero, 2 bytes each |
-| 16 + 8 r | 24 c | the cells of the first run, of the second, and so on |
-| behind that | t | text: entries of a length (2 bytes) and that many bytes of UTF-8 |
+| 8 | 4 | generation, as in `Picture` |
+| 12 | 4 | columns |
+| 16 | 4 | rows |
+| 20 | 4 | buffers wanted; 0: as the terminal likes |
+| 24 | 8 | zero |
 
-**A cell:**
+The answer is `Buffers` or `Refused`. In `Buffers`, kind is 4, width and height are columns and
+rows, format is 1 (the cell of A.4), stride is at least 12 bytes a column. There are 2 to 7 buffers
+(with one there would be no whole frame while the program writes the next, and none to free),
+and one more descriptor than buffers is attached: the last is the store of texts (A.4), and its size
+follows at offset 64, 8 bytes. All of it is memory as in §5.1.
+
+**`Frame`, 0x0006**, 64 bytes and 16 for each move. It takes the place of `Ready`.
 
 | Offset | Size | |
 |---|---|---|
-| 0 | 4 | a Unicode scalar value; or, with the highest bit set, where in the text the cell's characters are |
-| 4 | 4 | text colour: highest byte 0 the default, 1 a palette index, 2 red, green, blue |
-| 8 | 4 | background, the same |
-| 12 | 4 | underline colour, the same |
-| 16 | 2 | bold 1, faint 2, italic 4, blink 8, reverse 16, hidden 32, struck out 64, line above 128; 32768 a picture's cell: offset 0 holds its row (upper 2 bytes) and column, offset 4 the picture's id |
-| 18 | 1 | underline: 0 none, 1 single, 2 double, 3 curly, 4 dotted, 5 dashed |
-| 19 | 1 | columns: 1, 2, or 0 for the right half of a wide one |
-| 20 | 4 | hyperlink: 0 none, otherwise 1 more than where in the text its address is |
+| 8 | 4 | generation |
+| 12 | 4 | buffer |
+| 16 | 8 | frame: 1 or more, larger each time |
+| 24 | 8 | when the program began it (§5.4); 0: not said |
+| 32 | 4 | how many runs stand in the buffer |
+| 36 | 4 | flags: 1 all of the screen changed, and there are no runs |
+| 40 | 4 | the cursor's column |
+| 44 | 4 | the cursor's row |
+| 48 | 4 | 1 the cursor shows, in the shape set by escape code; 0 it doesn't |
+| 52 | 4 | n: moves that follow, 0 to 64 |
+| 56 | 8 | zero |
+| 64 | 16 n | moves: first row, how many rows, by how many up (signed; below 0: down), zero, 4 bytes each |
 
-- The terminal copies the frame, checks it and applies it whole or not at all. A bad one is answered
-  with `Gone`, and the program sends its whole screen again as escape codes.
-- The cells land in the active screen as if they had been printed there: selection, search, resizing
-  and whatever reads the screen know no difference. The cursor, the colours set for printing and the
-  modes stay as they are, and nothing reaches the history: lines for that are printed.
-- What lies outside the screen is cut off. Half of a wide character left over becomes a blank.
-- A program that dies while it writes a frame leaves no mark, so nothing of it shows. If it dies
-  behind the mark, the frame is whole: the terminal keeps the buffers of a closed connection until
-  it has read the output that was already on its way.
-- The terminal gives cells only to a program whose own terminal is this screen's pty. With `script`,
-  a recorder or a multiplexer in between, the text has to go through them.
+`Free`, `Next`, `Gone` and `Drop` as for pictures.
+
+### A.3 A frame
+
+| In the buffer, at | Size | |
+|---|---|---|
+| 0 | 8 | the frame's number; 0 while the program writes here |
+| *offset* from `Buffers` | rows x stride | the cells |
+| behind the cells | rows x columns x 8 | the second plane (A.4) |
+| behind that | 8 a run | runs: row, first column, how many columns, zero, 2 bytes each |
+
+There is room for at least four runs a row. A program with more joins neighbours: a run may hold
+cells that didn't change.
+
+- **P18.** Before it touches a buffer, the program sets the number there to 0; when cells and runs
+  are written, it sets the frame's number, and then sends `Frame`. One processor MUST see these in
+  that order when another wrote them (release and acquire).
+- **P19.** Moves are taken first, in their order. A move turns its rows round: what leaves at one
+  end comes in at the other. The runs then cover every cell that differs from the frame sent before.
+  The first frame of a generation says that all of it changed.
+- **T31.** A frame passed over still counts: its moves and runs are taken before its buffer is free,
+  or the next one is drawn whole.
+- **T32.** Runs and moves are copied, then cut to the screen's size; no value in a cell may lead out
+  of a table. The same for a text in the store, whose length and bytes may change while they are read:
+  the length is copied once and cut to the store's end, the bytes are copied, and only the copy is
+  looked at for being UTF-8. A program that breaks P10 garbles its own screen and nothing else.
+- **T33.** Frames MUST NOT pass through the part of the terminal that reads other screens' text.
+  What they cost there would hold those up.
+
+**Reading the screen** without the program's help, for a copy, a search, a new window: take the
+buffer with the larger number, copy the rows wanted, look at the number again. If it changed, once
+more from the start. After a few times in vain the terminal keeps the next `Free` back until it has
+read; for a few milliseconds, not longer.
+
+### A.4 A cell
+
+12 bytes, three numbers of 4.
+
+| Offset | |
+|---|---|
+| 0 | text colour: `0xFFFFFFFF` the default, 0 to 255 the palette, `0x40000000` + red, green, blue |
+| 4 | background, the same |
+| 8 | the character and its look, below |
+
+| Bits | |
+|---|---|
+| 0–20 | a Unicode scalar value |
+| 21 | a picture's cell: bits 10–19 its row and 0–9 its column in the picture, the text colour its id (§6) |
+| 22 | the right half of the wide character before it; bits 0–20 say nothing |
+| 21 and 22 | both: bits 0–20 are the place in the store of what stands here, in units of 8 bytes |
+| 23–30 | bold, struck out, italic, underline, double underline, curly underline, faint, blinking |
+| 31 | the second plane has more about this cell |
+
+A character is as wide as the cells say. The two sides needn't agree on a table of widths.
+
+The second plane has 8 bytes a cell, looked at only where bit 31 is set: the underline's colour (4
+bytes, as above), then bits 0–20 the place in the store of a hyperlink's address (0: none), 21
+dotted and 22 dashed instead of the underline's own form, 23 a line above, 24 hidden, 25 reversed.
+
+**The store** holds characters made of several code points, and addresses: a length (4 bytes), then
+as many bytes of UTF-8, filled up to a multiple of 8. Place 0 stays empty. All buffers share it, the
+program only ever adds to it, and when it is full asks for a new generation.
+
+### A.5 Beside the text stream
+
+Both ways are open at once, and neither waits for the other. This is what makes their order plain:
+
+- The terminal shows the cells while the alternate screen is on. A frame that comes before it is on
+  is kept until then; when it goes off, the ordinary screen is back at once.
+- What is printed meanwhile goes into the terminal's own alternate screen, unseen. Modes, title,
+  clipboard and questions work as always. That holds for another program's text too: on an ordinary
+  screen it lies on top of the program's until that happens to paint there, so nobody can count on
+  it. A program that wants text of others to be seen shows it itself, or leaves the alternate
+  screen.
+- **P20.** Before a program leaves the alternate screen for a while (stopped, or an editor started),
+  it says `Drop`, and asks anew when it is back. A frame from before then never shows.
+- **T34.** On `Drop`, or when the program hangs up, the terminal copies the last whole frame into
+  its own alternate screen, with the cursor, and shows that. While a program has cells, the terminal
+  takes text in like this, each time: it reads the pty, **then** looks at the *first* connection for
+  a `Drop` or a hang-up, and only then parses what it read. The other way round, a `Drop` and the text
+  after it could both come between the look and the reading. So what a program prints after its `Drop`,
+  or a shell after a crash, lands on the screen the program left: on Linux a program's connections are
+  closed before its parent hears that it ended. Text from before the `Drop` that was read along with it
+  lands there too.
+- **T37.** A program stopped from outside (`SIGSTOP`) can't say `Drop`. So when the terminal has read
+  text and the pty's foreground process group is no longer the one the program is in, it copies the last
+  whole frame as in T34 and shows its own screen, but the program keeps its buffers: its next `Frame`
+  shows the cells again. A terminal that can't tell the group shows no prompt until the program ends or
+  goes on.
+- **P21.** To go on with escape codes, after `Gone` or by its own choice, the program writes its
+  whole screen, then a question every terminal answers (`ESC [ c`), and after that answer says
+  `Drop` with 1 at offset 12: the terminal's own screen is up to date, nothing is copied. Nothing
+  flickers.
+
+### A.6 A new size
+
+The program hears of it as always, and sends `Cells`. Until the first frame of the new generation
+the terminal shows the last one unscaled, cut off or with room left.
+
+- **T36.** Each generation gets memory of its own, never used before, so every frame number in it is 0
+  until the program writes one. The terminal keeps the old buffers until it has taken in the first
+  frame of the new generation: until then the last whole frame, for T34 and for whoever reads the
+  screen, is in them, and the program may still be painting there.
+- **P26.** While it waits for an answer to `Cells`, a program asks for no further size. When the answer
+  is there and the size has changed again, it asks for the newest one. So dragging a window's edge
+  makes no more buffers than the program can follow.
+
+### A.7 A frame, start to end
+
+```
+program                                     terminal
+  ESC [ ? 1049 h     ───── text stream ────▶
+  the first frames as escape codes
+  Cells(gen 1)       ──────────────────────▶
+                     ◀──────────────────────  Buffers(0, gen 1) + 2 buffers, the store
+  paints buffer 0
+  Frame(0, #1, all)  ──────────────────────▶  from here on it shows the cells
+                     ◀──────────────────────  Free(0, #1), as soon as the cells are copied
+  brings buffer 1 up to date
+  paints buffer 1, compares it with buffer 0
+  Frame(1, #2, runs) ──────────────────────▶
+  …
+  Drop(0)            ──────────────────────▶
+  ESC [ ? 1049 l     ───── text stream ────▶
+```
 
 ## Annex B. Other systems
 

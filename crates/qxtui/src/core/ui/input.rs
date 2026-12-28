@@ -1,5 +1,6 @@
 //! Keys and focus: who has the keyboard, and who is offered a key.
 
+use super::menu::BarAsk;
 use super::*;
 use crate::terminal::{Key, KeyEvent, KeyKind};
 
@@ -142,10 +143,22 @@ impl<A: App> Ui<A> {
             self.end_cancelled(app);
             return;
         }
+        let mut at = self.previews.len();
+        while at > 0 {
+            at -= 1;
+            // one that used the key may have taken others off the screen
+            let Some(&id) = self.previews.get(at) else { continue };
+            if self.is_mounted(id) && self.ask(app, id, &mut BarAsk::Key(*key)) {
+                return;
+            }
+        }
         if self.with_app(app, |app, ui| app.key_preview(ui, key)) {
             return;
         }
-        // the overlays hear it first, whoever has the focus, from the front
+        // The overlays hear it first, from the front. The one the focus is inside lets the
+        // focused widget have it before itself: a modal would swallow what a field types.
+        let inside = self.focused().and_then(|id| Some((id, self.overlay_around(id)?)));
+        let mut offered = None;
         let mut layer = self.overlays.len();
         while layer > 0 {
             layer -= 1;
@@ -154,6 +167,19 @@ impl<A: App> Ui<A> {
                 continue;
             }
             let root = self.store.id(self.overlays.root(layer));
+            if let Some((focused, around)) = inside
+                && around == root
+            {
+                // copying is the focused widget's too, before what would swallow the key
+                if self.key_to(app, focused, key) || self.edit_key(app, focused, key) {
+                    return;
+                }
+                offered = Some(focused);
+                if layer >= self.overlays.len() || self.store.id(self.overlays.root(layer)) != root
+                {
+                    continue;
+                }
+            }
             if self.key_to(app, root, key) {
                 return;
             }
@@ -163,26 +189,43 @@ impl<A: App> Ui<A> {
             return;
         }
         if let Some(id) = self.focused()
-            && self.key_to(app, id, key)
+            && offered != Some(id)
+            && (self.key_to(app, id, key) || self.edit_key(app, id, key))
         {
             return;
         }
-        // copy and select-all, as control characters or as letters with Ctrl
-        if key.key == Key::Char
-            && let Some(id) = self.focused()
-        {
-            let is = |control: char, letter: char| {
-                key.ch == control || key.ctrl && key.ch.eq_ignore_ascii_case(&letter)
-            };
-            if is('\u{3}', 'c') && self.copy_selection(app, id) {
-                return;
-            }
-            if is('\u{1}', 'a') && self.call(id, |w, ui| w.select_all(app, ui, id)) == Some(true) {
-                self.invalidate(id);
-                return;
+        self.with_app(app, |app, ui| app.on_key(ui, key));
+    }
+
+    /// Copy and select-all, as control characters or as letters with Ctrl, for what `id` left.
+    fn edit_key(&mut self, app: &mut A, id: WidgetId, key: &KeyEvent) -> bool {
+        if key.key != Key::Char {
+            return false;
+        }
+        let is = |control: char, letter: char| {
+            key.ch == control || key.ctrl && key.ch.eq_ignore_ascii_case(&letter)
+        };
+        if is('\u{3}', 'c') {
+            return self.copy_selection(app, id);
+        }
+        if is('\u{1}', 'a') && self.call(id, |w, ui| w.select_all(app, ui, id)) == Some(true) {
+            self.invalidate(id);
+            return true;
+        }
+        false
+    }
+
+    /// The root of the overlay `id` lies in, unless it is that root itself or in none.
+    fn overlay_around(&self, id: WidgetId) -> Option<WidgetId> {
+        let mut at = id;
+        while let Some(above) = self.parent(at) {
+            at = above;
+            let slot = self.store.find(at)?;
+            if self.overlays.layer_of(slot as u32).is_some() {
+                return Some(at);
             }
         }
-        self.with_app(app, |app, ui| app.on_key(ui, key));
+        None
     }
 
     /// To the focused widget, disabled or not, and past it to the app.

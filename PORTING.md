@@ -39,12 +39,13 @@ is designed before this starts.
 | Core/{App, Widget}: the tree, messages, layout, painting | core/{ui,widget} | ui | done |
 | Widgets/{Container, Label} | widgets/{container,label} | ui | done |
 | The whole screen, driven by a script (`parity/oracle/Screens.cs`) | core/ui | screen | wip: cells, bytes, resize, keys, mouse, paste, timers, messages, jobs, external programs, reattach, held keys |
+| `App.SendGraphics` and what each app does around it (`Kitty.cs`) | terminal/pictures, core/pictures | none: made anew, see docs/PICTURES.md | done without sixel and the graphics card |
 | Core/KeyboardState (`app.Keys`): held keys, and their releases when the terminal is handed on | core/{keyboard,ui} | screen | done; `TerminalFocused`, `TerminalFocusChanged` to come |
 | Core/Clipboard, copying a selection, pastes into the focused input | core/{clipboard,ui} | clipboard | done; the "copied N characters" toast comes with the toasts, pastes into an open picker or finder with those; Windows left out |
 | Core/{AppHost, CoreScheduler}: several apps on a thread, the work beside them | core/ui/hosted | scheduler | done; a timer cancelled by an earlier one of its pass stays unrun (DIVERGENCES) |
 | Core/FileWatcher | core/watch | (tests) | done on Linux; elsewhere it cannot be made |
 | Core/DesktopNotify | core/{notify,ui/notice} | (tests) | done; a toast's `desktop` flag and the app-wide one come with the toasts |
-| Overlays, tooltips, context menus, resting (`App.cs`, `ContextMenuPopup`), Widgets/Modal | core/ui/{overlay,menu,tip,rest}, widgets/modal | screen | done but for what only a menu bar uses (`PointerAway`, `Sideways`, `AlsoOwns`); the C# tests of toasts, prompt, picker, inline mode, `TreeView` fit and list hints come with those |
+| Overlays, tooltips, context menus, resting (`App.cs`, `ContextMenuPopup`), Widgets/Modal | core/ui/{overlay,menu,tip,rest}, widgets/modal | screen | done; the C# tests of toasts, prompt, picker, inline mode, `TreeView` fit and list hints come with those |
 
 ## 3. Widgets (after 2)
 
@@ -54,9 +55,15 @@ First those xidian and Edi use, then the rest.
 |---|---|---|---|
 | Widgets/TextField | widgets/{text_field,line_edit} | screen, lineedit | wip: edit menu, suggestions, copy toast |
 | Widgets/{VScroll, TreeView} | widgets/{vscroll,tree_view} | screen | wip: opening a folder under a resting drag, click flash, pixel thumb, hardware scroll on by terminal name |
+| Widgets/Split | widgets/split | screen | done |
+| Widgets/{MenuBar, TabStrip} | widgets/{menu_bar,tab_strip} | screen | done |
 
 Plasma brings its allocation case with it: a steady frame makes none (`PlasmaTests.cs:175`), in
 `crates/qxtui/tests/alloc.rs`.
+
+A whole frame of a tree, a field and a modal allocates nothing, with nothing new and with the
+three painted again (same file). Measured in the original (`notes-*` scenes, 200x60): none with
+nothing new, 4,224 bytes a frame with the three painted again.
 
 ## Left out for now
 

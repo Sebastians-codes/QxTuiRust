@@ -11,6 +11,7 @@ use crate::anim::{Clock, Scheduler};
 use crate::core::canvas::Canvas;
 use crate::core::jobs::message;
 use crate::core::keyboard::KeyboardState;
+use crate::core::pictures::{Gallery, Looks};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::core::widget::{Cx, Erased, Flags, Node, Place, View, Widget};
 use crate::layout::{Content, Layout, NodeId, Style, take_out};
@@ -36,6 +37,7 @@ mod work;
 
 pub use drag::{Drag, DragData, DropEffect, Lift};
 pub use hosted::{AppHost, Ended, HostSender, TimerId, ViewId};
+pub(crate) use menu::BarAsk;
 pub use menu::{ContextMenu, MenuItem};
 pub use overlay::{Overlay, OverlaySettings};
 pub use resize::Resizable;
@@ -213,14 +215,17 @@ pub(crate) struct Store<A: App> {
     pub(crate) keys: KeyboardState,
     /// Out while a handler is handed it.
     pub(crate) drag: Option<Drag>,
+    pub(crate) looks: Looks,
     /// Where the pointer last was, in cells.
     pub(crate) pointer: Option<crate::Point>,
     /// [`OverlaySettings::at_top`], for the widgets that place a box.
     pub(crate) overlays_at_top: bool,
+    /// [`OverlaySettings::original_look`], likewise.
+    pub(crate) original_look: bool,
 }
 
 impl<A: App> Store<A> {
-    fn find(&self, id: WidgetId) -> Option<usize> {
+    pub(crate) fn find(&self, id: WidgetId) -> Option<usize> {
         let slot = self.slots.get(id.index as usize)?;
         (id.ui == self.tag && slot.generation == id.generation && slot.flags & LIVE != 0)
             .then_some(id.index as usize)
@@ -229,6 +234,12 @@ impl<A: App> Store<A> {
     pub(crate) fn id(&self, index: u32) -> WidgetId {
         let generation = self.slots[index as usize].generation;
         WidgetId { ui: self.tag, index, generation }
+    }
+
+    /// Whether `child`, listed by `parent`, is still its child: [`Ui::remove_all`] leaves
+    /// those it removed in the list until it is done.
+    fn holds(&self, parent: u32, child: u32) -> bool {
+        self.slots[child as usize].parent == parent
     }
 
     /// Whether `id` is the widget in `slot` or lies under it.
@@ -276,7 +287,7 @@ enum Task<M> {
 }
 
 pub struct Ui<A: App> {
-    store: Store<A>,
+    pub(super) store: Store<A>,
     layout: Layout,
     /// The slot behind each layout node, by the node's index.
     node_slots: Vec<u32>,
@@ -296,6 +307,8 @@ pub struct Ui<A: App> {
     dirty: Vec<u64>,
     /// The widgets whose `watch` is to be asked.
     watchers: Vec<u32>,
+    /// The widgets that see keys before all others, asked the latest first.
+    previews: Vec<WidgetId>,
     tree_changed: bool,
     keyboard: held::Protocol,
     /// How many updates have run.
@@ -334,6 +347,7 @@ pub struct Ui<A: App> {
     /// The app's timers and everything that fires once; [`Due::Listed`] names a place here.
     listed: Vec<Option<Timer<A>>>,
     work: work::Work<A>,
+    pub(super) gallery: Gallery,
     /// The terminal, once one is connected.
     host: Option<Box<run::Host>>,
     /// Declared after `host`: it may wait for a tool, and the terminal is given back first.
@@ -392,14 +406,22 @@ fn around(a: Rect, b: Rect) -> Rect {
     Rect::new(x, y, w, h)
 }
 
+/// Whether the two overlap. One with no cells still does what it lies strictly inside: what
+/// surrounds a widget that had none is painted again as it grows or goes.
+fn overlaps(a: Rect, b: Rect) -> bool {
+    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+}
+
 /// Adds what of `rect` is on a screen of `size` to the rects to blank, growing the last one
 /// where the two make one rect.
 fn vacate(vacated: &mut Vec<Rect>, rect: Rect, size: Size) {
     // there is nothing to blank off the screen, and a long list is mostly off it
-    let rect = rect.intersect(Rect::new(0, 0, size.w, size.h));
-    if rect.is_empty() {
+    let screen = Rect::new(0, 0, size.w, size.h);
+    // the default is a widget that was nowhere yet
+    if rect == Rect::default() || !overlaps(screen, rect) {
         return;
     }
+    let rect = if rect.is_empty() { rect } else { rect.intersect(screen) };
     if let Some(last) = vacated.last_mut() {
         let both = around(*last, rect);
         let column = last.x == rect.x && last.w == rect.w;
@@ -431,8 +453,10 @@ impl<A: App> Ui<A> {
                 flashing: Vec::new(),
                 keys: KeyboardState::new(),
                 drag: None,
+                looks: Looks::default(),
                 pointer: None,
                 overlays_at_top: false,
+                original_look: false,
             },
             layout: Layout::new(),
             node_slots: Vec::new(),
@@ -446,6 +470,7 @@ impl<A: App> Ui<A> {
             order: Vec::new(),
             dirty: Vec::new(),
             watchers: Vec::new(),
+            previews: Vec::new(),
             tree_changed: false,
             updates: 0,
             ask_again: false,
@@ -473,6 +498,7 @@ impl<A: App> Ui<A> {
             spare: Some(Scheduler::new(Clock::default())),
             listed: Vec::new(),
             work: work::Work::default(),
+            gallery: Gallery::default(),
             host: None,
             runner: None,
             quitting: false,
@@ -606,13 +632,16 @@ impl<A: App> Ui<A> {
         self.stack.clear();
         self.stack.push(top as u32);
         while let Some(index) = self.stack.pop() {
+            // not those `remove_all` freed: a task queued for one would reach whoever gets its
+            // place next
+            let listed = &self.store.slots[index as usize].children;
+            self.stack.extend(listed.iter().filter(|&&child| self.store.holds(index, child)));
             let slot = &mut self.store.slots[index as usize];
             slot.flags &= !MOUNTED;
             slot.pos = NONE;
             if layer.is_none() && slot.rect.intersect(cover) != slot.rect {
                 vacate(&mut self.vacated, slot.rect, self.size);
             }
-            self.stack.extend(slot.children.iter());
             let id = self.store.id(index);
             unfocused |= self.store.focus == Some(id);
             // nor may a gesture go on into it
@@ -636,7 +665,7 @@ impl<A: App> Ui<A> {
         if let Some(before) = layer {
             self.give_focus_back(before);
         }
-        self.close_orphans();
+        self.close_orphans(Some(top as u32));
     }
 
     /// Blanks what was vacated and repaints whatever stays there.
@@ -655,8 +684,7 @@ impl<A: App> Ui<A> {
             if slot.flags & (MOUNTED | DIRTY) != MOUNTED {
                 continue;
             }
-            let near = !slot.rect.intersect(bounds).is_empty();
-            if near && self.vacated.iter().any(|&r| !slot.rect.intersect(r).is_empty()) {
+            if overlaps(slot.rect, bounds) && self.vacated.iter().any(|&r| overlaps(slot.rect, r)) {
                 self.mark(index);
             }
         }
@@ -666,14 +694,64 @@ impl<A: App> Ui<A> {
     /// Destroys a widget and everything under it.
     pub fn remove(&mut self, id: impl Into<WidgetId>) {
         let Some(index) = self.store.find(id.into()) else { return };
+        self.destroy(index, None);
+        self.forget_removed();
+    }
+
+    /// [`Ui::remove`] for each of `ids` in turn, with the same said by everyone in the same
+    /// order, in a time that grows with their number and not with its square: a parent's
+    /// list of children is closed up once, at the end.
+    pub fn remove_all(&mut self, ids: impl IntoIterator<Item = impl Into<WidgetId>>) {
+        let mut thinned = Vec::new();
+        let mut any = false;
+        for id in ids {
+            if let Some(index) = self.store.find(id.into()) {
+                self.destroy(index, Some(&mut thinned));
+                any = true;
+            }
+        }
+        // ending the timers of the gone reorders those of one time
+        if !any {
+            return;
+        }
+        thinned.sort_unstable();
+        thinned.dedup();
+        for parent in thinned {
+            // one that went itself has no list left
+            if self.store.slots[parent as usize].flags & LIVE != 0 {
+                let mut children = std::mem::take(&mut self.store.slots[parent as usize].children);
+                children.retain(|&child| self.store.holds(parent, child));
+                self.store.slots[parent as usize].children = children;
+                self.layout.sweep(self.store.slots[parent as usize].node);
+            }
+        }
+        self.forget_removed();
+    }
+
+    /// Ends what was started for widgets that are gone.
+    fn forget_removed(&mut self) {
+        self.forget_timers();
+        self.work.forget(&self.store);
+    }
+
+    /// With `thinned`, the parent keeps the widget in its list and is noted there instead.
+    fn destroy(&mut self, index: usize, thinned: Option<&mut Vec<u32>>) {
         let parent = self.store.slots[index].parent;
         // what a closing overlay says still finds who opened it
-        let id = self.store.id(index as u32);
-        let kept = self.overlays.hidden.iter().find(|h| h.0 == id).and_then(|h| h.1);
-        let owner = self.overlays.owner_of(index as u32).or(kept);
+        let owner = self.opener(index);
         self.unmount(index);
-        self.unlink(index);
-        self.layout.remove(self.store.slots[index].node);
+        let node = self.store.slots[index].node;
+        match thinned {
+            Some(thinned) if self.store.slots[index].parent != NONE => {
+                thinned.push(self.store.slots[index].parent);
+                self.store.slots[index].parent = NONE;
+                self.layout.remove_unswept(node);
+            }
+            _ => {
+                self.unlink(index);
+                self.layout.remove(node);
+            }
+        }
         if self.root == index as u32 {
             self.root = NONE;
         }
@@ -681,8 +759,11 @@ impl<A: App> Ui<A> {
         let mut doomed = vec![(index as u32, parent)];
         while let Some((index, parent)) = doomed.pop() {
             let id = self.store.id(index);
+            let mut children = std::mem::take(&mut self.store.slots[index as usize].children);
+            let held = children.drain(..).filter(|&child| self.store.holds(index, child));
+            doomed.extend(held.map(|child| (child, Some(id))));
             let slot = &mut self.store.slots[index as usize];
-            doomed.extend(slot.children.drain(..).map(|child| (child, Some(id))));
+            slot.children = children;
             self.rest.forget(id);
             self.overlays.hidden.retain(|h| h.0 != id);
             let widget = slot.widget.take();
@@ -701,10 +782,8 @@ impl<A: App> Ui<A> {
                 self.free.push(index);
             }
         }
-        self.forget_timers();
-        self.work.forget(&self.store);
-        // an opener that was off the screen leaves what it had hidden
-        self.close_orphans();
+        // an opener that was off the screen leaves what it had opened
+        self.close_orphans(None);
     }
 
     fn unlink(&mut self, index: usize) {
@@ -732,8 +811,9 @@ impl<A: App> Ui<A> {
         }
     }
 
-    /// Makes `id` the last child of `parent`. Nothing happens when `parent` is `id` or lies
-    /// under it.
+    /// Makes `id` the last child of `parent`; an overlay is one no longer then. Nothing
+    /// happens when `parent` is `id` or lies under it, as its child or as what it, or a widget
+    /// under it, opened.
     pub fn attach(&mut self, parent: impl Into<WidgetId>, id: impl Into<WidgetId>) {
         let Some((parent, index)) = self.pair(parent.into(), id.into()) else { return };
         self.unmount(index);
@@ -741,15 +821,21 @@ impl<A: App> Ui<A> {
         if self.root == index as u32 {
             self.root = NONE;
         }
+        // nor is a hidden one an overlay once it has a parent
+        if !self.overlays.hidden.is_empty() {
+            let id = self.store.id(index as u32);
+            self.overlays.hidden.retain(|h| h.0 != id);
+        }
         self.link(parent, index);
     }
 
     /// [`Ui::attach`] for a widget that stays on screen: it hears of nothing, and only
-    /// moves.
+    /// moves. An overlay leaves its layer, so it does hear of it.
     pub fn reparent(&mut self, id: impl Into<WidgetId>, parent: impl Into<WidgetId>) {
         let Some((parent, index)) = self.pair(parent.into(), id.into()) else { return };
         let mounted = |i: usize| self.store.slots[i].flags & MOUNTED != 0;
-        if !mounted(index) || !mounted(parent) || index as u32 == self.root {
+        let layer = self.overlays.layer_of(index as u32).is_some();
+        if !mounted(index) || !mounted(parent) || index as u32 == self.root || layer {
             self.attach(self.store.id(parent as u32), self.store.id(index as u32));
             return;
         }
@@ -764,16 +850,31 @@ impl<A: App> Ui<A> {
         self.store.slots[index].flags &= !HELD;
     }
 
+    /// Both slots, unless `child` is `parent` or above it. Above a widget is its parent, or
+    /// for an overlay its opener: that chain must stay free of loops, for whatever walks it,
+    /// and for a widget that leaves and takes what it opened with it.
     fn pair(&self, parent: WidgetId, child: WidgetId) -> Option<(usize, usize)> {
         let (parent, child) = (self.store.find(parent)?, self.store.find(child)?);
-        let mut above = parent as u32;
-        while above != NONE {
-            if above == child as u32 {
+        let mut above = Some(parent);
+        while let Some(at) = above {
+            if at == child {
                 return None;
             }
-            above = self.store.slots[above as usize].parent;
+            above = match self.store.slots[at].parent {
+                NONE => self.opener(at).and_then(|id| self.store.find(id)),
+                up => Some(up as usize),
+            };
         }
         Some((parent, child))
+    }
+
+    /// Who opened the overlay in this slot, shown or hidden.
+    fn opener(&self, index: usize) -> Option<WidgetId> {
+        let shown = self.overlays.owner_of(index as u32);
+        shown.or_else(|| {
+            let id = self.store.id(index as u32);
+            self.overlays.hidden.iter().find(|h| h.0 == id).and_then(|h| h.1)
+        })
     }
 
     // ---- reading and changing widgets --------------------------------------------------
@@ -832,6 +933,13 @@ impl<A: App> Ui<A> {
             Some(Box::new(move |event| f(*event.downcast::<W::Event>().ok()?)));
     }
 
+    /// Has `id` see every key first, as [`BarAsk::Key`], for as long as it is on screen.
+    pub(crate) fn preview_keys(&mut self, id: WidgetId) {
+        let store = &self.store;
+        self.previews.retain(|&p| p != id && store.find(p).is_some());
+        self.previews.push(id);
+    }
+
     /// Drops what is said while `f` runs.
     pub fn quietly<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         self.quiet += 1;
@@ -876,6 +984,18 @@ impl<A: App> Ui<A> {
         self.epoch += 1;
         for at in 0..self.order.len() {
             self.mark(self.order[at] as usize);
+        }
+    }
+
+    pub(super) fn now(&self) -> Duration {
+        self.timers.clock.now()
+    }
+
+    /// Paints all of the widget again, whatever it could keep.
+    pub(super) fn repaint_whole(&mut self, id: WidgetId) {
+        if let Some(index) = self.store.find(id) {
+            self.store.slots[index].flags &= !HELD;
+            self.mark(index);
         }
     }
 
@@ -952,6 +1072,20 @@ impl<A: App> Ui<A> {
         }
     }
 
+    /// Blanks `rect`, cells of the widget `id` that it is about to leave, and has whatever
+    /// lies there painted again in the next frame: for a part of a widget that moves over
+    /// ground it does not paint itself.
+    pub(crate) fn vacate(&mut self, id: WidgetId, rect: Rect) {
+        match self.layer_holding(id) {
+            None => vacate(&mut self.vacated, rect, self.size),
+            Some(layer) => {
+                self.overlays.buf_mut(layer).fill_rect(rect, Cell::EMPTY);
+                self.mark(self.overlays.root(layer) as usize);
+            }
+        }
+        self.needs_layout = true;
+    }
+
     /// Lays out again in the next frame: for content that now measures differently.
     pub fn request_layout(&mut self) {
         self.needs_layout = true;
@@ -963,6 +1097,8 @@ impl<A: App> Ui<A> {
 
     pub fn set_theme(&mut self, theme: Theme) {
         self.store.theme = theme;
+        // a shadow reaches rows that no widget paints
+        self.overlays.lay_again();
         self.invalidate_all();
     }
 
@@ -1152,6 +1288,7 @@ impl<A: App> Ui<A> {
         }
         self.tick_timers(app);
         self.drag_scroll_due(app);
+        self.follow_pictures();
         self.rest_due(app);
         self.overlays.tick(self.timers.clock.now());
         if self.tree_changed {
@@ -1176,7 +1313,7 @@ impl<A: App> Ui<A> {
         }
         let changed = std::mem::take(&mut self.overlays.changed);
         if painted || laid_out || settled || changed {
-            self.compose_layers(changed);
+            self.compose_layers();
         }
         if painted || laid_out || settled || changed || self.unsent {
             self.unsent = !self.host.as_ref().is_none_or(|host| host.make_way(&mut self.renderer));
@@ -1369,17 +1506,19 @@ impl<A: App> Ui<A> {
         (slot.limit, slot.off)
     }
 
+    /// Where painting starts: under an overlay that hides it the base keeps its marks, for
+    /// when it shows again.
+    fn first_painted(&self) -> usize {
+        if self.base_blocked() { self.overlays.range(0).start } else { 0 }
+    }
+
     /// Paints what is dirty, parents before children. `true` when anything was.
     fn paint(&mut self, app: &mut A) -> bool {
         self.pass += 1;
         let mut any = false;
-        let mut from = 0;
+        let mut from = self.first_painted();
         // one reading for the pass: it costs about as much as painting a label
         let now = self.timers.clock.now();
-        // under an overlay that hides it the base keeps its marks, for when it shows again
-        if self.base_blocked() {
-            from = self.overlays.range(0).start;
-        }
         while let Some(at) = next_bit(&self.dirty, from) {
             from = at + 1;
             self.dirty[at / 64] &= !(1 << (at % 64));
@@ -1419,9 +1558,11 @@ impl<A: App> Ui<A> {
             };
             let before = cells.set_clip(clip);
             let mut hint = None;
-            let mut canvas = Canvas::new(cells, rect, clip, &ui.store.theme, &mut hint);
+            let mut canvas = Canvas::new(cells, rect, clip, &ui.store.theme, &mut hint)
+                .with_pictures(ui.gallery.brush());
             let view =
                 View { app, store: &ui.store, slot: index, now, intact, watches: true.into() };
+            canvas.overlaid = layer.is_some() && !ui.store.original_look;
             let failed = guarded::<A, ()>(|| widget.paint(&view, &mut canvas)).err();
             if let Some(what) = &failed {
                 paint_error(&mut canvas, widget.name(), what);
@@ -1434,12 +1575,15 @@ impl<A: App> Ui<A> {
             if off {
                 dim(cells, area, &ui.store.theme);
             }
+            ui.gallery.painted_by(id, intact);
             Some((area, off, failed))
         });
         let (Some(Some((area, off, failed))), Some(i)) = (drawn, self.store.find(id)) else {
             return false;
         };
         let slot = &mut self.store.slots[i];
+        // painted over by what is around it, so what it paints around is gone too
+        let wiped = slot.flags & HELD == 0;
         slot.flags = slot.flags & !(DIRTY | HELD) | if off { 0 } else { HELD };
         slot.painted = (area, self.epoch);
         slot.painted_times += 1;
@@ -1451,7 +1595,7 @@ impl<A: App> Ui<A> {
         // painting over its rect erased its children: they come later in the order
         for child in 0..self.store.slots[i].children.len() {
             let child = self.store.slots[i].children[child] as usize;
-            if self.store.slots[child].flags & SURVIVES == 0 {
+            if wiped || self.store.slots[child].flags & SURVIVES == 0 {
                 self.store.slots[child].flags &= !HELD;
                 self.mark(child);
             }

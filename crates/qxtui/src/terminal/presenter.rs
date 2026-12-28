@@ -83,11 +83,70 @@ struct Shared {
     done: Condvar,
     /// The frame being written was drawn for another size.
     abort: AtomicBool,
+    /// What a test has happen each time the loop's thread asks for the lock.
+    #[cfg(test)]
+    meanwhile: Mutex<Option<by_hand::Meanwhile>>,
 }
 
 impl Shared {
     fn state(&self) -> MutexGuard<'_, State> {
+        #[cfg(test)]
+        by_hand::meanwhile(self);
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Hands images to a [`Presenter`]'s writer from any thread, for as long as it writes.
+#[derive(Clone)]
+pub struct GraphicsOut(Arc<Shared>);
+
+/// What became of an image frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Queued {
+    Yes,
+    /// In place of the one before, which was still waiting and never reaches the terminal.
+    Replaced,
+    /// Nothing is written now.
+    No,
+}
+
+impl GraphicsOut {
+    /// See [`Presenter::submit_graphics`].
+    pub fn submit(&self, key: i32, bytes: Vec<u8>) -> Queued {
+        let mut state = self.0.state();
+        if state.stopping || state.ended || state.graphics_paused {
+            return Queued::No;
+        }
+        let queued = match state.graphics.iter_mut().find(|(k, _)| *k == key) {
+            Some(waiting) => {
+                waiting.1 = bytes;
+                Queued::Replaced
+            }
+            None => {
+                state.graphics.push((key, bytes));
+                Queued::Yes
+            }
+        };
+        drop(state);
+        self.0.work.notify_one();
+        queued
+    }
+
+    /// See [`Presenter::submit_control`].
+    pub fn control(&self, bytes: &[u8]) -> bool {
+        let mut state = self.0.state();
+        if state.stopping || state.ended {
+            return false;
+        }
+        state.control.extend_from_slice(bytes);
+        drop(state);
+        self.0.work.notify_one();
+        true
+    }
+
+    /// See [`Presenter::cancel_graphics`].
+    pub fn cancel(&self, key: i32) {
+        self.0.state().graphics.retain(|(k, _)| *k != key);
     }
 }
 
@@ -197,34 +256,23 @@ impl Presenter {
     /// Queues bytes that are never dropped: image data, probes, modes. False when the writer
     /// is gone: the caller writes them itself, nothing races it any more.
     pub fn submit_control(&self, bytes: &[u8]) -> bool {
-        let mut state = self.shared.state();
-        if state.stopping || state.ended {
-            return false;
-        }
-        state.control.extend_from_slice(bytes);
-        drop(state);
-        self.shared.work.notify_one();
-        true
+        self.graphics().control(bytes)
     }
 
     /// Queues a frame of the image `key`, written before control bytes and the next screen
     /// frame. One still waiting for the same image is dropped.
     pub fn submit_graphics(&self, key: i32, bytes: Vec<u8>) {
-        let mut state = self.shared.state();
-        if state.stopping || state.ended || state.graphics_paused {
-            return;
-        }
-        match state.graphics.iter_mut().find(|(k, _)| *k == key) {
-            Some(waiting) => waiting.1 = bytes,
-            None => state.graphics.push((key, bytes)),
-        }
-        drop(state);
-        self.shared.work.notify_one();
+        self.graphics().submit(key, bytes);
     }
 
     /// Withdraws the waiting frame of the image `key`: the image is about to be deleted.
     pub fn cancel_graphics(&self, key: i32) {
-        self.shared.state().graphics.retain(|(k, _)| *k != key);
+        self.graphics().cancel(key);
+    }
+
+    /// The same three calls for other threads.
+    pub fn graphics(&self) -> GraphicsOut {
+        GraphicsOut(self.shared.clone())
     }
 
     /// While paused, image frames are refused and the waiting ones withdrawn: another program
@@ -275,10 +323,15 @@ impl Presenter {
 
     /// Waits, at most `limit`, until all that was submitted is on the terminal.
     pub fn drain(&self, limit: Duration) {
-        let until = Instant::now() + limit;
+        // none: a limit past the end of the clock
+        let until = Instant::now().checked_add(limit);
         let mut state = self.shared.state();
         while (state.has_work() || state.writing) && !state.ended {
-            let Some(left) = until.checked_duration_since(Instant::now()) else { return };
+            let now = Instant::now();
+            let left = until.map_or(Duration::MAX, |until| until.saturating_duration_since(now));
+            if left.is_zero() {
+                return;
+            }
             state.waiters += 1;
             let woken = self.shared.done.wait_timeout(state, left);
             state = woken.unwrap_or_else(PoisonError::into_inner).0;
@@ -330,16 +383,116 @@ impl Drop for Ending<'_> {
     }
 }
 
-fn write_frames(shared: &Shared, mut output: Box<dyn Write + Send>, waker: Option<Waker>) {
-    let _ending = Ending { shared, waker };
+/// What the writer has taken and is writing.
+struct Writing {
+    output: Box<dyn Write + Send>,
     // swapped with the mailbox's, so that the buffers go round and nothing is allocated
-    let mut frame = Vec::new();
-    let mut control = Vec::new();
-    let mut graphics = Vec::new();
+    frame: Vec<u8>,
+    control: Vec<u8>,
+    graphics: Vec<(i32, Vec<u8>)>,
+    /// The frame's; `None` when no frame was waiting.
+    id: Option<u64>,
+    /// Of the frame: what the loop's thread had written of it already, and since when.
+    begun: Option<Started>,
+    since: Instant,
+    /// Of the frame: how much is written.
+    at: usize,
+    /// The most of it written between two looks for a resize.
+    chunk: usize,
+    cut: bool,
+}
+
+impl Writing {
+    fn new(output: Box<dyn Write + Send>) -> Self {
+        Self {
+            output,
+            frame: Vec::new(),
+            control: Vec::new(),
+            graphics: Vec::new(),
+            id: None,
+            begun: None,
+            since: Instant::now(),
+            at: 0,
+            chunk: CHUNK,
+            cut: false,
+        }
+    }
+
+    /// Takes all that waits; the lock is held.
+    fn take(&mut self, state: &mut State, abort: &AtomicBool) {
+        (self.at, self.cut) = (0, false);
+        self.begun = state.started_rest.take();
+        if let Some(started) = self.begun {
+            // alone: what is queued came after it
+            std::mem::swap(&mut state.rest, &mut self.frame);
+            self.id = Some(started.id);
+        } else {
+            std::mem::swap(&mut state.control, &mut self.control);
+            std::mem::swap(&mut state.graphics, &mut self.graphics);
+            self.id = std::mem::take(&mut state.waiting).then_some(state.id);
+            if let Some(id) = self.id {
+                std::mem::swap(&mut state.frame, &mut self.frame);
+                state.claimed = id;
+                // an abort meant for an earlier frame must not cut this one
+                abort.store(false, Ordering::SeqCst);
+            }
+        }
+        state.writing = true;
+    }
+
+    /// Writes the next piece of it, however long the terminal takes. Answers whether there
+    /// is more: a resize can cut the frame between two.
+    fn write(&mut self, abort: &AtomicBool) -> std::io::Result<bool> {
+        if self.at == 0 {
+            // image frames, then control bytes (a delete queued after a frame must land after
+            // it), then the screen frame that may show them
+            for (_, bytes) in self.graphics.drain(..) {
+                self.output.write_all(&bytes)?;
+            }
+            if !self.control.is_empty() {
+                self.output.write_all(&self.control)?;
+            }
+            self.control.clear();
+            self.since = self.begun.map_or_else(Instant::now, |begun| begun.at);
+            self.at = self.begun.map_or(0, |begun| begun.written);
+        }
+        if self.id.is_some() && self.at < self.frame.len() {
+            self.cut = abort.swap(false, Ordering::SeqCst);
+            if self.cut {
+                self.output.write_all(CUT)?;
+            } else {
+                let end = self.frame.len().min(self.at + self.chunk);
+                self.output.write_all(&self.frame[self.at..end])?;
+                self.at = end;
+                if end < self.frame.len() {
+                    return Ok(true);
+                }
+            }
+        }
+        self.frame.clear();
+        self.output.flush()?;
+        Ok(false)
+    }
+
+    /// Says what became of the frame; the lock is held.
+    fn done(&self, state: &mut State) {
+        state.writing = false;
+        match self.id {
+            Some(_) if self.cut => state.claimed = state.written,
+            Some(id) => {
+                state.written = id;
+                state.presented += 1;
+                state.longest_write = state.longest_write.max(self.since.elapsed());
+            }
+            None => {}
+        }
+    }
+}
+
+fn write_frames(shared: &Shared, output: Box<dyn Write + Send>, waker: Option<Waker>) {
+    let mut writing = Writing::new(output);
+    let _ending = Ending { shared, waker };
     loop {
-        let id;
-        // of the frame: what the loop's thread had written of it already, and since when
-        let mut begun = None;
         {
             let mut state = shared.state();
             while !state.has_work() && !state.stopping {
@@ -348,66 +501,18 @@ fn write_frames(shared: &Shared, mut output: Box<dyn Write + Send>, waker: Optio
             if !state.has_work() {
                 return;
             }
-            if let Some(started) = state.started_rest.take() {
-                // alone: what is queued came after it
-                std::mem::swap(&mut state.rest, &mut frame);
-                id = Some(started.id);
-                begun = Some(started);
-            } else {
-                std::mem::swap(&mut state.control, &mut control);
-                std::mem::swap(&mut state.graphics, &mut graphics);
-                id = std::mem::take(&mut state.waiting).then_some(state.id);
-                if let Some(id) = id {
-                    std::mem::swap(&mut state.frame, &mut frame);
-                    state.claimed = id;
-                    // an abort meant for an earlier frame must not cut this one
-                    shared.abort.store(false, Ordering::SeqCst);
-                }
+            writing.take(&mut state, &shared.abort);
+        }
+        loop {
+            match writing.write(&shared.abort) {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(_) => return,
             }
-            state.writing = true;
-        }
-        let write =
-            |output: &mut Box<dyn Write + Send>, bytes: &[u8]| output.write_all(bytes).is_ok();
-        // image frames, then control bytes (a delete queued after a frame must land after
-        // it), then the screen frame that may show them
-        for (_, bytes) in graphics.drain(..) {
-            if !write(&mut output, &bytes) {
-                return;
-            }
-        }
-        if !control.is_empty() && !write(&mut output, &control) {
-            return;
-        }
-        control.clear();
-        let started = begun.map_or_else(Instant::now, |begun| begun.at);
-        let mut cut = false;
-        if id.is_some() {
-            for chunk in frame[begun.map_or(0, |begun| begun.written)..].chunks(CHUNK) {
-                cut = shared.abort.swap(false, Ordering::SeqCst);
-                if !write(&mut output, if cut { CUT } else { chunk }) {
-                    return;
-                }
-                if cut {
-                    break;
-                }
-            }
-            frame.clear();
-        }
-        if output.flush().is_err() {
-            return;
         }
         let waited_for = {
             let mut state = shared.state();
-            state.writing = false;
-            match id {
-                Some(_) if cut => state.claimed = state.written,
-                Some(id) => {
-                    state.written = id;
-                    state.presented += 1;
-                    state.longest_write = state.longest_write.max(started.elapsed());
-                }
-                None => {}
-            }
+            writing.done(&mut state);
             state.waiters > 0
         };
         if waited_for {
@@ -415,6 +520,9 @@ fn write_frames(shared: &Shared, mut output: Box<dyn Write + Send>, waker: Optio
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) mod by_hand;
 
 #[cfg(test)]
 mod tests {
@@ -577,6 +685,15 @@ mod tests {
         assert_eq!(stale, CHUNK);
         assert_eq!(writes[1..], [CUT.to_vec(), b"NEW".to_vec()]);
         assert_eq!(presenter.presented(), 1);
+    }
+
+    #[test]
+    fn a_drain_may_wait_for_as_long_as_it_takes() {
+        let sink = Sink::default();
+        let presenter = sink.presenter();
+        submit(&presenter, b"WHOLE", 1);
+        presenter.drain(Duration::MAX);
+        assert_eq!(presenter.written_id(), 1);
     }
 
     #[test]

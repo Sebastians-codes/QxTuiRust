@@ -1,6 +1,7 @@
 //! The pointer: what it is over, what it holds, and what a press, a release, a turn of the
 //! wheel and a second click do.
 
+use super::menu::MenuAsk;
 use super::*;
 use crate::Point;
 use crate::terminal::{MouseEvent, MouseKind};
@@ -163,6 +164,9 @@ impl<A: App> Ui<A> {
         if kind == Press && self.press_outside(app, Point::new(event.x, event.y)) {
             return;
         }
+        if kind == Motion {
+            self.tell_overlays_elsewhere(app, Point::new(event.x, event.y));
+        }
         let target = self.target_at(app, event.x, event.y);
         // the content slides out from under a hint
         if matches!(kind, WheelUp | WheelDown | WheelLeft | WheelRight)
@@ -291,14 +295,30 @@ impl<A: App> Ui<A> {
         }
     }
 
+    /// An overlay that cares where the pointer goes outside it hears of it (a menu the pointer
+    /// opened closes when it leaves); the motion still goes to what is under it.
+    fn tell_overlays_elsewhere(&mut self, app: &mut A, at: Point) {
+        let mut layer = self.overlays.len();
+        while layer > 0 {
+            layer -= 1;
+            // one that heard may have closed itself
+            if layer < self.overlays.len() && !self.owns(app, layer, at) {
+                let id = self.store.id(self.overlays.root(layer));
+                self.ask(app, id, &mut MenuAsk::Elsewhere(at));
+            }
+        }
+    }
+
     /// Whether the press closed an overlay it was beside; the topmost that owns the cell
     /// shields those below.
-    fn press_outside(&mut self, app: &A, at: Point) -> bool {
+    fn press_outside(&mut self, app: &mut A, at: Point) -> bool {
         for layer in (0..self.overlays.len()).rev() {
-            let owns = self.owns(app, layer, at);
+            let mut owns = self.owns(app, layer, at);
             let root = self.overlays.root(layer);
+            let id = self.store.id(root);
+            owns = owns || self.ask(app, id, &mut MenuAsk::Owns(at));
             if !owns && self.overlay_of(root).outside_closes {
-                self.remove(self.store.id(root));
+                self.remove(id);
                 return true;
             }
             if owns {
@@ -367,6 +387,8 @@ impl<A: App> Ui<A> {
             let release = MouseEvent {
                 kind: MouseKind::Release,
                 button: self.mouse.pressed_button,
+                px: MouseEvent::LOST,
+                py: MouseEvent::LOST,
                 ..*event
             };
             // past `mouse_to`: a widget holding the press hears of its end even when it
@@ -412,16 +434,26 @@ impl<A: App> Ui<A> {
         let widget = self.store.slots[index].widget.as_ref();
         let element =
             widget.map_or(0, |w| w.click_element(&self.view_of(app, index as u32, now), at));
+        if self.pair_click(id, element) {
+            self.call(id, |w, ui| w.double_click(app, ui, id, at));
+        }
+    }
+
+    /// Notes a click on `element` of the widget: whether it is the second of a double click.
+    pub(crate) fn pair_click(&mut self, id: WidgetId, element: u64) -> bool {
+        let now = self.timers.clock.now();
         let window = self.mouse.double_click;
         let double = self.mouse.last_click.is_some_and(|(last, what, when)| {
             last == id && what == element && now.saturating_sub(when) <= window
         });
-        if double {
-            self.mouse.last_click = None;
-            self.call(id, |w, ui| w.double_click(app, ui, id, at));
-        } else {
-            self.mouse.last_click = Some((id, element, now));
-        }
+        // a third click starts a new pair
+        self.mouse.last_click = (!double).then_some((id, element, now));
+        double
+    }
+
+    /// The next click starts a new pair: something came between.
+    pub(crate) fn forget_click(&mut self) {
+        self.mouse.last_click = None;
     }
 }
 

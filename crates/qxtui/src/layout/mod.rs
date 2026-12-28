@@ -278,13 +278,49 @@ impl Layout {
     /// Frees a node and everything under it.
     pub fn remove(&mut self, id: NodeId) {
         self.detach(id);
+        self.free_subtree(id);
+    }
+
+    /// [`Layout::remove`] that leaves the node's name in its parent's child list, so that many
+    /// can go for one walk of the list each: the parent answered is owed a [`Layout::sweep`]
+    /// before anything reads its children.
+    pub(crate) fn remove_unswept(&mut self, id: NodeId) -> Option<NodeId> {
+        let parent = self.node_mut(id).parent.take();
+        self.free_subtree(id);
+        parent
+    }
+
+    /// Drops the freed nodes from a child list. Nothing happens when `parent` is freed itself.
+    pub(crate) fn sweep(&mut self, parent: NodeId) {
+        if !self.alive(parent) {
+            return;
+        }
+        let mut children = std::mem::take(&mut self.node_mut(parent).children);
+        children.retain(|&child| self.alive(child));
+        self.node_mut(parent).children = children;
+    }
+
+    fn alive(&self, id: NodeId) -> bool {
+        self.nodes[id.index()].generation == id.generation
+    }
+
+    fn free_subtree(&mut self, id: NodeId) {
         let mut doomed = vec![id];
         while let Some(id) = doomed.pop() {
+            // one removed unswept is still listed
+            if !self.alive(id) {
+                continue;
+            }
             let node = self.node_mut(id);
             doomed.append(&mut node.children);
             *node = Node { generation: node.generation.wrapping_add(1), ..Node::default() };
             self.free.push(id.index);
         }
+    }
+
+    /// Whether the node is still there.
+    pub(crate) fn has(&self, id: NodeId) -> bool {
+        self.nodes[id.index as usize].generation == id.generation
     }
 
     pub fn style(&self, id: NodeId) -> &Style {

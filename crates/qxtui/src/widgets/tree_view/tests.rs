@@ -437,6 +437,30 @@ fn ctrl_and_shift_presses_pick_several_and_a_plain_click_narrows_them() {
 }
 
 #[test]
+fn a_lost_release_narrows_no_selection() {
+    let mut desk = Desk::new(TreeView::new(letters()).without_root(), 20, 10);
+    desk.click(4, 1);
+    desk.send(MouseKind::Press, 4, 3, true, false);
+    desk.send(MouseKind::Release, 4, 3, true, false);
+    desk.send(MouseKind::Press, 4, 3, false, false);
+    // a motion with no button held: the release was lost
+    let lost = MouseEvent {
+        x: 4,
+        y: 3,
+        button: 3,
+        kind: MouseKind::Motion,
+        px: -1,
+        py: -1,
+        shift: false,
+        ctrl: false,
+        alt: false,
+    };
+    desk.ui.dispatch_mouse(&mut desk.app, &lost);
+    desk.frame();
+    assert_eq!(desk.marked(), ["a1", "b"]);
+}
+
+#[test]
 fn the_wheel_and_the_scrollbar_move_the_view() {
     let root = folder("r", ["a", "b", "c", "d", "e", "f", "g", "h"].map(leaf));
     let mut desk = Desk::new(TreeView::new(root).without_root(), 10, 4);

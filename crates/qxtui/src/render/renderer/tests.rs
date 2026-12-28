@@ -1225,6 +1225,20 @@ fn a_frame_taken_back_takes_its_underline_colours_back() {
 }
 
 #[test]
+fn a_repaint_taken_back_is_made_again_with_its_clear() {
+    let mut r = renderer(6, 1);
+    let mut b = CellBuffer::new(6, 1);
+    text(&mut b, 0, 0, "first", NONE, NONE);
+    frame(&mut r, &mut b);
+    r.hold();
+    r.request_clear();
+    let lost = frame(&mut r, &mut b);
+    assert!(lost.contains("\x1b[2J") && !r.clear_pending());
+    r.undo();
+    assert_eq!(frame(&mut r, &mut b), lost);
+}
+
+#[test]
 fn content_taken_over_after_a_frame_was_taken_back_is_what_is_held() {
     let mut r = renderer(6, 1);
     let mut b = CellBuffer::new(6, 1);

@@ -1,8 +1,12 @@
 //! Frames with an overlay over the wide tree of the whole-app scenes:
 //! parity/oracle/BenchOverlays.cs. Each runs at 200x60, 600x180 and 1920x540.
+//!
+//! The `look-` scenes are `overlay-` scenes in the port's own look. The original has another,
+//! so they have no twin and no hash to agree on: they are read against earlier runs of the
+//! port, with the original's time for its `overlay-` scene beside them.
 
 use qxtui::Point;
-use qxtui::core::{ContextMenu, Id, MenuItem, Ui};
+use qxtui::core::{ContextMenu, Id, MenuItem, OverlaySettings, Ui};
 use qxtui::terminal::KeyParser;
 use qxtui::widgets::{Backdrop, Modal};
 
@@ -29,7 +33,20 @@ fn scene<F>(size: (i32, i32), open: fn(&mut Ui<State>) -> F) -> Box<dyn Scene>
 where
     F: FnMut(&mut State, &mut Ui<State>, usize) + 'static,
 {
+    // the hashes are compared with a program that has the plain look only
+    scene_in(size, true, open)
+}
+
+fn scene_in<F>(
+    size: (i32, i32),
+    original_look: bool,
+    open: fn(&mut Ui<State>) -> F,
+) -> Box<dyn Scene>
+where
+    F: FnMut(&mut State, &mut Ui<State>, usize) + 'static,
+{
     let (mut app, mut ui) = wide(size);
+    ui.set_overlay_settings(OverlaySettings { original_look, ..ui.overlay_settings() });
     let change = open(&mut ui);
     let mut out = Vec::with_capacity(1 << 20);
     ui.frame(&mut app, &mut out);
@@ -76,6 +93,26 @@ pub fn scenes() -> Vec<(String, Build)> {
                 change_one
             })
         });
+        let mut look = |what: &str, build: fn((i32, i32)) -> Box<dyn Scene>| {
+            let build: Build = Box::new(move || build(size));
+            scenes.push((format!("look-{what}{suffix}"), build));
+        };
+        look("still", |size| {
+            scene_in(size, false, |ui| {
+                ui.open(modal(Backdrop::Dim));
+                |_: &mut State, _: &mut Ui<State>, _| {}
+            })
+        });
+        look("under", |size| {
+            scene_in(size, false, |ui| {
+                ui.open(modal(Backdrop::Dim));
+                change_one
+            })
+        });
+        let mut add = |what: &str, build: fn((i32, i32)) -> Box<dyn Scene>| {
+            let build: Build = Box::new(move || build(size));
+            scenes.push((format!("overlay-{what}{suffix}"), build));
+        };
         add("move", |size| {
             scene(size, |ui| {
                 let open = float(ui);

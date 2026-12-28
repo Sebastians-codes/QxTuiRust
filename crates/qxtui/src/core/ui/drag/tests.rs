@@ -283,6 +283,38 @@ fn one_taken_off_the_screen_under_a_resting_drag_is_not_scrolled() {
 }
 
 #[test]
+fn one_collapsed_under_a_resting_drag_is_not_scrolled_before_the_next_frame() {
+    for parent in [false, true] {
+        let mut rig = Rig::new();
+        let root = rig.ui.parent(rig.b).unwrap();
+        let holder = rig.ui.add(root, Container::row());
+        rig.ui.style_mut(holder).unwrap().grow = 1.0;
+        let c = Box_ { name: 'c', log: rig.log.clone(), takes: true, from: None };
+        let c = rig.ui.add(holder, c);
+        rig.ui.style_mut(c).unwrap().grow = 1.0;
+        rig.ui.set_collapsed(rig.b, true);
+        rig.ui.frame(&mut Quiet, &mut Vec::new());
+        rig.pick_up();
+        rig.hold(14, 3);
+        assert_eq!(rig.pass(70), ["scroll c 1", "over c 4,3"]);
+        rig.ui.set_collapsed(if parent { holder.into() } else { WidgetId::from(c) }, true);
+        assert_eq!(rig.pass(70), Vec::<String>::new(), "parent {parent}");
+    }
+}
+
+#[test]
+fn the_root_which_no_collapse_hides_is_still_scrolled() {
+    let mut rig = Rig::new();
+    rig.pick_up();
+    rig.hold(14, 3);
+    let root = rig.ui.parent(rig.b).unwrap();
+    rig.ui.set_collapsed(root, true);
+    rig.ui.frame(&mut Quiet, &mut Vec::new());
+    rig.log.borrow_mut().clear();
+    assert_eq!(rig.pass(70), ["scroll b 1", "over b 4,3"]);
+}
+
+#[test]
 fn a_drag_off_every_edge_wakes_nothing_and_the_beats_it_slept_through_are_over() {
     let mut rig = Rig::new();
     rig.pick_up();
@@ -318,6 +350,16 @@ fn the_loops_deadline_covers_a_drag_at_an_edge() {
     rig.pick_up();
     rig.hold(14, 3);
     assert_eq!(rig.ui.next_deadline(), at(70));
+}
+
+#[test]
+fn the_longest_interval_never_comes_due() {
+    let mut rig = Rig::new();
+    rig.ui.set_drag_scroll_interval(Duration::MAX);
+    rig.pick_up();
+    rig.hold(14, 3);
+    assert_eq!(rig.ui.next_deadline(), Some(Duration::MAX));
+    assert_eq!(rig.pass(500), Vec::<String>::new());
 }
 
 #[test]
