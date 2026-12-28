@@ -36,6 +36,7 @@ var modules = new Dictionary<string, Action<Script, Reply>>
     ["screen"] = Screens.Run,
     ["canvas"] = Canvases.Run,
     ["ui"] = Uis.Run,
+    ["spinner"] = Spinners.Run,
     ["clipboard"] = Clipboards.Run,
     ["scheduler"] = Schedulers.Run,
 };
