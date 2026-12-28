@@ -615,16 +615,16 @@ look byte for byte; each difference is pinned by a test in `core/ui/overlay/test
   C# bug). With no size in its style there is none to remember, and opening leaves the rail's
   size of one cell. The port gives back what the style said, none included. The panel scripts
   give every panel a size the way it folds. Test:
-  `one_folded_before_it_had_a_size_opens_again`.
+  `one_folded_before_it_had_a_size_opens_again`. Agreed by the overseer.
 - **A lead chip stays clickable** (`Widgets/Panel.cs`, `Collapsible`, a C# bug). Taking the fold
   away clears `Clickable`, which the lead chip needs too. The port asks for either. The panel
   scripts take the fold from no panel with a lead chip. Test:
-  `a_lead_chip_outlives_the_fold_being_taken_away`.
+  `a_lead_chip_outlives_the_fold_being_taken_away`. Agreed by the overseer.
 - **A drag of a divider is no half of a double click** (`Widgets/Divider.cs`, a C# bug). The
   release is left to make a click, drag or not, so two quick drags put the pane back to its
   size. The port clicks as the C# does and pairs no click with one that ended a drag. The panel
   scripts drag no line twice within a double click. Test:
-  `two_drags_in_quick_succession_are_no_double_click`.
+  `two_drags_in_quick_succession_are_no_double_click`. Agreed by the overseer.
 
 ## Lists and prompts
 
