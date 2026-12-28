@@ -2151,3 +2151,25 @@ fn an_overlay_that_says_it_scrolled_does_not_scroll_the_terminal() {
     assert!(!rig.out.windows(3).any(|bytes| bytes == b"\x1b[r"));
     assert!(!rig.out.is_empty());
 }
+
+#[test]
+fn a_soft_shadow_crossing_text_on_a_light_ground_is_tinted_whole() {
+    let (paper, ink) = (Color::rgb(250, 250, 250), Color::rgb(30, 30, 30));
+    let (tint, rect) = (Color::rgb(150, 150, 150), Rect::new(2, 1, 6, 3));
+    let theme = Theme { shadow_style: ShadowStyle::Soft, shadow: Some(tint), ..Theme::NIGHT_RGB };
+    let shaded = |ground: Color, original: bool| {
+        let mut buffer = CellBuffer::new(12, 6);
+        buffer.fill_rect(Rect::new(0, 0, 12, 6), Cell::new(' ', ink, ground));
+        // under the bottom strip only
+        *buffer.get_mut(4, rect.bottom()).expect("on screen") = Cell::new('x', ink, ground);
+        shade(&mut buffer, rect, Shade { theme: &theme, original });
+        let seen = |x, y| buffer.get(x, y).map(|c| (c.ch(), c.bg)).expect("on screen");
+        (seen(3, rect.bottom()), seen(rect.right(), rect.bottom()), seen(rect.right(), 2))
+    };
+    let dimmed = Color::mix(paper, tint, 0.3);
+    let flat = (' ', dimmed);
+    assert_eq!(shaded(paper, false), (flat, flat, ('▌', paper)));
+    assert_eq!(shaded(paper, true), (('▀', paper), ('▘', paper), ('▌', paper)));
+    let night = Color::rgb(20, 20, 20);
+    assert_eq!(shaded(night, false), (('▀', night), ('▘', night), ('▌', night)));
+}

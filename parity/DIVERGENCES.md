@@ -551,9 +551,11 @@ look byte for byte; each difference is pinned by a test in `core/ui/overlay/test
 - **Shadows spoil no text** (`Core/App.cs`, the shadow). On a default ground the C# can only
   darken the characters there; the port casts none on such a cell unless the theme names a
   shadow (a soft one still only shades blank cells there), and halves a palette colour without
-  turning it black. Tests:
+  turning it black. A soft shadow's strip that crosses text on a light ground is tinted whole
+  cells all along, not half blocks beside tinted text. Tests:
   `no_shadow_spoils_a_character_on_the_terminals_own_background`,
-  `a_shadow_leaves_what_is_on_a_coloured_ground_legible`.
+  `a_shadow_leaves_what_is_on_a_coloured_ground_legible`,
+  `a_soft_shadow_crossing_text_on_a_light_ground_is_tinted_whole`.
 - **Buttons by the arrows** (`Widgets/Modal.cs`, `HandleKey`). The C# presses a button by its
   digit or a click only. In the port Left and Right also move which one is filled, and Enter
   presses it. A field in the body keeps its own arrows. Tests:

@@ -996,13 +996,15 @@ fn shade(dst: &mut CellBuffer, r: Rect, Shade { theme, original }: Shade<'_>) {
     let (right, bottom) = (r.right(), r.bottom());
     if theme.shadow_style == ShadowStyle::Soft {
         let shade = theme.shadow.unwrap_or(Color::rgb(0, 0, 0));
+        let flat = !original && light_text(dst, (r.y + 1..bottom).map(|y| (right, y)));
         for y in r.y + 1..bottom {
-            soft(dst, right, y, '▌', shade, original);
+            soft(dst, right, y, '▌', Soft { shade, flat, original });
         }
+        let flat = !original && light_text(dst, (r.x + 1..=right).map(|x| (x, bottom)));
         for x in r.x + 1..right {
-            soft(dst, x, bottom, '▀', shade, original);
+            soft(dst, x, bottom, '▀', Soft { shade, flat, original });
         }
-        soft(dst, right, bottom, '▘', shade, original);
+        soft(dst, right, bottom, '▘', Soft { shade, flat, original });
         return;
     }
     for y in r.y + 1..=bottom {
@@ -1046,15 +1048,36 @@ fn darken(dst: &mut CellBuffer, x: i32, y: i32, tint: Option<Color>, original: b
     dst.mark_row(y);
 }
 
+/// Whether any of these cells holds text on a light ground. Such a cell can only be tinted
+/// whole, which beside half blocks reads as patches, so its strip is tinted whole all along.
+fn light_text(dst: &CellBuffer, mut strip: impl Iterator<Item = (i32, i32)>) -> bool {
+    strip.any(|(x, y)| {
+        dst.get(x, y).is_some_and(|c| {
+            (c.ch() != ' ' || c.is_pad())
+                && c.place().is_none()
+                && c.bg.is_rgb()
+                && c.bg.luma() > 127
+        })
+    })
+}
+
+#[derive(Clone, Copy)]
+struct Soft {
+    shade: Color,
+    /// No half blocks: see [`light_text`].
+    flat: bool,
+    original: bool,
+}
+
 /// A soft shadow's cell: a blank one takes the half block in the shadow's colour, one with
 /// text keeps it, a little dimmer.
-fn soft(dst: &mut CellBuffer, x: i32, y: i32, edge: char, shade: Color, original: bool) {
+fn soft(dst: &mut CellBuffer, x: i32, y: i32, edge: char, Soft { shade, flat, original }: Soft) {
     let Some(cell) = dst.get_mut(x, y) else { return };
     if cell.place().is_some() {
         return;
     }
     let mixes = |c: Color| c.is_rgb() && shade.is_rgb();
-    if cell.ch() == ' ' && !cell.is_pad() {
+    if cell.ch() == ' ' && !cell.is_pad() && !(flat && mixes(cell.bg)) {
         let fg = if mixes(cell.bg) { Color::mix(cell.bg, shade, 0.6) } else { shade };
         cell.set_ch(edge);
         cell.fg = fg;
