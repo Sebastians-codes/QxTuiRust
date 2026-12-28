@@ -664,6 +664,12 @@ impl<A: App> Ui<A> {
         let layer = self.overlays.layers.remove(at);
         let kind = layer.what.kind;
         let focus_before = layer.focus_before;
+        // one that would give the keyboard into this hands it where this would have
+        for other in &mut self.overlays.layers {
+            if other.focus_before.is_some_and(|id| self.store.within(id, slot)) {
+                other.focus_before = focus_before;
+            }
+        }
         let from = if layer.opened.is_some() { layer.reveal } else { 1.0 };
         let boxed = layer.boxed.unwrap_or(Rect::new(0, 0, self.size.w, self.size.h));
         let buf = layer.into_buf();

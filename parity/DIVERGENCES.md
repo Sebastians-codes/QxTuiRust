@@ -641,10 +641,17 @@ look byte for byte; each difference is pinned by a test in `core/ui/overlay/test
 - **A right click's menu goes with its widget and with its screen** (`Core/App.cs`,
   `OpenContextMenu`, a C# bug). It stays open after the widget it is for has left, and keeps the
   pointer's cell on a screen of another size. The port closes it then; a menu the app or a menu
-  bar opened has an anchor and is placed again. The stand-in (`parity/oracle/Screens.cs`,
+  bar opened has an anchor and is placed again, a bar's going along when layout moves the bar
+  (`an_open_menu_follows_a_bar_that_layout_moves`). The stand-in (`parity/oracle/Screens.cs`,
   `Resize`) closes the same menus. Tests:
   `a_right_clicks_menu_goes_with_the_widget_it_is_for`,
   `a_new_size_closes_a_right_clicks_menu_and_keeps_one_the_app_opened`. Agreed by the overseer.
+
+- **The keyboard comes back whatever order pop-ups close in** (`Core/App.cs`, `PopOverlay`, a C#
+  bug). Each overlay gives the keyboard back to who had it when it opened, so one that closes
+  under another takes that note with it, and the keyboard ends up nowhere. The port hands the
+  note on. The stand-in (`parity/oracle/Screens.cs`, `HandOn`) does the same. Test:
+  `the_keyboard_comes_back_whatever_order_pop_ups_close_in`. Agreed by the overseer.
 
 - **A panel folded before it was laid out opens again** (`Widgets/Panel.cs`, `ApplyCollapse`, a
   C# bug). With no size in its style there is none to remember, and opening leaves the rail's

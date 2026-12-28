@@ -68,6 +68,9 @@ internal static class Screens
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_overlays")]
     private static extern ref List<Widget> Overlays(App app);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_focusBefore")]
+    private static extern ref Dictionary<Widget, Widget?> FocusBefore(App app);
+
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_parent")]
     private static extern ref ContextMenuPopup? ParentMenu(ContextMenuPopup menu);
 
@@ -910,7 +913,34 @@ internal static class Screens
         private bool _usedUp;
 
         /// <summary>A closed overlay is unseen again when it comes back.</summary>
-        public void ForgetClosed() => _seen.IntersectWith(Overlays(App));
+        public void ForgetClosed()
+        {
+            _seen.IntersectWith(Overlays(App));
+            HandOn();
+        }
+
+        /// <summary>Who had the keyboard when each open overlay opened, at the last look.</summary>
+        private readonly Dictionary<Widget, Widget?> _had = [];
+
+        // as the port has it: an overlay that would give the keyboard into one that has closed
+        // gives it where that one would have (parity/DIVERGENCES.md)
+        private void HandOn()
+        {
+            var had = FocusBefore(App);
+            foreach (var (gone, before) in _had)
+            {
+                if (had.ContainsKey(gone)) continue;
+                foreach (var other in had.Keys.ToArray())
+                    for (var at = had[other]; at is not null; at = at.Parent)
+                        if (at == gone)
+                        {
+                            had[other] = before;
+                            break;
+                        }
+            }
+            _had.Clear();
+            foreach (var (overlay, before) in had) _had[overlay] = before;
+        }
 
         // as the port has it: a press that came before a pop-up was on screen chooses and
         // closes nothing (parity/DIVERGENCES.md)

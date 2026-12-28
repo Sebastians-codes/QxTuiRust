@@ -1810,6 +1810,23 @@ fn a_pick_in_a_submenu_gives_the_keyboard_to_who_had_it_when_the_submenu_opened(
 }
 
 #[test]
+fn the_keyboard_comes_back_whatever_order_pop_ups_close_in() {
+    let (mut rig, _) = Rig::new(40, 12);
+    rig.ui.focus(rig.under);
+    let first = rig.ui.open(crate::widgets::Prompt::new("one?", ""));
+    rig.frame();
+    let second = rig.ui.open(crate::widgets::Prompt::new("two?", ""));
+    rig.frame();
+
+    rig.ui.close(first);
+    rig.frame();
+    rig.ui.close(second);
+    rig.frame();
+
+    assert_eq!(rig.ui.focused(), Some(rig.under));
+}
+
+#[test]
 fn an_overlay_closed_while_opening_animates_no_longer_than_its_fold() {
     let (mut rig, _) = Rig::new(20, 6);
     rig.ui.set_overlay_settings(OverlaySettings { animate: true, ..rig.ui.overlay_settings() });
