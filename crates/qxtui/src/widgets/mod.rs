@@ -17,5 +17,5 @@ pub use menu_bar::{BarButton, BarEvent, Menu, MenuBar};
 pub use modal::{Backdrop, Modal, ModalEvent};
 pub use split::{Split, SplitEvent};
 pub use tab_strip::{TabDrag, TabStrip, TabsEvent};
-pub use text_field::{TextEvent, TextField};
+pub use text_field::{Suggestion, TextEvent, TextField};
 pub use tree_view::{TreeEvent, TreeItem, TreeView};

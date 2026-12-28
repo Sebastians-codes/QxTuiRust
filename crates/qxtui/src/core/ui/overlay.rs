@@ -594,7 +594,16 @@ impl<A: App> Ui<A> {
                 hidden.filter(|h| h.1.is_some_and(gone)).map(|h| h.0).next()
             });
             let Some(root) = orphan else { return };
+            // one that shows nothing, as a field's list mostly does, uncovers nothing: what
+            // the pointer is over stays so
+            let layer = self.store.find(root).and_then(|i| self.overlays.layer_of(i as u32));
+            let unseen =
+                layer.is_some_and(|l| self.overlays.layers[l].boxed.is_some_and(Rect::is_empty));
+            let hovered = self.store.hovered;
             self.remove(root);
+            if unseen {
+                self.store.hovered = hovered;
+            }
         }
     }
 

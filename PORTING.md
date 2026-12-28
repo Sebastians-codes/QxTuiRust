@@ -53,7 +53,7 @@ First those xidian and Edi use, then the rest.
 
 | C# | Rust | parity | state |
 |---|---|---|---|
-| Widgets/TextField | widgets/{text_field,line_edit} | screen, lineedit | wip: edit menu, suggestions, copy toast |
+| Widgets/TextField | widgets/{text_field,line_edit} | screen, lineedit | wip: copy toast |
 | Widgets/{VScroll, TreeView} | widgets/{vscroll,tree_view} | screen | wip: opening a folder under a resting drag, click flash, pixel thumb, hardware scroll on by terminal name |
 | Widgets/Split | widgets/split | screen | done |
 | Widgets/{MenuBar, TabStrip} | widgets/{menu_bar,tab_strip} | screen | done |
