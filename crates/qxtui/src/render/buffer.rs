@@ -2,11 +2,9 @@
 
 use super::lines::{self, Lines};
 use super::renderer::PARALLEL_CELLS;
-use super::split::Split;
 use super::{Cell, Style, scan, width};
 use crate::{Color, Rect};
 use std::ops::Range;
-use std::sync::{Mutex, PoisonError};
 
 /// A screenful of cells, row by row.
 ///
@@ -178,52 +176,10 @@ impl CellBuffer {
     }
 
     /// Row `y` of `src`, a buffer of this size; marking it written is the caller's business.
-    #[cfg(test)]
     pub(crate) fn copy_row(&mut self, src: &CellBuffer, y: usize) {
         let width = self.width as usize;
         let row = y * width..(y + 1) * width;
-        self.cells[row.clone()].copy_from_slice(&src.cells[row]);
-        self.copy_lines(src, y);
-    }
-
-    /// [`CellBuffer::copy_row`] for every row `wanted`, over as many cores as pay.
-    pub(crate) fn copy_rows(
-        &mut self,
-        src: &CellBuffer,
-        wanted: &(dyn Fn(usize) -> bool + Sync),
-        split: &mut Split,
-        most: usize,
-    ) {
-        let (width, height) = (self.width as usize, self.height as usize);
-        let mut rows = 0;
-        for y in (0..height).filter(|&y| wanted(y)) {
-            self.copy_lines(src, y);
-            rows += 1;
-        }
-        if rows == 0 {
-            return;
-        }
-        let left = Mutex::new((0, &mut self.cells[..]));
-        split.run(rows * width, most.min(rows), &|_, parts| {
-            let mut left = left.lock().unwrap_or_else(PoisonError::into_inner);
-            let (from, cells) = &mut *left;
-            let taken = (height.div_ceil(parts) * width).min(cells.len());
-            let (own, rest) = std::mem::take(cells).split_at_mut(taken);
-            *cells = rest;
-            let y = *from;
-            *from += taken / width;
-            drop(left);
-            for (y, row) in (y..).zip(own.chunks_exact_mut(width)) {
-                if wanted(y) {
-                    row.copy_from_slice(&src.cells[y * width..(y + 1) * width]);
-                }
-            }
-        });
-    }
-
-    fn copy_lines(&mut self, src: &CellBuffer, y: usize) {
-        let width = self.width as usize;
-        let row = y * width..(y + 1) * width;
+        self.cells[row.clone()].copy_from_slice(&src.cells[row.clone()]);
         if src.lines.in_row(y) {
             self.lines.open(self.cells.len(), self.row_dirty.len());
             self.lines.colors[row.clone()].copy_from_slice(&src.lines.colors[row]);

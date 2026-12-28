@@ -199,7 +199,6 @@ pub(super) struct Overlays {
     /// allocate each time something opens.
     spare: Vec<CellBuffer>,
     dim: Dim,
-    copy: Copying,
 }
 
 /// The dimming of what lies under an overlay, split over cores; a unit is a cell.
@@ -209,15 +208,6 @@ impl Default for Dim {
     fn default() -> Self {
         // about what a cell took on a desktop processor of 2023; it learns what it takes here
         Self(Split::new(2000))
-    }
-}
-
-/// The taking of rows back to what lies under all overlays; a unit is a cell.
-struct Copying(Split);
-
-impl Default for Copying {
-    fn default() -> Self {
-        Self(Split::new(1000))
     }
 }
 
@@ -840,13 +830,20 @@ impl<A: App> Ui<A> {
         let strips = soft && !overlays.settings.original_look;
         let mut same = same;
         loop {
-            let Ui { overlays, base, renderer, .. } = self;
+            let Ui { overlays, base, .. } = self;
             let back = overlays.back.as_mut().expect("made above");
-            let (live, dirty, rows) = (overlays.live, base.row_dirty(), &overlays.rows);
-            let redone = |y: usize| if same { changed[y] } else { !live || dirty[y] || rows[y] };
-            back.copy_rows(base, &redone, &mut overlays.copy.0, renderer.threads);
-            for y in (0..height).filter(|&y| redone(y) && (live || dirty[y])) {
-                back.mark_row(y as i32);
+            for (y, &written) in changed.iter().enumerate() {
+                let redone = if same {
+                    written
+                } else {
+                    !overlays.live || base.row_dirty()[y] || overlays.rows[y]
+                };
+                if redone {
+                    back.copy_row(base, y);
+                    if overlays.live || base.row_dirty()[y] {
+                        back.mark_row(y as i32);
+                    }
+                }
             }
             overlays.live = true;
             base.clear_dirty();
