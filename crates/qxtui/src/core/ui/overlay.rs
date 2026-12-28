@@ -4,7 +4,9 @@
 use super::*;
 use crate::anim::Easing;
 use crate::core::theme::ShadowStyle;
+use crate::render::split::Split;
 use crate::{Color, Point};
+use std::sync::{Mutex, PoisonError};
 
 /// What a widget is while it is open over the screen; it says so through [`Widget::overlay`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,6 +198,17 @@ pub(super) struct Overlays {
     /// Buffers of layers that left, for the ones to come: a screen of cells is too much to
     /// allocate each time something opens.
     spare: Vec<CellBuffer>,
+    dim: Dim,
+}
+
+/// The dimming of what lies under an overlay, split over cores; a unit is a cell.
+struct Dim(Split);
+
+impl Default for Dim {
+    fn default() -> Self {
+        // about what a cell took on a desktop processor of 2023; it learns what it takes here
+        Self(Split::new(2000))
+    }
 }
 
 impl Overlays {
@@ -908,7 +921,8 @@ impl<A: App> Ui<A> {
             let Some(placed) = self.overlays.laid.get(at) else { break };
             let theme = &self.store.theme;
             if placed.fades {
-                fade(&mut back, band, theme);
+                let most = self.renderer.threads;
+                fade(&mut back, band, theme, &mut self.overlays.dim.0, most);
                 rows.fill(true);
             }
             if let Some(rect) = placed.rect {
@@ -1009,9 +1023,31 @@ fn ground(dst: &mut CellBuffer, area: Rect, color: Color) {
 
 /// Makes the rows of `band` faint: text and coloured grounds fade, a default ground stays the
 /// terminal's own, as nothing darkens what shows through it.
-fn fade(dst: &mut CellBuffer, band: Rect, theme: &Theme) {
+fn fade(dst: &mut CellBuffer, band: Rect, theme: &Theme, split: &mut Split, most: usize) {
     let into = theme.fade_into();
     let ink = theme.dim;
+    // the few rows with underline colours of their own
+    for y in band.y..band.bottom() {
+        for line in dst.row_mut(y).1 {
+            *line = line.faded(into, 0.5);
+        }
+    }
+    let width = usize::try_from(dst.width()).unwrap_or(0).max(1);
+    let cells = dst.rows_mut(band.y, band.bottom());
+    let (units, rows) = (cells.len(), cells.len() / width);
+    // a cell fades whatever its neighbours hold, so any part may take any rows
+    let left = Mutex::new(cells);
+    split.run(units, most.min(rows), &|_, parts| {
+        let mut left = left.lock().unwrap_or_else(PoisonError::into_inner);
+        let taken = (rows.div_ceil(parts) * width).min(left.len());
+        let (own, rest) = std::mem::take(&mut *left).split_at_mut(taken);
+        *left = rest;
+        drop(left);
+        fade_cells(own, into, ink);
+    });
+}
+
+fn fade_cells(cells: &mut [Cell], into: Color, ink: Color) {
     // cells come in runs of one look, so a colour is worked out once a run
     let memo = |last: &mut (Color, Color), color: Color| {
         if last.0 != color {
@@ -1021,30 +1057,24 @@ fn fade(dst: &mut CellBuffer, band: Rect, theme: &Theme) {
     };
     let mut fgs = (Color::DEFAULT, Color::DEFAULT);
     let mut bgs = (Color::DEFAULT, Color::DEFAULT);
-    for y in band.y..band.bottom() {
-        let (cells, lines) = dst.row_mut(y);
-        for line in lines {
-            *line = line.faded(into, 0.5);
+    for cell in cells {
+        // a picture cannot be made faint, and left bright it would not be behind
+        if cell.place().is_some() {
+            *cell = Cell::new(' ', Color::DEFAULT, cell.bg);
         }
-        for cell in cells {
-            // a picture cannot be made faint, and left bright it would not be behind
-            if cell.place().is_some() {
-                *cell = Cell::new(' ', Color::DEFAULT, cell.bg);
-            }
-            cell.bg = memo(&mut bgs, cell.bg);
-            let blank = cell.ch() == ' ' && !cell.is_pad() && cell.style() == CellStyle::NONE;
-            if blank {
-                continue;
-            }
-            if !cell.fg.is_default() {
-                cell.fg = memo(&mut fgs, cell.fg);
-            } else if !ink.is_default() {
-                cell.fg = ink;
-            } else {
-                cell.set_style(cell.style().with(CellStyle::FAINT));
-            }
-            cell.set_style(cell.style().without(CellStyle::BOLD));
+        cell.bg = memo(&mut bgs, cell.bg);
+        let blank = cell.ch() == ' ' && !cell.is_pad() && cell.style() == CellStyle::NONE;
+        if blank {
+            continue;
         }
+        if !cell.fg.is_default() {
+            cell.fg = memo(&mut fgs, cell.fg);
+        } else if !ink.is_default() {
+            cell.fg = ink;
+        } else {
+            cell.set_style(cell.style().with(CellStyle::FAINT));
+        }
+        cell.set_style(cell.style().without(CellStyle::BOLD));
     }
 }
 

@@ -2355,3 +2355,26 @@ fn a_strip_that_turns_while_another_overlay_leaves_is_composed_from_the_whole_sc
     rig.ui.compose_layers();
     assert!(written == rig.ui.screen().cells());
 }
+
+#[test]
+fn what_lies_under_is_dimmed_alike_over_however_many_parts() {
+    let (mut rig, _) = Rig::new(41, 23);
+    let root = rig.ui.root(Container::column());
+    for y in 0..23 {
+        // a row of its own look each, so that one missed or taken twice shows
+        rig.ui.add(root, Paper(format!("row {y} 漢字").leak()));
+    }
+    rig.open(Modal::new("m").line("one"));
+    rig.frame();
+    let mut dimmed = |parts| {
+        rig.ui.overlays.dim.0.fixed = Some(parts);
+        rig.ui.overlays.live = false;
+        rig.ui.compose_layers();
+        rig.ui.screen().cells().to_vec()
+    };
+    let one = dimmed(1);
+    assert_ne!(one[0].bg, Color::rgb(250, 250, 250));
+    for parts in [2, 3, 8, 64] {
+        assert!(dimmed(parts) == one, "{parts} parts");
+    }
+}
