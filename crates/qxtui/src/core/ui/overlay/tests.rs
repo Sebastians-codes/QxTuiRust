@@ -835,6 +835,19 @@ fn an_overlay_that_keeps_its_place_is_not_raised_by_a_press() {
     assert_eq!(rig.top(), Some(under.into()));
 }
 
+#[test]
+fn a_press_on_a_menu_does_not_raise_it_over_what_was_opened_after_it() {
+    let (mut rig, _) = Rig::new(30, 8);
+    rig.menu(menu(vec![item("one"), item("two")], 0, 0));
+    let area = Rect::new(20, 2, 3, 2);
+    let over = rig.ui.open(Floater { area, taken: false, presses: Rc::default() });
+    rig.frame();
+
+    rig.mouse(MouseKind::Press, 0, 2, 1);
+
+    assert_eq!(rig.top(), Some(over.into()));
+}
+
 // ---- context menus --------------------------------------------------------------------
 
 fn item(label: &str) -> MenuItem<String> {

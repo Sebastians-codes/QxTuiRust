@@ -103,13 +103,6 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   an overlay no longer, where the C# would hold it as both. Tests: `core/ui/tests/moves.rs`.
   Asked for by the overseer.
 
-- **A list closes with the field that leaves** (`Widgets/TextField.cs`, `SuggestionPopup`). The
-  original keeps one list for as long as the field lives, so a field moved or removed and put
-  back still has it. The port closes it with the field and opens another when the field comes
-  back with something to offer: that one comes in again, lies on top of the other overlays and
-  takes the hover anew. The text field scripts let the list settle before they move such a field
-  (`crates/parity/tests/screen.rs`).
-  Test: `a_field_that_returns_has_its_list_with_it`. Agreed by the overseer.
 - **No press past the screen** (`Widgets/TextField.cs`, `SuggestionPopup.HitTest`). The original
   takes a press on the part of a list that hangs past the screen's edge; the port only answers
   for what is on screen. The scripts keep the pointer on screen where a field suggests
@@ -652,6 +645,33 @@ look byte for byte; each difference is pinned by a test in `core/ui/overlay/test
   under another takes that note with it, and the keyboard ends up nowhere. The port hands the
   note on. The stand-in (`parity/oracle/Screens.cs`, `HandOn`) does the same. Test:
   `the_keyboard_comes_back_whatever_order_pop_ups_close_in`. Agreed by the overseer.
+
+- **A prompt is a modal** (`Widgets/Prompt.cs`, a C# bug). It takes every key, and a press
+  beside it still reaches the screen under it. The port lets none past. Under it, as under any
+  modal, a press closes nothing. The stand-in (`parity/oracle/Screens.cs`, `Shielded`) swallows
+  the same events. Test: `a_press_beside_a_prompt_reaches_nothing`. Agreed by the overseer.
+- **A suggestion list is open only while there is one to see** (`Widgets/TextField.cs`,
+  `SuggestionPopup`, a C# bug). The original pushes one list and never takes it down: hidden, it
+  stays on top of what is opened later, and a field moved or removed still has it. The port
+  closes it when there is nothing to show, the keyboard leaves or the field does, and opens
+  another that lies just over its field, never over a menu or window above that. It opens
+  scrolled where it was. Opening and closing it are layout passes of the port's own, and a field
+  of more lines shows a text put in by call at the next pass, so the text field scripts put no
+  such field beside a suggesting one (`crates/parity/tests/screen.rs`, `one_row_fields`).
+  Tests: `a_list_is_open_only_while_it_has_something_to_show`,
+  `a_list_closes_when_the_keyboard_leaves_and_opens_when_it_is_back`,
+  `a_list_that_comes_with_the_keyboard_lies_under_what_was_opened_over_its_field`,
+  `a_field_that_returns_has_its_list_with_it`, `a_list_opens_again_scrolled_as_it_was_left`.
+  Agreed by the overseer.
+- **Only windows are raised** (`Core/App.cs`, `RaiseOnInteract`, a C# bug). A press on a menu,
+  picker or finder brings it over what was opened after it, such as its own submenu. The port
+  raises windows and modals only; the scripts tell the original's lists the same
+  (`RaisesOnInteract`). Test: `a_press_on_a_menu_does_not_raise_it_over_what_was_opened_after_it`.
+  Agreed by the overseer.
+- **A hint stays in front and changes nothing** (`Core/App.cs`, `PushOverlay`, a C# bug). What
+  opens after a tooltip lies over it. The port's hint is always in front, takes no key and no
+  press, and leaves the hover alone. Test:
+  `a_hint_stays_in_front_of_what_is_opened_and_raised_after_it`. Agreed by the overseer.
 
 - **A panel folded before it was laid out opens again** (`Widgets/Panel.cs`, `ApplyCollapse`, a
   C# bug). With no size in its style there is none to remember, and opening leaves the rail's
