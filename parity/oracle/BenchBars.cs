@@ -48,6 +48,10 @@ internal static class BenchBars
         var selected = new QxTui.Reactive.Signal<int>(0);
         var strip = new TabStrip(selected, () => titles) { Closed = _ => { }, Added = () => { } };
         s.Root.AddChild(strip);
+        // the selected tab's blanks are underlined. Only the strip's row is looked through, to
+        // keep what that adds to the C#'s time small
+        Bench.StandIns = true;
+        s.Term.Finished = () => LinedBlanks.Mark(s.App.Back.Raw.Slice(strip.Rect.Y * width, width));
         var change = make(s, bar, strip, selected);
         s.App.RunFrame();
         return frame =>

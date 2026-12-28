@@ -230,6 +230,19 @@ internal static class BenchWidgets
             return resized;
         }
 
+        /// <summary>Called when the app's buffer is finished, right before it is drawn.</summary>
+        public Action? Finished;
+
+        // the one question an app asks between the two
+        public bool Settling
+        {
+            get
+            {
+                Finished?.Invoke();
+                return false;
+            }
+        }
+
         public readonly Queue<byte> Input = new();
         public bool TryReadInput(out byte b) => Input.TryDequeue(out b);
         public void Write(ReadOnlySpan<byte> bytes) => Written.Write(bytes);

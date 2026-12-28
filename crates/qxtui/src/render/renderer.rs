@@ -8,7 +8,7 @@ use super::damage::{DamageRect, coalesce};
 use super::pool;
 use super::shared::Moved;
 use super::writer::{self, BLOCK, Block, Sink};
-use super::{Caret, Cell, CellBuffer, Style, image, lines, scan, width};
+use super::{Caret, CaretShape, Cell, CellBuffer, Style, image, lines, scan, width};
 use crate::{Color, Rect};
 use std::ops::Range;
 use std::sync::{Mutex, PoisonError};
@@ -32,8 +32,10 @@ const PARALLEL_BYTES: usize = 512 * 1024;
 const BOLD: Style = Style::BOLD;
 const UNDERLINES: Style =
     Style::UNDERLINE.with(Style::DOUBLE_UNDERLINE).with(Style::CURLY_UNDERLINE);
+/// What is seen of a blank's text colour.
+const LINES: Style = UNDERLINES.with(Style::STRIKE);
 /// What a blank cannot show (weight, slant, dimness, blinking): a blank keeps the pen's, so
-/// runs of spaces don't toggle them. Lines through or under a blank do show.
+/// runs of spaces don't toggle them. Lines through or under a blank do show (see [`look`]).
 const KEEP_ON_BLANK: Style = BOLD.with(Style::ITALIC).with(Style::FAINT).with(Style::BLINK);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -453,6 +455,13 @@ impl Renderer {
         let caret_sent = drew || caret != self.sent_caret;
         if caret_sent {
             if let Some(c) = caret {
+                let covers = |r: &DamageRect| {
+                    (r.x..r.right()).contains(&c.x) && (r.y..r.bottom()).contains(&c.y)
+                };
+                let written = drew && (full_repaint || self.damage.iter().any(covers));
+                if written || scrolled.is_some() || caret != self.sent_caret {
+                    frame.ink_under(out, c);
+                }
                 out.text(b"\x1b[");
                 writer::int(out, c.y.wrapping_add(1));
                 out.push(b';');
@@ -926,6 +935,29 @@ impl Frame<'_> {
         *pen = Pen { y: low.then_some(rect.bottom() - 1), ..Pen::default() };
     }
 
+    /// Sends the blank under a block caret with its own colours: many terminals draw the block
+    /// in the text colour of its cell, and a blank was sent with whatever the pen had, or erased.
+    fn ink_under(self, out: &mut Sink<'_>, caret: Caret) {
+        let (Ok(x), Ok(y)) = (usize::try_from(caret.x), usize::try_from(caret.y)) else { return };
+        let width = self.width as usize;
+        if caret.shape != CaretShape::Block || x >= width {
+            return;
+        }
+        let Some(row) = self.cells.chunks_exact(width).nth(y) else { return };
+        let alone = row[x].is_pad() && !(x > 0 && is_wide(&row[x - 1]));
+        let cell = if alone { blanked(row[x]) } else { row[x] };
+        if !cell.is_blank() {
+            return;
+        }
+        writer::cup(out, caret.y + 1, caret.x + 1);
+        let mut ink = None;
+        let ink = set_ink(out, &mut ink, cell.fg, cell.bg, cell.style());
+        if cell.style().has(UNDERLINES) {
+            change_underline(out, ink, lines::color(self.lines, &cell, y * width + x));
+        }
+        out.push(b' ');
+    }
+
     /// Puts the cursor at (x, y) with the shortest sequence that is certain.
     fn move_to(self, out: &mut Sink<'_>, pen: &mut Pen, x: i32, y: i32) {
         if self.relative_rows {
@@ -1029,12 +1061,14 @@ impl Frame<'_> {
                     self.move_to(out, pen, x, y);
                 }
 
-                let (fg, style) = pen.ink.map_or((cell.fg, cell.style()), |ink| look(&cell, ink));
+                let underline = || lines::color(self.lines, &cell, at + i);
+                let own = (cell.fg, cell.style());
+                let (fg, style) = pen.ink.map_or(own, |ink| look(&cell, ink, underline));
                 let ink = set_ink(out, &mut pen.ink, fg, cell.bg, style);
                 // the underline's colour only where a line is drawn, so an underlined word
                 // costs one change, not two
                 if style.has(UNDERLINES) {
-                    change_underline(out, ink, lines::color(self.lines, &cell, at + i));
+                    change_underline(out, ink, underline());
                 }
 
                 if let Some((image_row, col)) = cell.place() {
@@ -1172,13 +1206,13 @@ impl Frame<'_> {
                     }
                     pen.y = Some(y);
                 }
-                let (fg, style) = look(cell, ink);
+                let at = y as usize * self.width as usize + x;
+                let underline = || lines::color(self.lines, cell, at);
+                let (fg, style) = look(cell, ink, underline);
                 change_ink(out, &mut ink, fg, cell.bg, style);
-                let lined = style.has(UNDERLINES);
-                if lined {
-                    let color =
-                        lines::color(self.lines, cell, y as usize * self.width as usize + x);
-                    out.apart(|out| change_underline(out, &mut ink, color));
+                let lined = style.has(LINES);
+                if lined && style.has(UNDERLINES) {
+                    out.apart(|out| change_underline(out, &mut ink, underline()));
                 }
                 writer::code(out, cell.code());
                 x += 1;
@@ -1316,14 +1350,18 @@ fn unchanged_run(row: &[Cell], prev: &[Cell], x: usize, right: usize) -> usize {
 /// The text colour and style that `cell` needs. A blank shows only its background: the
 /// foreground and weight stay as the terminal has them, so solid cells don't force a colour
 /// change. (Not so for a full block: terminals may draw it a pixel short of the cell, and the
-/// background shows in the gap.)
+/// background shows in the gap.) A line through or under a blank is drawn in its text colour,
+/// unless `underline`, the colour of an underline, is one of its own: such a blank has ink, and
+/// is sent as a character is.
 #[inline(always)]
-fn look(cell: &Cell, pen: Ink) -> (Color, Style) {
-    if !cell.is_blank() {
-        return (cell.fg, cell.style());
+fn look(cell: &Cell, pen: Ink, underline: impl FnOnce() -> Color) -> (Color, Style) {
+    let style = cell.style();
+    let inked = || style.has(LINES) && (style.has(Style::STRIKE) || underline().is_default());
+    if !cell.is_blank() || inked() {
+        return (cell.fg, style);
     }
     let kept = pen.style.bits() & KEEP_ON_BLANK.bits();
-    (pen.fg, Style::from_bits(kept | cell.style().without(KEEP_ON_BLANK).bits()))
+    (pen.fg, Style::from_bits(kept | style.without(KEEP_ON_BLANK).bits()))
 }
 
 /// A character that every terminal draws one column wide.
@@ -1538,7 +1576,7 @@ pub fn write_lines(back: &CellBuffer, out: &mut Vec<u8>, color: bool) {
     for (y, row) in back.cells().chunks_exact(back.width() as usize).enumerate() {
         let end = row.iter().rposition(|c| !is_empty_tail(c)).map_or(0, |i| i + 1);
         // each line starts on the default pen, so one in default colours has no escape
-        let mut held = Some(Ink::PLAIN);
+        let mut held = Ink::PLAIN;
         for (x, cell) in row[..end].iter().enumerate() {
             let mut cell = *cell;
             if cell.is_pad() {
@@ -1548,18 +1586,12 @@ pub fn write_lines(back: &CellBuffer, out: &mut Vec<u8>, color: bool) {
                 cell.set_ch(' ');
             }
             if color {
-                let (fg, style) = if cell.is_blank() {
-                    let (last_fg, last) =
-                        held.map_or((Color::DEFAULT, Style::NONE), |ink| (ink.fg, ink.style));
-                    let kept = last.bits() & KEEP_ON_BLANK.bits();
-                    (last_fg, Style::from_bits(kept | cell.style().without(KEEP_ON_BLANK).bits()))
-                } else {
-                    (cell.fg, cell.style())
-                };
-                let ink = set_ink(out, &mut held, fg, cell.bg, style);
+                let at = y * back.width() as usize + x;
+                let underline = || lines::color(&back.lines.colors, &cell, at);
+                let (fg, style) = look(&cell, held, underline);
+                change_ink(out, &mut held, fg, cell.bg, style);
                 if style.has(UNDERLINES) {
-                    let at = y * back.width() as usize + x;
-                    change_underline(out, ink, lines::color(&back.lines.colors, &cell, at));
+                    change_underline(out, &mut held, underline());
                 }
             }
             match cell.place() {
@@ -1569,7 +1601,7 @@ pub fn write_lines(back: &CellBuffer, out: &mut Vec<u8>, color: bool) {
                 None => writer::char(out, shown(row, x)),
             }
         }
-        if held != Some(Ink::PLAIN) {
+        if held != Ink::PLAIN {
             out.text(b"\x1b[0m");
         }
         out.push(b'\n');
