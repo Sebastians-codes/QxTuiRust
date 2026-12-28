@@ -5,6 +5,9 @@ use std::time::{Duration, Instant};
 const HISTORY: usize = 240;
 /// The sleep is taken in pieces this long, so that a resize is noticed within one.
 const SLICE: Duration = Duration::from_millis(1);
+/// The last slice is slept in pieces this long. A core that expects to rest for longer may fall
+/// into its deepest sleep, from which it can wake more than a millisecond late.
+const LAST: Duration = Duration::from_micros(200);
 
 /// The time the pacer lives by.
 pub trait Time {
@@ -130,7 +133,8 @@ impl<T: Time> FramePacer<T> {
             if wake() {
                 return false;
             }
-            self.time.sleep(left.min(SLICE));
+            let far = left.saturating_sub(SLICE);
+            self.time.sleep(if far.is_zero() { left.min(LAST) } else { far.min(SLICE) });
         }
     }
 
@@ -180,10 +184,6 @@ impl<T: Time> FramePacer<T> {
     }
 }
 
-fn millis(time: Duration) -> f64 {
-    time.as_secs_f64() * 1000.0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,6 +193,8 @@ mod tests {
     struct Fake {
         now: Duration,
         overshoot: Duration,
+        /// How much later still a sleep ends that is long enough for a deep one.
+        deep: Duration,
     }
 
     impl Time for &mut Fake {
@@ -202,6 +204,9 @@ mod tests {
 
         fn sleep(&mut self, time: Duration) {
             self.now += time + self.overshoot;
+            if time > Duration::from_micros(500) {
+                self.now += self.deep;
+            }
         }
     }
 
@@ -212,6 +217,10 @@ mod tests {
             pacer.pace(work_ms, || false);
         }
         millis(pacer.time.now - start)
+    }
+
+    fn millis(time: Duration) -> f64 {
+        time.as_secs_f64() * 1000.0
     }
 
     /// A second of frames, each late by no more than the sleep before it.
@@ -239,6 +248,21 @@ mod tests {
     fn low_target_sleeps_and_still_holds_rate() {
         for overshoot in [0, 100, 3_000] {
             holds(60.0, Duration::from_micros(overshoot));
+        }
+    }
+
+    #[test]
+    fn a_core_that_wakes_late_from_a_long_sleep_makes_no_frame_late() {
+        let overshoot = Duration::from_micros(60);
+        for rate in [60.0, 144.0, 240.0] {
+            let deep = Duration::from_micros(900);
+            let mut fake = Fake { overshoot, deep, ..Fake::default() };
+            let mut pacer = FramePacer::with_time(rate, &mut fake).unwrap();
+            for n in 1..=100 {
+                pacer.pace(0.1, || false);
+                let late = pacer.time.now - pacer.budget * n;
+                assert!(late <= overshoot, "{rate}, {n}: {late:?}");
+            }
         }
     }
 

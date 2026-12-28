@@ -77,10 +77,13 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   Test: `a_tick_from_a_write_that_takes_entries_out_ends_the_outer_one`.
 - **The wait between two frames** (`Render/FramePacer.cs:95`). The C# spins the last 2 ms before
   a frame, and all of a budget of 8 ms or less, because a sleep ends late and each frame's
-  budget begins where the last wait ended. The port sleeps all of it, and a budget begins where
-  the last one was due, so a late sleep makes one frame late and doesn't lower the rate. After a
-  frame that overran, a wake, or a sleep late by a whole budget it begins at once, as in C#.
-  Tests: `high_target_holds_rate_within_tolerance`, `low_target_sleeps_and_still_holds_rate`,
+  budget begins where the last wait ended. That takes most of a core at 144 frames a second and
+  more. The port sleeps all of it, the last millisecond in short pieces, and a budget begins
+  where the last one was due, so a late sleep makes one frame late and doesn't lower the rate.
+  After a frame that overran, a wake, or a sleep late by a whole budget it begins at once.
+  `high_target_holds_rate_within_tolerance` asked for the spinning and no longer does. Tests:
+  that one, `low_target_sleeps_and_still_holds_rate`,
+  `a_core_that_wakes_late_from_a_long_sleep_makes_no_frame_late`,
   `after_a_stall_a_frame_has_its_whole_budget_again`. Agreed by the overseer.
 
 ## Signals
