@@ -297,7 +297,7 @@ impl<'a> Canvas<'a> {
                 if title.is_some() && area.h > 2 {
                     // the band takes the whole first row, and the card starts with it
                     self.open_at_top();
-                    self.part(Part::TitleBar, area, state);
+                    self.part(Part::TitleBar(Color::DEFAULT), area, state);
                 }
             }
             self.frame_clipped(area, style, border, title, title_fg);

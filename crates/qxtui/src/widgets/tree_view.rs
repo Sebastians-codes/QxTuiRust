@@ -740,8 +740,12 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             // a drop target is as loud as the cursor's bar
             let drop_here = self.drop.as_ref() == Some(&node.key);
             let bar = bar || drop_here;
+            // in the graphical look the rim says where the keyboard is, on a dark row
+            let rimmed = bar && focused && !drop_here && canvas.has_shapes();
             let row_bg = if drop_here {
                 theme.get(ThemeRole::Title)
+            } else if rimmed {
+                Color::DEFAULT
             } else if bar {
                 bar_bg
             } else if selected {
@@ -751,7 +755,9 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             };
             let hover = self.lit == Some(y);
             // what the cells will have, the pointer's light included
-            let ground = if hover { lit(theme, row_bg) } else { row_bg };
+            let ground = if hover && !rimmed { lit(theme, row_bg) } else { row_bg };
+            // text on a solid bar is dark
+            let solid = bar && !rimmed;
             if current || hover || self.left == Some(y) || !row_bg.is_default() {
                 let state = PartState { hover, current: bar, focus: focused, ..Default::default() };
                 canvas.part(Part::Row(ground), Rect::new(0, y, content, 1), state);
@@ -773,7 +779,7 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             } else {
                 (node.glyph.as_deref().unwrap_or("·"), node.glyph_role.unwrap_or(ThemeRole::Faint))
             };
-            let fg = if bar {
+            let fg = if solid {
                 DARK
             } else if selected && role == ThemeRole::Faint {
                 theme.get(ThemeRole::Dim)
@@ -788,7 +794,7 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             canvas.text(indent, y, glyph, TextStyle { fg, bg: row_bg, bold: false });
 
             let lifted = selected && !drop_here && dragged_from;
-            let fg = if bar {
+            let fg = if solid {
                 DARK
             } else if lifted {
                 theme.get(ThemeRole::Dim)
@@ -811,7 +817,7 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             let style = TextStyle { fg, bg: row_bg, bold: current || selected && !lifted };
             canvas.text_fit(indent.saturating_add(2), y, room, &node.label, style);
             if detail_width > 0 {
-                let fg = if bar { DARK } else { theme.get(ThemeRole::Dim) };
+                let fg = if solid { DARK } else { theme.get(ThemeRole::Dim) };
                 let style = TextStyle { fg, bg: row_bg, bold: false };
                 canvas.text(content.saturating_sub(detail_width), y, &self.detail_text, style);
             }

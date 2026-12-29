@@ -361,7 +361,8 @@ impl CellBuffer {
     /// Works out anew, for the rows marked as written, which cells the shapes stand for
     /// ([`GROUND`], [`CHARACTER`]): from the list and what the cells now are, a later shape
     /// deciding over an earlier one. A box stands for the grounds it says, and for the box
-    /// drawing characters on its outline; a line for those in its area.
+    /// drawing characters on its outline, or with [`Shape::every`] for every character on
+    /// those grounds; a line for those in its area.
     ///
     /// [`GROUND`]: super::GROUND
     /// [`CHARACTER`]: super::CHARACTER
@@ -432,6 +433,7 @@ impl CellBuffer {
             let marks = match () {
                 // a stroke takes the character's place, on the ground it was laid for
                 () if shape.kind == Kind::Stroke && cell.bg == stands => GROUND | CHARACTER,
+                () if (drawn || shape.every) && cell.bg == stands => GROUND | CHARACTER,
                 () if drawn => GROUND | CHARACTER,
                 () if cell.bg == stands => GROUND,
                 () => 0,
@@ -1009,6 +1011,12 @@ mod tests {
         assert_eq!(marks(&b, 0), [3, 3, 1, 1, 1, 3, 3, 3]);
         assert_eq!(marks(&b, 1), [3, 1, 0, 0, 1, 1, 1, 1]);
         assert_eq!(marks(&b, 3), [0; 8]);
+        // one that stands for every character takes them all on its ground, wherever in its
+        // area: the chosen ones of another ground stay
+        b.shapes_mut()[0].every = true;
+        b.mark_row(1);
+        b.mark_shapes();
+        assert_eq!(marks(&b, 1), [3, 3, 0, 0, 3, 3, 3, 3]);
         // the list gone, the marks go from the rows that are written again, and the colour of
         // an underline stays
         b.set_underline(Rect::new(1, 1, 1, 1), chosen);

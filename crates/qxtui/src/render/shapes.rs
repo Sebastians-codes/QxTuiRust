@@ -94,6 +94,10 @@ pub struct Shape {
     /// The ground of the cells the shape stands for, which the terminal is not sent: cells in
     /// its area that have it are not painted themselves. `None` stands for no cell.
     pub stands: Option<Color>,
+    /// A box that stands for every character in its area on that ground, not those of its
+    /// outline alone: what is drawn there is shown by shapes, whatever it is made of. It says
+    /// only what is not sent, so it is no part of the record.
+    pub every: bool,
 }
 
 impl Default for Shape {
@@ -119,6 +123,7 @@ impl Default for Shape {
             text_too: false,
             key: 0,
             stands: None,
+            every: false,
         }
     }
 }

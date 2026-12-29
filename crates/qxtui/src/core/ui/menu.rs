@@ -414,7 +414,7 @@ impl<A: App> Widget<A> for ContextMenu<A> {
             let y = b.y + 1 + row as i32;
             let across = Rect::new(b.x + 1, y, b.w - 2, 1);
             if item.separator {
-                canvas.part(Part::Line(panel), across, PartState::default());
+                canvas.part(Part::Line(panel, Color::DEFAULT), across, PartState::default());
                 let rule = TextStyle { fg: border, bg: panel, bold: false };
                 canvas.text(b.x, y, "├", rule);
                 for x in b.x + 1..b.right() - 1 {

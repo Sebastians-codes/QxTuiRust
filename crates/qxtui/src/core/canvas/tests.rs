@@ -182,11 +182,11 @@ fn a_part_is_nothing_without_the_look_and_cut_to_the_widget_with_it() {
     let every = [
         Part::Surface(theme.border),
         Part::Popup(theme.panel_bg),
-        Part::TitleBar,
+        Part::TitleBar(Color::DEFAULT),
         Part::Control(theme.accent),
         Part::Field(Color::DEFAULT),
         Part::Row(Color::DEFAULT),
-        Part::Line(Color::DEFAULT),
+        Part::Line(Color::DEFAULT, Color::DEFAULT),
         Part::Grip,
         Part::Thumb,
         Part::Mark { sign: Sign::Switch(true), ink: theme.text, ground: Color::DEFAULT },
@@ -230,4 +230,21 @@ fn a_panel_on_the_terminals_own_ground_takes_its_colours_from_what_that_looks_li
     assert!(band.fill.luma() > card.fill.luma());
     // the band has the first row, and the card starts with it
     assert_eq!((card.inset[1], band.inset[1]), (0, 0));
+}
+
+#[test]
+fn a_pop_up_on_the_terminals_own_ground_takes_its_hue_and_stands_for_its_cells() {
+    let theme = Theme::very_vague();
+    let terminal = Color::rgb(30, 30, 46);
+    let ground = theme.overlay_ground();
+    let mut list = Vec::new();
+    let part = Part::Popup(ground);
+    parts::shapes(part, Rect::new(0, 0, 8, 4), PartState::default(), &theme, terminal, |s| {
+        list.push(s)
+    });
+    let boxed = *list.last().unwrap();
+    let [r, g, b] = [boxed.fill.r(), boxed.fill.g(), boxed.fill.b()];
+    assert!(b > r && r == g && boxed.fill.luma() > terminal.luma(), "{boxed:?}");
+    // the cells are still the theme's own, which the box covers
+    assert_eq!(boxed.stands, Some(ground));
 }

@@ -134,6 +134,10 @@ impl<A: App> Ui<A> {
             return;
         }
         let Some(host) = &mut self.host else { return };
+        // a window that came to the session brings its own colours, and its own size
+        if host.told.asked_ground {
+            host.presenter.submit_control(GROUND);
+        }
         host.presenter.submit_control(SIZES);
         if host.told.pixels {
             host.parser.mouse_unsure();

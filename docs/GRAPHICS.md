@@ -31,7 +31,8 @@ the graphical look's own.
 **The test** (`both_looks`, in qxtui, headless): one script of keys, mouse, pastes and resizes is
 run on two apps, shapes off and on. After every step: the cell buffers are equal once bits 26 and
 27 of the second plane (§6) are masked off (and a cell's bit 31 with them where nothing else is
-left in that plane); cursor and focused widget are equal; every widget has
+left in that plane), the colours of one row of a focused tree aside: a solid bar in the text look, it
+is marked by a rim in the graphical one, so its cells are painted as what lies behind the tree; cursor and focused widget are equal; every widget has
 the same rect; a hit at every cell finds the same widget; the same messages came out. It runs over
 the demo and over one screen with every widget, as `every_way` does for pictures. Parity with C#
 is untouched: shapes are off there.
@@ -103,7 +104,9 @@ comes from the list; **ch**, its character is not painted either (only with bg).
 the finished cells and the list, not from what a widget says: a shape marks the cells of its area
 whose ground is the one it stands for (a selection inside has another ground and stays unmarked),
 the box characters its line or border runs through (bg and ch), and a stroke the character it
-takes the place of. A drop shadow without a colour, a pop-up's, marks the cells beside and below
+takes the place of. A box can also say that it stands for **every** character on its ground, for
+what is drawn there by shapes whatever it is made of; that says only what is not sent, so it is no
+part of the record. A drop shadow without a colour, a pop-up's, marks the cells beside and below
 its box; other shadows mark none.
 
 **What lies behind** is in the list too. Before a shape takes cells, the library looks at each: one
@@ -249,7 +252,8 @@ the graphical look the shaded cells are bg-marked (ch too where `soft` put a hal
 grounds from before the shading are in the list as above, and the soft shadow shape is drawn over
 them and over lower shapes. Text under a shadow keeps its dimmer colour. A shadow reaches at most
 two columns sideways and one row down (today's reach); hyq cuts it there. On a default ground the
-graphical shadow shows where the TUI's can't.
+graphical shadow shows where the TUI's can't. A pop-up casts it also where the theme has cell
+shadows off; a theme takes it away with a `shadow_strength` of 0.
 
 **One case through.** A text field with a selection, in a modal, over a panel of ground P, the
 modal's shadow across a button (fill B) on that panel. M and F are the modal's and field's grounds, S
@@ -300,7 +304,8 @@ only the changed parts are drawn (a new scene is drawn whole).
 
 **In the library** each buffer keeps the shapes painted into it, by widget, in lists it reuses, as
 it keeps its cells. Only when a repainted widget's list differs are the lists put together
-again and written.
+again and written. While shapes are on, the screen is composed whole on every frame that is
+composed: shapes lie under all of it, so no band of rows can be laid again alone.
 
 **Speed.** Shapes off: one test of a flag in `shape`, `frame` and `fill`, nothing else. A quiet
 frame: nothing painted, no frame sent, nothing allocated, as now. A frame with shapes writes the

@@ -210,7 +210,7 @@ impl<A: App> Widget<A> for Divider {
             focus: cx.focused(),
             ..Default::default()
         };
-        canvas.part(Part::Line(bg), canvas.bounds(), state);
+        canvas.part(Part::Line(bg, Color::DEFAULT), canvas.bounds(), state);
         canvas.part(Part::Grip, canvas.bounds(), state);
         if self.stacked {
             for x in 0..canvas.width() {

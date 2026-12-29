@@ -339,7 +339,11 @@ impl<A: App> Widget<A> for Panel {
             }
         };
         if self.frame == PanelFrame::Header {
-            canvas.part(Part::TitleBar, Rect::new(0, 0, width, 1), PartState::default());
+            canvas.part(
+                Part::TitleBar(Color::DEFAULT),
+                Rect::new(0, 0, width, 1),
+                PartState::default(),
+            );
             self.header(canvas, title, focused);
         } else {
             let border = if focused { theme.accent } else { theme.get(self.border_role) };
