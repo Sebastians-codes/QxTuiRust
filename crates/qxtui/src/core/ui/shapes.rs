@@ -2,8 +2,10 @@
 //! paint, and a frame gathers them in paint order under its cells.
 
 use super::{App, MOUNTED, Ui};
-use crate::Color;
+use crate::core::canvas::lay_grounds;
+use crate::core::theme::ShapeLook;
 use crate::render::{CellBuffer, Kind, Shape};
+use crate::{Color, Rect};
 
 #[derive(Default)]
 pub(super) struct Gathered {
@@ -12,8 +14,12 @@ pub(super) struct Gathered {
     new: Vec<Shape>,
     /// Those of all widgets.
     list: Vec<Shape>,
+    /// Those of the screen with its overlays, made while they are laid.
+    over: Vec<Shape>,
     /// Some widget's differ from what `list` was made of.
     pub changed: bool,
+    /// The last frame was of the screen with overlays.
+    was_over: bool,
     /// [`Ui::allow_shapes`] said no.
     pub refused: bool,
     /// The last key handed out.
@@ -51,6 +57,70 @@ impl Gathered {
         std::mem::swap(&mut self.new, kept);
         self.old.clear();
     }
+
+    /// What is below a backdrop fades, as its cells do.
+    pub fn fade(&mut self, into: Color) {
+        let faded = |color: Color| color.faded(into, 0.5);
+        for shape in &mut self.over {
+            (shape.fill, shape.line) = (faded(shape.fill), faded(shape.line));
+            shape.fill_to = shape.fill_to.map(faded);
+            shape.stands = shape.stands.map(faded);
+        }
+    }
+
+    /// The surface of what is to be laid over `cells` at `area`: the grounds it and its shadow
+    /// cover, the shadow and the box.
+    pub fn surface(&mut self, cells: &CellBuffer, surface: Surface<'_>) {
+        let Surface { area, shadow, ground, look, key } = surface;
+        let screen = Rect::new(0, 0, cells.width(), cells.height());
+        let whole = area.w >= screen.w && area.h >= screen.h;
+        let shadow = shadow && !whole && look.shadow_strength > 0;
+        // two columns to the side and one row down: the cell shadow's reach
+        let reach = Rect::new(area.x, area.y, area.w + 2 * i32::from(shadow), area.h);
+        let reach = Rect::new(reach.x, reach.y, reach.w, reach.h + i32::from(shadow));
+        let from = self.over.len();
+        lay_grounds(cells, &mut self.over, None, from, reach.intersect(screen));
+        let radius = if whole { 0 } else { look.popup_radius };
+        let key = key | 0x8000;
+        let (blur, strength) = (look.shadow_blur, look.shadow_strength);
+        let kind = Kind::Shadow;
+        let cast = Shape { kind, area, radius, blur, strength, key, ..Shape::default() };
+        if shadow && let Some(cast) = cast.clipped(screen) {
+            self.over.push(cast);
+        }
+        let (fill, fill_to) = look.shades(ground);
+        let boxed = Shape { area, radius, fill, fill_to, fill_alpha: 255, key, ..Shape::default() };
+        if let Some(mut boxed) = boxed.clipped(screen) {
+            boxed.stands = Some(ground);
+            self.over.push(boxed);
+        }
+    }
+
+    /// The shapes of an overlay's widgets, over its surface.
+    pub fn layer<'a>(
+        &mut self,
+        widgets: impl Iterator<Item = &'a [Shape]>,
+        area: Rect,
+        ground: Color,
+    ) {
+        for shape in widgets.flatten() {
+            if let Some(mut shape) = shape.clipped(area) {
+                if shape.stands == Some(Color::DEFAULT) {
+                    shape.stands = Some(ground);
+                }
+                self.over.push(shape);
+            }
+        }
+    }
+}
+
+/// What [`Gathered::surface`] lays.
+pub(super) struct Surface<'a> {
+    pub area: Rect,
+    pub shadow: bool,
+    pub ground: Color,
+    pub look: &'a ShapeLook,
+    pub key: u16,
 }
 
 impl<A: App> Ui<A> {
@@ -72,6 +142,7 @@ impl<A: App> Ui<A> {
         }
         self.store.shaped = on;
         if !on {
+            (self.shapes.over.clear(), self.shapes.list.clear());
             self.store.slots.iter_mut().for_each(|slot| slot.shapes.clear());
         }
         self.shapes.changed = true;
@@ -81,10 +152,31 @@ impl<A: App> Ui<A> {
         self.invalidate_all();
     }
 
+    /// Starts the list of a screen with overlays with the shapes of the page.
+    pub(super) fn begin_over_shapes(&mut self) {
+        let mut over = std::mem::take(&mut self.shapes.over);
+        over.clear();
+        for (at, &index) in self.order.iter().enumerate() {
+            let slot = &self.store.slots[index as usize];
+            if !self.overlays.holds(at) && slot.flags & MOUNTED != 0 && !slot.rect.is_empty() {
+                over.extend_from_slice(&slot.shapes);
+            }
+        }
+        self.shapes.over = over;
+    }
+
     /// Puts the list of the screen's shapes under its cells and works out which cells they
     /// stand for. `true` when the list is another one.
     pub(super) fn gather_shapes(&mut self) -> bool {
-        if std::mem::take(&mut self.shapes.changed) {
+        let changed = std::mem::take(&mut self.shapes.changed);
+        let over = self.overlays.composed().is_some();
+        // the other buffer's marks are those of when it was last on the screen
+        let other = std::mem::replace(&mut self.shapes.was_over, over) != over;
+        if over {
+            // to be made anew once the page stands alone
+            self.shapes.changed = true;
+            self.shapes.list.clone_from(&self.shapes.over);
+        } else if changed {
             self.shapes.list.clear();
             for &index in &self.order {
                 let slot = &self.store.slots[index as usize];
@@ -95,11 +187,16 @@ impl<A: App> Ui<A> {
         }
         let list = &self.shapes.list;
         let screen = self.overlays.composed().unwrap_or(&mut self.base);
+        // a buffer with a list has or had marks
+        let other = other && (self.store.shaped || !screen.shapes().is_empty());
+        if other {
+            screen.mark_all_dirty();
+        }
         let changed = screen.shapes() != &list[..];
         if changed {
             mark_changed(screen, list);
         }
-        if !list.is_empty() || changed {
+        if other || changed || !list.is_empty() {
             screen.mark_shapes();
         }
         changed
@@ -113,7 +210,8 @@ fn mark_changed(screen: &mut CellBuffer, list: &[Shape]) {
         let (was, is) = (screen.shapes().get(at).copied(), list.get(at).copied());
         if was != is {
             for shape in [was, is].into_iter().flatten() {
-                (shape.area.y..shape.area.bottom()).for_each(|y| screen.mark_row(y));
+                // a shadow reaches a row further
+                (shape.area.y..=shape.area.bottom()).for_each(|y| screen.mark_row(y));
             }
         }
     }

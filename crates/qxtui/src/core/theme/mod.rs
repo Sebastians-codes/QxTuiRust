@@ -172,12 +172,13 @@ pub struct ShapeLook {
     pub panel_radius: u8,
     pub popup_radius: u8,
     pub line_width: u8,
-    pub shadow_blur: u16,
-    pub shadow_strength: u16,
+    /// In whole pixels, unlike the other lengths.
+    pub shadow_blur: u8,
+    pub shadow_strength: u8,
     /// How much a gradient lightens its top and darkens its bottom.
     pub gradient: u8,
     /// The strength of the light around what has the focus.
-    pub glow: u16,
+    pub glow: u8,
     /// How long, in milliseconds, what hover leaves takes to fade out; 0: at once.
     pub fade: u16,
     /// The ground of a raised control. Unset: one that stands out from the panel's.
@@ -192,7 +193,7 @@ impl ShapeLook {
         panel_radius: 44,
         popup_radius: 48,
         line_width: 4,
-        shadow_blur: 40,
+        shadow_blur: 10,
         shadow_strength: 230,
         gradient: 20,
         glow: 110,

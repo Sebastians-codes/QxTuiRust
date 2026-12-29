@@ -68,7 +68,7 @@ impl<'a> Canvas<'a> {
             return;
         };
         let Some(Laying { list, before }) = &mut self.shapes else { return };
-        lay_grounds(self.buf, list, *before, shape.area);
+        lay_grounds(self.buf, list, *before, 0, shape.area);
         list.push(shape);
     }
 
@@ -344,8 +344,21 @@ impl Laying<'_> {
 }
 
 /// Adds the grounds under `area` as shapes of their own, for a shape that is to lie there: what
-/// it leaves open, round a corner, then shows what was there.
-fn lay_grounds(buf: &CellBuffer, list: &mut Vec<Shape>, before: Option<&[Shape]>, area: Rect) {
+/// it leaves open, round a corner, then shows what was there. A cell that a shape of the list
+/// stands for needs none; those before `merge_from` are not grown by what is added.
+pub(super) fn lay_grounds(
+    buf: &CellBuffer,
+    list: &mut Vec<Shape>,
+    before: Option<&[Shape]>,
+    merge_from: usize,
+    area: Rect,
+) {
+    let stood = |list: &[Shape], x: i32, y: i32, ground: Color| {
+        let above = list[merge_from..].iter().rev();
+        let mut under = above.chain(list[..merge_from].iter().rev());
+        let top = under.find(|s| s.kind != Kind::Ground && s.area.contains(x, y));
+        top.is_some_and(|s| s.stands == Some(ground))
+    };
     let behind = |x: i32, y: i32| {
         // where the widget's own shape lay, the cells hold what it painted there itself
         let holds = |s: &&Shape| s.area.contains(x, y);
@@ -358,12 +371,16 @@ fn lay_grounds(buf: &CellBuffer, list: &mut Vec<Shape>, before: Option<&[Shape]>
         }
     };
     let first = list.len();
+    let behind = |list: &[Shape], x: i32, y: i32| {
+        let ground = behind(x, y);
+        if stood(list, x, y, ground) { Color::DEFAULT } else { ground }
+    };
     for y in area.y..area.bottom() {
         let mut x = area.x;
         while x < area.right() {
-            let (start, fill) = (x, behind(x, y));
+            let (start, fill) = (x, behind(list, x, y));
             x += 1;
-            while x < area.right() && behind(x, y) == fill {
+            while x < area.right() && behind(list, x, y) == fill {
                 x += 1;
             }
             if !fill.is_default() {

@@ -385,7 +385,25 @@ impl CellBuffer {
         }
     }
 
+    /// A shadow lies over what is beside and below its box: the cells there let it show.
+    fn mark_shadowed(&mut self, shape: &Shape, y: usize) {
+        let (area, row) = (shape.area, y as i32);
+        if row <= area.y || row > area.bottom() {
+            return;
+        }
+        let from = if row == area.bottom() { area.x + 1 } else { area.right() };
+        for x in from.max(0)..(area.right() + 2).min(self.width) {
+            let at = y * self.width as usize + x as usize;
+            // the half blocks of a soft cell shadow are what the shape stands for
+            let block = matches!(self.cells[at].ch(), '▀' | '▌' | '▘');
+            self.put_mark(y, at, if block { GROUND | CHARACTER } else { GROUND });
+        }
+    }
+
     fn mark_row_of(&mut self, shape: &Shape, y: usize) {
+        if shape.kind == Kind::Shadow {
+            return self.mark_shadowed(shape, y);
+        }
         let Some(stands) = shape.stands else { return };
         let area = shape.area;
         let row = y as i32;

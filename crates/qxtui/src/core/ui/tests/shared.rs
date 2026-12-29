@@ -11,7 +11,7 @@ use super::orders::Rng;
 use super::*;
 use crate::anim::Clock;
 use crate::core::{ContextMenu, MenuItem};
-use crate::render::{Caret, CaretShape, Style, TextStyle};
+use crate::render::{Caret, CaretShape, GROUND, Kind, Style, TextStyle};
 use crate::terminal::pictures::tests::far::{Cards, Far, Fault, Manner, Zemes};
 use crate::terminal::pictures::tests::glass::Counts;
 use crate::terminal::{HeadlessHandle, HeadlessTerminal};
@@ -645,4 +645,34 @@ fn shapes_are_laid_only_for_a_terminal_that_draws_them() {
             assert!(play.ui.screen().shapes().is_empty());
         }
     }
+}
+
+#[test]
+fn a_pop_up_lies_on_a_shadow_and_a_box_over_the_page_and_leaves_with_them() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_shapes();
+    let root = play.ui.root(Container::column());
+    let raised = play.ui.add(root, Raised);
+    play.ui.style_mut(raised).unwrap().height = Some(2);
+    play.shares = true;
+    play.rest().unwrap();
+    let items = vec![MenuItem::new("one", 1), MenuItem::new("two", 2)];
+    let menu = play.ui.open(ContextMenu::new(items, Point::new(1, 1)));
+    play.turn().unwrap();
+    play.rest().unwrap();
+    let screen = play.ui.overlays.shown().expect("composed");
+    let kinds: Vec<Kind> = screen.shapes().iter().map(|shape| shape.kind).collect();
+    // the button under it, and the menu with its shadow, though the cells have none
+    assert_eq!(kinds, [Kind::Box, Kind::Shadow, Kind::Box], "{:?}", screen.shapes());
+    let [_, shadow, boxed] = screen.shapes() else { unreachable!() };
+    assert_eq!((shadow.area, boxed.radius), (boxed.area, play.ui.theme().shapes.popup_radius));
+    // the cells beside the box let the shadow show
+    let (right, under) = (boxed.area.right(), boxed.area.bottom());
+    assert_ne!(screen.mark(right, boxed.area.y + 1) & GROUND, 0);
+    assert_ne!(screen.mark(boxed.area.x + 1, under) & GROUND, 0);
+    assert_eq!(screen.mark(right + 3, boxed.area.y + 1), 0);
+    play.ui.close(menu);
+    play.turn().unwrap();
+    play.rest().unwrap();
+    assert_eq!(play.ui.screen().shapes().len(), 1);
 }
