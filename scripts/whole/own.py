@@ -96,49 +96,6 @@ class Own:
                 pass
         return out
 
-    def memory(self):
-        """Proportional set size in MiB, by who."""
-        out = {}
-        for p, cmd in self.mine().items():
-            try:
-                rollup = open(f"/proc/{p}/smaps_rollup").read()
-            except OSError:
-                continue
-            kb = int(next(l for l in rollup.splitlines() if l.startswith("Pss:")).split()[1])
-            out[kind(cmd)] = out.get(kind(cmd), 0) + kb / 1024
-        return out
-
-    def mine(self):
-        out = {}
-        for child in (self.kwin, self.attached):
-            if child: child.poll()  # one that has ended isn't running
-        for p in filter(str.isdigit, os.listdir("/proc")):
-            if int(p) == os.getpid():
-                continue
-            try:
-                own = f"XDG_RUNTIME_DIR={self.run}/rt".encode() in open(f"/proc/{p}/environ", "rb").read().split(b"\0")
-            except OSError:
-                own = False  # kwin's can't be read: it is found by the session it was started in
-            try:
-                if own or (self.session and int(open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()[3]) == self.session):
-                    out[int(p)] = open(f"/proc/{p}/cmdline").read().replace("\0", " ").strip()
-            except OSError:
-                pass
-        return out
-
-    def cpu(self):
-        """Milliseconds each thread ran, by (who, process, thread, name)."""
-        out = {}
-        for p, cmd in self.mine().items():
-            who = kind(cmd)
-            try:
-                for t in os.listdir(f"/proc/{p}/task"):
-                    ns = int(open(f"/proc/{p}/task/{t}/schedstat").read().split()[0])
-                    out[(who, p, t, open(f"/proc/{p}/task/{t}/comm").read().strip())] = ns / 1e6
-            except OSError:
-                pass
-        return out
-
     def __exit__(self, *_):
         for sig, limit in ((signal.SIGTERM, 2), (signal.SIGKILL, 2)):
             for p in self.mine():

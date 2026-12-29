@@ -27,7 +27,7 @@ same generators. Every run is a hyq of its own in a headless KWin, one pane fill
 
 One block per card, rate, size and scene; columns A, B, C; lines: input to KWin (middle, 95 % from
 20 samples on, largest, and the lowest and highest of the runs' own middles), new pictures a second and refresh periods with none (keys, picture),
-processor time of program and of hyq (server and window), their memory, and how much of the first
+processor time of program and of hyq (server and window; a second, in burst a burst), their memory, and how much of the first
 screen differs from A's. Start to first screen is one sample a run, so it has a block of its own
 for each card, rate and size, pooled over the scenes.
 

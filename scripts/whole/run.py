@@ -259,7 +259,11 @@ def one(a, column, card, hz, cols, rows, cell, scene, tag):
         cpu = {}
         for thread, ran in run.own.cpu().items():
             cpu[thread[0]] = cpu.get(thread[0], 0) + ran - before.get(thread, 0)
-        result["cpu_ms_s"] = {who: ran / lasted for who, ran in cpu.items()}
+        # a second of burst is mostly how long its program slept, so there it is by the burst
+        if scene == "burst":
+            result["cpu"], result["per"] = {who: ran / len(result["ms"]) for who, ran in cpu.items()}, "ms a burst"
+        else:
+            result["cpu"], result["per"] = {who: ran / lasted for who, ran in cpu.items()}, "ms a second"
         result["pss_mib"] = run.own.memory()
         run.shot("last")
         return result
@@ -335,9 +339,9 @@ def table(results):
                 put("new pictures a second", statistics.median(m["changes_s"] for m in movers))
                 put("periods with none, %", statistics.median(m["missed_pct"] for m in movers))
             for who in ("program", "hyq"):
-                values = [r["cpu_ms_s"].get(who, 0) for r in runs if "cpu_ms_s" in r]
+                values = [r["cpu"].get(who, 0) for r in runs if "cpu" in r]
                 if values:
-                    put(f"CPU {who}, ms a second", statistics.median(values))
+                    put(f"CPU {who}, {runs[0]['per']}", statistics.median(values))
                     put(f"memory {who}, MiB", statistics.median(r["pss_mib"].get(who, 0) for r in runs if "pss_mib" in r))
             if scene != "picture" and "A" in by and column != "A" and runs[0].get("first"):
                 put("pixels unlike A, %", unlike(by["A"][0]["first"], runs[0]["first"], runs[0]["row"]))
