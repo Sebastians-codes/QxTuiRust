@@ -323,11 +323,38 @@ impl KeyParser {
         self.units = Units::Unsure;
     }
 
+    /// Whether mouse reports are being dropped for want of an answer.
+    pub(crate) fn mouse_is_unsure(&self) -> bool {
+        matches!(self.units, Units::Unsure | Units::Leaving)
+    }
+
+    /// Stops waiting for the answer and reads cells again. True where the terminal may
+    /// still be reporting pixels and has to be told to stop.
+    pub(crate) fn give_up_on_units(&mut self) -> bool {
+        match std::mem::take(&mut self.units) {
+            Units::Unsure => {
+                // or it would be switched on again before it has said anything
+                self.pixel_mouse = None;
+                true
+            }
+            Units::Leaving => false,
+            settled => {
+                self.units = settled;
+                false
+            }
+        }
+    }
+
     /// Another terminal is there, which reports cells until it says otherwise. With `leaving`
     /// it was just told to, and may be the one that reported pixels until now.
     pub(crate) fn forget_pixel_mouse(&mut self, leaving: bool) {
         self.units = if leaving { Units::Leaving } else { Units::Cells };
         self.pixel_mouse = None;
+        // its cells are its own: nothing is asked of it by the old terminal's
+        (self.cell_pixels, self.window_pixels) = ((0, 0), (0, 0));
+        if let Some(cell) = &mut self.app_cell {
+            *cell = (0, 0);
+        }
     }
 
     pub fn read_mouse(&mut self) -> Option<MouseEvent> {

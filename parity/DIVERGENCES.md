@@ -210,15 +210,24 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   C# divides every report by the cell from the moment it asks for pixels, so one in cells still
   on its way lands in the top left corner, and after a resize it divides by the old cell until
   the new size is answered. The port asks again behind the switch and drops mouse reports until
-  the answer, on a resize too. Tests: `the_switch_begins_where_the_reply_stands_in_the_input`,
+  the answer, on a resize too. A terminal that doesn't answer within 2 s is told to stop
+  and is read in cells; an answer that comes later switches again, waited for twice as long each
+  time. Tests:
+  `a_terminal_that_never_answers_the_switch_is_put_back_into_cells`,
+  `a_terminal_that_never_answers_after_a_resize_is_put_back_into_cells`,
+  `a_terminal_that_never_answers_on_being_entered_again_is_put_back_into_cells`,
+  `another_terminal_that_answers_nothing_reports_cells_after_a_while`,
+  `an_answer_that_comes_late_switches_again_and_is_waited_for_longer`,
+  `the_switch_begins_where_the_reply_stands_in_the_input`,
   `a_resize_asks_for_the_cell_size_again_and_holds_reports_until_it_is_told`
-  (`core/ui/tests/told.rs`). Not yet agreed by the overseer.
+  (`core/ui/tests/told.rs`). Agreed by the overseer, 29 Dec.
 - **Another terminal starts over** (`Core/App.cs:2355`, `Reattach`, a C# bug). The C# keeps
-  pixel mouse on, so a terminal without it has its cells divided, and keeps the shortcuts of the
-  old one's name until the new one says its own, which some never do. The port turns both off
-  and asks afresh. Tests: `another_terminal_is_told_to_stop_and_asked_afresh`,
-  `another_terminal_is_judged_by_its_own_name` (`core/ui/tests/told.rs`). Not yet agreed by the
-  overseer.
+  pixel mouse on, so a terminal without it has its cells divided, keeps the old cell's size,
+  and keeps the shortcuts of the old one's name until the new one says its own, which some never do. The port turns them
+  off, forgets the sizes and asks afresh. Tests: `another_terminal_s_cells_are_not_the_old_one_s`,
+  `another_terminal_is_told_to_stop_and_asked_afresh`,
+  `another_terminal_is_judged_by_its_own_name` (`core/ui/tests/told.rs`). Agreed by the
+  overseer, 29 Dec.
 
 
 ## Clipboard

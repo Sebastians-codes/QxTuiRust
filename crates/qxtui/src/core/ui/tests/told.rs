@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use super::*;
+use crate::anim::Clock;
 use crate::geom::Size;
 use crate::terminal::{HeadlessHandle, HeadlessTerminal, MouseEvent, MouseKind};
 use crate::widgets::{TreeItem, TreeView};
@@ -238,6 +239,109 @@ fn another_terminal_that_does_not_know_the_question_reports_cells_again() {
     rig.feed("\x1b[>41;0;0c");
     assert_eq!(rig.press(11, 6), Some((10, 5, -1, -1)));
     assert_eq!(rig.wrote(PIXELS), 0);
+}
+
+fn pass(rig: &mut Rig, ms: u64) {
+    match rig.ui.clock_mut() {
+        Clock::Virtual(now) => *now += Duration::from_millis(ms),
+        _ => panic!("the rig's clock is virtual"),
+    }
+}
+
+/// A rig on a virtual clock, with cells of 20 by 20.
+fn waiting() -> Rig {
+    let mut ui = Ui::new(80, 40);
+    ui.root(Container::column());
+    ui.set_clock(Clock::Virtual(Duration::ZERO));
+    let mut rig = Rig::new(ui);
+    rig.feed(WINDOW);
+    rig
+}
+
+/// No answer, `ms` later: the wait is over only at its end, and nothing is left of it.
+fn gives_up_after(rig: &mut Rig, ms: u64) {
+    rig.forget();
+    pass(rig, ms - 1);
+    assert_eq!(rig.press(11, 6), None);
+    assert_eq!(rig.wrote(CELLS), 0);
+    // the time is up without anything to read
+    pass(rig, 1);
+    assert_eq!(rig.wrote(CELLS), 1);
+    assert_eq!(rig.press(11, 6), Some((10, 5, -1, -1)));
+    assert_eq!(rig.ui.host.as_ref().unwrap().told.wait, None);
+}
+
+#[test]
+fn a_terminal_that_never_answers_the_switch_is_put_back_into_cells() {
+    let mut rig = waiting();
+    rig.feed("\x1b[?1016;2$y");
+    gives_up_after(&mut rig, 2000);
+}
+
+#[test]
+fn a_terminal_that_never_answers_after_a_resize_is_put_back_into_cells() {
+    let mut rig = waiting();
+    rig.feed("\x1b[?1016;1$y");
+    rig.term.resize(Size::new(64, 32));
+    rig.turn();
+    rig.feed("\x1b[6;20;20t");
+    gives_up_after(&mut rig, 2000);
+}
+
+#[test]
+fn a_terminal_that_never_answers_on_being_entered_again_is_put_back_into_cells() {
+    let mut rig = waiting();
+    rig.feed("\x1b[?1016;1$y");
+    rig.ui.run_external(&mut std::process::Command::new("true"), false);
+    gives_up_after(&mut rig, 2000);
+}
+
+#[test]
+fn another_terminal_that_answers_nothing_reports_cells_after_a_while() {
+    let mut rig = waiting();
+    rig.feed("\x1b[?1016;1$y");
+    rig.ui.reattach();
+    rig.forget();
+    pass(&mut rig, 1999);
+    assert_eq!(rig.press(11, 6), None);
+    pass(&mut rig, 1);
+    rig.turn();
+    assert_eq!(rig.press(11, 6), Some((10, 5, -1, -1)));
+    assert_eq!(rig.ui.host.as_ref().unwrap().told.wait, None);
+}
+
+#[test]
+fn an_answer_that_comes_late_switches_again_and_is_waited_for_longer() {
+    let mut rig = waiting();
+    rig.feed("\x1b[?1016;2$y");
+    gives_up_after(&mut rig, 2000);
+    rig.forget();
+    rig.feed("\x1b[?1016;1$y");
+    assert_eq!(rig.wrote(PIXELS), 1);
+    gives_up_after(&mut rig, 4000);
+    rig.forget();
+    rig.feed("\x1b[?1016;1$y");
+    rig.feed("\x1b[?1016;1$y");
+    assert_eq!(rig.press(206, 106), Some((10, 5, 205, 105)));
+    assert_eq!(rig.ui.host.as_ref().unwrap().told.wait, None);
+}
+
+#[test]
+fn another_terminal_s_cells_are_not_the_old_one_s() {
+    let mut rig = Rig::plain();
+    rig.feed("\x1b[6;20;10t");
+    rig.feed("\x1b[?1016;1$y");
+    rig.ui.reattach();
+    rig.forget();
+    assert_eq!(rig.ui.cell_pixels(), Size::new(0, 0));
+    // nothing of pixels before it has told a size
+    rig.feed("\x1b[?1016;2$y");
+    assert_eq!(rig.wrote(ASK) + rig.wrote(PIXELS), 0);
+    // cells of 20 by 40, told by the window's size alone
+    rig.feed("\x1b[4;1600;1600t");
+    assert_eq!(rig.ui.cell_pixels(), Size::new(20, 40));
+    rig.feed("\x1b[?1016;1$y");
+    assert_eq!(rig.press(206, 106), Some((10, 2, 205, 105)));
 }
 
 #[test]
