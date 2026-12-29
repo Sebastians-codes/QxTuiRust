@@ -41,6 +41,10 @@ impl TipBox {
 impl<A: App> Widget<A> for TipBox {
     type Event = ();
 
+    fn flags(&self) -> Flags {
+        Flags { as_painted: true, ..Flags::default() }
+    }
+
     fn overlay(&self) -> Overlay {
         // one that unfolded on every hover would flicker
         // its shadow would darken half of whatever button it lies over

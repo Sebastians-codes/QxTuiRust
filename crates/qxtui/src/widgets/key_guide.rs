@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use crate::core::canvas::{Canvas, Part, PartState};
 use crate::core::theme::ThemeRole;
-use crate::core::{App, Overlay, Styled, View, Widget};
+use crate::core::{App, Flags, Overlay, Styled, View, Widget};
 use crate::render::frame::BoxStyle;
 use crate::render::text::ellipsized;
 use crate::render::{Cell, TextStyle, width};
@@ -108,6 +108,10 @@ impl Styled for KeyGuide {}
 
 impl<A: App> Widget<A> for KeyGuide {
     type Event = ();
+
+    fn flags(&self) -> Flags {
+        Flags { as_painted: true, ..Flags::default() }
+    }
 
     fn overlay(&self) -> Overlay {
         Overlay { animates: false, ..Overlay::default() }

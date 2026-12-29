@@ -193,6 +193,7 @@ impl<A: App> Widget<A> for Split {
             clickable: true,
             captures_mouse: true,
             paints_by_children: true,
+            as_painted: true,
             ..Flags::default()
         }
     }

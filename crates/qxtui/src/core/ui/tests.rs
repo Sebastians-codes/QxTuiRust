@@ -771,6 +771,8 @@ fn what_is_added_off_screen_asks_for_no_layout() {
 
 #[cfg(test)]
 mod both_looks;
+#[cfg(test)]
+mod by_hand;
 mod clipboard;
 #[cfg(test)]
 mod held;

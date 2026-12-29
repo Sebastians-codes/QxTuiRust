@@ -95,6 +95,7 @@ impl Widget<Texts> for Control {
             rests: false,
             keeps_size: false,
             paints_by_children: false,
+            as_painted: false,
         }
     }
 

@@ -536,21 +536,79 @@ fn a_scrollbars_thumb_lies_to_a_sixteenth_of_a_row_over_its_characters() {
 }
 
 #[test]
-fn a_small_part_on_the_pages_ground_has_the_themes_laid_under_it_at_every_paint() {
+fn the_strip_of_the_current_row_leaves_the_first_cell_to_the_row() {
+    let theme = Theme::very_vague();
+    let (accent, ground) = (theme.accent, theme.faint);
+    let current = PartState { current: true, ..PartState::default() };
+    let bar = GROUND | CHARACTER;
+    for (first, mark) in [(" ", GROUND), ("▌", bar), ("▍", bar), ("▎", bar), ("a", GROUND)] {
+        let mut b = CellBuffer::new(4, 1);
+        shaped(&mut b, &theme, |c| {
+            c.part(Part::Row(ground), c.bounds(), current);
+            c.fill(ground);
+            c.text(0, 0, first, TextStyle { fg: accent, bg: ground, bold: false });
+        });
+        let marks: Vec<u8> = (0..4).map(|x| b.mark(x, 0)).collect();
+        assert_eq!(marks, [mark, GROUND, GROUND, GROUND], "{first}");
+    }
+    // nor does a badge there need a ground under it, as if the row did not have the cell
+    let list = shaped(&mut CellBuffer::new(4, 1), &theme, |c| {
+        c.fill(ground);
+        c.part(Part::Row(ground), c.bounds(), current);
+        c.part(Part::Badge(accent), Rect::new(0, 0, 2, 1), PartState::default());
+    });
+    let laid = |s: &&Shape| s.kind == Kind::Ground;
+    let row = list.iter().position(|s| s.stands == Some(ground)).expect("a row");
+    assert_eq!(list[row..].iter().find(laid), None, "{list:?}");
+}
+
+#[test]
+fn a_shadow_shows_on_the_pages_ground_and_not_through_what_lies_on_a_card() {
+    let whole = Rect::new(0, 0, 20, 3);
+    let [page, card, button] = [20, 60, 90].map(|v| Color::rgb(v, v, v));
+    let at = Rect::new(5, 1, 6, 1);
+    let marks = |carded: bool| {
+        let mut b = CellBuffer::new(20, 3);
+        b.fill_rect(whole, Cell::new(' ', Color::DEFAULT, page));
+        let flat = Shape { kind: Kind::Ground, area: whole, fill: page, ..Shape::default() };
+        b.shapes_mut().push(flat);
+        if carded {
+            // which leaves cells of the page's colour to the right of the button
+            b.fill_rect(Rect::new(0, 0, 11, 3), Cell::new(' ', Color::DEFAULT, card));
+            let stands = Some(card);
+            let shape = Shape { kind: Kind::Box, area: whole, stands, ..Shape::default() };
+            b.shapes_mut().push(shape);
+        }
+        b.fill_rect(at, Cell::new(' ', Color::DEFAULT, button));
+        let shadow = Shape { kind: Kind::Shadow, area: at, strength: 80, ..Shape::default() };
+        b.shapes_mut().push(Shape { fill: Color::rgb(0, 0, 0), ..shadow });
+        let stands = Some(button);
+        b.shapes_mut().push(Shape { kind: Kind::Box, area: at, stands, ..Shape::default() });
+        b.mark_shapes();
+        [11, 12, 13].map(|x| b.mark(x, 1))
+    };
+    assert_eq!(marks(false), [GROUND, GROUND, 0]);
+    assert_eq!(marks(true), [0, 0, 0]);
+}
+
+#[test]
+fn a_small_part_needs_the_pages_ground_under_it_only_where_something_else_is() {
     let theme = Theme::very_vague();
     let page = Color::rgb(250, 250, 250);
     let under = Under { theme: page, ..Under::default() };
     let all = Rect::new(0, 0, 4, 1);
     let mut b = CellBuffer::new(4, 1);
     let ground = Color::DEFAULT;
-    let mut paint = |part, before: Option<&[Shape]>| {
+    let mut paint = |part, on: Option<Part>, before: Option<&[Shape]>| {
         let mut list = Vec::new();
         let mut hint = None;
-        Canvas::new(&mut b, all, all, &theme, &mut hint)
-            .with_shapes(&mut list, before, under)
-            .part(part, Rect::new(1, 0, 1, 1), PartState::default());
+        let mut canvas =
+            Canvas::new(&mut b, all, all, &theme, &mut hint).with_shapes(&mut list, before, under);
+        on.into_iter().for_each(|on| canvas.part(on, all, PartState::default()));
+        canvas.part(part, Rect::new(1, 0, 1, 1), PartState::default());
         list
     };
+    let other = Part::Badge(theme.accent);
     let small = [
         Part::Spin { turn: 0, ink: theme.accent, ground },
         Part::Mark { sign: Sign::Close, ink: theme.dim, ground },
@@ -558,13 +616,16 @@ fn a_small_part_on_the_pages_ground_has_the_themes_laid_under_it_at_every_paint(
         Part::Disc { ink: theme.text, ground },
     ];
     for part in small {
-        let first = paint(part, None);
-        assert_eq!((first[0].kind, first[0].fill), (Kind::Ground, page), "{part:?}");
-        assert!(first[1..].iter().all(|s| s.stands == Some(page)), "{part:?}");
-        // and after a paint that had none, too
-        for before in [&first[..], &first[1..]] {
-            assert_eq!(paint(part, Some(before)), first, "{part:?}");
-        }
+        // the page's lies under all shapes
+        let alone = paint(part, None, None);
+        assert!(alone.iter().all(|s| s.stands == Some(page)), "{part:?}: {alone:?}");
+        assert_eq!(paint(part, None, Some(&alone)), alone, "{part:?}");
+        // but not over what stands for another
+        let on = paint(part, Some(other), None);
+        let grounds: Vec<Color> =
+            on.iter().filter(|s| s.kind == Kind::Ground).map(|s| s.fill).collect();
+        assert_eq!(grounds, [page], "{part:?}: {on:?}");
+        assert_eq!(on[on.len() - alone.len()..], alone, "{part:?}");
     }
 }
 
@@ -733,4 +794,63 @@ fn a_stroke_for_no_ground_says_nothing_of_what_lies_under_it() {
     let mut list = vec![line, dot];
     lay_grounds(&buf, &mut list, None, 0, area, Under::default());
     assert_eq!(list.len(), 2, "{list:?}");
+}
+
+#[test]
+fn every_button_shows_the_pointer_in_every_theme() {
+    // a light theme's accent is deep, and lifting it barely moves it
+    let paper = Theme {
+        panel_bg: Color::rgb(0xfb, 0xfb, 0xfc),
+        overlay: None,
+        text: Color::rgb(0x20, 0x21, 0x24),
+        accent: Color::rgb(0x0b, 0x63, 0xce),
+        ..Theme::very_vague()
+    };
+    let apart = |a: Color, b: Color| {
+        let (a, b) = (a.to_rgb(), b.to_rgb());
+        a.r().abs_diff(b.r()).max(a.g().abs_diff(b.g())).max(a.b().abs_diff(b.b()))
+    };
+    let parts = [false, true].map(|main| Part::Button { ground: Color::DEFAULT, main });
+    let over = PartState { hover: true, ..PartState::default() };
+    let area = Rect::new(0, 0, 8, 1);
+    for (theme, part) in themes().iter().chain([&paper]).flat_map(|t| parts.map(|p| (t, p))) {
+        let body = |state| laid(part, area, state, theme).pop().expect("a body");
+        let (rest, lit) = (body(PartState::default()), body(over));
+        let found = apart(rest.fill, lit.fill)
+            .max(apart(rest.fill_to.unwrap_or(rest.fill), lit.fill_to.unwrap_or(lit.fill)));
+        assert!(found >= 9, "{found} {part:?}: {:?} then {:?}", rest.fill, lit.fill);
+    }
+    // a choice and a menu's title are lit on the track or the bar they lie on, also where a
+    // theme's own controls are darker or lighter than its bars
+    let ground = Color::DEFAULT;
+    let own = |theme: &Theme, grey: u8| {
+        let mut theme = theme.clone();
+        theme.shapes.control = Some(Color::rgb(grey, grey, grey));
+        theme
+    };
+    let vague = Theme::very_vague();
+    let owned = [(&vague, 0), (&vague, 24), (&vague, 90), (&paper, 255), (&paper, 200)];
+    let owned = owned.map(|(theme, grey)| own(theme, grey));
+    for theme in themes().iter().chain([&paper]).chain(&owned) {
+        let lit = laid(Part::Segment(ground), area, over, theme).pop().expect("a piece");
+        for part in [Part::Trough(ground), Part::Bar(ground)] {
+            let under = laid(part, area, PartState::default(), theme);
+            let under = under.first().expect("a ground");
+            for color in [under.fill, under.fill_to.unwrap_or(under.fill)] {
+                let found = apart(color, lit.fill);
+                assert!(found >= 10, "{found} {part:?}: {color:?} under {:?}", lit.fill);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_meter_of_one_colour_still_says_how_full_it_is() {
+    let ink = Color::rgb(200, 80, 80);
+    let part = Part::Meter { ground: Color::DEFAULT, empty: ink, fill: ink, filled: 32 };
+    for theme in themes() {
+        let list = laid(part, Rect::new(0, 0, 8, 1), PartState::default(), &theme);
+        let [_, track, done] = list[..] else { panic!("{list:?}") };
+        assert_ne!(track.fill, done.fill);
+    }
 }

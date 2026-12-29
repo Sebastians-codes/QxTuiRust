@@ -23,6 +23,9 @@ use qxtui::widgets::{
 };
 use qxtui::{Color, Point, Size};
 
+#[path = "demo/own.rs"]
+mod own;
+
 const ROOT: u32 = 0;
 const DELAYS: [u64; 3] = [700, 200, 1500];
 /// Where Paper stands in [`THEMES`]: the light one F4 turns to.
@@ -233,6 +236,11 @@ struct Demo {
     tree: Id<TreeView<u32>>,
     field: Id<TextField>,
     page: Id<Page>,
+    /// The page of widgets written by hand, which `o` puts in the note's place.
+    own: Id<Container>,
+    /// What divides the note from the guide, and the note's share while `own` has more.
+    middle: Id<Split>,
+    share: f32,
 }
 
 impl Demo {
@@ -629,6 +637,17 @@ impl App for Demo {
                 'c' => self.update(ui, Msg::MenuAtCorner),
                 ',' => self.update(ui, Msg::Settings),
                 '/' => ui.focus(self.field),
+                'o' => {
+                    let shown = ui.style(self.own).is_some_and(|style| !style.collapsed);
+                    ui.set_collapsed(self.own, shown);
+                    ui.set_collapsed(self.page, !shown);
+                    let ratio = ui.get(self.middle).map_or(0.5, Split::ratio);
+                    let share = if shown { self.share } else { ratio.max(0.75) };
+                    self.share = ratio;
+                    Split::set_ratio(ui, self.middle, share);
+                    // what had the keyboard may be gone from view
+                    ui.focus(self.tree);
+                }
                 _ => {}
             },
             _ => {}
@@ -747,13 +766,13 @@ const GUIDE: &[(&str, &str)] = &[
     ("Size", "drag a line, 2x resets"),
     ("Menu", "m, arrows, → ← Enter"),
     ("", "right-click, hover Move to"),
-    ("Edges", "c: each corner in turn"),
-    ("", "right-click by an edge"),
+    ("Edges", "c corners, right-click"),
     ("Tip", "rest on a button, F8 delay"),
     ("Drag", "a note onto a folder"),
     ("", "hold at tree's top/bottom"),
     ("Flash", "click a button quickly"),
     ("Look", ", settings, F4 theme"),
+    ("", "o widgets made by hand"),
     ("", "F5 F6 motion, F7 slow"),
     ("Leave", "q or Ctrl+C, F9 panics"),
 ];
@@ -789,7 +808,10 @@ fn build(ui: &mut Ui<Demo>) -> Demo {
     let inner = (rest - right).max(0) as f32 / rest as f32;
     let body = ui.add(root, Split::new(outer).grow(1.0));
     let (left, middle) = Split::panes(ui, body, Container::column(), Split::new(inner));
-    let (page, _) = Split::panes(ui, middle, Page, Guide);
+    let (pages, _) = Split::panes(ui, middle, Container::column(), Guide);
+    let page = ui.add(pages, Page.grow(1.0));
+    let own = own::page(ui, pages);
+    ui.set_collapsed(own, true);
     for split in [body, middle] {
         if let Some(split) = ui.get_mut(split) {
             (split.min_first, split.min_second) = (12, 12);
@@ -887,6 +909,9 @@ fn build(ui: &mut Ui<Demo>) -> Demo {
         tree,
         field,
         page,
+        own,
+        middle,
+        share: inner,
     };
     app.apply_settings(ui);
     app.rebuild(ui);

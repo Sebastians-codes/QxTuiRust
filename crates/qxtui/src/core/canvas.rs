@@ -7,6 +7,8 @@ use crate::render::key_hints::{self, HintColors, KeyHintStyle};
 use crate::render::{Cell, CellBuffer, Kind, Shape, Style, TextStyle, text, width, wrap};
 use crate::{Color, Rect, Size};
 
+pub(crate) mod guess;
+mod painters;
 pub(crate) mod parts;
 pub use parts::{Part, PartState, Sign};
 
@@ -109,7 +111,7 @@ impl<'a> Canvas<'a> {
         // what lies on the widget's own paint names its ground, and a piece lies on its track:
         // the cells there are of the paint before
         let on = part.lies_on();
-        let own = on.is_some() || matches!(part, Part::Segment(_));
+        let own = on.is_some() || matches!(part, Part::Segment(_) | Part::Column { .. });
         let placed = if own { self.placed(area) } else { self.lay_under(area) };
         let Some(at) = placed else { return };
         let visible = self.visible();
@@ -121,6 +123,7 @@ impl<'a> Canvas<'a> {
             && ground != under.popup
             && let Some(Laying { list, .. }) = &mut self.shapes
             && let area = at.intersect(visible)
+            && !(ground == under.theme && bare(list, area.x, area.y))
             && !list.iter().any(|s| s.area.contains(area.x, area.y) && s.stands == Some(ground))
         {
             list.push(Shape { kind: Kind::Ground, area, fill: ground, ..Shape::default() });
@@ -485,7 +488,8 @@ struct Laying<'a> {
 pub(super) struct Under {
     /// What the terminal's own ground looks like, where it has said.
     pub terminal: Color,
-    /// The ground the theme gives cells that have none; [`Color::DEFAULT`]: it gives none.
+    /// The ground the theme gives cells that have none, which lies under all shapes;
+    /// [`Color::DEFAULT`]: it gives none.
     pub theme: Color,
     /// The ground of the pop-up the widget is in, which has a box of its own under all of them;
     /// [`Color::DEFAULT`]: it is in none.
@@ -496,6 +500,11 @@ impl Laying<'_> {
     fn again(&mut self) -> Laying<'_> {
         Laying { list: self.list, before: self.before, under: self.under }
     }
+}
+
+/// Whether no shape of `list` lies at (x, y) between the cells and what is under all of them.
+pub(super) fn bare(list: &[Shape], x: i32, y: i32) -> bool {
+    !list.iter().any(|s| s.area.contains(x, y) && s.covers())
 }
 
 /// Adds the grounds under `area` as shapes of their own, for a shape that is to lie there: what
@@ -545,7 +554,10 @@ pub(super) fn lay_grounds(
     let first = list.len();
     let behind = |list: &[Shape], x: i32, y: i32| {
         let ground = behind(list, x, y);
-        if ground == grounds.popup || stood(list, x, y, ground) { Color::DEFAULT } else { ground }
+        let there = ground == grounds.popup
+            || ground == grounds.theme && bare(list, x, y)
+            || stood(list, x, y, ground);
+        if there { Color::DEFAULT } else { ground }
     };
     for y in area.y..area.bottom() {
         let mut x = area.x;

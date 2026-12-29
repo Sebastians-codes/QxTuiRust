@@ -34,6 +34,9 @@ pub struct Flags {
     pub keeps_size: bool,
     /// What it paints lies by its children: a new rect for one paints it again.
     pub paints_by_children: bool,
+    /// The graphical look draws only the parts it names ([`Canvas::part`]). Otherwise the
+    /// frames, buttons, fields, rows and lines it paints are recognised where that is certain.
+    pub as_painted: bool,
 }
 
 /// A thing on screen. The [`Ui`] owns it; the app holds its [`Id`].

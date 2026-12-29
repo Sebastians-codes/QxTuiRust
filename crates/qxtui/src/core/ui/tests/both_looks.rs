@@ -434,8 +434,8 @@ fn the_pointer_on_the_focused_row_leaves_its_cells_to_the_shape() {
     assert_eq!(cell(&side), before);
 }
 
-/// A button an app paints itself: a fill of the accent and its word.
-struct Pressed;
+/// A button an app paints itself: a fill of a colour and its word.
+struct Pressed(ThemeRole);
 
 impl Widget<Heard> for Pressed {
     type Event = ();
@@ -445,10 +445,10 @@ impl Widget<Heard> for Pressed {
     }
 
     fn paint(&mut self, cx: &View<'_, Heard>, canvas: &mut Canvas<'_>) {
-        let bg = cx.theme().get(ThemeRole::Accent);
+        let bg = cx.theme().get(self.0);
         let area = Rect::new(0, 0, cx.rect().w, cx.rect().h);
         canvas.fill_rect(area, bg);
-        canvas.text(1, 0, "go", TextStyle { bg, ..TextStyle::default() });
+        canvas.text(area.w / 2 - 1, 0, "go", TextStyle { bg, ..TextStyle::default() });
     }
 }
 
@@ -459,7 +459,7 @@ fn a_disabled_coloured_control_is_flat_in_its_box_too() {
     let mut ui = Ui::<Heard>::new(20, 6);
     ui.shapes.assumed = true;
     let root = ui.root(Container::column());
-    let button = ui.add(root, Pressed);
+    let button = ui.add(root, Pressed(ThemeRole::Accent));
     ui.style_mut(button).unwrap().height = Some(1);
     ui.set_enabled(button, false);
     let mut side = Side { ui, app: Heard::default(), ids: Vec::new(), out: Vec::new() };
@@ -593,8 +593,11 @@ fn a_disabled_control_keeps_the_rim_the_terminals_ground_gives_it() {
         ui.shapes.assumed = true;
         ui.set_terminal_ground(Color::rgb(20, 20, 30));
         let root = ui.root(Container::column());
-        let control: WidgetId =
-            if switch { ui.add(root, Switched).into() } else { ui.add(root, Pressed).into() };
+        let control: WidgetId = if switch {
+            ui.add(root, Switched).into()
+        } else {
+            ui.add(root, Pressed(ThemeRole::Faint)).into()
+        };
         ui.style_mut(control).unwrap().height = Some(1);
         ui.set_enabled(control, enabled);
         let mut side = Side { ui, app: Heard::default(), ids: Vec::new(), out: Vec::new() };

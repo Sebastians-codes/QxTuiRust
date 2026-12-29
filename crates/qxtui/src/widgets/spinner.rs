@@ -5,7 +5,7 @@ use std::time::Duration;
 use crate::anim::AnimId;
 use crate::core::canvas::{Canvas, Part, PartState};
 use crate::core::theme::ThemeRole;
-use crate::core::{App, Cx, Node, Styled, View, Widget};
+use crate::core::{App, Cx, Flags, Node, Styled, View, Widget};
 use crate::render::TextStyle;
 use crate::{Color, Rect, Size};
 
@@ -67,6 +67,10 @@ impl Styled for Spinner {}
 
 impl<A: App> Widget<A> for Spinner {
     type Event = ();
+
+    fn flags(&self) -> Flags {
+        Flags { as_painted: true, ..Flags::default() }
+    }
 
     fn detached(&mut self, cx: &mut Cx<'_, A, ()>) {
         self.run(cx, false);

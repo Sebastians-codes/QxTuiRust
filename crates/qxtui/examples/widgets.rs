@@ -15,8 +15,12 @@ use qxtui::core::{
     App, DragData, DropEffect, Id, MenuItem, OverlaySettings, Styled, Toast, ToastKind,
     ToastPlacement, Ui, View, Widget,
 };
+use qxtui::render::RingHistory;
 use qxtui::render::TextStyle;
+use qxtui::render::bar::Bar;
 use qxtui::render::key_hints::KeyHintStyle;
+use qxtui::render::sparkline::Sparkline;
+use qxtui::render::status_line::{StatusItem, StatusLine};
 use qxtui::terminal::{Key, KeyEvent, PosixTerminal};
 use qxtui::widgets::{
     BarButton, Container, Divider, Finder, FinderItem, FinderPreview, KeyEntry, KeyGuide, Label,
@@ -175,6 +179,36 @@ impl App for Gallery {
     }
 }
 
+/// The painters of `render`, on a widget.
+struct Meters;
+
+impl Styled for Meters {}
+
+impl Widget<Gallery> for Meters {
+    type Event = ();
+
+    fn paint(&mut self, cx: &View<'_, Gallery>, canvas: &mut Canvas<'_>) {
+        let theme = cx.theme();
+        let dim = TextStyle { fg: theme.dim, ..TextStyle::default() };
+        canvas.fill(Color::DEFAULT);
+        canvas.text(1, 0, "disk", dim);
+        let bar = Bar { fg: theme.accent, empty_fg: theme.faint, ..Bar::default() };
+        canvas.bar(&bar, 7, 0, 30, 0.63);
+        canvas.text(1, 1, "load", dim);
+        let mut load = RingHistory::new(30);
+        (0..30).for_each(|i| load.push(50.0 + 45.0 * (i as f32 * 0.45).sin()));
+        let line = Sparkline { fg: theme.success, scale_max: 100.0, ..Sparkline::default() };
+        canvas.sparkline(&line, 7, 1, 30, &load);
+        let piece = |text: &str, bg, fg| StatusItem { bg, fg, ..StatusItem::new(text) };
+        let ink = canvas.ink_on(theme.accent);
+        let left = [piece(" NORMAL ", theme.accent, ink), StatusItem::new(" notes.md")];
+        let right = [StatusItem::new("Ln 4, Col 2 "), piece(" 3 ", theme.faint, theme.text)];
+        let status =
+            StatusLine { left: &left, right: &right, fg: theme.text, ..StatusLine::default() };
+        canvas.status_line(&status, 0, 2, canvas.width());
+    }
+}
+
 /// What the keys do.
 struct Help;
 
@@ -281,6 +315,7 @@ fn build(ui: &mut Ui<Gallery>) -> Gallery {
     let busy = ui.add(page, Container::row().height(1).gap(1));
     ui.add(busy, Spinner::new(12));
     ui.add(busy, Label::new("reading the notes").fg(ThemeRole::Dim));
+    ui.add(page, Meters.height(3));
     let panel = ui.add(page, Panel::new("Keys").grow(1.0));
     ui.add(panel, Help.grow(1.0));
     let label = Label::new(" rest on the field for a tooltip").fg(ThemeRole::Dim);

@@ -5,7 +5,7 @@ use std::fmt;
 
 use crate::core::canvas::Canvas;
 use crate::core::theme::ThemeRole;
-use crate::core::{App, Styled, View, Widget};
+use crate::core::{App, Flags, Styled, View, Widget};
 use crate::render::{TextStyle, width};
 use crate::{Color, Size};
 
@@ -90,6 +90,10 @@ impl Styled for Label {}
 
 impl<A: App> Widget<A> for Label {
     type Event = ();
+
+    fn flags(&self) -> Flags {
+        Flags { as_painted: true, ..Flags::default() }
+    }
 
     fn measure(&mut self, _cx: &View<'_, A>, _room: Size) -> Size {
         self.look.size(&self.text)
@@ -219,6 +223,10 @@ impl<F> Styled for LiveLabel<F> {}
 
 impl<A: App, F: Fn(&A, &mut LabelText<'_>) + 'static> Widget<A> for LiveLabel<F> {
     type Event = ();
+
+    fn flags(&self) -> Flags {
+        Flags { as_painted: true, ..Flags::default() }
+    }
 
     fn measure(&mut self, cx: &View<'_, A>, _room: Size) -> Size {
         self.refresh(cx.app);

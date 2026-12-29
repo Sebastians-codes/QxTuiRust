@@ -130,6 +130,7 @@ impl<A: App> Ui<A> {
     /// cycling, the focused widget (not the ones above it) and the app's `on_key`. A release
     /// goes to the focused widget and then the app's `on_key_release` only.
     pub fn dispatch_key(&mut self, app: &mut A, key: &KeyEvent) {
+        self.store.acts = self.store.acts.wrapping_add(1);
         self.settle(app);
         self.route_key(app, key);
         self.settle(app);
@@ -262,6 +263,7 @@ impl<A: App> Ui<A> {
     /// Pasted text, offered to the app's `on_paste`. `false`: nobody took it, and it is to be
     /// typed as keys.
     pub fn dispatch_paste(&mut self, app: &mut A, text: &str) -> bool {
+        self.store.acts = self.store.acts.wrapping_add(1);
         self.settle(app);
         let mut taken = self.with_app(app, |app, ui| app.on_paste(ui, text));
         self.settle(app);

@@ -262,6 +262,7 @@ impl<A: App> Widget<A> for Panel {
         Flags {
             clickable: self.collapsible || self.lead_chip.is_some(),
             keeps_size: self.is_folded(),
+            as_painted: true,
             ..Flags::default()
         }
     }
