@@ -200,6 +200,9 @@ pub struct Begun {
     pub size: Size,
     pub stride: usize,
     pub age: u32,
+    /// The number [`Begun::age`] counts back from.
+    #[cfg(test)]
+    pub next: u64,
     pub file: Option<NamedFile>,
 }
 
@@ -1135,6 +1138,8 @@ impl State {
             size: ring.size,
             stride: ring.stride,
             age,
+            #[cfg(test)]
+            next: p.frame + 1,
             file: if p.way == Way::Files { p.spare.pop() } else { None },
         })
     }

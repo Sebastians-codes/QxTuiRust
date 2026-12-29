@@ -81,7 +81,9 @@ without it, so parity stands unchanged.
   goes out as OSC 8 (with an `id` made of the address, so what lies apart is one link; bytes
   past printable ASCII percent-encoded) and through Zemes' shared cells (as given, in the store
   of texts). An address that is empty, longer than 8192 bytes or has a control character links
-  to nothing. No widget sets one by itself.
+  to nothing. No widget sets one by itself. As with an underline's colour, the address goes with
+  the cell and not with what is written there: text written over a linked cell keeps the link, until
+  a fill takes it away or an empty address does.
 
 ## Left out for now
 

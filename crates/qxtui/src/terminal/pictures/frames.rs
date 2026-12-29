@@ -171,10 +171,11 @@ impl Frame<'_> {
         self.begun.as_ref().expect(HELD).age
     }
 
-    /// What [`Frame::show`] would answer now.
+    /// What [`Frame::show`] would have answered when this began: [`Frame::age`] counts back
+    /// from it. The program's own thread may take numbers at any time since.
     #[cfg(test)]
     pub(super) fn next_number(&self) -> u64 {
-        self.of.shared.state().get(self.of.id).map_or(0, |p| p.frame + 1)
+        self.begun.as_ref().expect(HELD).next
     }
 
     /// Hands the frame over and answers its number. `changed` are the parts that differ from
