@@ -1,6 +1,8 @@
 //! A small notes app to try by hand what the library does so far. Everything lives in memory.
 //!
 //! `cargo run --release -p qxtui --example demo`
+//!
+//! In a terminal that draws shapes it has the graphical look; `-- --plain` keeps the text look.
 
 use std::collections::HashSet;
 use std::io;
@@ -883,6 +885,8 @@ fn build(ui: &mut Ui<Demo>) -> Demo {
 
 fn main() -> io::Result<()> {
     let mut ui = Ui::new(80, 24);
+    // the text look, to hold beside the graphical one
+    ui.allow_shapes(!std::env::args().any(|arg| arg == "--plain"));
     ui.connect(PosixTerminal::new()?)?;
     let mut app = build(&mut ui);
     ui.run(&mut app);
