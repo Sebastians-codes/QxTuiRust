@@ -150,14 +150,22 @@ impl Split {
     /// Only what the caller waited counts: the parts' own times also hold the waits of a busy
     /// machine and two threads on one core, and say nothing of what one core would take.
     fn learn(&mut self, units: usize, parts: usize, wall: Duration) {
-        if units == 0 || wall < SHORTEST {
+        // a run too short to say what a unit costs still says it costs no more than that
+        let short = wall < SHORTEST;
+        if units == 0 || (short && parts > 1) {
             return;
         }
         let sample = (wall.as_nanos() as u64).saturating_mul(1000) / units as u64;
         if parts == 1 {
-            // one held up by another program counts as twice the cost at most
+            // One held up by another program counts as twice the cost at most, the first one
+            // too: else it alone would start the threads, in the middle of a run of frames.
             let near = sample.min(self.cost.saturating_mul(2));
-            self.cost = if self.measured { (self.cost * 3 + near) / 4 } else { sample }.max(1);
+            // Without the short ones short work would learn from its held-up runs alone,
+            // and nothing would bring its cost down again.
+            if short && near >= self.cost {
+                return;
+            }
+            self.cost = if self.measured { (self.cost * 3 + near) / 4 } else { near }.max(1);
             self.measured = true;
             return;
         }
@@ -209,16 +217,51 @@ mod tests {
     #[test]
     fn a_unit_costs_what_runs_alone_take_of_late() {
         let mut split = Split::new(UNIT);
-        // the first one is believed, however far from the guess
-        learn(&mut split, 100_000, 1, 500);
-        assert_eq!(split.cost, 5 * UNIT);
-        learn(&mut split, 100_000, 1, 900);
-        assert_eq!(split.cost, 6 * UNIT);
+        // the first one replaces the guess
+        learn(&mut split, 100_000, 1, 50);
+        assert_eq!(split.cost, UNIT / 2);
+        learn(&mut split, 100_000, 1, 90);
+        assert_eq!(split.cost, 600);
         // and one held up for long counts as twice the cost
         learn(&mut split, 100_000, 1, 100_000);
-        assert_eq!(split.cost, 7500);
-        learn(&mut split, 100_000, 1, 4);
-        assert_eq!(split.cost, 7500);
+        assert_eq!(split.cost, 750);
+        // a short one lowers the cost, which it is a ceiling of, and never raises it
+        learn(&mut split, 1000, 1, 4);
+        assert_eq!(split.cost, 750);
+        learn(&mut split, 20_000, 1, 4);
+        assert_eq!(split.cost, 612);
+    }
+
+    #[test]
+    fn hold_ups_among_short_runs_never_split_them() {
+        // the page under a modal: 1920 cells that take 3.8 µs
+        let (mut split, short) = (Split::new(2 * UNIT), Duration::from_nanos(3800));
+        for run in 1..=10_000 {
+            assert_eq!(split.parts(1920, 8), 1, "run {run}");
+            let held = run % 20 == 0;
+            split.learn(1920, 1, if held { Duration::from_millis(1) } else { short });
+        }
+    }
+
+    #[test]
+    fn a_cost_pushed_too_high_comes_down_again() {
+        let mut split = Split::new(200 * UNIT);
+        for _ in 0..2000 {
+            let parts = split.parts(1920, 8);
+            split.learn(1920, parts, Duration::from_nanos(if parts > 1 { 30_000 } else { 3800 }));
+        }
+        assert_eq!(split.parts(1920, 8), 1);
+        assert!(split.cost < 3 * UNIT, "{} ps a unit", split.cost);
+    }
+
+    #[test]
+    fn a_first_run_held_up_does_not_split_short_work() {
+        let mut split = Split::new(UNIT);
+        // 20 µs of work that another program held up for a millisecond
+        learn(&mut split, 20_000, 1, 1000);
+        assert_eq!(split.cost, 2 * UNIT);
+        // the second ask too: the first after a change to splitting is a run alone anyway
+        assert_eq!([split.parts(20_000, 8), split.parts(20_000, 8)], [1, 1]);
     }
 
     #[test]
