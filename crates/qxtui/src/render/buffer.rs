@@ -386,19 +386,17 @@ impl CellBuffer {
         }
     }
 
-    /// A shadow lies over what is beside and below its box: the cells there let it show.
+    /// A drawn shadow spreads round its box: the cells it reaches let it show. A box laid
+    /// over it decides for its own cells afterwards.
     fn mark_shadowed(&mut self, shape: &Shape, y: usize) {
-        let (area, row) = (shape.area, y as i32);
-        if row <= area.y || row > area.bottom() {
+        let reach = shape.spread();
+        if (y as i32) < reach.y || y as i32 >= reach.bottom() {
             return;
         }
-        let from = if row == area.bottom() { area.x + 1 } else { area.right() };
-        for x in from.max(0)..(area.right() + 2).min(self.width) {
+        for x in reach.x.max(0)..reach.right().min(self.width) {
             let at = y * self.width as usize + x as usize;
-            // the half blocks of a soft cell shadow are what the shape stands for
-            let block = matches!(self.cells[at].ch(), '▀' | '▌' | '▘');
             let kept = lines::mark(&self.lines.marks, &self.cells[at], at) & CHARACTER;
-            self.put_mark(y, at, if block { GROUND | CHARACTER } else { GROUND | kept });
+            self.put_mark(y, at, GROUND | kept);
         }
     }
 

@@ -9,9 +9,10 @@ use super::orders::Rng;
 use super::*;
 use crate::core::theme::{Theme, ThemeRole};
 use crate::core::{ContextMenu, MenuItem};
+use crate::render::{GROUND, Kind, Shape};
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
 use crate::widgets::{Modal, Panel, PanelEvent, Split, TabStrip, TextField, TreeItem, TreeView};
-use crate::{Color, Point, Size};
+use crate::{Color, Point, Rect, Size};
 
 #[derive(Default)]
 struct Heard(Vec<String>);
@@ -264,4 +265,48 @@ fn both_looks_show_and_do_the_same() {
         shapes > 50_000 && seen > 20 && compared > 500,
         "{shapes} shapes, {seen} messages, {compared} compared"
     );
+}
+
+/// A drawn shadow is soft on all sides: every cell it can reach lets it show and keeps its
+/// colour, so that a second pop-up takes no darkened one for the ground there.
+#[test]
+fn a_drawn_shadow_takes_the_cell_shadow_s_place_and_shows_all_round() {
+    let mut side = Side::new(true);
+    let ground = Color::rgb(20, 30, 40);
+    let mut theme = Theme::very_vague();
+    theme.panel_bg = ground;
+    // the style that darkens blank cells too
+    theme.shadow_style = crate::core::theme::ShadowStyle::Block;
+    side.ui.set_theme(theme);
+    side.ui.set_ground(Some(ThemeRole::PanelBg));
+    let mut settings = side.ui.overlay_settings();
+    settings.shadows = true;
+    side.ui.set_overlay_settings(settings);
+    side.turn();
+    // over the bare page, where no widget's shape has marked a cell or laid a ground
+    let at = Point::new(32, 9);
+    let items = || vec![MenuItem::new("New", "1".into()), MenuItem::new("Old", "2".into())];
+    side.ui.open(ContextMenu::new(items(), at));
+    side.turn();
+    let screen = side.ui.screen();
+    let menu = screen.shapes().iter().find(|s| s.kind == Kind::Shadow && s.fill.is_default());
+    let menu = menu.expect("a drawn shadow").area;
+    let reach = Rect::new(menu.x - 2, menu.y - 1, menu.w + 4, menu.h + 2);
+    for y in reach.y..reach.bottom() {
+        for x in reach.x..reach.right() {
+            if !menu.contains(x, y) {
+                assert_eq!(screen.get(x, y).unwrap().bg, ground, "darkened at {x},{y}");
+                assert_eq!(screen.mark(x, y) & GROUND, GROUND, "painted over at {x},{y}");
+                let under = |s: &Shape| s.kind == Kind::Ground && s.area.contains(x, y);
+                assert!(screen.shapes().iter().any(under), "no ground at {x},{y}");
+            }
+        }
+    }
+    side.ui.open(ContextMenu::new(items(), Point::new(menu.right(), menu.y)));
+    side.turn();
+    // the second reads the cells under the first one's shadow for their ground
+    let shapes = side.ui.screen().shapes();
+    for shape in shapes.iter().filter(|s| s.kind == Kind::Ground) {
+        assert_eq!(shape.fill, ground, "{:?}", shape.area);
+    }
 }

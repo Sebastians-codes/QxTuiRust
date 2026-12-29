@@ -456,7 +456,9 @@ pub(super) fn lay_grounds(
     let stood = |list: &[Shape], x: i32, y: i32, ground: Color| {
         let above = list[merge_from..].iter().rev();
         let under = above.chain(list[..merge_from].iter().rev());
-        let mut here = under.filter(|s| s.area.contains(x, y)).peekable();
+        // a stroke for no ground, as a grip's, says nothing of what it was drawn on
+        let says = |s: &&Shape| s.kind != Kind::Stroke || s.stands.is_some();
+        let mut here = under.filter(|s| s.area.contains(x, y)).filter(says).peekable();
         // this very ground may be the last thing laid there
         here.peek().is_some_and(|s| s.kind == Kind::Ground && s.fill == ground)
             || here.find(|s| s.kind != Kind::Ground).is_some_and(|s| s.stands == Some(ground))
