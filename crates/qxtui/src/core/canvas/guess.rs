@@ -6,6 +6,7 @@
 //! what the widget answers about its cells. Where that is missing the cells stay as they are.
 
 use std::cell::Cell as Slot;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 use super::parts::{self, Part, PartState, Sign};
@@ -70,6 +71,22 @@ pub(crate) struct Memory {
     /// The row that only the pointer lights, the one it lit before, and what is behind them.
     lit: Option<(Rect, Color)>,
     left: Option<(Rect, Color)>,
+}
+
+impl Memory {
+    /// Whether the pointer goes from one of the controls that were found to another, or on or off
+    /// one, as it goes from one cell to the other. They are counted from the widget's top left.
+    pub(crate) fn parts(&self, from: Point, to: Point) -> bool {
+        let is_control = |place: &&Place| place.kind == Placed::Control || place.kind.shows();
+        from != to
+            && self.places.iter().filter(is_control).any(|place| {
+                let Rect { x, y, w, h } = place.area;
+                // with the ends that may round it, which are part of it
+                let around = Rect::new(x - 1, y, w + 2, h);
+                let on = |at: Point| (place.area.contains(at.x, at.y), around.contains(at.x, at.y));
+                on(from) != on(to) || place.kind == Placed::Choice && on(to).0
+            })
+    }
 }
 
 /// Something that stays what it was taken for while it is there, whatever a caret or a
@@ -181,14 +198,35 @@ pub(crate) struct Scratch {
     places: Vec<Place>,
 }
 
-/// The one ground all round the edge of `area`, before a widget paints there.
-pub(crate) fn rim(cells: &CellBuffer, area: Rect) -> Option<Color> {
-    let ground = |x, y| cells.get(x, y).map(|cell| cell.bg);
-    let first = ground(area.x, area.y)?;
-    let across = |y| (area.x..area.right()).all(|x| ground(x, y) == Some(first));
-    let down = |x| (area.y..area.bottom()).all(|y| ground(x, y) == Some(first));
-    let all = across(area.y) && across(area.bottom() - 1) && down(area.x) && down(area.right() - 1);
-    all.then_some(first)
+/// The grounds round the edge of a widget.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Rim {
+    /// The one there is, if it is one.
+    pub(crate) ground: Option<Color>,
+    /// Tells the grounds of several from those of others.
+    trace: u64,
+}
+
+/// The grounds round the edge of `area`, where the terminal's own stands for `plain`.
+pub(crate) fn rim(cells: &CellBuffer, area: Rect, plain: Color) -> Rim {
+    if area.is_empty() {
+        return Rim::default();
+    }
+    let (right, bottom) = (area.right() - 1, area.bottom() - 1);
+    let across = [area.y, bottom].into_iter().flat_map(|y| (area.x..=right).map(move |x| (x, y)));
+    let down = [area.x, right].into_iter().flat_map(|x| (area.y..=bottom).map(move |y| (x, y)));
+    let mut trace = DefaultHasher::new();
+    let (mut last, mut changes) = (None, 0);
+    for (at, (x, y)) in across.chain(down).enumerate() {
+        let Some(cell) = cells.get(x, y) else { return Rim::default() };
+        if last != Some(cell.bg) {
+            (at, cell.bg).hash(&mut trace);
+            (last, changes) = (Some(cell.bg), changes + 1);
+        }
+    }
+    let ground = last.filter(|_| changes == 1);
+    let ground = ground.map(|own| if own.is_default() { plain } else { own });
+    Rim { ground, trace: trace.finish() }
 }
 
 /// Appends to `list`, which holds what the widget laid itself, the shapes of what it painted
@@ -1320,7 +1358,8 @@ impl Guess<'_> {
         let y = area.y;
         let mut from = area.x;
         let mut pieces = 0;
-        let mut pad = 1;
+        // those not chosen reach as far as if they were, so that each stays in its place
+        let mut pad = [1, 1];
         let piece = |sheet: &Sheet<'_>, label: &Range<i32>| {
             let own = sheet.ground(label.start, y).filter(|own| *own != ground)?;
             let on =
@@ -1332,7 +1371,7 @@ impl Guess<'_> {
         for label in self.labels(area) {
             if let Some((_, own)) = piece(&self.sheet, &label) {
                 pieces += 1;
-                pad = label.start - own.x;
+                pad = [label.start - own.x, own.right() - label.end];
             }
         }
         loop {
@@ -1342,8 +1381,10 @@ impl Guess<'_> {
             let own = piece(&self.sheet, &label);
             let at = match own {
                 Some((_, at)) => self.capped(at),
-                None => Rect::new(label.start - pad, y, label.end - label.start + 2 * pad, 1)
-                    .intersect(area),
+                None => {
+                    let [left, right] = [label.start - pad[0], label.end + pad[1]];
+                    Rect::new(left, y, right - left, 1).intersect(area)
+                }
             };
             let hover = self.on(at);
             let current = own.is_some() && (pieces == 1 || !hover);
@@ -1435,6 +1476,9 @@ impl Guess<'_> {
         let place = |kind| Some(Place::new(kind, area, ground, behind));
         if self.is_field(area, ground) {
             return if self.selects() { None } else { place(Placed::Field) };
+        }
+        if self.waits(area, room) {
+            return place(Placed::Field);
         }
         let label = self.label(area)?;
         if !label.centred() || label.left == 0 || self.selects() {
@@ -1572,6 +1616,24 @@ impl Guess<'_> {
             }
             _ => true,
         }
+    }
+
+    /// Whether a ground that stands apart is to be typed into, though it has no caret yet: it is
+    /// alone beside its label in what takes the keyboard, with a text that has room to go on.
+    fn waits(&self, area: Rect, room: Rect) -> bool {
+        // with the keyboard it would have a caret, and what has none then is a cell picked out
+        let may = self.known.flags.focusable && !self.known.state.focus;
+        if !may || area.h > 1 || area.w < 12 || !self.labelled(area, room) || self.selects() {
+            return false;
+        }
+        let Some(label) = self.label(area) else { return false };
+        let mut beside = [area.y - 1, area.y + 1]
+            .into_iter()
+            .flat_map(|y| (room.x..room.right()).map(move |x| (x, y)))
+            .chain((area.right()..room.right()).map(|x| (x, area.y)));
+        label.left <= 2
+            && label.right * 3 >= area.w
+            && beside.all(|(x, y)| self.sheet.at(x, y).is_none_or(Cell::is_blank))
     }
 
     fn is_caret(&self, area: Rect) -> bool {

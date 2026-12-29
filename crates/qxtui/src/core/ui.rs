@@ -210,10 +210,10 @@ struct Slot<A: App> {
     failed: bool,
     /// What it laid under its cells at its last paint.
     shapes: Vec<Shape>,
-    /// The one ground there was round its edge before it painted there, and the one its last
-    /// paint left.
+    /// The one ground there was round its edge before it painted there, and what its last paint
+    /// left there.
     behind: Option<Color>,
-    left: Option<Color>,
+    left: Option<guess::Rim>,
     /// What was recognised in its cells and has to be known at its next paint.
     memory: Option<Box<Memory>>,
 }
@@ -1736,11 +1736,10 @@ impl<A: App> Ui<A> {
                 memory = slot.memory.take();
                 if !intact {
                     // the theme's ground goes onto the cells once the widget has painted
-                    let seen = |rim: Color| if rim.is_default() { theme_ground } else { rim };
-                    let rim = guess::rim(cells, area).map(seen);
+                    let rim = guess::rim(cells, area, theme_ground);
                     // where nothing painted since, it is the widget's own
-                    let own = rim.is_some() && rim == slot.left && slot.painted.0 == area;
-                    slot.behind = if own { slot.behind } else { rim };
+                    let own = slot.left == Some(rim) && slot.painted.0 == area;
+                    slot.behind = if own { slot.behind } else { rim.ground };
                 }
             }
             let mut canvas = Canvas::new(cells, rect, clip, &ui.store.theme, &mut hint)
@@ -1805,7 +1804,7 @@ impl<A: App> Ui<A> {
                 dim(cells, area, &ui.store.theme);
             }
             if flags.is_some() {
-                ui.store.slots[i].left = guess::rim(cells, area);
+                ui.store.slots[i].left = Some(guess::rim(cells, area, theme_ground));
             }
             ui.gallery.painted_by(id, intact);
             Some((area, off, failed))

@@ -238,6 +238,9 @@ struct Demo {
     page: Id<Page>,
     /// The page of widgets written by hand, which `o` puts in the note's place.
     own: Id<Container>,
+    /// What divides the note from the guide, and the note's share while `own` has more.
+    middle: Id<Split>,
+    share: f32,
 }
 
 impl Demo {
@@ -638,6 +641,10 @@ impl App for Demo {
                     let shown = ui.style(self.own).is_some_and(|style| !style.collapsed);
                     ui.set_collapsed(self.own, shown);
                     ui.set_collapsed(self.page, !shown);
+                    let ratio = ui.get(self.middle).map_or(0.5, Split::ratio);
+                    let share = if shown { self.share } else { ratio.max(0.75) };
+                    self.share = ratio;
+                    Split::set_ratio(ui, self.middle, share);
                     // what had the keyboard may be gone from view
                     ui.focus(self.tree);
                 }
@@ -902,6 +909,8 @@ fn build(ui: &mut Ui<Demo>) -> Demo {
         field,
         page,
         own,
+        middle,
+        share: inner,
     };
     app.apply_settings(ui);
     app.rebuild(ui);

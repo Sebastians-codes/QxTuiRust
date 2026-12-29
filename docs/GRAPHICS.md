@@ -188,7 +188,7 @@ equal to that or to what is behind it is no ground of its own.
 | trough, segments | the widget is `clickable` and does not capture the mouse; labels on one ground, about as far apart all along and from the ends, one of them alone on another ground (and one more under the pointer). `click_element` tells the labels apart, or there are three or more and it says nothing. Of two, the chosen one is in the accent | bars of menus and of states have room at one end or uneven gaps; the head of a table goes from side to side |
 | badge | the same ground, one row and at most two blanks beside the text, where the widget is not `clickable` or the row holds other text too | a word selected with its blanks: see selections below |
 | field | the widget has the keyboard and one ground holds one cell of another ground, or `▏` in the accent: the caret. The ground is the whole widget, or has a ground of its own beside it and nothing right above or below it but a frame's edge; what is typed begins at the left. Or the ground is the theme's own field colour, unlike the panel's, at least 8 wide, with its room at the right. In a form, where one field is known, also the grounds in the same column that have a label to their left | an editor's text has the ground of its surroundings, or other lines above and below; line numbers are no label |
-| sign | chevrons: first or last in a control's label, beside a blank; or first in a row that `click_element` calls an element. Tick boxes and radio signs `☐ ☑ [ ] [x] ( ) (•)`, before a blank and a text: in the same places, behind the row's bar or chevron, or first in a clickable widget one row high that does not capture the mouse | `›` between words, bullets, folds in an editor's gutter; the tasks of a note, which is clicked as one whole; `[x]` alone, which closes. `● ○` and `■ □` only where they are the theme's `glyphs`, and the dots only with one full and the others empty in a column: they say other things too |
+| sign | chevrons: first or last in a control's label, beside a blank; or first in a row that `click_element` calls an element. Tick boxes and radio signs `☐ ☑ [ ] [x] ( ) (•)`, before a blank and a text: in the same places, behind the row's bar or chevron, or first in a clickable widget one row high that does not capture the mouse | `›` between words, bullets, folds in an editor's gutter; the tasks of a note, which is clicked as one whole; `[x]` alone, which closes. `● ○` and `■ □` stay, also where they are the theme's `glyphs`: they say other things too (`■` is a stop button) |
 | thumb | the last column of the widget, of a frame in it or of its overlay's box. On a track of `│` in one ink, 3 rows or more together: one run of `█`, `▐`, `┃` or of the braille a thumb is made of, in one ink, partly filled in its first and last row alone. Without a track: such braille, 3 rows or more, or 2 rows or more of the others in the theme's accent, border, dim or faint, where the rest of the column is blank. The track becomes a line, the thumb has the cells' colour and its quarter rows | a chart has more of its kind to the left; the sides of boxes and tables end in corners and junctions; a ring round what has the keyboard has its other half; one row alone may mark that row |
 
 **Buttons have one look (§4), also those written by hand.** One in the accent is the main one. One in a
@@ -204,10 +204,11 @@ keyboard, and count as blanks.
 **In doubt the cells stay.** Losses, for which a widget names the part: a card in the middle of a view
 without a ground of its own, a stretched button with its label at the left, buttons and tabs without a
 ground, a list's current row before the pointer was over it when the list has neither a bar nor
-`click_element`, a form's fields before one had the caret, choices whose labels have separators or uneven
-gaps, a button turned on by its grey alone until it was seen both ways, tick boxes and radio signs in a widget of
-several rows that does not say with `click_element` what is clicked, and scrollbars that are grounds
-without characters or lie on a frame's edge.
+`click_element`, a form's fields before one had the caret (one alone beside its label, with room behind
+its text, is found before), choices whose labels have separators or uneven gaps, a button turned on by
+its grey alone until it was seen both ways, tick boxes and radio signs in a widget of several rows that
+does not say with `click_element` what is clicked, and scrollbars that are grounds without characters or
+lie on a frame's edge.
 
 **A text field is no button.** Both can be one ground with a text in the middle, when a field is filled to
 its last cells. A field that lets the mouse select text sets `captures_mouse`; a button does not. So a
@@ -231,8 +232,9 @@ is the whole widget is guessed.
 
 **State.** Hover and pressed go to the guess the pointer is in; focus to a control that is the whole
 widget or has the half blocks, and to the field with the caret; disabled to all. They are read with the
-paint; a widget that is not repainted when the pointer moves is not repainted for this. The row of
-a list the pointer has left stays in the list of shapes, unlit, so that it fades out (§5.1).
+paint. A widget is painted again when the pointer comes and goes; one in which controls were found also
+when it goes from one of them to the next, so that hover is never left behind. The row of a list the
+pointer has left stays in the list of shapes, unlit, so that it fades out (§5.1).
 
 **Cost.** Nothing for a widget that is not repainted, or that is `as_painted`: one test of a flag. For
 the others one pass over the finished cells, which stops only at a change of ground and at frame

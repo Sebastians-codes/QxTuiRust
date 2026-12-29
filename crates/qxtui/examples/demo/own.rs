@@ -20,10 +20,10 @@ pub fn page<A: App>(ui: &mut Ui<A>, parent: Id<Container>) -> Id<Container> {
     ui.add(page, Entry::default().height(3));
     ui.add(page, Rule.height(1));
     let middle = ui.add(page, Container::row().grow(1.0));
-    ui.add(middle, Rows::default().grow(3.0));
+    ui.add(middle, Rows::default().grow(1.0).styled(|s| s.min_width = Some(20)));
     ui.add(middle, Rail.width(1));
-    ui.add(middle, Choices::default().grow(2.0));
-    ui.add(middle, Card.grow(2.0));
+    ui.add(middle, Choices::default().width(24));
+    ui.add(middle, Card.grow(1.0));
     ui.add(page, Drawing.height(3));
     page
 }
@@ -233,12 +233,15 @@ impl<A: App> Widget<A> for Rows {
             if current {
                 canvas.text(0, y, "▌", TextStyle { fg: accent, ..style });
             }
-            canvas.text(2, y, name, style);
+            let mut room = w - 3;
             if count > 0 {
                 let count = format!(" {count} ");
                 let at = w - 2 - count.len() as i32;
                 canvas.text(at, y, &count, TextStyle { bg: border, ..style });
+                room = at - 4;
             }
+            let name: String = name.chars().take(room.max(0) as usize).collect();
+            canvas.text(2, y, &name, style);
         }
     }
 

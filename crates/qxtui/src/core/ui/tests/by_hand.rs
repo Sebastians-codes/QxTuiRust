@@ -420,6 +420,7 @@ fn a_script_on_them_shows_and_does_the_same_with_shapes_and_without() {
         let bar = page.ui.add(root, Container::row().height(1).gap(2));
         page.ui.add(bar, Press::new(Way::ByHand).width(8));
         page.ui.add(bar, Press::new(Way::ByHand).width(8));
+        page.ui.add(bar, Modes::default().width(20));
         page.ui.add(root, Entry::default().height(1));
         let middle = page.ui.add(root, Container::row().grow(1.0));
         page.ui.add(middle, Rows.grow(1.0));
@@ -625,4 +626,108 @@ fn the_row_the_pointer_leaves_fades_in_a_tree() {
     page.ui.add(root, TreeView::new(tree).height(6));
     page.turn();
     leaves_rows_that_fade(page);
+}
+
+/// One of three on one ground, and a switch with rounded ends.
+#[derive(Default)]
+struct Modes {
+    chosen: usize,
+    on: bool,
+}
+
+impl Styled for Modes {}
+
+impl Widget<Quiet> for Modes {
+    type Event = ();
+
+    fn flags(&self) -> Flags {
+        Flags { clickable: true, ..Flags::default() }
+    }
+
+    fn paint(&mut self, _cx: &View<'_, Quiet>, canvas: &mut Canvas<'_>) {
+        let accent = canvas.theme().accent;
+        canvas.fill(Color::DEFAULT);
+        for (i, x) in (0..).zip([0, 4, 8]) {
+            let bg = if self.chosen == i { accent } else { RAISED };
+            canvas.text(
+                x,
+                0,
+                [" a  ", " b  ", " c  "][i],
+                TextStyle { bg, ..TextStyle::default() },
+            );
+        }
+        let (bg, knob) = if self.on { (accent, "  ●") } else { (RAISED, "●  ") };
+        canvas.text(14, 0, "▐", TextStyle { fg: bg, ..TextStyle::default() });
+        canvas.text(15, 0, knob, TextStyle { bg, ..TextStyle::default() });
+        canvas.text(18, 0, "▌", TextStyle { fg: bg, ..TextStyle::default() });
+    }
+
+    fn click(&mut self, cx: &mut Cx<'_, Quiet, ()>, at: Point) {
+        match at.x {
+            x @ 0..12 => self.chosen = (x / 4) as usize,
+            14..19 => self.on = !self.on,
+            _ => {}
+        }
+        cx.ui.repaint();
+    }
+
+    fn click_element(&self, _cx: &View<'_, Quiet>, at: Point) -> u64 {
+        (at.x / 4).clamp(0, 3) as u64
+    }
+}
+
+#[test]
+fn the_part_the_pointer_is_on_is_lit_though_the_widget_does_not_follow_it() {
+    let mut page = Page::new(true);
+    let root = page.ui.root(Container::column());
+    let modes = page.ui.add(root, Modes::default().width(20).height(1));
+    page.turn();
+    let lit = |page: &Page, x: i32| {
+        let shapes = page.ui.screen().shapes().iter();
+        let mut own = shapes.filter(|s| s.kind == Kind::Box && s.area.x == x && s.area.w == 4);
+        own.next().unwrap().fill_alpha > 0
+    };
+    for (x, lights) in
+        [(5, [true, false]), (9, [false, true]), (13, [false; 2]), (6, [true, false])]
+    {
+        page.mouse(MouseKind::Motion, x, 0);
+        assert_eq!([lit(&page, 4), lit(&page, 8)], lights, "at {x}");
+    }
+    // where nothing is found and within one part, it costs no paint
+    page.mouse(MouseKind::Motion, 16, 0);
+    let painted = page.ui.paint_count(modes);
+    page.mouse(MouseKind::Motion, 17, 0);
+    assert_eq!(page.ui.paint_count(modes), painted);
+}
+
+#[test]
+fn a_switch_and_a_choice_by_hand_go_from_one_state_to_the_other_in_place() {
+    let mut page = Page::new(true);
+    let root = page.ui.root(Container::column());
+    page.ui.add(root, Modes::default().width(20).height(1));
+    page.turn();
+    let all = |page: &Page| -> Vec<Shape> {
+        let shapes = page.ui.screen().shapes().iter();
+        shapes.filter(|s| s.kind != Kind::Ground).copied().collect()
+    };
+    let mut was = all(&page);
+    // a track with three pieces, and one with a knob at either end
+    assert_eq!(was.len(), 7, "{was:?}");
+    for x in [5, 9, 16, 1, 17, 5] {
+        for kind in [MouseKind::Motion, MouseKind::Press, MouseKind::Release] {
+            page.mouse(kind, x, 0);
+        }
+        let now = all(&page);
+        assert_eq!(was.len(), now.len(), "at {x}: {now:?}");
+        let mut turned = 0;
+        for (old, new) in was.iter().zip(&now) {
+            assert_eq!((old.key, old.kind, old.area), (new.key, new.kind, new.area), "at {x}");
+            if (old.fill, old.fill_alpha) != (new.fill, new.fill_alpha) {
+                assert!(new.fade > 0, "at {x}: {new:?}");
+                turned += 1;
+            }
+        }
+        assert!(turned >= 2, "at {x}: {now:?}");
+        was = now;
+    }
 }

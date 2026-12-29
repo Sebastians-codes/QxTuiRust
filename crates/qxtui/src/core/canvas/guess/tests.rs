@@ -74,7 +74,7 @@ impl Look {
         let mut cells = CellBuffer::new(all.w, all.h);
         cells.fill_rect(all, Cell::new(' ', Color::DEFAULT, self.page));
         let area = self.rect.intersect(all);
-        let behind = rim(&cells, area);
+        let behind = rim(&cells, area, Color::DEFAULT).ground;
         let mut list = Vec::new();
         cells.set_clip(area);
         let mut hint = None;
@@ -976,6 +976,53 @@ fn a_ground_beside_a_label_with_a_caret_in_it_is_a_field() {
         c.text(9, 1, "qx", on(RAISED));
         c.text(11, 1, " ", on(Color::rgb(250, 250, 250)));
     });
+}
+
+/// A label with a ground beside it that `text` begins on, 24 wide.
+fn entry(c: &mut Canvas<'_>, y: i32, text: &str) {
+    c.text(1, y, "Name", on(PAGE));
+    c.text(8, y, &format!(" {text:<23}"), on(RAISED));
+}
+
+#[test]
+fn a_lone_ground_beside_a_label_is_a_field_before_it_has_a_caret() {
+    let mut look = Look::pressable(40, 3);
+    let field = Rect::new(8, 1, 24, 1);
+    let rest = PartState::default();
+    look.shows(&[(Part::Field(RAISED), field, rest)], |c| entry(c, 1, "click and type"));
+    // with the keyboard it has a caret, or is no field
+    let focus = PartState { focus: true, ..rest };
+    let mut look = Look::pressable(40, 3);
+    look.state.focus = true;
+    look.stays(|c| entry(c, 1, "click and type"));
+    look.shows(&[(Part::Field(RAISED), field, focus)], |c| {
+        entry(c, 1, "Ann");
+        c.text(12, 1, " ", on(TEXT));
+    });
+}
+
+#[test]
+fn a_ground_beside_a_label_is_not_always_a_field() {
+    // of what takes no keyboard
+    Look::new(40, 3).stays(|c| entry(c, 1, "running"));
+    // filled to its end, or with its text at the right
+    Look::pressable(40, 3).stays(|c| entry(c, 1, "a value that is so"));
+    Look::pressable(40, 3).stays(|c| entry(c, 1, "                 1 204"));
+    // a cell of a table that is picked out: others are above, below and beside it
+    for (x, y) in [(8, 0), (8, 2), (34, 1)] {
+        Look::pressable(40, 3).stays(|c| {
+            entry(c, 1, "main.rs");
+            c.text(x, y, "12 kB", on(PAGE));
+        });
+    }
+    // a bar that grows, with how far it is
+    Look::pressable(40, 3).stays(|c| {
+        entry(c, 1, "          40 %");
+        c.text(8, 1, "       ", on(OTHER));
+    });
+    let mut look = Look::pressable(40, 3);
+    look.selects = true;
+    look.stays(|c| entry(c, 1, "selected"));
 }
 
 #[test]

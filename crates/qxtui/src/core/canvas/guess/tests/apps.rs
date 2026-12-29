@@ -56,17 +56,17 @@ fn form(c: &mut Canvas<'_>, engaged: bool) {
 }
 
 #[test]
-fn the_wells_of_a_form_are_fields_once_one_has_the_caret() {
+fn the_wells_of_a_form_are_fields_with_a_caret_and_before() {
     let well = |y| Rect::new(10, y, 24, 1);
     let mut look = Look::pressable(36, 6);
     look.page = POPUP;
-    look.stays(|c| form(c, false));
-    look.state = FOCUS;
     let rest = |y| (Part::Field(WELL), well(y), REST);
+    look.shows(&[rest(0), rest(2), rest(4)], |c| form(c, false));
+    look.state = FOCUS;
     look.shows(&[(Part::Field(LIT), well(0), FOCUS), rest(2), rest(4)], |c| form(c, true));
     // and stay it when the keyboard goes elsewhere
     look.state = REST;
-    look.shows(&[(Part::Field(WELL), well(0), REST), rest(2), rest(4)], |c| form(c, false));
+    look.shows(&[rest(0), rest(2), rest(4)], |c| form(c, false));
 }
 
 #[test]

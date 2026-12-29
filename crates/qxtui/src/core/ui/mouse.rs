@@ -144,10 +144,27 @@ impl<A: App> Ui<A> {
         self.settle(app);
     }
 
+    /// Paints the widget under the pointer again when that is on another of its buttons now than it
+    /// was at `from`: which one it lights says no widget that names none.
+    fn crossed(&mut self, from: Option<Point>) {
+        let (Some(from), Some(to), Some(id)) = (from, self.store.pointer, self.store.hovered)
+        else {
+            return;
+        };
+        let Some(index) = self.store.find(id) else { return };
+        let slot = &self.store.slots[index];
+        let own =
+            |at: Point| Point::new(at.x.wrapping_sub(slot.rect.x), at.y.wrapping_sub(slot.rect.y));
+        if slot.memory.as_ref().is_some_and(|memory| memory.parts(own(from), own(to))) {
+            self.invalidate(id);
+        }
+    }
+
     fn route_mouse(&mut self, app: &mut A, event: &MouseEvent) {
         use MouseKind::{Motion, Press, Release, WheelDown, WheelLeft, WheelRight, WheelUp};
         let kind = event.kind;
-        self.store.pointer = Some(Point::new(event.x, event.y));
+        let from = self.store.pointer.replace(Point::new(event.x, event.y));
+        self.crossed(from);
         if matches!(kind, WheelUp | WheelDown) && self.ctrl_wheel(app, event) {
             return;
         }
