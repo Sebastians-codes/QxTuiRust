@@ -2244,6 +2244,59 @@ fn a_whole_app_shows_and_writes_what_the_csharp_one_does() {
 }
 
 #[test]
+fn a_folder_under_a_resting_drag_opens_as_the_csharp_one_does() {
+    let mut oracle = Oracle::start();
+    let mut rng = Rng::new(0xd4a6);
+    for _ in 0..600 {
+        let (width, height) = (rng.range(8, 24), rng.range(6, 12));
+        let mut script = Script::new("screen");
+        script.push(format!("new {width} {height}"));
+        let (mut nodes, mut count, mut key) = (String::new(), 1, 1);
+        for _ in 0..rng.range(2, 5) {
+            let open = u8::from(rng.one_in(4));
+            nodes += &format!(r#" 1 {key} {open} -1 "" -1 "folder" """#);
+            (key, count) = (key + 1, count + 1);
+            for _ in 0..rng.range(0, 3) {
+                nodes += &format!(r#" 2 {key} 0 -1 "" -1 "file" """#);
+                (key, count) = (key + 1, count + 1);
+            }
+        }
+        script
+            .push(format!(r#"tree 1 0 -1 -1 1 1 0 1 0 0 "" {count} 0 0 1 -1 "" -1 "r" ""{nodes}"#));
+        script.push(r#"add 2 0 4 -1 2 0 0 0 0 -1 0 """#);
+        script.push("flags 2 70");
+        script.push("frame");
+        script.push("on 2 1 0 0 0");
+        script.push("frame");
+        let (mut x, mut y) = (1, 0);
+        for _ in 0..16 {
+            // mostly along a row, which goes on waiting; now and then onto another, or off
+            // the tree
+            match rng.below(6) {
+                0 => y = rng.below(height),
+                1 => y = (y + rng.range(-1, 2)).clamp(0, height - 1),
+                _ => x = rng.below(width - 1),
+            }
+            script.push(format!(
+                "input {}",
+                Script::quote(&format!("\x1b[<32;{};{}M", x + 1, y + 1))
+            ));
+            script.push("frame");
+            script.push(format!("tick {}", rng.pick(&[100, 250, 350, 599, 600, 700])));
+            script.push("frame");
+        }
+        script.push(format!("input {}", Script::quote(&format!("\x1b[<0;{};{}m", x + 1, y + 1))));
+        script.push("tick 700");
+        script.push("frame");
+        let mut want: Reply = oracle.ask(&script);
+        for bytes in want.iter_mut().skip(1).step_by(3) {
+            *bytes = unparked(std::mem::take(bytes));
+        }
+        assert_replies(&script, &want, &port(&script));
+    }
+}
+
+#[test]
 fn a_terminal_that_says_who_it_is_is_answered_as_the_csharp_one_answers_it() {
     let mut oracle = Oracle::start();
     let mut rng = Rng::new(0x1016);

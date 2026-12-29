@@ -206,6 +206,19 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   cannot, with the app borrowed: they are called once the handler that made the call has
   returned, still before the next key. `key_releases_available` is already false in them after
   releases are turned off or a reattach. The screen parity delivers them around those calls.
+- **Pixel reports start where the terminal says they do** (`Core/App.cs:2663`, a C# bug). The
+  C# divides every report by the cell from the moment it asks for pixels, so one in cells still
+  on its way lands in the top left corner, and after a resize it divides by the old cell until
+  the new size is answered. The port asks again behind the switch and drops mouse reports until
+  the answer, on a resize too. Tests: `the_switch_begins_where_the_reply_stands_in_the_input`,
+  `a_resize_asks_for_the_cell_size_again_and_holds_reports_until_it_is_told`
+  (`core/ui/tests/told.rs`). Not yet agreed by the overseer.
+- **Another terminal starts over** (`Core/App.cs:2355`, `Reattach`, a C# bug). The C# keeps
+  pixel mouse on, so a terminal without it has its cells divided, and keeps the shortcuts of the
+  old one's name until the new one says its own, which some never do. The port turns both off
+  and asks afresh. Tests: `another_terminal_is_told_to_stop_and_asked_afresh`,
+  `another_terminal_is_judged_by_its_own_name` (`core/ui/tests/told.rs`). Not yet agreed by the
+  overseer.
 
 
 ## Clipboard
