@@ -537,7 +537,7 @@ fn allocated_for_shared_frames(draws: bool) -> u64 {
     let (frame, frames) = channel();
     let terminal = std::thread::spawn(move || take_cells(&listener, &frame, draws));
 
-    let (mut ui, mut app) = (Ui::new(60, 10), Game::default());
+    let (mut ui, mut app) = (Ui::new(60, 14), Game::default());
     let root = ui.root(Container::column());
     let strip = ui.add(root, TabStrip::new((0..20).map(|i| format!("file{i}.rs"))));
     let linked = ui.add(root, Linked(0));
@@ -550,7 +550,7 @@ fn allocated_for_shared_frames(draws: bool) -> u64 {
     let rows = rows.fold(TreeItem::new(0, "root"), TreeItem::child);
     let tree = ui.add(root, TreeView::new(rows).without_root().height(4));
     ui.focus(tree);
-    let screen = HeadlessTerminal::new(Size { w: 60, h: 10 }).unwrap();
+    let screen = HeadlessTerminal::new(Size { w: 60, h: 14 }).unwrap();
     let term = screen.handle();
     ui.connect(screen).unwrap();
     ui.turn(&mut app);
