@@ -13,6 +13,7 @@ use crate::terminal::pictures::memory::Mapped;
 use crate::testing::ScreenCell;
 
 /// Bytes a cell has in each plane.
+const SHAPES_ROOM: u32 = 64;
 const CELL: usize = 12;
 const MORE: usize = 8;
 /// Runs there is room for in a row.
@@ -209,7 +210,9 @@ impl Glass {
         let offset = [16, 64, 4096][generation as usize % 3];
         let stride = w * CELL as u32 + [0, 4, 52, 256][generation as usize % 4];
         let count = 2 + generation / 2 % 2;
-        let len = offset + stride * h + w * h * MORE as u32 + h * RUNS as u32 * 8;
+        // behind the runs, room for as many shapes as there may be
+        let area = offset + stride * h + w * h * MORE as u32 + h * RUNS as u32 * 8;
+        let len = area + 8 + SHAPES_ROOM * 40;
         let store = 4096;
         let mut made: Vec<OwnedFd> = (0..count).map(|_| memory(len.into())).collect();
         self.rings.push(Ring {
@@ -223,7 +226,7 @@ impl Glass {
         self.counts.rings += 1;
         let width = w + u32::from(trouble.is_some());
         let body = [0, generation, count, 4, width, h, 1, stride, offset, 0, 0, 0, len, 0];
-        let body = [&body[..], &[store as u32, 0]].concat();
+        let body = [&body[..], &[store as u32, 0, area, 0, SHAPES_ROOM, 0]].concat();
         Ok(Some((message(0x8002, made.len(), &body), made)))
     }
 

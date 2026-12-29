@@ -9,7 +9,7 @@ use super::state::cells::{Next, Ring};
 use super::{Pictures, message, monotonic};
 use crate::Size;
 use crate::render::shared::Moved;
-use crate::render::{Caret, CellBuffer, RenderResult};
+use crate::render::{Caret, CellBuffer, RenderResult, Shape};
 use crate::terminal::Presenter;
 
 /// Where a frame goes.
@@ -53,13 +53,17 @@ pub struct Screen {
     last: Option<usize>,
     frame: u64,
     caret: Option<Caret>,
+    /// The shapes of the last frame, and which buffers hold them.
+    shapes: Vec<Shape>,
+    shaped: Vec<bool>,
     leaving: Leaving,
 }
 
 impl Screen {
     pub fn new(link: Pictures) -> Self {
         let (ring, stale, last) = (None, Vec::new(), None);
-        Self { link, ring, stale, last, frame: 0, caret: None, leaving: Leaving::No }
+        let (shapes, shaped, leaving) = (Vec::new(), Vec::new(), Leaving::No);
+        Self { link, ring, stale, last, frame: 0, caret: None, shapes, shaped, leaving }
     }
 
     /// The app is done with the terminal.
@@ -127,6 +131,8 @@ impl Screen {
             // the size may have changed since they were asked for, and may change back
             self.stale.clear();
             self.stale.resize(ring.buffers.len(), vec![true; ring.sheet.height()]);
+            self.shaped.clear();
+            self.shaped.resize(ring.buffers.len(), false);
             (self.ring, self.last) = (Some(ring), None);
         }
         match next {
@@ -177,8 +183,16 @@ impl Screen {
                 }
             }
         }
+        if ring.sheet.has_shapes() && self.shapes != cells.shapes() {
+            self.shapes.clear();
+            self.shapes.extend_from_slice(cells.shapes());
+            self.shaped.fill(false);
+        }
+        // a frame whose shapes the buffer of the last one lacks has something to say
+        let reshaped = ring.sheet.has_shapes() && self.last.is_some_and(|last| !self.shaped[last]);
+        let unchanged = !whole && !reshaped && moved.is_none() && caret == self.caret;
         let marked = cells.row_dirty();
-        if !whole && moved.is_none() && caret == self.caret && !marked.contains(&true) {
+        if unchanged && !marked.contains(&true) {
             return Some(RenderResult::default());
         }
         let began = monotonic();
@@ -200,10 +214,13 @@ impl Screen {
                 ring.sheet.put_row(cells, y, new.numbers_mut());
             }
         }
+        if !std::mem::replace(&mut self.shaped[buffer], true) {
+            ring.sheet.put_shapes(&self.shapes, new.numbers_mut());
+        }
         let old = old.filter(|_| !whole);
         let runs =
             old.map(|old| ring.sheet.compare(new.numbers_mut(), old.numbers(), marked, moved));
-        if runs == Some(0) && moved.is_none() && caret == self.caret {
+        if runs == Some(0) && !reshaped && moved.is_none() && caret == self.caret {
             cells.clear_dirty();
             return Some(RenderResult::default());
         }
@@ -235,6 +252,8 @@ impl Screen {
             // what stands here now is not the frame last taken, and rows that look as in that
             // one lose their marks: without this they would keep the refused frame's
             self.stale[buffer].fill(true);
+            // and its shapes are not the last frame's either
+            self.shaped.fill(false);
             return None;
         }
         (self.last, self.caret) = (Some(buffer), caret);

@@ -6,7 +6,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 use super::buffer::is_wide;
-use super::{Cell, CellBuffer, lines, width};
+use super::{Cell, CellBuffer, Shape, lines, shapes, width};
 use crate::Size;
 
 /// Most runs told of a row: there is no room for more.
@@ -58,6 +58,9 @@ pub struct Sheet {
     /// Where the first row begins, and how far it is from one to the next.
     cells: usize,
     stride: usize,
+    /// Where the shapes lie, and how many there is room for.
+    area: usize,
+    most: usize,
 }
 
 impl Sheet {
@@ -71,11 +74,54 @@ impl Sheet {
         let stride = stride as usize;
         let fits = first.is_multiple_of(4) && stride.is_multiple_of(4) && stride < 1 << 24;
         let (cells, stride) = (first / 4, stride / 4);
-        (fits && stride >= width * 3).then_some(Self { width, height, cells, stride })
+        let sheet = Self { width, height, cells, stride, area: 0, most: 0 };
+        (fits && stride >= width * 3).then_some(sheet)
+    }
+
+    /// The same with room for `most` shapes, `offset` bytes in: behind all the rest.
+    pub fn with_shapes(self, offset: u64, most: u32) -> Option<Self> {
+        let area = usize::try_from(offset).ok().filter(|at| *at < 1 << 30)?;
+        let most = most as usize;
+        let fits = area.is_multiple_of(4) && area / 4 >= self.needed();
+        (fits && (1..=shapes::MOST).contains(&most)).then_some(Self {
+            area: area / 4,
+            most,
+            ..self
+        })
+    }
+
+    /// Whether there is room for shapes at all.
+    pub fn has_shapes(&self) -> bool {
+        self.most > 0
+    }
+
+    /// The list as it lies in `shown`: its count, and the records.
+    #[cfg(test)]
+    pub fn listed<'a>(&self, shown: &'a [u32]) -> (usize, &'a [u32]) {
+        let count = shown[self.area] as usize;
+        (count, &shown[self.area + 2..][..count * shapes::WORDS])
+    }
+
+    /// Writes the list, or as much of it as there is room for: their count, a number of no
+    /// meaning, and the records.
+    pub fn put_shapes(&self, list: &[Shape], to: &mut [u32]) {
+        if !self.has_shapes() {
+            return;
+        }
+        let count = list.len().min(self.most);
+        let area = &mut to[self.area..][..2 + count * shapes::WORDS];
+        (area[0], area[1]) = (count as u32, 0);
+        let (records, _) = area[2..].as_chunks_mut::<{ shapes::WORDS }>();
+        for (record, shape) in records.iter_mut().zip(list) {
+            *record = shape.words();
+        }
     }
 
     /// How long a buffer has to be.
     pub fn needed(&self) -> usize {
+        if self.has_shapes() {
+            return self.area + 2 + self.most * shapes::WORDS;
+        }
         self.runs() + self.height * MOST_RUNS * 2
     }
 

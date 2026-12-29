@@ -2,7 +2,7 @@
 
 use super::lines::{self, Lines};
 use super::renderer::PARALLEL_CELLS;
-use super::{Cell, Style, scan, width};
+use super::{Cell, Shape, Style, scan, width};
 use crate::{Color, Rect};
 use std::ops::Range;
 
@@ -15,6 +15,8 @@ use std::ops::Range;
 pub struct CellBuffer {
     cells: Vec<Cell>,
     pub(super) lines: Lines,
+    /// What a terminal with `SHAPES` draws under the cells, in paint order.
+    shapes: Vec<Shape>,
     row_dirty: Vec<bool>,
     width: i32,
     height: i32,
@@ -46,6 +48,7 @@ impl CellBuffer {
         Self {
             cells: vec![Cell::EMPTY; width as usize * height as usize],
             lines: Lines::default(),
+            shapes: Vec::new(),
             row_dirty: vec![true; height as usize],
             width,
             height,
@@ -67,6 +70,15 @@ impl CellBuffer {
 
     /// Limits painting to `clip` (cut to the buffer) and answers the clip set before, to put
     /// back afterwards. A width or height of `i32::MAX` is unlimited.
+    /// The shapes under these cells, in paint order.
+    pub fn shapes(&self) -> &[Shape] {
+        &self.shapes
+    }
+
+    pub fn shapes_mut(&mut self) -> &mut Vec<Shape> {
+        &mut self.shapes
+    }
+
     pub fn set_clip(&mut self, clip: Rect) -> Rect {
         let span = |from: i32, to: i32| if to == i32::MAX { to } else { to - from };
         let old = Rect::new(self.cx0, self.cy0, span(self.cx0, self.cx1), span(self.cy0, self.cy1));

@@ -517,7 +517,10 @@ impl State {
 fn ring(came: &message::Ring, size: Size, attached: &mut Vec<OwnedFd>) -> Option<Ring> {
     // the last is for texts that no cell has room for: none is ever written here
     attached.pop()?;
-    let sheet = Sheet::new(size, came.offset, came.stride)?;
+    let mut sheet = Sheet::new(size, came.offset, came.stride)?;
+    if came.records > 0 {
+        sheet = sheet.with_shapes(came.area, came.records)?;
+    }
     let len = sheet.needed() * 4;
     let good = came.kind == OF_CELLS
         && came.format == CELL

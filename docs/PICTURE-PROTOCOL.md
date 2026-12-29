@@ -25,6 +25,7 @@ This text is enough to implement either side, together with the "Unicode placeho
 | `PACE` | says when to draw the next frame (§5.4) | |
 | `ENCODED` | takes a still picture as a PNG file (§5.5) | |
 | `CELLS` | takes a program's whole screen as cells (annex A) | |
+| `SHAPES` | draws boxes, shadows and lines under those cells (A.8) | |
 
 A terminal with only the needed part is a complete one. It needs no graphics card and no particular
 graphics library.
@@ -308,6 +309,7 @@ ask again.
 | 3 | `ENCODED` | §5.5 |
 | 4 | `CELLS` | annex A |
 | 5 | `ELSEWHERE` | §3.1; from a terminal only |
+| 6 | `SHAPES` | A.8; only with `CELLS` |
 
 A feature is on when both `Hello`s have it (`ELSEWHERE`: when the terminal's has). Unknown bits are
 ignored. New things come as features and as fields at the end of a message. The version changes only
@@ -568,8 +570,10 @@ The answer is `Buffers` or `Refused`. In `Buffers`, kind is 4, width and height 
 rows, format is 1 (the cell of A.4), stride is at least 12 bytes a column, offset at least 16 (A.3),
 and both are a multiple of 4. There are 2 to 7 buffers (with one there would be no whole frame while
 the program writes the next, and none to free), and one more descriptor than buffers is attached:
-the last is the store of texts (A.4), and its size follows at offset 64, 8 bytes. All of it is
-memory as in §5.1.
+the last is the store of texts (A.4), and its size follows at offset 64, 8 bytes. With `SHAPES`
+two fields follow: at 72, 8 bytes, where the shape area lies in a buffer (A.8), behind the runs and
+a multiple of 4; at 80, 4 bytes, how many records it has room for, 1 to 4096, then 4 zero bytes.
+All of it is memory as in §5.1.
 
 **`Frame`, 0x0006**, 64 bytes and 16 for each move. It takes the place of `Ready`.
 
@@ -661,7 +665,7 @@ A character is as wide as the cells say. The two sides needn't agree on a table 
 The second plane has 8 bytes a cell, looked at only where bit 31 is set: the underline's colour (4
 bytes, as above), then bits 0–20 the place in the store of a hyperlink's address (0: none), 21 a
 dotted line under the text and 22 a dashed one, each a line without bits 26 to 28 too and instead of
-theirs, 23 a line above, 24 hidden, 25 reversed. An address that is longer than 8192 bytes, isn't
+theirs, 23 a line above, 24 hidden, 25 reversed, and with `SHAPES` 26 and 27 (A.8). An address that is longer than 8192 bytes, isn't
 UTF-8 or has a control character in it links to nothing.
 
 **The store** holds characters made of several code points, and addresses: a length (4 bytes), then
@@ -733,6 +737,41 @@ program                                     terminal
   Drop(0)            ──────────────────────▶
   ESC [ ? 1049 l     ───── text stream ────▶
 ```
+
+### A.8 Shapes (`SHAPES`)
+
+A shape changes how cells look, never which cells there are: the cells, runs and cursor are those
+of the same screen without shapes. The terminal paints, in this order: the screen's ground; the
+records, in their order; the grounds of the cells that are not marked and not of the default
+colour; the characters of the cells not marked for them.
+
+In the second plane, bit 26 says that a shape stands for the cell's ground, which is then not
+painted from the cell, and bit 27, only ever with 26, that one stands for its character too. A
+terminal without `SHAPES` ignores both. What it keeps of a screen as ordinary cells, when the
+program ends or dies, has neither.
+
+The area holds a count (4 bytes), 4 zero bytes, and that many records of 40 bytes. It is written
+between the two writes of the frame's number (P18), every buffer holds the whole list, and a list
+that differs is a frame even when no cell does. Runs say nothing of shapes: the terminal compares
+the list with the one before, by key.
+
+| at | size | |
+|---|---|---|
+| 0 | 8 | column, row (i16), columns, rows (u16) |
+| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground), flags, radius, line width, a byte each; radius and width in quarter pixels |
+| 12 | 4 | inset left, top, right, bottom, in sixteenths of a cell |
+| 16 | 12 | fill, line colour, second fill, encoded as a cell's colour |
+| 28 | 4 | box: the first column of the gap in its upper line and the gap's width (u16); shadow: blur and strength (u16) |
+| 32 | 4 | fade in milliseconds (u16), alpha of the fill, alpha of the line |
+| 36 | 4 | 1: the text fades too (u8), zero, key (u16) |
+
+Flags: 1, 2, 4 and 8 that the left, top, right or bottom side was cut away, where there is no
+corner and no line; 16 a strip in the line's colour down the left side; 32 the fill goes from the
+first colour at the top to the second at the bottom; 64 a line that runs down, not across.
+
+**Limits.** The terminal copies the list before it looks at it, clamps every number, cuts every
+shape to the screen, skips kinds it doesn't know, and draws no more once the areas of those drawn
+add up to eight screens.
 
 ## Annex B. Other systems
 
