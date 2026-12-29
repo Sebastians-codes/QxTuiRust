@@ -227,6 +227,11 @@ impl<A: App> Ui<A> {
                 }
             }
         }
+        // grounds are laid as the cells have them
+        if let Some((own, shown)) = parts::popup_ground(&self.store.theme, self.shapes.terminal) {
+            let grounds = self.shapes.list.iter_mut().filter(|s| s.kind == Kind::Ground);
+            grounds.filter(|s| s.fill == own).for_each(|s| s.fill = shown);
+        }
         let list = &self.shapes.list;
         let screen = self.overlays.composed().unwrap_or(&mut self.base);
         // a buffer with a list has or had marks
