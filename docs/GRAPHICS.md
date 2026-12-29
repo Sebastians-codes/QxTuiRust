@@ -278,7 +278,21 @@ pointer has left stays in the list of shapes, unlit, so that it fades out (§5.1
 **Cost.** Nothing for a widget that is not repainted, or that is `as_painted`: one test of a flag. For
 the others one pass over the finished cells, which stops only at a change of ground and at frame
 characters; everything else is looked at only where that pass stopped. The lists keep their capacity, so
-nothing is allocated once they have their size. COST
+nothing is allocated once they have their size. The text look, which is every other terminal and all
+scenes of `make perf`, runs without the recogniser and pays only the test of that flag.
+
+Whole frames of an app, median of 2,900 each way, with widgets that fill the screen repainted in every
+one of them, which is the worst case:
+
+| | with | without | more |
+|---|---|---|---|
+| plain page of text, 120x40 | 9.3 µs | 4.3 µs | 5.0 µs |
+| the demo's page of hand-made widgets, 120x40 | 47.3 µs | 9.7 µs | 37.6 µs |
+| full screen of code, all of it new, 200x60 | 73.6 µs | 63.1 µs | 10.5 µs |
+
+On text that is about 1 ns for each cell painted. On the page of hand-made widgets about 13 µs are the
+recogniser's own, by a profile; the rest is drawing the 58 shapes it found, which costs the same where
+widgets name them. A frame at 144 Hz has 6,900 µs.
 
 **Tests.** `guess/tests.rs` has made-up widgets for each line of the table, with the part, rect and state
 expected, and beside them look-alikes that must lay nothing. `guess/tests/apps.rs` has the cells that
