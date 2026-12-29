@@ -22,25 +22,29 @@ same generators. Every run is a hyq of its own in a headless KWin, one pane fill
 | popup | open a pop-up; drag it by its title | first change; its edge has moved |
 | picture | a 640×360 video in 80×22 cells, and a key | the key's echo |
 | still | nothing for 5 s | (processor time and memory only) |
+| log | a key; a plain program then prints a log of 200,000 lines | the bar after it is shown |
+
+log is output through hyq, with no QxTui in it, so it has columns A and B only: C runs in the
+same hyq as A.
 
 ## The table
 
 One block per card, rate, size and scene; columns A, B, C; lines: input to KWin (middle, 95 % from
 20 samples on, largest, and the lowest and highest of the runs' own middles), new pictures a second and refresh periods with none (keys, picture),
-processor time of program and of hyq (server and window; a second, in burst a burst), their memory, and how much of the first
+processor time of program and of hyq (server and window; a second, in burst and log by the one), their memory, and how much of the first
 screen differs from A's. Start to first screen is one sample a run, so it has a block of its own
 for each card, rate and size, pooled over the scenes.
 
 One run can turn the order of columns around (the program's clock against the screen's refresh),
 and the spread inside a run does not show it, so every scene gets three rounds, A B C, C B A and
 A B C. Sizes 200×60 and 600×180 (the benchmarks' largest), 60 and 144 Hz, NVIDIA and AMD: 504
-runs. Both programs use the C# library's theme.
+runs, and 48 of log. Both programs use the C# library's theme.
 
 Whole runs can come out slow: scroll's middle is about 6 ms in most runs and about 16 in others,
 in every column, and in those KWin itself takes about twice the processor time. The cause is not
 known. So a difference counts only where the columns' ranges of run middles lie apart.
 
-A run of column B fails unless its program shares a screen with hyq (Zemes), and a run of A or C
+A run of column B, log apart, fails unless its program shares a screen with hyq (Zemes), and a run of A or C
 fails if it does.
 
     scripts/whole.sh

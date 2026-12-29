@@ -111,7 +111,7 @@ class Own:
 def kind(cmd):
     name = cmd.split(" ")[0].rsplit("/", 1)[-1]
     if "kwin_wayland " in cmd: return "kwin"
-    if name == "whole": return "program"
+    if name == "whole" or "/log.py" in cmd: return "program"
     if name.startswith("hyq"): return "hyq"
     return "other"
 

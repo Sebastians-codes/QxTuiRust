@@ -19,7 +19,7 @@ from own import Own, kind, wait_for
 root = os.path.dirname(os.path.dirname(here))
 PROGRAMS = {"cs": f"{root}/parity/.out-whole/whole", "rust": f"{root}/target/release/examples/whole"}
 COLUMNS = {"A": ("installed", "cs"), "B": ("main", "rust"), "C": ("installed", "rust")}
-SCENES = ["keys", "scroll", "burst", "hover", "popup", "picture", "still"]
+SCENES = ["keys", "scroll", "burst", "hover", "popup", "picture", "still", "log"]
 KEY = {"esc": 1, "o": 24, "j": 36, "k": 37, "b": 48}
 FONT, FONT_SIZE = "DejaVu Sans Mono", 9
 ENDS = [(40, 120, 230), (40, 200, 80)]
@@ -58,7 +58,9 @@ class Run:
         size = (round(cols * self.cw), round(rows * self.ch)) if cols else (1920, 1080)
         run = f"{a.out}/r/{tag}"
         # the program waits for a line, so that its start is timed from a moment known here
-        command = f"mkfifo go; read x < go; exec {PROGRAMS[program]} {scene} {hz} 2> err"
+        # log is a plain program's output through hyq, the same program in every column
+        started = f"python3 {here}/log.py" if scene == "log" else f"{PROGRAMS[program]} {scene} {hz}"
+        command = f"mkfifo go; read x < go; exec {started} 2> err"
         self.own = Own(run, {"installed": a.installed, "main": a.main}[hyq], card, {"a": command},
                        port=7700 + random.randrange(200), size=size,
                        env={"KWIN_WAYLAND_NO_PERMISSION_CHECKS": "1"})
@@ -177,7 +179,7 @@ def measure(run):
             before = run.screen.grab(*numbers).tobytes()
             at = run.press("j")
             ms.append(run.until(numbers, lambda s: s.tobytes() != before, at))
-    elif run.scene == "burst":
+    elif run.scene in ("burst", "log"):
         done = run.point(35, rows - 1)
         for k in range(1, max(10, run.samples // 2) + 1):
             at = run.press("b")
@@ -246,7 +248,7 @@ def one(a, column, card, hz, cols, rows, cell, scene, tag):
             return result
         time.sleep(1.5)
         result["shared"] = run.shared()
-        if result["shared"] != (column == "B"):
+        if result["shared"] != (column == "B" and scene != "log"):
             raise RuntimeError(f"column {column} {'shares' if result['shared'] else 'does not share'} a screen with hyq")
         result["asked"] = open(f"{run.own.run}/panes/a/size").read()
         run.shot("first")
@@ -259,9 +261,9 @@ def one(a, column, card, hz, cols, rows, cell, scene, tag):
         cpu = {}
         for thread, ran in run.own.cpu().items():
             cpu[thread[0]] = cpu.get(thread[0], 0) + ran - before.get(thread, 0)
-        # a second of burst is mostly how long its program slept, so there it is by the burst
-        if scene == "burst":
-            result["cpu"], result["per"] = {who: ran / len(result["ms"]) for who, ran in cpu.items()}, "ms a burst"
+        # a second of burst or log is mostly how long was waited, so there it is by the one
+        if scene in ("burst", "log"):
+            result["cpu"], result["per"] = {who: ran / len(result["ms"]) for who, ran in cpu.items()}, f"ms a {scene}"
         else:
             result["cpu"], result["per"] = {who: ran / lasted for who, ran in cpu.items()}, "ms a second"
         result["pss_mib"] = run.own.memory()
@@ -298,6 +300,8 @@ def starts(results):
     """The start is the same work in every scene, so all runs of a setting count as its samples."""
     groups = {}
     for r in results:
+        if r["scene"] == "log":
+            continue  # another program's start
         groups.setdefault((r["card"], r["hz"], r["size"]), {}).setdefault(r["column"], []).append(r["startup_ms"])
     for (card, hz, size), by in groups.items():
         print(f"\nstart to KWin  {size}  {hz} Hz  {card}")
@@ -382,6 +386,9 @@ def main():
                             cols, rows = map(int, size.split("x"))
                             for scene in a.scenes.split(","):
                                 for column in order:
+                                    # C runs in the same hyq as A, and this program is no QxTui's
+                                    if scene == "log" and column == "C":
+                                        continue
                                     tag = f"{card[0]}{hz}-{cols}-{scene}-{column}{round_}"
                                     try:
                                         got = one(a, column, card, hz, cols, rows, cells[card], scene, tag)
