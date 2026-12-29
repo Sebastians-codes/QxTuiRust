@@ -196,6 +196,14 @@ fn cast(area: Rect, radius: u8, theme: &Theme, color: Color, strength: u8) -> Sh
     Shape { kind, area, radius, blur, strength, fill: color, ..Shape::default() }
 }
 
+/// The colour of the edges' lines: the theme's, or off the terminal's own ground where the
+/// theme leaves panels on that and the terminal has said what it looks like.
+pub(crate) fn edge(theme: &Theme, terminal: Color) -> Color {
+    let derived = theme.panel_bg.is_default() && terminal.is_rgb();
+    let own = || if derived { terminal.lifted(theme.shapes.lift.edge) } else { theme.border };
+    theme.shapes.edge.unwrap_or_else(own)
+}
+
 /// What a pop-up's ground is shown as, where the theme leaves panels on the terminal's own
 /// ground and the terminal has said what that looks like: off that, as the panels are, so that
 /// a near black of another hue does not lie on the page.
@@ -219,7 +227,7 @@ pub(crate) fn shapes(
     // looks like, so that they show as panels
     let derived = theme.panel_bg.is_default() && terminal.is_rgb();
     let panel = if derived { terminal.lifted(lift.panel) } else { theme.panel_bg };
-    let edge = look.edge.unwrap_or(if derived { terminal.lifted(lift.edge) } else { theme.border });
+    let edge = edge(theme, terminal);
     // what a part on the panel's ground takes its colours from
     let base = if panel.is_default() { theme.overlay_ground() } else { panel };
     let popup = popup_ground(theme, terminal);
@@ -408,7 +416,7 @@ pub(crate) fn shapes(
             push(thumb);
         }
         Part::Mark { sign: Sign::Switch(on), ground, .. } => {
-            switch(area, on, state, theme, behind(ground), ground, &mut push);
+            switch(area, on, state, theme, (behind(ground), edge), ground, &mut push);
         }
         Part::Mark { sign, ink, ground } => mark(sign, area, ink, ground, theme, &mut push),
         Part::Badge(ground) => {
@@ -592,7 +600,7 @@ fn switch(
     on: bool,
     state: PartState,
     theme: &Theme,
-    behind: Color,
+    (behind, edge): (Color, Color),
     ground: Color,
     push: &mut impl FnMut(Shape),
 ) {
@@ -606,7 +614,7 @@ fn switch(
     let knob = |track: Color| if track.to_rgb().luma() < 140 { KNOB } else { DARK_KNOB };
     let fill = if on { theme.accent } else { off };
     let fill = if state.hover { fill.lifted(look.lift.hover) } else { fill };
-    let mut track = lined(filled(area, fill), look.edge.unwrap_or(theme.border), look.line_width);
+    let mut track = lined(filled(area, fill), edge, look.line_width);
     track.line_alpha = if on { 0 } else { 255 };
     (track.radius, track.inset, track.fade) = (u8::MAX, [0, 2, 0, 2], look.fade);
     (track.stands, track.blocks, track.every) = (Some(ground), Some(ground), true);

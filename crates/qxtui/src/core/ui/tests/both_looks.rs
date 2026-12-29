@@ -570,3 +570,65 @@ fn half_blocks_stay_with_their_parts_when_dimmed() {
         }
     }
 }
+
+/// A switch turned off.
+struct Switched;
+
+impl Widget<Heard> for Switched {
+    type Event = ();
+
+    fn paint(&mut self, cx: &View<'_, Heard>, canvas: &mut Canvas<'_>) {
+        let ink = cx.theme().get(ThemeRole::Text);
+        let part = Part::Mark { sign: Sign::Switch(false), ink, ground: Color::DEFAULT };
+        canvas.part(part, Rect::new(0, 0, 5, 1), PartState::default());
+    }
+}
+
+/// On a terminal that has said its ground, a theme without one has its edges off that: a
+/// disabled control keeps them, and a rule in the accent does not stay bright.
+#[test]
+fn a_disabled_control_keeps_the_rim_the_terminals_ground_gives_it() {
+    let rim = |enabled: bool, switch: bool| {
+        let mut ui = Ui::<Heard>::new(20, 6);
+        ui.shapes.assumed = true;
+        ui.set_terminal_ground(Color::rgb(20, 20, 30));
+        let root = ui.root(Container::column());
+        let control: WidgetId =
+            if switch { ui.add(root, Switched).into() } else { ui.add(root, Pressed).into() };
+        ui.style_mut(control).unwrap().height = Some(1);
+        ui.set_enabled(control, enabled);
+        let mut side = Side { ui, app: Heard::default(), ids: Vec::new(), out: Vec::new() };
+        side.turn();
+        let shapes = side.ui.screen().shapes();
+        shapes.iter().find(|s| s.kind == Kind::Box).expect("a box").line
+    };
+    assert_eq!(rim(false, false), rim(true, false));
+    assert_eq!(rim(false, true), rim(true, true));
+}
+
+/// A rule an app draws in the accent.
+struct Ruled;
+
+impl Widget<Heard> for Ruled {
+    type Event = ();
+
+    fn paint(&mut self, cx: &View<'_, Heard>, canvas: &mut Canvas<'_>) {
+        let ink = cx.theme().get(ThemeRole::Accent);
+        canvas.part(Part::Line(Color::DEFAULT, ink), Rect::new(0, 0, 4, 1), PartState::default());
+    }
+}
+
+#[test]
+fn a_disabled_rule_in_the_accent_goes_dim() {
+    let mut ui = Ui::<Heard>::new(20, 6);
+    ui.shapes.assumed = true;
+    let root = ui.root(Container::column());
+    let ruled = ui.add(root, Ruled);
+    ui.style_mut(ruled).unwrap().height = Some(1);
+    ui.set_enabled(ruled, false);
+    let mut side = Side { ui, app: Heard::default(), ids: Vec::new(), out: Vec::new() };
+    side.turn();
+    let shapes = side.ui.screen().shapes();
+    let line = shapes.iter().find(|s| s.kind == Kind::Line).expect("a line").line;
+    assert_eq!(line, side.ui.theme().get(ThemeRole::Dim));
+}
