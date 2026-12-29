@@ -8,7 +8,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use super::buffer::is_wide;
-use super::{Cell, CellBuffer, Scrolled, Shape, lines, shapes, width};
+use super::drawing::{self, MOST_DRAWINGS};
+use super::{Cell, CellBuffer, Kind, Scrolled, Shape, lines, shapes, width};
 use crate::Size;
 
 /// Most runs told of a row: there is no room for more.
@@ -105,6 +106,9 @@ pub struct Sheet {
     /// Where the shapes lie, and how many there is room for.
     area: usize,
     most: usize,
+    /// Where the lists of drawings lie, and how much room there is; 0 where there is none.
+    drawings: usize,
+    drawn: usize,
 }
 
 impl Sheet {
@@ -118,7 +122,8 @@ impl Sheet {
         let stride = stride as usize;
         let fits = first.is_multiple_of(4) && stride.is_multiple_of(4) && stride < 1 << 24;
         let (cells, stride) = (first / 4, stride / 4);
-        let sheet = Self { width, height, cells, stride, area: 0, most: 0 };
+        let (area, most, drawings, drawn) = (0, 0, 0, 0);
+        let sheet = Self { width, height, cells, stride, area, most, drawings, drawn };
         (fits && stride >= width * 3).then_some(sheet)
     }
 
@@ -132,6 +137,23 @@ impl Sheet {
             most,
             ..self
         })
+    }
+
+    /// The same with an area of `size` bytes for drawings, `offset` bytes in: behind the
+    /// shapes.
+    pub fn with_drawings(self, offset: u64, size: u32) -> Option<Self> {
+        let at = usize::try_from(offset).ok().filter(|at| *at < 1 << 30)?;
+        let fits = self.has_shapes() && at.is_multiple_of(8) && at / 4 >= self.needed();
+        (fits && (drawing::area::LEAST..1 << 30).contains(&size)).then_some(Self {
+            drawings: at / 4,
+            drawn: size as usize / 4,
+            ..self
+        })
+    }
+
+    /// Where the drawings' lists lie in a buffer; empty where there is no room for any.
+    pub fn drawings(&self) -> Range<usize> {
+        self.drawings..self.drawings + self.drawn
     }
 
     /// Whether there is room for shapes at all.
@@ -166,14 +188,29 @@ impl Sheet {
         let area = &mut to[self.area..][..2 + count * shapes::WORDS];
         (area[0], area[1]) = (count as u32, 0);
         let (records, _) = area[2..].as_chunks_mut::<{ shapes::WORDS }>();
-        let words = list.iter().map(Shape::words).chain(scrolled.iter().map(Scrolled::words));
-        for (record, words) in records.iter_mut().zip(words) {
-            *record = words;
+        let mut drawings = 0;
+        let (shaped, rest) = records.split_at_mut(list.len().min(count));
+        for (record, area) in rest.iter_mut().zip(scrolled) {
+            *record = area.words();
+        }
+        for (record, shape) in shaped.iter_mut().zip(list) {
+            *record = shape.words();
+            if shape.kind == Kind::Drawing {
+                // each has the header of its place among them, and one too many is no shape
+                match drawings {
+                    MOST_DRAWINGS.. => *record = [0; shapes::WORDS],
+                    n => record[2] |= (n as u32) << 16,
+                }
+                drawings += 1;
+            }
         }
     }
 
     /// How long a buffer has to be.
     pub fn needed(&self) -> usize {
+        if self.drawn > 0 {
+            return self.drawings().end;
+        }
         if self.has_shapes() {
             return self.area + 2 + self.most * shapes::WORDS;
         }

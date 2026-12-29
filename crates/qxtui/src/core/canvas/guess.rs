@@ -468,14 +468,16 @@ impl Guess<'_> {
         self.sheet.alike(ground, self.known.plain)
     }
 
-    /// Whether no part the widget named is at `area`, other than a box around it.
+    /// Whether no part the widget named is at `area`, other than a box around it, and no
+    /// drawing.
     fn free(&self, area: Rect) -> bool {
         let at = self.on_screen(area);
         self.list[..self.named].iter().all(|shape| {
             let own = shape.area;
             shape.kind == Kind::Ground
                 || own.intersect(at).is_empty()
-                || own.h >= 3
+                || shape.kind != Kind::Drawing
+                    && own.h >= 3
                     && (at.x > own.x && at.right() < own.right())
                     && (at.y > own.y && at.bottom() < own.bottom())
         })

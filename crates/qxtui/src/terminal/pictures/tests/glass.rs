@@ -2,6 +2,7 @@
 //! what it shows by the moves and runs it is told alone, holds that against the buffer, and
 //! names every rule the program breaks.
 
+use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,8 @@ use crate::terminal::pictures::memory::Mapped;
 use crate::testing::ScreenCell;
 
 const SHAPES_ROOM: u32 = 64;
+/// Bytes for the lists of drawings: the least there may be.
+const DRAWN: u32 = 1_573_120;
 /// Bytes a cell has in each plane.
 const CELL: usize = 12;
 const MORE: usize = 8;
@@ -74,8 +77,22 @@ struct Ring {
     size: Size,
     offset: usize,
     stride: usize,
+    /// Where the shapes lie, and where the drawings do; 0 where there is no room for any.
+    area: usize,
+    drawings: usize,
     buffers: Vec<Mapped>,
 }
+
+/// A drawing as its record and the lists behind it say it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Drawn {
+    pub record: Vec<u32>,
+    pub points: Vec<[u32; 2]>,
+    pub marks: Vec<[u32; 5]>,
+}
+
+/// What a terminal has read of a generation's lists: by where they lie and their version.
+type Lists = HashMap<(usize, u32), Vec<u32>>;
 
 /// A buffer the program may not touch: its generation, itself, and the frame in it.
 type Lent = (u32, usize, u64);
@@ -109,6 +126,11 @@ pub struct Glass {
     /// Buffers go back later: from when on, once a frame has been kept.
     keep: Option<Option<Instant>>,
     kept: Vec<Lent>,
+    /// It says that it draws drawings.
+    pub draws: bool,
+    /// Those of the last frame, and the lists of the generation that `lists` names.
+    pub drawn: Vec<Drawn>,
+    lists: (u32, Lists),
     pub counts: Counts,
 }
 
@@ -129,6 +151,39 @@ impl Ring {
         let (w, h) = (self.size.w as usize, self.size.h as usize);
         let at = (self.offset + h * self.stride + w * h * MORE) / 4;
         numbers[at..][..h * RUNS * 2].as_chunks::<2>().0
+    }
+
+    /// The drawings of a buffer. A list is read once for each version, as the program may take
+    /// for granted.
+    fn drawn(&self, numbers: &[u32], lists: &mut Lists) -> Result<Vec<Drawn>, String> {
+        if self.drawings == 0 {
+            return Ok(Vec::new());
+        }
+        let area = &numbers[self.drawings / 4..][..DRAWN as usize / 4];
+        let count = numbers[self.area / 4] as usize;
+        let records = numbers[self.area / 4 + 2..][..count * 10].chunks(10);
+        let mut drawn = Vec::new();
+        for record in records.filter(|record| record[2] & 0xFF == 6) {
+            let header = &area[(record[2] >> 16 & 0xFF) as usize * 8..][..8];
+            let mut read = |at: u32, count: u32, version: u32, size: usize| {
+                let (at, len) = (at as usize / 4, count as usize * size);
+                if at < 64 && count > 0 || at + len > area.len() {
+                    return Err(format!("a list of {count} at {at}"));
+                }
+                let there = &area[at..at + len];
+                let known = lists.entry((at, version)).or_insert_with(|| there.to_vec());
+                if known != there {
+                    return Err(format!("another list of version {version} at {at}"));
+                }
+                Ok(there.to_vec())
+            };
+            drawn.push(Drawn {
+                record: record.to_vec(),
+                points: read(header[0], header[1], header[2], 2)?.as_chunks().0.to_vec(),
+                marks: read(header[3], header[4], header[5], 5)?.as_chunks().0.to_vec(),
+            });
+        }
+        Ok(drawn)
     }
 
     /// What the numbers of a buffer stand for.
@@ -216,7 +271,9 @@ impl Glass {
         let count = 2 + generation / 2 % 2;
         // behind the runs, room for as many shapes as there may be
         let area = offset + stride * h + w * h * MORE as u32 + h * RUNS as u32 * 8;
-        let len = area + 8 + SHAPES_ROOM * 40;
+        let drawings = (area + 8 + SHAPES_ROOM * 40).next_multiple_of(8);
+        let drawn = if self.draws { DRAWN } else { 0 };
+        let len = drawings + drawn;
         let store = 4096;
         let mut made: Vec<OwnedFd> = (0..count).map(|_| memory(len.into())).collect();
         self.rings.push(Ring {
@@ -224,13 +281,18 @@ impl Glass {
             size: Size::new(w as i32, h as i32),
             offset: offset as usize,
             stride: stride as usize,
+            area: area as usize,
+            drawings: if self.draws { drawings as usize } else { 0 },
             buffers: made.iter().map(|fd| Mapped::sealed(fd, len as usize).unwrap()).collect(),
         });
         made.push(memory(store));
         self.counts.rings += 1;
         let width = w + u32::from(trouble.is_some());
         let body = [0, generation, count, 4, width, h, 1, stride, offset, 0, 0, 0, len, 0];
-        let body = [&body[..], &[store as u32, 0, area, 0, SHAPES_ROOM, 0]].concat();
+        let mut body = [&body[..], &[store as u32, 0, area, 0, SHAPES_ROOM, 0]].concat();
+        if self.draws {
+            body.extend([drawings, 0, drawn, 0]);
+        }
         Ok(Some((message(0x8002, made.len(), &body), made)))
     }
 
@@ -339,6 +401,11 @@ impl Glass {
         }
         self.counts.lined += usize::from(planes.0.iter().any(|cell| cell[2] >> 31 != 0));
         let sight = ring.sight(&numbers).map_err(|wrong| format!("{what} has {wrong}"))?;
+        if self.lists.0 != generation {
+            self.lists = (generation, HashMap::new());
+        }
+        let drawn = ring.drawn(&numbers, &mut self.lists.1);
+        self.drawn = drawn.map_err(|wrong| format!("{what} has {wrong}"))?;
 
         let mut free = std::mem::take(&mut self.kept);
         // (one that comes late holds no buffer: the program may be writing to it already)

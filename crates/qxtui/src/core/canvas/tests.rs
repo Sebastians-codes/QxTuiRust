@@ -1,5 +1,6 @@
 use super::*;
 use crate::core::theme::RowMark;
+use crate::render::drawing::{Mark, Measure};
 use crate::render::{CHARACTER, GROUND};
 
 /// Paints on a canvas that fills a buffer of `w` by `h`.
@@ -102,6 +103,7 @@ fn a_shape_lies_on_the_grounds_behind_it_and_keeps_them_when_painted_alone() {
             list,
             before,
             Default::default(),
+            None,
         );
         c.shape(button);
         c.fill(red);
@@ -129,6 +131,51 @@ fn without_shapes_there_are_none() {
     });
 }
 
+/// A drawing over the whole canvas on `theme`'s ground, with a line from corner to corner.
+fn crossed(c: &mut Canvas<'_>, ground: Color) {
+    let mut points = Points::new();
+    points.edit().extend([[0.0, 0.0], [60.0, 60.0]]);
+    let mut marks = Marks::new();
+    marks.edit().push(Mark::line(0, 1, Measure::fixed(1.0), Color::rgb(9, 9, 9)));
+    c.fill(ground);
+    let area = Rect::new(0, 0, c.width(), c.height());
+    c.drawing(area, (&points, &marks), Camera { x: 3.0, y: 6.0, zoom: 1.0 }, ground);
+}
+
+#[test]
+fn a_drawing_is_a_shape_where_it_is_drawn_sharp_and_braille_elsewhere() {
+    let theme = Theme::very_vague();
+    let page = Color::rgb(4, 5, 6);
+    let widget = Rect::new(-2, -1, 12, 6);
+    for (shapes, sharp) in [(false, false), (true, false), (true, true)] {
+        let mut b = CellBuffer::new(8, 4);
+        let (mut list, mut drawings, mut hint) = (Vec::new(), Drawings::default(), None);
+        let screen = Rect::new(0, 0, 8, 4);
+        let mut c = Canvas::new(&mut b, widget, screen, &theme, &mut hint);
+        if shapes {
+            let sharp = sharp.then_some(Sharp { drawings: &mut drawings, row: 4.5 });
+            c = c.with_shapes(&mut list, None, Under::default(), sharp);
+        }
+        assert_eq!(c.units().row, if sharp { 4.5 } else { 4.0 });
+        crossed(&mut c, page);
+        let dots = (0..32).filter(|i| b.get(i % 8, i / 8).unwrap().ch() != ' ').count();
+        let own = |s: &Shape| (s.kind, s.area, s.fill) == (Kind::Ground, screen, page);
+        assert_eq!(dots > 0, !sharp, "{dots} cells of dots");
+        // with its ground laid it is taken for no control
+        assert_eq!(list.first().is_some_and(own), shapes, "{list:?}");
+        assert_eq!(list.len(), usize::from(shapes) + usize::from(sharp));
+        assert_eq!(drawings.is_empty(), !sharp);
+        if let [_, shape] = list[..] {
+            // where the middle of the drawing lies follows the corner that is cut off
+            let seen = Seen { x: 1.5 - 2.0, y: 6.0 / 4.5 - 1.0, zoom: 1.0 };
+            assert_eq!((shape.kind, shape.area, shape.seen), (Kind::Drawing, screen, seen));
+            assert_eq!((shape.stands, shape.fill_alpha), (Some(page), 0));
+            assert_eq!(drawings.points(shape.lists[0]).len(), 2);
+            assert_eq!(drawings.marks(shape.lists[1]).len(), 1);
+        }
+    }
+}
+
 #[test]
 fn text_on_a_dark_fill_is_white_only_where_shapes_are_drawn() {
     let (dark, pale) = (Color::rgb(11, 99, 206), Color::rgb(230, 190, 190));
@@ -148,7 +195,12 @@ fn text_on_a_dark_fill_is_white_only_where_shapes_are_drawn() {
 fn shaped(b: &mut CellBuffer, theme: &Theme, paint: impl FnOnce(&mut Canvas<'_>)) -> Vec<Shape> {
     let all = Rect::new(0, 0, b.width(), b.height());
     let mut list = Vec::new();
-    paint(&mut Canvas::new(b, all, all, theme).with_shapes(&mut list, None, Default::default()));
+    paint(&mut Canvas::new(b, all, all, theme).with_shapes(
+        &mut list,
+        None,
+        Default::default(),
+        None,
+    ));
     b.shapes_mut().clone_from(&list);
     b.mark_all_dirty();
     b.mark_shapes();
@@ -224,7 +276,7 @@ fn a_panel_on_the_terminals_own_ground_takes_its_colours_from_what_that_looks_li
     let mut list = Vec::new();
     let all = Rect::new(0, 0, 20, 6);
     let under = Under { terminal, ..Under::default() };
-    Canvas::new(&mut b, all, all, &theme).with_shapes(&mut list, None, under).frame(
+    Canvas::new(&mut b, all, all, &theme).with_shapes(&mut list, None, under, None).frame(
         all,
         &BoxStyle::ROUNDED,
         None,
@@ -595,7 +647,7 @@ fn a_small_part_needs_the_pages_ground_under_it_only_where_something_else_is() {
     let mut paint = |part, on: Option<Part>, before: Option<&[Shape]>| {
         let mut list = Vec::new();
         let mut canvas =
-            Canvas::new(&mut b, all, all, &theme).with_shapes(&mut list, before, under);
+            Canvas::new(&mut b, all, all, &theme).with_shapes(&mut list, before, under, None);
         on.into_iter().for_each(|on| canvas.part(on, all, PartState::default()));
         canvas.part(part, Rect::new(1, 0, 1, 1), PartState::default());
         list
@@ -662,7 +714,7 @@ fn quiet_text_is_dim_where_the_raised_ground_has_come_up_to_its_colour() {
         match terminal {
             Some(terminal) => {
                 let under = Under { terminal, ..Under::default() };
-                canvas.with_shapes(&mut list, None, under).raised_ink(theme.faint)
+                canvas.with_shapes(&mut list, None, under, None).raised_ink(theme.faint)
             }
             None => canvas.raised_ink(theme.faint),
         }
@@ -688,7 +740,7 @@ fn the_current_row_of_a_list_is_marked_the_same_in_every_theme_where_shapes_are_
     let plain = Canvas::new(&mut b, all, all, &theme);
     assert_eq!(plain.row_colors(true, theme.text), theme.row_colors(true, theme.text));
     let mut list = Vec::new();
-    let drawn = plain.with_shapes(&mut list, None, Under::default());
+    let drawn = plain.with_shapes(&mut list, None, Under::default(), None);
     let marked = RowColors { fg: theme.accent, bg: theme.panel_bg, bar: true };
     assert_eq!(drawn.row_colors(true, theme.text), marked);
     assert_eq!(drawn.row_colors(false, theme.text), theme.row_colors(false, theme.text));

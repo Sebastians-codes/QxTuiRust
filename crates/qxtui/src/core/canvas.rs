@@ -2,9 +2,10 @@
 
 use crate::core::pictures::{Brush, PictureId};
 use crate::core::theme::{RowColors, Theme, ThemeRole};
+use crate::render::drawing::{BRAILLE_ROW, Camera, Drawings, Marks, Points, Units, draw_braille};
 use crate::render::frame::{self, BoxStyle};
 use crate::render::key_hints::{self, HintColors, KeyHintStyle};
-use crate::render::{Cell, CellBuffer, Kind, Shape, Style, TextStyle, text, width, wrap};
+use crate::render::{Cell, CellBuffer, Kind, Seen, Shape, Style, TextStyle, text, width, wrap};
 use crate::{Color, Rect, Size};
 
 pub(crate) mod guess;
@@ -27,6 +28,8 @@ pub struct Canvas<'a> {
     shapes: Option<Laying<'a>>,
     /// In an overlay, whose ground a field has to stand out from.
     pub(crate) overlaid: bool,
+    /// What a cell of the default ground looks like here; the default: nobody has said.
+    pub(super) looks: Color,
 }
 
 impl<'a> Canvas<'a> {
@@ -34,7 +37,9 @@ impl<'a> Canvas<'a> {
     /// parent cuts it off. Text keeps to `clip`; the rest is held by the buffer's own clip,
     /// which whoever paints a widget sets to the same.
     pub fn new(buf: &'a mut CellBuffer, rect: Rect, clip: Rect, theme: &'a Theme) -> Self {
-        Self { buf, rect, clip, theme, said: None, brush: None, shapes: None, overlaid: false }
+        let looks = Color::DEFAULT;
+        let (said, brush, shapes, overlaid) = (None, None, None, false);
+        Self { buf, rect, clip, theme, said, brush, shapes, overlaid, looks }
     }
 
     pub(super) fn with_scrolls(mut self, said: &'a mut Vec<Said>) -> Self {
@@ -49,8 +54,9 @@ impl<'a> Canvas<'a> {
         list: &'a mut Vec<Shape>,
         before: Option<&'a [Shape]>,
         under: Under,
+        sharp: Option<Sharp<'a>>,
     ) -> Self {
-        self.shapes = Some(Laying { list, before, under });
+        self.shapes = Some(Laying { list, before, under, sharp });
         self
     }
 
@@ -117,15 +123,8 @@ impl<'a> Canvas<'a> {
         let theme = self.theme;
         let under = self.shapes.as_ref().map_or_else(Under::default, |laying| laying.under);
         // it keeps the ground it is on, which the widget may only be about to paint
-        if let Some(ground) = on.map(|on| if on.is_default() { under.theme } else { on })
-            && !ground.is_default()
-            && ground != under.popup
-            && let Some(Laying { list, .. }) = &mut self.shapes
-            && let area = at.intersect(visible)
-            && !(ground == under.theme && bare(list, area.x, area.y))
-            && !list.iter().any(|s| s.area.contains(area.x, area.y) && s.stands == Some(ground))
-        {
-            list.push(Shape { kind: Kind::Ground, area, fill: ground, ..Shape::default() });
+        if let Some(on) = on {
+            self.lay_own(on, at.intersect(visible));
         }
         parts::lay(part, at, state, theme, under, |mut shape| {
             // for the cells as they will be, so that what is laid next knows it
@@ -134,6 +133,63 @@ impl<'a> Canvas<'a> {
             }
             self.push_shape(shape, visible);
         });
+    }
+
+    /// How large a cell is in the units of a drawing. It may differ from one paint to another,
+    /// as the terminal and its font do.
+    pub fn units(&self) -> Units {
+        let sharp = self.shapes.as_ref().and_then(|laying| laying.sharp.as_ref());
+        Units { row: sharp.map_or(BRAILLE_ROW, |sharp| sharp.row) }
+    }
+
+    /// Draws `marks`, which lie at `points`, as `camera` sees them from `area`: at the screen's
+    /// pixels where the terminal can, else in dots of braille. It comes over what the cells of
+    /// `area` hold: to be painted before are the `ground` it is on, and after it the text over
+    /// it, through which it shows where that has the same ground. Both lists may be used by
+    /// another drawing too, and one that did not change costs nothing. A screen shows
+    /// [`MOST_DRAWINGS`](crate::render::drawing::MOST_DRAWINGS) of them.
+    pub fn drawing(
+        &mut self,
+        area: Rect,
+        (points, marks): (&Points, &Marks),
+        camera: Camera,
+        ground: Color,
+    ) {
+        let visible = self.visible();
+        let at = Rect::new(self.screen_x(area.x), self.screen_y(area.y), area.w, area.h);
+        // where the dots are all there is, this also says that the widget is no control
+        self.lay_own(ground, at.intersect(visible));
+        let Some(Laying { list, under, sharp: Some(sharp), .. }) = &mut self.shapes else {
+            let ground = if ground.is_default() { self.looks } else { ground };
+            draw_braille(self.buf, at, visible, (points, marks), camera, ground);
+            return;
+        };
+        let stands = if ground.is_default() { under.theme } else { ground };
+        let shape = Shape {
+            kind: Kind::Drawing,
+            area: at,
+            seen: Seen::by(camera, sharp.row),
+            fill_alpha: 0,
+            stands: Some(stands),
+            ..Shape::default()
+        };
+        if let Some(shape) = shape.clipped(visible) {
+            list.push(Shape { lists: sharp.drawings.keep(points, marks), ..shape });
+        }
+    }
+
+    /// The `ground` that the widget's own cells have at `area` of the screen, under what is laid
+    /// there next; where a shape stands for it, it is there already.
+    fn lay_own(&mut self, ground: Color, area: Rect) {
+        let Some(Laying { list, under, .. }) = &mut self.shapes else { return };
+        let ground = if ground.is_default() { under.theme } else { ground };
+        if !ground.is_default()
+            && ground != under.popup
+            && !(ground == under.theme && bare(list, area.x, area.y))
+            && !list.iter().any(|s| s.area.contains(area.x, area.y) && s.stands == Some(ground))
+        {
+            list.push(Shape { kind: Kind::Ground, area, fill: ground, ..Shape::default() });
+        }
     }
 
     /// Takes the box just laid up to the top of its cells.
@@ -157,7 +213,7 @@ impl<'a> Canvas<'a> {
     fn lay_under(&mut self, area: Rect) -> Option<Rect> {
         let at = self.placed(area)?;
         let under = at.intersect(self.visible());
-        let Laying { list, before, under: grounds } = self.shapes.as_mut()?;
+        let Laying { list, before, under: grounds, .. } = self.shapes.as_mut()?;
         lay_grounds(self.buf, list, *before, 0, under, *grounds);
         Some(at)
     }
@@ -188,8 +244,8 @@ impl<'a> Canvas<'a> {
         let (buf, said) = (&mut *self.buf, self.said.as_deref_mut());
         let brush = self.brush.as_mut().map(Brush::again);
         let shapes = self.shapes.as_mut().map(Laying::again);
-        let (rect, theme, overlaid) = (self.rect, self.theme, self.overlaid);
-        Canvas { buf, rect, clip, theme, said, brush, shapes, overlaid }
+        let Self { rect, theme, overlaid, looks, .. } = *self;
+        Canvas { buf, rect, clip, theme, said, brush, shapes, overlaid, looks }
     }
 
     /// Says that `area` shows rows of something longer, of which row `offset` is the first one
@@ -493,6 +549,15 @@ struct Laying<'a> {
     list: &'a mut Vec<Shape>,
     before: Option<&'a [Shape]>,
     under: Under,
+    /// `None` where drawings are made of braille.
+    sharp: Option<Sharp<'a>>,
+}
+
+/// What a canvas needs where the terminal draws drawings itself.
+pub(super) struct Sharp<'a> {
+    pub drawings: &'a mut Drawings,
+    /// Units a cell is high.
+    pub row: f32,
 }
 
 /// What the shapes being laid come onto: what the default ground of a cell stands for there,
@@ -511,9 +576,19 @@ pub(super) struct Under {
     pub glides: bool,
 }
 
+impl Under {
+    /// The colour a cell of the default ground has on the screen, as far as it is known.
+    pub fn looks(&self) -> Color {
+        let known = [self.popup, self.theme, self.terminal];
+        known.into_iter().find(|ground| !ground.is_default()).unwrap_or(Color::DEFAULT)
+    }
+}
+
 impl Laying<'_> {
     fn again(&mut self) -> Laying<'_> {
-        Laying { list: self.list, before: self.before, under: self.under }
+        let sharp = self.sharp.as_mut();
+        let sharp = sharp.map(|sharp| Sharp { drawings: sharp.drawings, row: sharp.row });
+        Laying { list: self.list, before: self.before, under: self.under, sharp }
     }
 }
 

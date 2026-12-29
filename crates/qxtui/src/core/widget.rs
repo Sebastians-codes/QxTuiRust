@@ -706,6 +706,18 @@ impl<A: App, E: 'static> Tree<'_, A, E> {
         self.ui.rect_of(self.me)
     }
 
+    /// Where the pointer is in the units of a drawing, from the widget's top left: to the pixel
+    /// where the terminal says it, else the middle of its cell.
+    pub fn units_at(&self, event: &MouseEvent) -> [f32; 2] {
+        let (rect, units, cell) = (self.rect(), self.ui.units(), self.ui.cell_pixels());
+        if event.px < 0 || event.py < 0 || cell.w <= 0 || cell.h <= 0 {
+            return units.middle(Point::new(event.x - rect.x, event.y - rect.y));
+        }
+        let from = units.of(rect.x, rect.y);
+        let along = |at: i32, side: i32, of: f32| at as f32 / side as f32 * of;
+        [along(event.px, cell.w, 2.0) - from[0], along(event.py, cell.h, units.row) - from[1]]
+    }
+
     /// [`Ui::open`], for an overlay that belongs to this widget: what it says is offered
     /// here first, and it closes when the widget leaves.
     pub fn open<M, P: Place<A, M>>(&mut self, widget: P) -> Id<P::Widget> {

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::message::{
-    self, CARD, CELLS, ELSEWHERE, FENCE, GLIDE, LONGEST, PACE, SHAPES, Said, Token, VERSION,
+    self, CARD, CELLS, DRAW, ELSEWHERE, FENCE, GLIDE, LONGEST, PACE, SHAPES, Said, Token, VERSION,
 };
 use super::packets::{Got, Packets, Sent};
 use super::state::cells::Over;
@@ -178,9 +178,11 @@ impl Talk<'_> {
                 let cells = features & CELLS != 0;
                 let shapes = cells && features & SHAPES != 0;
                 let glides = shapes && features & GLIDE != 0;
+                let drawings = shapes && features & DRAW != 0;
                 if on_first {
                     state.cells_offered(self.session, cells);
                     state.cells_shapes(self.session, shapes);
+                    state.cells_drawings(self.session, drawings);
                     state.cells_glides(self.session, glides);
                 }
                 if on_first && features & ELSEWHERE != 0 {
@@ -204,6 +206,7 @@ impl Talk<'_> {
                     let over = if cells { Over::To(over.clone()) } else { Over::Lacking };
                     state.cells_go(self.session, over);
                     state.cells_shapes(self.session, shapes);
+                    state.cells_drawings(self.session, drawings);
                     state.cells_glides(self.session, glides);
                 }
                 (self.due, self.grace) = (None, None);

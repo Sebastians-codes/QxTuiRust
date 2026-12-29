@@ -181,7 +181,8 @@ What each widget and drawn element names. "Now" is what this step draws; "rest" 
 | `canvas.sparkline` | a column for each sample, round at its top, as high as the value to a sixteenth of a row; a record a sample, so screens full of them can reach the list's 4096 (section 6), and the columns cut there show blank | bg, ch | | now |
 | `canvas.status_line` | bar, and a badge for each piece on a ground of its own; a line in a colour of its own keeps its cells | bg | | now |
 | `canvas.key_hint` | cap, where the theme has key hints as caps | bg | | now |
-| label, braille graphs, pictures, plain text | none: text only | - | | |
+| `canvas.drawing` | a drawing: lines, discs and rings at the screen's pixels (5.2) | blank cells | | now |
+| label, other braille, pictures, plain text | none: text only | - | | |
 
 A menu bar's icons are characters the app gives. `‹ › ▴ ▾ + ⌕` can be drawn from strokes and a
 box; every other one (`▣ ◫ ⚙ ♪` and whatever else) stays its character.
@@ -422,6 +423,32 @@ A fade is not in the cells: copy, agents and `both_looks` see the target colours
 and the TUI look has no fade. hyq tests the colours at 0, 50 and 100 ms with a set clock, and a fade
 cut short halfway.
 
+### 5.2 Drawings
+
+A graph or a chart can have thousands of lines and dots at any angle, more than the list has records and
+none of them on whole cells. `canvas.drawing` lays all of them as **one** shape, at its place in the
+list: over what was laid before it, under what comes after it and under the text on it.
+
+- **What it is made of** are two lists the app keeps: `Points`, and `Marks` that name points by
+  number. Each has a version, another after every change. Only a buffer that lacks a version is
+  written that list, so moving the camera sends no list, dragging a dot only the points, and a still
+  drawing nothing at all. Drawings may share lists: a ring that pulses is a small one of its own over
+  the large one's points.
+- **Where it is seen from** is the `Camera`, in the record. Its unit is half a cell's width across
+  and down, so a circle stays one in every font. `Canvas::units` says how high a row is in
+  units, `Tree::units_at` where the pointer is, to the pixel where the terminal reports that.
+- **The cells behind it stay blank** where the window draws it; they are not filled with braille for
+  whoever reads them. An app that wants it read writes the names on it as text, which lies over it.
+- **In braille** (no `DRAW`, or from the frame in which Zemes is lost): lines are one dot wide,
+  marks fainter than a quarter are left out, as a cell has one ink and a glow would take it; other
+  faint marks are mixed with the ground, as the terminal says its own looks. A mark in the ground's
+  own colour takes away the dots under it.
+- **Disabled** goes all the way to the dim colour, **below a dialog** half way to the backdrop: the
+  record's tint, so no list is sent for it.
+- **Limits:** 8 drawings on a screen, 32,768 points in a list, 65,536 marks together; what is past
+  them is not drawn.
+- What an app paints over a drawing is not guessed at (4.1).
+
 ## 6. The protocol addition, and falling back
 
 A feature bit `6 SHAPES`, meaningful only with `CELLS`; on when both `Hello`s have it.
@@ -446,7 +473,7 @@ A record, 40 bytes:
 | at | size | |
 |---|---|---|
 | 0 | 8 | column, row (i16), columns, rows (u16) |
-| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground, 5 stroke), flags, radius, line width (quarter pixels); docs/PICTURE-PROTOCOL.md A.8 has all of it |
+| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground, 5 stroke, 6 drawing), flags, radius, line width (quarter pixels); docs/PICTURE-PROTOCOL.md A.8 has all of it |
 | 12 | 4 | inset left, top, right, bottom in sixteenths of a cell |
 | 16 | 12 | fill, line colour, encoded as a cell's colour; 4 zero bytes |
 | 28 | 4 | box: the title gap's first column and width; shadow: blur and strength |

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::anim::{Clock, Scheduler};
 use crate::core::canvas::guess::{self, Known, Memory};
-use crate::core::canvas::{Canvas, PartState, Under};
+use crate::core::canvas::{Canvas, PartState, Sharp, Under};
 use crate::core::jobs::message;
 use crate::core::keyboard::KeyboardState;
 use crate::core::pictures::{Gallery, Looks};
@@ -251,6 +251,9 @@ pub(crate) struct Store<A: App> {
     pub(crate) shaped: bool,
     /// Counts what the user does other than move the pointer.
     acts: u32,
+    /// Units of a drawing a cell is high where the terminal draws them; `None`: they are made
+    /// of braille.
+    pub(crate) sharp: Option<f32>,
     toasts: toast::Toasts<A>,
 }
 
@@ -503,6 +506,7 @@ impl<A: App> Ui<A> {
                 original_look: false,
                 shaped: false,
                 acts: 0,
+                sharp: None,
                 toasts: toast::Toasts::default(),
             },
             layout: Layout::new(),
@@ -1473,7 +1477,7 @@ impl<A: App> Ui<A> {
         if painted || laid_out || settled || changed || reshaped || self.unsent || due {
             let cells = self.overlays.composed().unwrap_or(&mut self.base);
             let sent = match &mut self.host {
-                Some(host) => host.show(&mut self.renderer, cells, out, now),
+                Some(host) => host.show(&mut self.renderer, cells, &self.shapes.drawings, out, now),
                 None => Some(self.renderer.render(cells, out, false)),
             };
             self.unsent = sent.is_none();
@@ -1746,7 +1750,7 @@ impl<A: App> Ui<A> {
             let under = Under { terminal, theme: theme_ground, popup, glides };
             let mut said = std::mem::take(&mut ui.shapes.said);
             said.clear();
-            let (old, new, scratch) = ui.shapes.lend(&mut ui.store.slots[i].shapes);
+            let (old, new, drawings, scratch) = ui.shapes.lend(&mut ui.store.slots[i].shapes);
             // an overlay with the original look lays no shapes
             let guesses = ui.store.shaped && !(layer.is_some() && ui.store.original_look);
             let flags = guesses.then(|| widget.flags()).filter(|flags| !flags.as_painted);
@@ -1766,11 +1770,13 @@ impl<A: App> Ui<A> {
                 .with_pictures(ui.gallery.brush())
                 .with_scrolls(&mut said);
             if ui.store.shaped {
-                canvas = canvas.with_shapes(new, known.then_some(old), under);
+                let sharp = ui.store.sharp.map(|row| Sharp { drawings, row });
+                canvas = canvas.with_shapes(new, known.then_some(old), under, sharp);
             }
             let view =
                 View { app, store: &ui.store, slot: index, now, intact, watches: true.into() };
             canvas.overlaid = layer.is_some() && !ui.store.original_look;
+            canvas.looks = under.looks();
             let failed = guarded::<A, ()>(|| widget.paint(&view, &mut canvas)).err();
             if let Some(what) = &failed {
                 paint_error(&mut canvas, widget.name(), what);
