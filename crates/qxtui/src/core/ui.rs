@@ -1812,6 +1812,7 @@ impl<A: App> Ui<A> {
                         None => theme_ground,
                     },
                     under,
+                    said: &said,
                     outline,
                     element: &element,
                     selects: &|| guarded::<A, _>(selected).unwrap_or(true),

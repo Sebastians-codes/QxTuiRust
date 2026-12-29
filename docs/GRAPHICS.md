@@ -474,11 +474,14 @@ instead of printing them.
 **Marks.** The bar of the current row, the front tab and the knob of a switch go from their old
 place to the new one. Their records carry flag 128 and a key of their role, which stays as they
 change their place. An app's own mark does the same with `Shape::glides`, a number of the widget's
-choice below 32768, in the time of its `fade`. A mark in rows that scroll rides with them.
+choice below 32768, in the time of its `fade`. A mark in rows that scroll rides with them. For that
+a switch or a tab there is known by its row in the content, not on the screen, where a notch of the
+wheel can bring another to the same place: `scrolls` is called before the rows are painted, and a
+number of the app's own names the thing too, not its place.
 
-`ShapeLook::glide` is how long it takes (0: none); an app without animation
-(`OverlaySettings::animate`) sends neither areas nor flags. The demo's page of own widgets has both
-in its list of choices.
+`ShapeLook::glide` is how long both take (0: none); the library's marks have it as their `fade`, and
+an app gives it to its own. An app without animation (`OverlaySettings::animate`) sends neither
+areas nor flags. The demo's page of own widgets has both in its list of choices.
 
 ## 6. The protocol addition, and falling back
 

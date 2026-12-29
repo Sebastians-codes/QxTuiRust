@@ -191,8 +191,9 @@ pub struct ShapeLook {
     pub glow_blur: u8,
     /// How long, in milliseconds, what hover leaves takes to fade out; 0: at once.
     pub fade: u16,
-    /// How long, in milliseconds, rows that scroll and marks that change their place take to
-    /// glide there; 0: they are there at once.
+    /// How long, in milliseconds, rows that scroll and marks that change their place (the bar of
+    /// the current row, the front tab, the knob of a switch) take to glide there; 0: they are
+    /// there at once.
     pub glide: u16,
     /// The ground of a raised control. Unset: one that stands out from the panel's.
     pub control: Option<Color>,

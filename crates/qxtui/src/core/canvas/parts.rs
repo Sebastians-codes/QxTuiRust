@@ -257,10 +257,11 @@ pub(crate) fn popup_ground(theme: &Theme, terminal: Color) -> Option<(Color, Col
 
 /// Appends the shapes of `part` at `area` for the terminal that `under` tells of. Where that
 /// lets glide what changes its place, the mark of the current one of several and the knob of a
-/// switch are there once, over what each of them has at rest, and go from place to place.
+/// switch are there once, over what each of them has at rest, and go from place to place. `row`
+/// is the one it is known by, as [`Under::row_of`] has it.
 pub(super) fn lay(
     part: Part,
-    area: Rect,
+    (area, row): (Rect, i32),
     state: PartState,
     theme: &Theme,
     under: Under,
@@ -271,8 +272,8 @@ pub(super) fn lay(
     // the track it is on
     let (mark, a, b) = match part {
         Part::Row(_) | Part::BareRow(_) => (0, area.x, area.w),
-        Part::Tab(_) => (1, area.y, 0),
-        Part::Mark { sign: Sign::Switch(_), .. } => (2, area.x, area.y),
+        Part::Tab(_) => (1, row, 0),
+        Part::Mark { sign: Sign::Switch(_), .. } => (2, area.x, row),
         _ => return shapes(part, area, state, theme, terminal, push),
     };
     if !under.glides {
@@ -297,6 +298,8 @@ pub(super) fn lay(
                 let (fill_alpha, line_alpha) = (0, 0);
                 push(Shape { fill_alpha, line_alpha, stands: None, ..shape });
             }
+            // as long on its way as rows that scroll
+            shape.fade = theme.shapes.glide;
             shape.glides = Some(0x8000 | mark << 13 | place << 3 | nth);
             nth += 1;
         }

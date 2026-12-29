@@ -10,7 +10,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 use super::parts::{self, Part, PartState, Sign, is_count};
-use super::{Theme, Under, bare, lit};
+use super::{Said, Theme, Under, bare, lit};
 use crate::core::theme::ThemeRole;
 use crate::core::widget::Flags;
 use crate::render::frame::BoxStyle;
@@ -53,6 +53,8 @@ pub(crate) struct Known<'a> {
     pub plain: Color,
     /// What lies under all shapes.
     pub(in crate::core) under: Under,
+    /// What it said scrolls.
+    pub(in crate::core) said: &'a [Said],
     /// The box of the overlay it is in, which has its surface already.
     pub outline: Option<Rect>,
     pub element: &'a dyn Fn(Point) -> u64,
@@ -516,7 +518,8 @@ impl Guess<'_> {
             self.list.push(Shape { fill_alpha: 255, ..ground });
         }
         let state = PartState { disabled: self.known.state.disabled, ..state };
-        parts::lay(part, at, state, self.theme, self.known.under, |mut shape| {
+        let Known { under, said, .. } = *self.known;
+        parts::lay(part, (at, under.row_of(said, at)), state, self.theme, under, |mut shape| {
             with(&mut shape);
             self.list.extend(shape.clipped(shown));
         });

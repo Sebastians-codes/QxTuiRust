@@ -91,6 +91,7 @@ impl Look {
             behind,
             plain: Color::DEFAULT,
             under: Under::default(),
+            said: &[],
             outline: self.outline,
             element: &self.element,
             selects: &|| selects,

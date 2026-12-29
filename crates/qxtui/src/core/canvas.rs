@@ -126,7 +126,8 @@ impl<'a> Canvas<'a> {
         if let Some(on) = on {
             self.lay_own(on, at.intersect(visible));
         }
-        parts::lay(part, at, state, theme, under, |mut shape| {
+        let row = under.row_of(self.said.as_deref().map_or(&[], Vec::as_slice), at);
+        parts::lay(part, (at, row), state, theme, under, |mut shape| {
             // for the cells as they will be, so that what is laid next knows it
             if shape.stands == Some(Color::DEFAULT) && !under.theme.is_default() {
                 shape.stands = Some(under.theme);
@@ -251,8 +252,9 @@ impl<'a> Canvas<'a> {
     /// Says that `area` shows rows of something longer, of which row `offset` is the first one
     /// there. To be said at every paint, whether they moved or not: where the terminal can, they
     /// then glide to their new place, and any other shows the same rows at once. In the area is
-    /// only what scrolls, so a header that stays, a frame or a scrollbar lies outside. A widget
-    /// with several such areas names them in the same order each time.
+    /// only what scrolls, so a header that stays, a frame or a scrollbar lies outside. To be
+    /// called before the rows are painted: a switch or a tab in them is known again by its row.
+    /// A widget with several such areas names them in the same order each time.
     pub fn scrolls(&mut self, area: Rect, offset: i32) {
         let visible = self.visible();
         let area = Rect::new(self.screen_x(area.x), self.screen_y(area.y), area.w, area.h);
@@ -577,6 +579,20 @@ pub(super) struct Under {
 }
 
 impl Under {
+    /// The number by which the row of a part at `area` is known from paint to paint: in rows
+    /// that scroll the one it has among them, as another part may come to where it was.
+    pub fn row_of(&self, said: &[Said], area: Rect) -> i32 {
+        if !self.glides {
+            return area.y;
+        }
+        let holds = |said: &Said| !said.area.intersect(area).is_empty();
+        said.iter().rposition(holds).map_or(area.y, |at| {
+            let row = area.y.wrapping_sub(said[at].area.y).wrapping_add(said[at].offset);
+            // apart from the same row of another area, and of the screen
+            row.wrapping_add((at as i32 + 1).wrapping_mul(331))
+        })
+    }
+
     /// The colour a cell of the default ground has on the screen, as far as it is known.
     pub fn looks(&self) -> Color {
         let known = [self.popup, self.theme, self.terminal];

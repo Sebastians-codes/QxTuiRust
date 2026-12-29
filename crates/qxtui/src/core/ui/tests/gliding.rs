@@ -7,7 +7,9 @@ use crate::core::theme::{ShapeLook, Theme};
 use crate::core::{ContextMenu, MenuItem};
 use crate::render::{CellBuffer, Kind, Scrolled, Shape};
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
-use crate::widgets::{Container, TabStrip, TreeItem, TreeView};
+use crate::widgets::{
+    Container, Setting, SettingsSection, SettingsView, TabStrip, TreeItem, TreeView,
+};
 
 struct Quiet;
 
@@ -255,7 +257,8 @@ fn the_mark_of_the_current_row_is_one_that_goes_from_row_to_row() {
     }
     let before = glides.marks();
     assert!(!before.is_empty(), "{:?}", glides.ui.screen().shapes());
-    assert!(before.iter().all(|s| s.area.y == before[0].area.y && s.fade > 0));
+    let time = glides.ui.theme().shapes.glide;
+    assert!(before.iter().all(|s| s.area.y == before[0].area.y && s.fade == time));
     for row in 1..13 {
         for desk in [&mut glides, &mut plain] {
             desk.ui.dispatch_key(&mut Quiet, &KeyEvent::of(Key::Down));
@@ -351,6 +354,112 @@ impl Widget<Quiet> for Switch {
         canvas.part(part, Rect::new(1, 0, 5, 1), PartState::default());
         canvas.text(1, 0, if self.on { "▐  ●▌" } else { "▐●  ▌" }, TextStyle::default());
     }
+}
+
+/// Switches three rows apart, as far as a notch of the wheel goes, by turns on and off.
+struct Switches {
+    top: i32,
+    /// Names the part, or only paints what looks like one.
+    named: bool,
+}
+
+impl Styled for Switches {}
+
+impl Widget<Quiet> for Switches {
+    type Event = ();
+
+    fn flags(&self) -> Flags {
+        Flags { clickable: true, ..Flags::default() }
+    }
+
+    fn paint(&mut self, cx: &View<'_, Quiet>, canvas: &mut Canvas<'_>) {
+        let (text, accent, faint) = (cx.theme().text, cx.theme().accent, cx.theme().faint);
+        let Size { w, h } = canvas.size();
+        canvas.scrolls(Rect::new(0, 1, w, h - 1), self.top);
+        canvas.fill(Color::DEFAULT);
+        let rows = (1..h).filter_map(|y| {
+            let row = self.top + y - 1;
+            (row % 3 == 0).then_some((y, row % 2 == 0))
+        });
+        // one that stays, over the rows
+        for (y, on) in rows.chain([(0, true)]) {
+            let ground = if on { accent } else { faint };
+            if self.named {
+                let part = Part::Mark { sign: Sign::Switch(on), ink: text, ground };
+                canvas.part(part, Rect::new(20, y, 5, 1), PartState::default());
+            }
+            let style = TextStyle { fg: text, bg: ground, bold: false };
+            canvas.text(20, y, if on { "   ● " } else { " ●   " }, style);
+            canvas.text(1, y, "a switch", TextStyle { bg: Color::DEFAULT, ..style });
+        }
+    }
+}
+
+/// Moves the rows of a page with `scroll` and sees that the knob of each switch there has a key
+/// that no other had the frame before, and keeps it while it is in view.
+fn knobs_stay_with_their_rows(desk: &mut Desk, mut scroll: impl FnMut(&mut Desk, usize)) {
+    let known = |desk: &Desk| -> Vec<(i32, u16)> {
+        let [area] = desk.scrolled() else { panic!("{:?}", desk.scrolled()) };
+        let inside =
+            |s: &Shape| s.area.intersect(area.area) == s.area && (2..5).contains(&s.area.w);
+        let knobs = desk.marks().into_iter().filter(inside);
+        knobs.map(|s| (s.area.y - area.area.y + area.offset, s.key)).collect()
+    };
+    let (mut was, mut stayed, mut came) = (known(desk), 0, 0);
+    assert!(was.len() > 1, "{was:?}");
+    for step in 0..8 {
+        let top = desk.scrolled()[0].offset;
+        scroll(desk, step);
+        assert_ne!(desk.scrolled()[0].offset, top, "step {step}");
+        let now = known(desk);
+        for &(row, key) in &now {
+            let before = was.iter().find(|(_, old)| *old == key).map(|(row, _)| *row);
+            match before {
+                Some(before) => assert_eq!(before, row, "step {step}: {was:?}, now {now:?}"),
+                None => assert!(was.iter().all(|(old, _)| *old != row), "{was:?}, now {now:?}"),
+            }
+            stayed += usize::from(before.is_some());
+            came += usize::from(before.is_none());
+        }
+        was = now;
+    }
+    assert!(stayed > 4 && came > 4, "{stayed} stayed, {came} came");
+}
+
+#[test]
+fn a_switch_that_scrolls_to_where_another_was_keeps_its_own_knob() {
+    for named in [true, false] {
+        let mut desk = Desk::new(true);
+        let page = desk.ui.root(Switches { top: 0, named });
+        desk.turn();
+        let header = |desk: &Desk| desk.marks().iter().find(|s| s.area.y == 0).map(|s| s.key);
+        let first = header(&desk);
+        assert!(first.is_some());
+        knobs_stay_with_their_rows(&mut desk, |desk, step| {
+            desk.ui.get_mut(page).unwrap().top += if step < 4 { 3 } else { -3 };
+            desk.ui.invalidate(page);
+            desk.turn();
+            assert_eq!(header(desk), first, "step {step}");
+        });
+    }
+}
+
+#[test]
+fn the_switches_of_a_settings_page_keep_their_knobs_as_it_scrolls() {
+    let mut desk = Desk::new(true);
+    desk.ui.resize(80, 20);
+    let toggles = (0..30).map(|i| {
+        let toggle = Setting::toggle(format!("Option {i}"), move |_: &Quiet| i % 2 == 0, |_| 0);
+        toggle.description("What it does.")
+    });
+    let section = SettingsSection::new("All", toggles.collect());
+    desk.ui.root(SettingsView::new("Settings", vec![section]));
+    desk.turn();
+    let at = desk.scrolled()[0].area;
+    knobs_stay_with_their_rows(&mut desk, |desk, step| {
+        let kind = if step < 4 { MouseKind::WheelDown } else { MouseKind::WheelUp };
+        desk.mouse(kind, at.x + 4, at.y + 4);
+    });
 }
 
 /// A list of an app's own with a mark that glides, laid as a shape and written as a character.
