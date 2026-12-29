@@ -1082,7 +1082,9 @@ impl Guess<'_> {
         // a line of an editor has others above and below it, on the ground beside it
         let clear = |y| {
             (area.x..area.right()).all(|x| {
-                self.sheet.at(x, y).is_none_or(|cell| cell.bg != behind || cell.is_blank())
+                self.sheet.at(x, y).is_none_or(|cell| {
+                    cell.bg != behind || cell.is_blank() || cell.is_box_drawing()
+                })
             })
         };
         let typed = area.w >= 4

@@ -601,7 +601,7 @@ fn a_widget_cut_off_by_what_is_around_it_is_measured_by_its_whole() {
 #[test]
 fn painting_again_needs_no_more_room_than_the_first_times() {
     let mut look = Look::pressable(40, 9);
-    (look.state.focus, look.element) = (true, |at| at.y as u64);
+    (look.state.focus, look.element) = (true, |at: Point| at.y as u64);
     let mut rooms = Vec::new();
     for at in 0..12 {
         look.acts += 1;
