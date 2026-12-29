@@ -277,7 +277,7 @@ fn build(ui: &mut Ui<Gallery>) -> Gallery {
     ui.add(busy, Spinner::new(12));
     ui.add(busy, Label::new("reading the notes").fg(ThemeRole::Dim));
     let panel = ui.add(page, Panel::new("Keys").grow(1.0));
-    ui.add(panel, Help);
+    ui.add(panel, Help.grow(1.0));
     let label = Label::new(" rest on the field for a tooltip").fg(ThemeRole::Dim);
     ui.add(root, label);
     ui.set_tooltip(field, "Type a letter to see what is there\nTab completes it");

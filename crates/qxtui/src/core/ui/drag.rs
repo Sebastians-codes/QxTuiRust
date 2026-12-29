@@ -1,6 +1,7 @@
 //! Drag and drop between widgets: one gesture at a time, asked of what lies under the
 //! pointer at every step.
 
+use super::shapes::Carried;
 use super::*;
 use crate::render::text::ellipsize;
 use crate::render::{TextStyle, width};
@@ -421,6 +422,14 @@ impl<A: App> Ui<A> {
             lift.grab.y.wrapping_sub(area.y).clamp(0, area.h - 1),
         );
         Some(Lifted { cells, w, h: area.h, grab })
+    }
+
+    /// How [`Ui::paint_drag_ghost`]'s pieces are drawn by a graphical look.
+    pub(super) fn carried(&self, drag: &Drag) -> Carried {
+        let item = drag.lifted.as_ref().and_then(|item| item.cells.first());
+        let raised = self.store.theme.panel_bg;
+        let own = |cell: Cell| if cell.bg.is_default() { raised } else { cell.bg };
+        Carried { item: item.map(|&(cell, _)| own(cell)) }
     }
 
     /// What travels with the pointer: the item or its label, how many more come with it,

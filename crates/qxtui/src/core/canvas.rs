@@ -86,8 +86,11 @@ impl<'a> Canvas<'a> {
     /// Draws `part` of the graphical look at `area`, in the widget's cells: where there is no
     /// such look, nothing. As [`Canvas::shape`], to be called before the cells are painted.
     pub fn part(&mut self, part: Part, area: Rect, state: PartState) {
+        // what lies on the widget's own paint names its ground, and a piece lies on its track:
+        // the cells there are of the paint before
         let on = part.lies_on();
-        let placed = if on.is_some() { self.placed(area) } else { self.lay_under(area) };
+        let own = on.is_some() || matches!(part, Part::Segment(_));
+        let placed = if own { self.placed(area) } else { self.lay_under(area) };
         let Some(at) = placed else { return };
         let visible = self.visible();
         let theme = self.theme;

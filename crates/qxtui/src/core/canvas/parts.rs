@@ -30,6 +30,9 @@ pub enum Part {
     Field(Color),
     /// A row of a list or menu, on this ground.
     Row(Color),
+    /// A row whose first cell has something of its own, which the mark at the left of the
+    /// current one would lie on: as [`Part::Row`] without that.
+    BareRow(Color),
     /// A rule through the cells along their longer side, on this ground, in this ink where it
     /// is not held: [`Color::DEFAULT`] for the edges' own.
     Line(Color, Color),
@@ -41,6 +44,8 @@ pub enum Part {
     Mark { sign: Sign, ink: Color, ground: Color },
     /// A count or a tag on a ground of its own.
     Badge(Color),
+    /// A round chip of this ground off the page, beside or under what is dragged.
+    Chip(Color),
     /// A count beside a name, a light pill on whatever this ground is.
     Count(Color),
     /// A key of the keyboard: its cells have `ground`, and it lies on `on`.
@@ -129,6 +134,13 @@ pub struct PartState {
 /// Shadows of parts that stand on the page, told from a pop-up's by having a colour.
 const SHADE: Color = Color::rgb(0, 0, 0);
 const HALF: u8 = 8;
+const KNOB: Color = Color::rgb(246, 246, 248);
+
+/// The cells' colour a widget in the text look gives what the keys act on, over `ground`: a
+/// [`Part::Row`] that is current knows it and takes its own light tint there.
+pub(crate) fn chosen_ground(ground: Color, accent: Color) -> Color {
+    ground.faded(accent, 0.16)
+}
 
 /// `from` taken `by` of the way to `to`, where both are colours that can be mixed.
 fn toward(from: Color, to: Color, by: f32) -> Color {
@@ -264,11 +276,9 @@ pub(crate) fn shapes(
             pressable(area, state, theme, (own, behind, edge), ground, &mut push);
         }
         Part::Trough(ground) => {
-            let behind = if panel.is_default() { base } else { panel };
-            let own = if ground.is_default() { behind } else { ground };
-            let sink = if own.to_rgb().luma() < 128 { look.sink } else { look.sink / 4 };
-            let mut track = filled(area, toward(behind, SHADE, f32::from(sink) / 255.0));
-            track = lined(track, edge, look.line_width);
+            // the colour of a button at rest, so that it shows as one piece on any ground
+            let own = look.control.unwrap_or(base.lifted(lift.control));
+            let mut track = lined(filled(area, own), edge, look.line_width);
             (track.radius, track.stands, track.blocks) = (u8::MAX, Some(ground), Some(ground));
             push(track);
         }
@@ -283,7 +293,7 @@ pub(crate) fn shapes(
             };
             let mut piece = filled(area, fill);
             piece.fill_alpha = if state.current || state.hover { 255 } else { 0 };
-            (piece.radius, piece.inset) = (u8::MAX, [2, 2, 2, 2]);
+            (piece.radius, piece.inset) = (u8::MAX, [2, 1, 2, 1]);
             (piece.stands, piece.blocks, piece.fade) = (Some(ground), Some(ground), look.fade);
             push(piece);
         }
@@ -298,14 +308,24 @@ pub(crate) fn shapes(
                 () => seen(ground),
             };
             push(glow(area, radius));
-            push(field(area, state, theme, (own, edge), ground));
+            let mut body = field(area, state, theme, (own, edge), ground);
+            // a box of several rows stands clear of what ends below it
+            if area.h > 1 {
+                (body.radius, body.inset) = (look.panel_radius, [0, 0, 0, 1]);
+            }
+            push(body);
         }
         Part::Search(ground) => {
             push(field(area, state, theme, (base.lifted(lift.title), edge), ground));
         }
-        Part::Row(ground) => {
+        Part::Row(ground) | Part::BareRow(ground) => {
             let radius = look.control_radius;
-            let (plain, base) = (plain(ground), behind(ground));
+            let tints = [base, theme.overlay_ground()].map(|on| chosen_ground(on, theme.accent));
+            let tinted = state.current && tints.contains(&ground);
+            let plain = plain(ground) || tinted;
+            // the tint is over the ground the list is on, as shown
+            let over = if tinted && popup.is_some() { theme.overlay_ground() } else { ground };
+            let base = behind(over);
             let fill = match () {
                 () if state.current && plain => {
                     toward(base, theme.accent, f32::from(look.tint) / 255.0)
@@ -320,8 +340,9 @@ pub(crate) fn shapes(
             let mut body = filled(area, fill);
             (body.radius, body.stands) = (radius, Some(ground));
             body.fade = look.fade;
-            // one at rest lets what it is on show
-            if plain && !state.current && !state.hover {
+            // at rest it lets what it lies on through, a list's sunk box as the page
+            let rests = plain || ground == theme.overlay_field();
+            if rests && !state.current && !state.hover {
                 body.fill_alpha = 0;
             }
             let rim = toward(fill, theme.accent, 0.55);
@@ -334,7 +355,8 @@ pub(crate) fn shapes(
             let strip = Rect::new(area.x, area.y, 1, area.h);
             let mut strip = filled(strip, Color::DEFAULT);
             (strip.fill, strip.radius, strip.fade) = (accent, 6, look.fade);
-            strip.fill_alpha = if state.current { 255 } else { 0 };
+            let marked = state.current && !matches!(part, Part::BareRow(_));
+            strip.fill_alpha = if marked { 255 } else { 0 };
             strip.inset = [5, 4, 8, 4];
             push(strip);
         }
@@ -368,6 +390,14 @@ pub(crate) fn shapes(
         Part::Badge(ground) => {
             let mut pill = lined(filled(area, seen(ground)), edge, look.line_width);
             (pill.radius, pill.stands) = (look.control_radius, Some(ground));
+            push(pill);
+        }
+        Part::Chip(ground) => {
+            if look.shadow_strength > 0 {
+                push(cast(area, u8::MAX, theme, Color::DEFAULT, look.shadow_strength));
+            }
+            let mut pill = filled(area, ground);
+            (pill.radius, pill.stands) = (u8::MAX, Some(ground));
             push(pill);
         }
         Part::Count(ground) => {
@@ -549,12 +579,10 @@ fn switch(
     (track.radius, track.inset, track.fade) = (u8::MAX, [0, 2, 0, 2], look.fade);
     (track.stands, track.blocks, track.every) = (Some(ground), Some(ground), true);
     push(track);
-    let knob = if theme.accent.to_rgb().luma() < 128 || !on { theme.text } else { SHADE };
-    let knob = if on { toward(knob, theme.accent, 0.1) } else { knob };
     for (turned, x) in [(false, area.x), (true, area.right() - 2)] {
-        let mut dot = filled(Rect::new(x, area.y, 2, area.h), knob);
+        let mut dot = filled(Rect::new(x, area.y, 2, area.h), KNOB);
         dot.fill_alpha = if turned == on { 255 } else { 0 };
-        (dot.radius, dot.inset, dot.fade) = (u8::MAX, [5, 4, 5, 4], look.fade);
+        (dot.radius, dot.inset, dot.fade) = (u8::MAX, [6, 3, 6, 3], look.fade);
         push(dot);
     }
 }

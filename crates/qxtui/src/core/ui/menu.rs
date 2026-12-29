@@ -399,11 +399,16 @@ impl<A: App> Widget<A> for ContextMenu<A> {
         canvas.frame_clipped(b, &BoxStyle::ROUNDED, None, Some(&self.title), None);
         let rows = (b.h - 2).max(0) as usize;
         let mark = TextStyle { fg: dim, bg: panel, bold: false };
+        let more = |canvas: &mut Canvas<'_>, y, sign, glyph| {
+            let part = Part::Mark { sign, ink: dim, ground: panel };
+            canvas.part(part, Rect::new(b.right() - 3, y, 1, 1), PartState::default());
+            canvas.text(b.right() - 3, y, glyph, mark);
+        };
         if self.scroll > 0 {
-            canvas.text(b.right() - 3, b.y, "▴", mark);
+            more(canvas, b.y, Sign::ChevronUp, "▴");
         }
         if self.scroll + rows < self.items.len() {
-            canvas.text(b.right() - 3, b.bottom() - 1, "▾", mark);
+            more(canvas, b.bottom() - 1, Sign::ChevronDown, "▾");
         }
         let shown = self.items.iter().enumerate().skip(self.scroll).take(rows);
         for (row, (i, item)) in shown.enumerate() {

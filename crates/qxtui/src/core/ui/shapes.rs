@@ -75,10 +75,42 @@ impl Gathered {
         }
     }
 
+    /// Piece `at` of what is dragged, at `area`: first the item or its label, then the chips that
+    /// say more of it.
+    pub fn carried(
+        &mut self,
+        cells: &CellBuffer,
+        (at, area): (usize, Rect),
+        carried: Carried,
+        theme: &Theme,
+        key: u16,
+    ) {
+        let ground = theme.overlay_ground();
+        let part = if at == 0 { Part::Popup(ground) } else { Part::Chip(theme.accent) };
+        // what a drag carries is always off the page
+        self.surface(cells, Surface { area, shadow: true, part, theme, key });
+        let Some(own) = carried.item else { return };
+        if at > 0 || area.is_empty() {
+            return;
+        }
+        let screen = Rect::new(0, 0, cells.width(), cells.height());
+        let mut push = |shape: Shape| {
+            let shape = Shape { key: key | 0x8000, fade: 0, ..shape };
+            self.over.extend(shape.clipped(screen));
+        };
+        // the item's cells have the ground of where it was lifted from: the surface shows there
+        if !own.is_default() && own != ground {
+            push(Shape { area, stands: Some(own), fill_alpha: 0, ..Shape::default() });
+        }
+        let edge = Rect::new(area.x, area.y, 1, area.h);
+        let strip = Part::Strip { ink: theme.accent, ground, through: false };
+        parts::shapes(strip, edge, PartState::default(), theme, self.terminal, push);
+    }
+
     /// The surface of what is to be laid over `cells` at `area`: the grounds it and its shadow
     /// cover, the shadow and the box.
     pub fn surface(&mut self, cells: &CellBuffer, surface: Surface<'_>) {
-        let Surface { area, shadow, ground, theme, key } = surface;
+        let Surface { area, shadow, part, theme, key } = surface;
         let terminal = self.terminal;
         let screen = Rect::new(0, 0, cells.width(), cells.height());
         let whole = area.w >= screen.w && area.h >= screen.h;
@@ -88,7 +120,6 @@ impl Gathered {
         let reach = Rect::new(reach.x, reach.y, reach.w, reach.h + i32::from(shadow));
         let from = self.over.len();
         lay_grounds(cells, &mut self.over, None, from, reach.intersect(screen), Under::default());
-        let part = Part::Popup(ground);
         parts::shapes(part, area, PartState::default(), theme, terminal, |mut shape| {
             if shape.kind == Kind::Shadow && !shadow {
                 return;
@@ -145,11 +176,19 @@ pub(super) fn control(
     }
 }
 
+/// How what is dragged is drawn.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Carried {
+    /// The ground of the lifted item's cells; `None` where a label stands for it.
+    pub item: Option<Color>,
+}
+
 /// What [`Gathered::surface`] lays.
 pub(super) struct Surface<'a> {
     pub area: Rect,
     pub shadow: bool,
-    pub ground: Color,
+    /// [`Part::Popup`], or another that stands off the page.
+    pub part: Part,
     pub theme: &'a Theme,
     pub key: u16,
 }
