@@ -11,7 +11,7 @@ use super::told::{self, Told};
 use super::{App, Ui, next_bit};
 use crate::anim::Clock;
 use crate::geom::Size;
-use crate::render::drawing::Drawings;
+use crate::render::shapes::Named;
 use crate::render::{CellBuffer, FramePacer, RenderResult, Renderer};
 use crate::terminal::pictures::cells::{Pace, Screen, Way};
 use crate::terminal::pictures::monotonic;
@@ -65,7 +65,7 @@ impl Host {
         &mut self,
         renderer: &mut Renderer,
         cells: &mut CellBuffer,
-        drawings: &Drawings,
+        named: &Named,
         out: &mut Vec<u8>,
         now: Duration,
     ) -> Option<RenderResult> {
@@ -74,7 +74,7 @@ impl Host {
             Way::Share(place) => {
                 let moved = renderer.take_moved();
                 let before = self.screen.frame();
-                let shown = (&mut *cells, drawings);
+                let shown = (&mut *cells, named);
                 let result =
                     self.screen.share(place, shown, renderer.caret, moved, &self.presenter);
                 // one nobody took counts too: it is tried again
@@ -103,6 +103,10 @@ impl Host {
 
     pub(super) fn draws_drawings(&self) -> bool {
         self.screen.draws_drawings()
+    }
+
+    pub(super) fn draws_texts(&self) -> bool {
+        self.screen.draws_texts()
     }
 
     pub(super) fn glides(&self) -> bool {

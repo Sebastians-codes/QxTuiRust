@@ -1102,7 +1102,7 @@ impl<A: App> Ui<A> {
                 fade(&mut back, band, theme, &mut self.overlays.dim.0, most);
                 rows.fill(true);
                 if shaped {
-                    self.shapes.fade(theme.fade_into());
+                    self.shapes.fade(theme.fade_into(), theme.dim);
                 }
             }
             if let Some(rect) = placed.rect {

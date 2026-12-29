@@ -13,7 +13,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{MemfdFlags, SealFlags};
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 
-use super::glass::{Counts, Drawn, Glass, Sight, Trouble};
+use super::glass::{Counts, Drawn, Glass, Placed, Sight, Trouble};
 use crate::Size;
 use crate::terminal::pictures::memory::Mapped;
 use crate::terminal::pictures::packets::{Got, Packets, Sent};
@@ -142,6 +142,9 @@ struct Store {
     /// And drawings among them, and those that it shows.
     draws: bool,
     drawn: Vec<Drawn>,
+    /// And free texts, likewise.
+    writes: bool,
+    placed: Vec<Placed>,
     /// It says that rows and marks glide there.
     glides: bool,
     gliding: Vec<[u32; 10]>,
@@ -369,6 +372,17 @@ impl Far {
     /// The drawings of the last frame.
     pub fn drawn(&self) -> Vec<Drawn> {
         self.store().drawn.clone()
+    }
+
+    /// The same, of free texts among the shapes.
+    pub fn draws_texts(&self) {
+        self.draws_shapes();
+        self.store().writes = true;
+    }
+
+    /// The free texts of the last frame.
+    pub fn placed(&self) -> Vec<Placed> {
+        self.store().placed.clone()
     }
 
     pub fn shows_cells(&self) -> bool {
@@ -729,6 +743,7 @@ const CELLS: u32 = 16;
 const ELSEWHERE: u32 = 32;
 const SHAPES: u32 = 64;
 const DRAW: u32 = 128;
+const TEXT: u32 = 256;
 const GLIDE: u32 = 512;
 
 impl Serving {
@@ -745,6 +760,7 @@ impl Serving {
         let store = self.store.lock().unwrap();
         let more = if store.shapes { more | SHAPES } else { more };
         let more = if store.draws { more | DRAW } else { more };
+        let more = if store.writes { more | TEXT } else { more };
         let more = if store.glides { more | GLIDE } else { more };
         let body = [1, PACE | more, 1 << 28, 0, longest, longest, 64, kind, low, high, 0, 0];
         message(0x8001, 0, &body)
@@ -821,6 +837,7 @@ impl Serving {
             let mut store = self.store.lock().unwrap();
             (store.glass, store.counts) = (glass.shows(), glass.counts);
             store.drawn.clone_from(&glass.drawn);
+            store.placed.clone_from(&glass.placed);
             store.gliding.clone_from(&glass.gliding);
         }
     }
@@ -999,7 +1016,9 @@ impl Serving {
                     std::mem::take(&mut self.misfit).then_some(Trouble::Misfit)
                 };
                 let glass = self.glass.as_mut().unwrap();
-                glass.draws = self.store.lock().unwrap().draws;
+                let store = self.store.lock().unwrap();
+                (glass.draws, glass.writes) = (store.draws, store.writes);
+                drop(store);
                 match glass.ring(m, trouble) {
                     _ if !on_first => self.broken("a question for cells to the window".into()),
                     Ok(Some((answer, made))) => {

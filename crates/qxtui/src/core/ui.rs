@@ -16,6 +16,7 @@ use crate::core::pictures::{Gallery, Looks};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::core::widget::{Cx, Erased, Flags, Node, Place, View, Widget};
 use crate::layout::{Content, Layout, NodeId, Style, take_out};
+use crate::render::shapes::Named;
 use crate::render::{
     Cell, CellBuffer, RenderResult, Renderer, Shape, Style as CellStyle, TextStyle,
 };
@@ -254,6 +255,8 @@ pub(crate) struct Store<A: App> {
     /// Units of a drawing a cell is high where the terminal draws them; `None`: they are made
     /// of braille.
     pub(crate) sharp: Option<f32>,
+    /// Whether the terminal draws free texts at their places.
+    pub(crate) texts: bool,
     toasts: toast::Toasts<A>,
 }
 
@@ -507,6 +510,7 @@ impl<A: App> Ui<A> {
                 shaped: false,
                 acts: 0,
                 sharp: None,
+                texts: false,
                 toasts: toast::Toasts::default(),
             },
             layout: Layout::new(),
@@ -1477,7 +1481,7 @@ impl<A: App> Ui<A> {
         if painted || laid_out || settled || changed || reshaped || self.unsent || due {
             let cells = self.overlays.composed().unwrap_or(&mut self.base);
             let sent = match &mut self.host {
-                Some(host) => host.show(&mut self.renderer, cells, &self.shapes.drawings, out, now),
+                Some(host) => host.show(&mut self.renderer, cells, &self.shapes.named, out, now),
                 None => Some(self.renderer.render(cells, out, false)),
             };
             self.unsent = sent.is_none();
@@ -1750,7 +1754,7 @@ impl<A: App> Ui<A> {
             let under = Under { terminal, theme: theme_ground, popup, glides };
             let mut said = std::mem::take(&mut ui.shapes.said);
             said.clear();
-            let (old, new, drawings, scratch) = ui.shapes.lend(&mut ui.store.slots[i].shapes);
+            let (old, new, named, scratch) = ui.shapes.lend(&mut ui.store.slots[i].shapes);
             // an overlay with the original look lays no shapes
             let guesses = ui.store.shaped && !(layer.is_some() && ui.store.original_look);
             let flags = guesses.then(|| widget.flags()).filter(|flags| !flags.as_painted);
@@ -1770,8 +1774,12 @@ impl<A: App> Ui<A> {
                 .with_pictures(ui.gallery.brush())
                 .with_scrolls(&mut said);
             if ui.store.shaped {
+                let Named { drawings, texts } = named;
                 let sharp = ui.store.sharp.map(|row| Sharp { drawings, row });
                 canvas = canvas.with_shapes(new, known.then_some(old), under, sharp);
+                if ui.store.texts {
+                    canvas = canvas.with_texts(texts);
+                }
             }
             let view =
                 View { app, store: &ui.store, slot: index, now, intact, watches: true.into() };

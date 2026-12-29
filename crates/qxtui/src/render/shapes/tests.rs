@@ -131,3 +131,30 @@ fn what_scrolls_lies_as_the_protocol_has_it() {
     let at_once = Scrolled { at_once: true, ..scrolled }.words();
     assert_eq!(at_once[2], 0x0108);
 }
+
+#[test]
+fn a_free_texts_record_says_where_its_anchor_lies_whatever_is_cut() {
+    let shape = Shape {
+        area: Rect::new(-3, 2, 20, 2),
+        kind: Kind::Text,
+        seen: Seen { x: 5.5, y: 0.25, zoom: 0.0 },
+        fill: Color::rgb(1, 2, 3),
+        fill_alpha: 255,
+        ..Shape::default()
+    };
+    let [x, y] = [5.5_f32, 0.25].map(f32::to_bits);
+    let place = [2 << 16 | 0xFFFD, 2 << 16 | 20];
+    // its place in the store is only known when it is written there
+    let rest = [7, x, y, 0, 0x4001_0203, 0, 255 << 16, 0];
+    assert_eq!(shape.words(), [&place[..], &rest].concat()[..]);
+    let looks = [(Anchor::Start, true, 4), (Anchor::Middle, false, 1), (Anchor::End, true, 6)];
+    for (anchor, bold, flags) in looks {
+        let text = FreeText { anchor, bold, ..FreeText::default() };
+        assert_eq!(Shape { text, ..shape }.words()[2], 7 | flags << 8);
+    }
+    let plain = FreeText { plain: true, ..FreeText::default() };
+    assert_eq!(Shape { text: plain, ..shape }.words(), [0; 10]);
+
+    let cut = shape.clipped(Rect::new(0, 3, 10, 5)).unwrap();
+    assert_eq!((cut.area, cut.seen.x, cut.seen.y), (Rect::new(0, 3, 10, 1), 2.5, -0.75));
+}

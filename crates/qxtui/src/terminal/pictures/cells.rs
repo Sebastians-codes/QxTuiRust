@@ -8,8 +8,8 @@ pub use super::state::cells::{Beat, Pace};
 use super::state::cells::{Next, Ring};
 use super::{Pictures, message, monotonic};
 use crate::Size;
-use crate::render::drawing::Drawings;
 use crate::render::drawing::area::Area;
+use crate::render::shapes::Named;
 use crate::render::shared::Moved;
 use crate::render::{Caret, CellBuffer, RenderResult, Scrolled, Shape};
 use crate::terminal::Presenter;
@@ -60,6 +60,8 @@ pub struct Screen {
     shapes: Vec<Shape>,
     scrolled: Vec<Scrolled>,
     shaped: Vec<bool>,
+    /// Where in the store of texts the free ones among them lie.
+    texts: Vec<u32>,
     /// What the buffers hold of the drawings among them.
     area: Area,
     leaving: Leaving,
@@ -69,8 +71,21 @@ impl Screen {
     pub fn new(link: Pictures) -> Self {
         let (ring, stale, last) = (None, Vec::new(), None);
         let (shapes, scrolled, shaped) = (Vec::new(), Vec::new(), Vec::new());
-        let (frame, caret, area, leaving) = (0, None, Area::default(), Leaving::No);
-        Self { link, ring, stale, last, frame, caret, shapes, scrolled, shaped, area, leaving }
+        let (frame, caret, texts, area) = (0, None, Vec::new(), Area::default());
+        Self {
+            link,
+            ring,
+            stale,
+            last,
+            frame,
+            caret,
+            shapes,
+            scrolled,
+            shaped,
+            texts,
+            area,
+            leaving: Leaving::No,
+        }
     }
 
     /// The app is done with the terminal.
@@ -91,6 +106,11 @@ impl Screen {
     /// Whether it draws drawings among them too.
     pub fn draws_drawings(&self) -> bool {
         self.link.0.state().cells_draw_drawings()
+    }
+
+    /// Whether it draws free texts among them too.
+    pub fn draws_texts(&self) -> bool {
+        self.link.0.state().cells_draw_texts()
     }
 
     /// Whether it lets rows that scroll, and shapes, glide to their places.
@@ -191,12 +211,13 @@ impl Screen {
     pub(crate) fn share(
         &mut self,
         place: Place,
-        (cells, drawings): (&mut CellBuffer, &Drawings),
+        (cells, named): (&mut CellBuffer, &Named),
         caret: Option<Caret>,
         moved: Option<Moved>,
         presenter: &Presenter,
     ) -> Option<RenderResult> {
         let ring = self.ring.as_mut()?;
+        let store = ring.store.as_mut().map_or(&mut [][..], Mapped::bytes_mut);
         let Place { buffer, whole } = place;
         if ring.sheet.has_shapes() {
             cells.cut_shapes(ring.sheet.room());
@@ -214,13 +235,15 @@ impl Screen {
         if ring.sheet.has_shapes()
             && (self.shapes != cells.shapes() || self.scrolled != cells.scrolled())
         {
+            // before the cells are written, whose marks say which texts are drawn
+            ring.texts.place_free(cells, &named.texts, store, &mut self.texts);
             self.shapes.clear();
             self.shapes.extend_from_slice(cells.shapes());
             self.scrolled.clear();
             self.scrolled.extend_from_slice(cells.scrolled());
             let room = ring.sheet.drawings().len();
             if room > 0 {
-                self.area.arrange(&self.shapes, drawings, room);
+                self.area.arrange(&self.shapes, &named.drawings, room);
             }
             self.shaped.fill(false);
         }
@@ -232,7 +255,6 @@ impl Screen {
             return Some(RenderResult::default());
         }
         let began = monotonic();
-        let store = ring.store.as_mut().map_or(&mut [][..], Mapped::bytes_mut);
         if whole {
             // what is printed next is all of the screen: this one is not needed any more
             presenter.cancel_pending();
@@ -252,10 +274,11 @@ impl Screen {
             }
         }
         if !std::mem::replace(&mut self.shaped[buffer], true) {
-            ring.sheet.put_shapes(&self.shapes, &self.scrolled, new.numbers_mut());
+            let (texts, scrolled) = (&self.texts, &self.scrolled);
+            ring.sheet.put_shapes(&self.shapes, texts, scrolled, new.numbers_mut());
             let area = &mut new.numbers_mut()[ring.sheet.drawings()];
             if !area.is_empty() {
-                self.area.put(buffer, drawings, area);
+                self.area.put(buffer, &named.drawings, area);
             }
         }
         let old = old.filter(|_| !whole);

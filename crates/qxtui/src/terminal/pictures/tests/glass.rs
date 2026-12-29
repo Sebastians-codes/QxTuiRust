@@ -81,6 +81,7 @@ struct Ring {
     area: usize,
     drawings: usize,
     buffers: Vec<Mapped>,
+    store: Mapped,
 }
 
 /// A drawing as its record and the lists behind it say it.
@@ -89,6 +90,13 @@ pub struct Drawn {
     pub record: Vec<u32>,
     pub points: Vec<[u32; 2]>,
     pub marks: Vec<[u32; 5]>,
+}
+
+/// A free text as its record and the store say it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placed {
+    pub record: Vec<u32>,
+    pub text: String,
 }
 
 /// What a terminal has read of a generation's lists: by where they lie and their version.
@@ -131,6 +139,9 @@ pub struct Glass {
     /// Those of the last frame, and the lists of the generation that `lists` names.
     pub drawn: Vec<Drawn>,
     lists: (u32, Lists),
+    /// It says that it draws free texts, and those of the last frame.
+    pub writes: bool,
+    pub placed: Vec<Placed>,
     /// The records of what scrolls and of the marks that glide, in the last frame.
     pub gliding: Vec<[u32; 10]>,
     pub counts: Counts,
@@ -186,6 +197,31 @@ impl Ring {
             });
         }
         Ok(drawn)
+    }
+
+    /// The free texts of a buffer: each must be one that the terminal takes.
+    fn placed(&self, numbers: &[u32]) -> Result<Vec<Placed>, String> {
+        let count = numbers[self.area / 4] as usize;
+        let records = numbers[self.area / 4 + 2..][..count * 10].chunks(10);
+        let store: Vec<u8> = self.store.numbers().iter().flat_map(|n| n.to_le_bytes()).collect();
+        let mut placed = Vec::new();
+        for record in records.filter(|record| record[2] & 0xFF == 7) {
+            let at = record[5] as usize * 8;
+            let len = store.get(at..at + 4).map(|len| u32::from_le_bytes(len.try_into().unwrap()));
+            let len = len.filter(|len| at > 0 && (1..=256).contains(len));
+            let text = len.and_then(|len| store.get(at + 4..at + 4 + len as usize));
+            let text = text.and_then(|text| String::from_utf8(text.to_vec()).ok());
+            let finite = [record[3], record[4]].iter().all(|&n| f32::from_bits(n).is_finite());
+            let zero = record[7] == 0 && record[8] & 0xFF00_FFFF == 0;
+            match text.filter(|text| finite && zero && !text.chars().any(char::is_control)) {
+                Some(text) => placed.push(Placed { record: record.to_vec(), text }),
+                None => return Err(format!("a free text that can't be read: {record:x?}")),
+            }
+        }
+        if placed.len() > 1024 || placed.iter().map(|p| p.text.len()).sum::<usize>() > 32_768 {
+            return Err(format!("too many free texts: {}", placed.len()));
+        }
+        Ok(placed)
     }
 
     /// The records of a buffer that say what glides: of kind 8, or with flag 128.
@@ -289,6 +325,7 @@ impl Glass {
         let len = drawings + drawn;
         let store = 4096;
         let mut made: Vec<OwnedFd> = (0..count).map(|_| memory(len.into())).collect();
+        let texts = memory(store);
         self.rings.push(Ring {
             generation,
             size: Size::new(w as i32, h as i32),
@@ -297,8 +334,9 @@ impl Glass {
             area: area as usize,
             drawings: if self.draws { drawings as usize } else { 0 },
             buffers: made.iter().map(|fd| Mapped::sealed(fd, len as usize).unwrap()).collect(),
+            store: Mapped::sealed(&texts, store as usize).unwrap(),
         });
-        made.push(memory(store));
+        made.push(texts);
         self.counts.rings += 1;
         let width = w + u32::from(trouble.is_some());
         let body = [0, generation, count, 4, width, h, 1, stride, offset, 0, 0, 0, len, 0];
@@ -419,6 +457,10 @@ impl Glass {
         }
         let drawn = ring.drawn(&numbers, &mut self.lists.1);
         self.drawn = drawn.map_err(|wrong| format!("{what} has {wrong}"))?;
+        self.placed = ring.placed(&numbers).map_err(|wrong| format!("{what} has {wrong}"))?;
+        if !self.writes && !self.placed.is_empty() {
+            return Err(format!("{what} has free texts nobody said it draws"));
+        }
         self.gliding = ring.gliding(&numbers);
 
         let mut free = std::mem::take(&mut self.kept);

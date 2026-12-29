@@ -182,6 +182,7 @@ What each widget and drawn element names. "Now" is what this step draws; "rest" 
 | `canvas.status_line` | bar, and a badge for each piece on a ground of its own; a line in a colour of its own keeps its cells | bg | | now |
 | `canvas.key_hint` | cap, where the theme has key hints as caps | bg | | now |
 | `canvas.drawing` | a drawing: lines, discs and rings at the screen's pixels (5.2) | blank cells | | now |
+| `canvas.free_text` | a text at a place between cells (5.3) | bg, ch | | now |
 | label, other braille, pictures, plain text | none: text only | - | | |
 
 A menu bar's icons are characters the app gives. `‹ › ▴ ▾ + ⌕` can be drawn from strokes and a
@@ -366,7 +367,7 @@ that no corner or border appears at a cut. No clip shape.
 
 **Scrolling.** Shapes are in screen coordinates and are not moved by a `Frame`'s moves. The cells
 move as today; a shape that changed place is found in the list, one that didn't is drawn where it
-was. Where the terminal lets rows glide, the frame also says what of it scrolled (5.3).
+was. Where the terminal lets rows glide, the frame also says what of it scrolled (5.4).
 
 **Only what changed.** hyq takes damage from two places. Runs say which cells changed, as today.
 Shapes are **not** damaged by runs: hyq keeps a row's old line, not reading it again, when the row's
@@ -449,7 +450,29 @@ list: over what was laid before it, under what comes after it and under the text
   them is not drawn.
 - What an app paints over a drawing is not guessed at (4.1).
 
-### 5.3 What glides
+### 5.3 Free text
+
+A name beside a dot, a number on an axis or in a diagram's box belongs at a place that no cell has.
+`canvas.free_text` takes a point in cells, as fine as wanted, a line, its style, and whether the line
+begins, is centred or ends there. It knows nothing of drawings; `Units::cells` turns a drawing's
+units into such a point.
+
+- **It is always in the cells**, at the place nearest to its own, on every terminal and in both
+  looks. So copy, search, links, the pointer and agents find it as any text.
+- **Where the window draws it** (`TEXT`), those cells are marked, ground and character, and the text
+  stands at its point, in the cell's size, as wide as its columns.
+- **It is drawn only while its cells show exactly it.** Written over or lit up in part, or on a
+  ground that is not its style's, it is the plain cells: what is seen never says something else than
+  what is read. This is worked out anew from the composed screen in each frame, so the app has
+  nothing to say about it; only it paints the text after what it lies on. Cut at the widget's edge or
+  partly under a pop-up, what is left of it is still drawn.
+- **Moving it** rewrites cells only when it comes nearer to another one, and sends its string once:
+  the string is in the store, the record has the point.
+- **Disabled and below a dialog** it has the ink of its cells.
+- **Limits:** 256 bytes a text, 1,024 texts and 32,768 bytes together; what is past them, or has a
+  control character, is plain cells.
+
+### 5.4 What glides
 
 Two things move on the way to their new place where the terminal has the feature `GLIDE`: rows that
 scrolled, and a few marks. In both the app has its new state at once, as everywhere: the cells of
@@ -507,7 +530,7 @@ A record, 40 bytes:
 | at | size | |
 |---|---|---|
 | 0 | 8 | column, row (i16), columns, rows (u16) |
-| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground, 5 stroke, 6 drawing, 8 what scrolls), flags, radius, line width (quarter pixels); docs/PICTURE-PROTOCOL.md A.8 has all of it |
+| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground, 5 stroke, 6 drawing, 7 text, 8 what scrolls), flags, radius, line width (quarter pixels); docs/PICTURE-PROTOCOL.md A.8 has all of it |
 | 12 | 4 | inset left, top, right, bottom in sixteenths of a cell |
 | 16 | 12 | fill, line colour, encoded as a cell's colour; 4 zero bytes |
 | 28 | 4 | box: the title gap's first column and width; shadow: blur and strength |
@@ -553,5 +576,5 @@ Each step is of use alone and leaves both looks working.
    two; what is new is only how the parts module draws a switch's and a tab's state, and the icons.
 3. `ShapeLook` in the theme files, tuning on the real screen.
 
-Not in any step: pixel layout, free text, movement between cells. The hover fade is the one thing
+Not in any step: pixel layout, movement between cells. The hover fade is the one thing
 the window animates.

@@ -471,14 +471,14 @@ impl Guess<'_> {
     }
 
     /// Whether no part the widget named is at `area`, other than a box around it, and no
-    /// drawing.
+    /// drawing or free text.
     fn free(&self, area: Rect) -> bool {
         let at = self.on_screen(area);
         self.list[..self.named].iter().all(|shape| {
             let own = shape.area;
             shape.kind == Kind::Ground
                 || own.intersect(at).is_empty()
-                || shape.kind != Kind::Drawing
+                || !matches!(shape.kind, Kind::Drawing | Kind::Text)
                     && own.h >= 3
                     && (at.x > own.x && at.right() < own.right())
                     && (at.y > own.y && at.bottom() < own.bottom())

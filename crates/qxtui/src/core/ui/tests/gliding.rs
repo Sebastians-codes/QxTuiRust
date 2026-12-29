@@ -395,6 +395,57 @@ impl Widget<Quiet> for Switches {
     }
 }
 
+/// Strips of two tabs three rows apart, by turns the first and the second one in front.
+struct Strips(i32);
+
+impl Styled for Strips {}
+
+impl Widget<Quiet> for Strips {
+    type Event = ();
+
+    fn paint(&mut self, cx: &View<'_, Quiet>, canvas: &mut Canvas<'_>) {
+        let (text, ground) = (cx.theme().text, cx.theme().panel_bg);
+        let Size { w, h } = canvas.size();
+        canvas.scrolls(Rect::new(0, 0, w, h), self.0);
+        canvas.fill(Color::DEFAULT);
+        for y in 0..h {
+            let row = self.0 + y;
+            for tab in (0..2).filter(|_| row % 3 == 0) {
+                let state = PartState { current: row % 2 == tab, ..PartState::default() };
+                canvas.part(Part::Tab(ground), Rect::new(1 + tab * 8, y, 7, 1), state);
+                canvas.text(2 + tab * 8, y, "a tab", TextStyle { fg: text, ..Default::default() });
+            }
+        }
+    }
+}
+
+#[test]
+fn a_front_tab_that_scrolls_to_where_another_was_keeps_its_own_mark() {
+    let mut desk = Desk::new(true);
+    let page = desk.ui.root(Strips(0));
+    desk.turn();
+    let known = |desk: &Desk| -> Vec<(i32, Kind, u16)> {
+        let top = desk.scrolled()[0].offset;
+        desk.marks().iter().map(|s| (s.area.y + top, s.kind, s.key)).collect()
+    };
+    let (mut was, mut stayed) = (known(&desk), 0);
+    for step in 0..8 {
+        desk.ui.get_mut(page).unwrap().0 += if step < 4 { 3 } else { -3 };
+        desk.ui.invalidate(page);
+        desk.turn();
+        let now = known(&desk);
+        for &(row, kind, key) in &now {
+            let before = was.iter().find(|(_, of, old)| (*of, *old) == (kind, key));
+            assert!(before.is_none_or(|b| b.0 == row), "step {step}: {was:?}, now {now:?}");
+            let there = was.iter().any(|b| (b.0, b.1) == (row, kind));
+            assert_eq!(before.is_some(), there, "step {step}: {was:?}, now {now:?}");
+            stayed += usize::from(there);
+        }
+        was = now;
+    }
+    assert!(stayed > 8, "{stayed}");
+}
+
 /// Moves the rows of a page with `scroll` and sees that the knob of each switch there has a key
 /// that no other had the frame before, and keeps it while it is in view.
 fn knobs_stay_with_their_rows(desk: &mut Desk, mut scroll: impl FnMut(&mut Desk, usize)) {

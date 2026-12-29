@@ -3,7 +3,7 @@
 //! and nothing else, but for four: the row of a focused tree or of a field's suggestions has a
 //! rim there instead of being a solid bar of the accent; the selected tab is not underlined, it
 //! has a bar of its own; the cells a drawn shadow reaches are not shaded; and a drawing's braille
-//! is blank where the terminal draws it.
+//! is blank where the terminal draws it. A free text is in the same cells in both.
 
 use std::fmt::Debug;
 
@@ -60,6 +60,7 @@ impl Side {
         ui.shapes.assumed = shaped;
         // as high as in braille, so that the pointer is at the same place in both
         ui.shapes.assumed_sharp = shaped.then(|| ui.units().row);
+        ui.shapes.assumed_texts = shaped;
         // a spinner stands still and a toast stays
         ui.set_clock(Clock::Virtual(Duration::ZERO));
         let root = ui.root(Container::column());
@@ -292,10 +293,12 @@ fn take(side: &mut Side, step: &Step) {
 }
 
 /// One script; answers how many shapes there were and how many of them drawings, how many
-/// messages and how many of them a drawing's, and how often what was kept was compared with a
-/// fresh paint.
-fn play(seed: u64) -> [usize; 7] {
-    let (mut shapes, mut drawn, mut compared, mut scrolled, mut marks) = (0, 0, 0, 0, 0);
+/// messages and how many of them a drawing's, how often what was kept was compared with a fresh
+/// paint, how many free texts were drawn and how many were left to their cells, and how many areas
+/// scrolled and marks glided.
+fn play(seed: u64) -> [usize; 9] {
+    let (mut shapes, mut drawn, mut compared, mut texts) = (0, 0, 0, [0; 2]);
+    let (mut scrolled, mut marks) = (0, 0);
     let mut rng = Rng(seed);
     let (mut plain, mut shaped) = (Side::new(false), Side::new(true));
     let mut gliding = Side::gliding();
@@ -376,6 +379,9 @@ fn play(seed: u64) -> [usize; 7] {
         let list = shaped.ui.screen().shapes();
         shapes += list.len();
         drawn += list.iter().filter(|s| s.kind == Kind::Drawing).count();
+        for text in list.iter().filter(|s| s.kind == Kind::Text) {
+            texts[usize::from(text.text.plain)] += 1;
+        }
         // not at every step, so that what a partial repaint leaves behind has time to show
         if rng.one_in(4) {
             // a button let go where the pointer was never seen to move leaves a widget with
@@ -407,23 +413,24 @@ fn play(seed: u64) -> [usize; 7] {
     }
     let seen = &shaped.app.0;
     let pointed = seen.iter().filter(|message| message.starts_with('[')).count();
-    [shapes, drawn, seen.len(), pointed, compared, scrolled, marks]
+    [shapes, drawn, seen.len(), pointed, compared, texts[0], texts[1], scrolled, marks]
 }
 
 #[test]
 fn both_looks_show_and_do_the_same() {
-    let mut all = [0; 7];
+    let mut all = [0; 9];
     for seed in 0..150 {
         let counts = play(seed);
         all = std::array::from_fn(|at| all[at] + counts[at]);
     }
-    let [shapes, drawn, seen, pointed, compared, scrolled, marks] = all;
+    let [shapes, drawn, seen, pointed, compared, free, plain, scrolled, marks] = all;
     // the script reaches what it is there to reach
     assert!(
         shapes > 50_000 && drawn > 5_000 && seen - pointed > 20 && pointed > 100 && compared > 500,
         "{shapes} shapes, {drawn} drawings, {seen} messages, {pointed} of a drawing, \
          {compared} compared"
     );
+    assert!(free > 2_000 && plain > 100, "{free} free texts and {plain} in cells alone");
     assert!(scrolled > 1_000 && marks > 1_000, "{scrolled} scrolled areas, {marks} marks");
 }
 
