@@ -333,12 +333,12 @@ impl<A: App> Widget<A> for Modal<A> {
         }
         let b = self.box_in(cx, screen);
         card(canvas, b, &self.title, border);
-        let ink = Color::palette(232);
+        let ink = canvas.ink_on(accent);
         let original = cx.original_look();
         let hover_chip = self.hover_chip.filter(|_| original || cx.hovered());
         // a backdrop of none hears nothing of a pointer that has left the box
         let close = if original || (self.hover_close && cx.hovered()) {
-            TextStyle { fg: ink, bg: danger, bold: true }
+            TextStyle { fg: canvas.ink_on(danger), bg: danger, bold: true }
         } else {
             TextStyle { fg: dim, ..TextStyle::default() }
         };
@@ -358,7 +358,7 @@ impl<A: App> Widget<A> for Modal<A> {
             // one button stands out, the others wait quietly
             let filled = original || i == main;
             let (fg, bg) = match () {
-                _ if hover_chip == Some(i) => (ink, title),
+                _ if hover_chip == Some(i) => (canvas.ink_on(title), title),
                 _ if filled => (ink, accent),
                 _ => (text, faint),
             };

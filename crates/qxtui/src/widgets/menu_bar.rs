@@ -409,7 +409,7 @@ impl<A: App> Widget<A> for MenuBar<A> {
         canvas.fill_rect(Rect::new(0, 0, width, cx.rect().h), bar);
         for (i, menu) in self.menus.iter().enumerate() {
             let (open, hot) = (self.open == Some(i), self.hover == Some(i));
-            let ink = Color::palette(232);
+            let ink = canvas.ink_on(accent);
             let (fg, bg) = if menu.tag {
                 // the accent always, in full while hovered or open
                 let plain = !open && !hot && accent.is_rgb() && bar.is_rgb();

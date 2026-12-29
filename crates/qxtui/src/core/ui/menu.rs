@@ -426,9 +426,13 @@ impl<A: App> Widget<A> for ContextMenu<A> {
             // the row a submenu opened from stays lit while the submenu is open
             let open = self.child.is_some_and(|(_, at)| at == i);
             let current = self.selectable && (i == self.cursor || open) && item.enabled;
-            let colors = cx.theme().row_colors(current, if item.enabled { text } else { faint });
+            let mut colors =
+                cx.theme().row_colors(current, if item.enabled { text } else { faint });
             // the whole row is the fill, not just its label and its hint
             let fill = current && !colors.bar;
+            if fill {
+                colors.fg = canvas.ink_on(colors.bg);
+            }
             if current {
                 let state = PartState { current, focus: true, ..PartState::default() };
                 canvas.part(Part::Row(colors.bg), across, state);
@@ -456,7 +460,7 @@ impl<A: App> Widget<A> for ContextMenu<A> {
             let at = b.right() - 2 - key_hints::columns(&hint, cx.theme().key_hints);
             if at > b.x + 1 + width::of_text(&item.label) {
                 let colors = HintColors {
-                    fg: if fill { Color::palette(232) } else { dim },
+                    fg: if fill { colors.fg } else { dim },
                     bg: colors.bg,
                     cap_bg: key_hints::cap_color(text, colors.bg, fill),
                 };

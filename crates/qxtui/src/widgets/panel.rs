@@ -300,7 +300,7 @@ impl<A: App> Widget<A> for Panel {
         let (fold, open) = self.direction.arrows();
         let (width, height) = (canvas.width(), canvas.height());
         let chip_bg = if self.chip_hot { theme.title } else { theme.accent };
-        let chip = TextStyle { fg: Color::palette(232), bg: chip_bg, bold: true };
+        let chip = TextStyle { fg: canvas.ink_on(chip_bg), bg: chip_bg, bold: true };
         // the arrows are drawn, where there is a graphical look
         let arrow = |canvas: &mut Canvas<'_>, x, mark, ink, ground| {
             if let Some(sign) = Sign::of(mark) {
