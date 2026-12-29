@@ -213,6 +213,22 @@ fn of_a_list_in_a_list_the_outer_one_glides() {
 }
 
 #[test]
+fn rows_glide_only_while_no_other_widget_lies_over_them() {
+    let mut desk = Desk::new(true);
+    let root = desk.ui.root(Container::column());
+    let rows = desk.ui.add(root, Long { top: 4, says: true }.height(5));
+    let after = desk.ui.add(root, Label::new("maybe over the rows").height(1));
+    // a gap below zero lays the next one over the last rows
+    for (gap, free) in [(-1, false), (0, true), (-3, false), (1, true)] {
+        desk.ui.style_mut(root).unwrap().gap = gap;
+        desk.turn();
+        let (list, label) = (desk.ui.rect(rows), desk.ui.rect(after));
+        assert_eq!(list.intersect(label).is_empty(), free, "{list:?} {label:?}");
+        assert_eq!(desk.scrolled().len(), usize::from(free), "{list:?} {label:?}");
+    }
+}
+
+#[test]
 fn an_area_that_is_cut_at_the_top_says_the_row_that_is_seen_first() {
     let whole =
         Scrolled { area: Rect::new(2, 1, 10, 8), key: 3, offset: 40, ..Scrolled::default() };
