@@ -1,0 +1,319 @@
+# Two looks of one app
+
+Where the terminal has Zemes, a QxTui app is drawn with rounded boxes, thin borders and soft
+shadows; everywhere else it is the text interface it is today. The app is the same. This is a
+design; nothing of it is built. What is a guess is marked **guess**.
+
+## For the user to decide
+
+1. **On by default where the terminal can?** Recommended: yes, with `allow_shapes(false)` for an
+   app and a setting in hyq to turn it off.
+2. **How strong a look?** Recommended: as in the picture: small radii, one soft shadow under
+   pop-ups, no gradients, the theme's own colours. The gain is modest, because nothing moves off
+   the cell grid: buttons, fields, rows, pills and pop-ups get better, running text does not.
+3. **May a theme set the graphical look (radius, shadow, control ground)?** Recommended: yes, all
+   with defaults derived from the colours it has, so no theme has to change.
+
+Pictures: `demo-both.png` (today above, shapes below, same content), in
+`~/.cache/hyq/scratch/qxtui/worker3/gfx1/`, drawn by a script, not by any of the code. It shows the
+end of the table in §4 (chevrons and pills too), not the first step.
+
+## 0. The rule: both looks behave the same
+
+Whole cells, one layout, the same keys, mouse and text. A shape changes how cells look, never where
+a widget is, what hits it, or what can be selected. No pixel coordinates, no text sizes, no motion
+between cells. This is decided. Hover counts at once in both looks; only its fading out (§5.1) is
+the graphical look's own.
+
+**The test** (`both_looks`, in qxtui, headless): one script of keys, mouse, pastes and resizes is
+run on two apps, shapes off and on. After every step: the cell buffers are equal once bits 26 and
+27 of the second plane (§6) are masked off (and a cell's bit 31 with them where nothing else is
+left in that plane); cursor and focused widget are equal; every widget has
+the same rect; a hit at every cell finds the same widget; the same messages came out. It runs over
+the demo and over one screen with every widget, as `every_way` does for pictures. Parity with C#
+is untouched: shapes are off there.
+
+## 1. Who makes the pixels: the window, from a list of shapes
+
+For a program that draws this way, hyq's window is its compositor.
+
+| hyq's window owns | the app keeps |
+|---|---|
+| stacking cell grounds, shapes, characters, selection and cursor | layout, hit testing, input |
+| clipping to the pane, and the limits of §6 | which widget is hovered, focused, pressed |
+| drawing shadows | the order of the list, so what lies over what |
+| running fades, on its own clock and frames | what fades, to which colour, how long |
+| scaling: cell size, zoom, radius and line width | cutting a shape to its widget's clip; anything that moves by cells |
+
+The app sends, beside the shared cells, a list of shapes in cell units; hyq's window draws them on
+the card. The other way weighed: the library draws images and hyq stacks them as pictures.
+
+| | shapes | images from the library |
+|---|---|---|
+| bytes, demo screen at 900x560 px | list of ~50 x 40 = ~2 KB (**guess** on the count) | up to 900x560x4 = 2.0 MB for a full ground |
+| hover on a button (90x20 px) | 40 bytes and its cells' run | 7.2 KB |
+| dragging a menu 198x140 px with its shadow | ~6 records and runs | ~150 KB a frame, again at each cell |
+| zoom, font change | the window redraws; the app does nothing it doesn't today | the app rasterises everything again, a round trip late |
+| card work | tens of rounded-box quads; hyq has the quad and shadow shaders (`gpui_wgpu/src/shaders.wgsl`) | an upload and a textured quad |
+| app CPU and code | a few records | a rasteriser with anti-aliasing and blur, ours to write (no new dependency) |
+| what an outside program can do | draw bounded, clipped rectangles in its own pane (§6) | the same as pictures today |
+
+Images would let the look be anything without changing hyq. That is their one advantage, and it
+costs memory, a rasteriser and a late frame at every zoom. Shapes.
+
+## 2. Text stays cells
+
+Decided with §0: selectable, hyq's font, fallbacks, links and search as they are. The shape list
+carries no text.
+
+## 3. Whole cells
+
+A shape's rect is in cells. Inside them it may be inset in sixteenths of a cell (a border through
+the middle of its cells is inset 8), and it has corner radius and line width in logical pixels,
+which the window scales. So shapes need no knowledge of the font, and survive zoom.
+
+What this leaves looking poor, and stays so: a panel keeps a whole cell of border and a row of
+title; buttons are one row high, so a radius beyond half a row is not possible and there is no
+vertical padding; a split line takes a full column; spacing is in steps of about 9x20 px.
+
+## 4. Widgets as shapes
+
+A widget paints its cells as now, and adds shapes with `canvas.shape(...)`, which does nothing when
+shapes are off. The cells themselves stay exactly what the TUI would show, characters, colours and
+shadow included. What the window paints follows from two rules.
+
+**Paint order:** the pane's own ground; then the records of the list, in order; then the grounds of
+the unmarked cells whose ground is not the default; then the characters of the cells not marked ch,
+with hyq's selection and cursor as today. So selected text in a field, a hover band, a coloured
+label or an app's own fill inside a box stay on top of that box, and an unmarked default cell lets
+the records show.
+
+**A marked cell** is one a shape stands for: **bg**, its ground is not painted from the cell but
+comes from the list; **ch**, its character is not painted either (only with bg). A shape marks the
+cells of its rect whose ground, when the widget has painted, is the shape's own fill (nothing else:
+a selection inside has another ground and stays unmarked), and the cells its line or border runs
+through (bg and ch). A row's shape that hover has left marks the cells whose ground is what lies
+behind it.
+
+**What lies behind** is in the list too. Before a shape takes cells, the library looks at each: one
+not yet bg-marked and not default has its ground sent as a **ground record** (a flat rect, one for a
+run of one colour) just before the shape. A marked one has its records lower in the list already and
+gets none. `canvas.shape` is called before the widget paints, so it reads what is behind; the marks
+are set when the paint returns. The library keeps the records with the widget's shapes for later
+paints of that widget alone; when the parent repaints, the child reads afresh. That this holds for
+every way a widget is repainted is to be shown by step 1's `every_way` run.
+
+| widget | shapes | cells marked | hover / focus / pressed |
+|---|---|---|---|
+| clickable custom widget, modal chip | rounded fill | bg | the fill's colour, as its cells have it / a ring inside the cells / darker fill |
+| text field | rounded box with border | bg | border brighter / accent border |
+| panel, `canvas.frame` | rounded box through the border cells, gap for the title | bg ch on the border | accent border when focused |
+| panel header chip and lead | rounded fill | bg | as buttons |
+| tree, list rows | rounded fill under the current and the hovered row, accent strip on the current; pill behind a detail | bg (the `▌`: bg ch) | hover fill, fading out; the current row follows focus |
+| split, divider | 1 px line in the cell's middle | bg ch | accent, 2 px, while hovered or dragged |
+| scrollbar | rounded track and thumb, at the braille's quarter-cell steps | bg ch | wider when hovered, inside its column |
+| menu bar, menu | pop-up box, shadow, rounded current row, separator line | bg, ch | current row |
+| tab strip | rounded-top tab for the current one, strip line | bg, bg ch on `▎` | hover ground; × gets a round ground |
+| modal, picker, prompt, finder, settings, key guide | pop-up box, shadow; fields, rows and buttons as above | bg, ch on borders | as their parts |
+| toast, hint, suggestion list | pop-up box, shadow | bg, ch | a toast's role colour as a left strip |
+| check, radio, chevrons (settings, tree, panel) | stay characters in step 1; later `icon` shapes | - / ch | |
+| spinner, label, braille graphs, pictures | none | - | |
+
+**An app's own `paint(canvas)` keeps working**, unchanged. What it draws with `canvas.frame` gets
+the box. What it fills with a non-default ground over its whole rect, on a widget that is
+`clickable` and `focusable` (the demo's `Button`), gets the rounded control surface. Box characters
+it writes by hand stay characters. So an app's own drawing may look square next to the rest.
+
+**The theme gains** `shapes: ShapeLook`: radius of a control, panel and pop-up, border width,
+border colour, shadow blur and strength, control ground. Defaults come from the theme's colours.
+(`Theme` is a struct with public fields; one made with `Theme::new` is not affected.)
+
+## 5. Pop-ups, scrolling, clipping, redrawing
+
+**Order.** The list is in paint order: the tree, then each pop-up layer. A pop-up writes into a
+buffer of its own, so what lies behind it is only known where the layers are laid (`lay_over`).
+There, before a layer is copied onto the screen, the library does for it what `canvas.shape` does
+for a widget, with the same rule: for the strip its shadow will reach and the cells its inset box
+leaves open, every cell not bg-marked and not default gets a ground record, appended after all the
+lower layers' records and before this layer's; a cell a lower shape marked gets none, so that
+button's corners stay round under the shadow. It is done again whenever those rows are laid again,
+as the shadow is. Then come the layer's shadow, its box and the rest of its records. A layer's box
+record is always there, also for a pop-up that draws no frame, and hides what is under it; with a
+see-through ground (`overlay = Some(Color::DEFAULT)`) it paints the pane's own ground anew, in
+place of what is below, as the cells do.
+
+**Shadows.** The library shades the cells as today (`darken`, `soft` with its `▌▀▘` in blank
+cells), so both looks have the same cells, and a copy at a takeover or crash still has a shadow. In
+the graphical look the shaded cells are bg-marked (ch too where `soft` put a half block), their
+grounds from before the shading are in the list as above, and the soft shadow shape is drawn over
+them and over lower shapes. Text under a shadow keeps its dimmer colour. A shadow reaches at most
+two columns sideways and one row down (today's reach); hyq cuts it there. On a default ground the
+graphical shadow shows where the TUI's can't.
+
+**One case through.** A text field with a selection, in a modal, over a panel of ground P, the
+modal's shadow across a button (fill B) on that panel. M and F are the modal's and field's grounds, S
+the selection's. The list: (1) ground P under the panel's border cells, (2) the panel's border,
+(3) ground P under the button, (4) the button's box B, (5) ground P for the shadow's
+and strip's cells not marked by 1 to 4, (6) the modal's shadow, (7) the modal's box M, (8) the
+field's box F.
+
+| cell | marks | what paints it, bottom first |
+|---|---|---|
+| panel, out of reach | none | its ground P, its character |
+| panel's border line in the shadow | bg ch | 1, 2, 6 |
+| plain panel cell in the shadow | bg | 5, 6; its character |
+| button's corner in the shadow | bg | 3, 4 (round), 6; its character |
+| modal's border cell | bg ch | 5, 7 |
+| modal, blank inside | bg | 7 |
+| field, not selected | bg | 7, 8; its character |
+| field, selected | none | 7, 8, then ground S; its character |
+
+**A dimmed backdrop** (`Backdrop::Dim`) fades the composed cells, and the library does the same to
+the colours of every record below that layer, grounds included, with the same function. The window
+knows of no dimming.
+
+**Opening, closing, dragging.** Shapes live with the buffer they were painted into, not only with
+their widget. While a pop-up opens, its box and shadow take the revealed rect (a whole small card,
+corners round, where the TUI shows a cut of the content) and the shapes inside are cut to it. A
+closed one folds on as a ghost after its widgets are gone: the ghost takes the list along with the
+buffer and cuts it the same way. A drag's ghost likewise.
+
+**Clipping.** The app cuts a shape to the canvas's clip itself and says which sides were cut, so
+that no corner or border appears at a cut. No clip shape.
+
+**Scrolling.** Shapes are in screen coordinates and are not moved by a `Frame`'s moves. The cells
+move as today; a shape that changed place is found in the list, one that didn't is drawn where it
+was.
+
+**Only what changed.** hyq takes damage from two places. Runs say which cells changed, as today.
+Shapes are **not** damaged by runs: hyq keeps a row's old line, not reading it again, when the row's
+bytes are what they were, run or not (`zemes/board.rs`, `held_at`), so a change of a shape alone (a
+hovered scrollbar widening) would never show. hyq instead compares the new list with the last one,
+by key, and redraws the rect of every record added, removed or changed, old and new, a shadow's
+reach included. The library sends a frame when the list differs even if no cell does. So a focus
+change on a panel copies no cells. hyq's kept picture joins parts whose rows touch into one rect
+(`kept.rs`, `join`), so it redraws the panel's whole rect for a border change, as it does today for
+the border's cells; over a quarter of the window it draws the whole scene. In hyq the shapes of a
+grid are a second instance list in the kept grid (`Grid`), so that the scene keeps its number and
+only the changed parts are drawn (a new scene is drawn whole).
+
+**In the library** each buffer keeps the shapes painted into it, by widget, in lists it reuses, as
+it keeps its cells. Only when a repainted widget's list differs are the lists put together
+again and written.
+
+**Speed.** Shapes off: one test of a flag in `shape`, `frame` and `fill`, nothing else. A quiet
+frame: nothing painted, no frame sent, nothing allocated, as now. A frame with shapes writes the
+list (a few KB) beside its cells. Budgets to hold, measured in step 1: no `bench` scene slower with
+shapes off; hover and typing within 5 % of today's shared cells with them on (**guess** that this is
+met), and hyq's time for a one-cell change still about 0.9 ms (PICTURES.md §7).
+
+### 5.1 Hover: on at once, a short fade out
+
+Entering shows the hover look at once. Leaving fades it over about 100 ms (`ShapeLook`, 0: none).
+The window runs the fade; the app sends one frame and then does nothing.
+
+**The message** is that frame's record for the shape: its new colour and `fade` in milliseconds,
+"go to this in this time". It is not a message of its own, so that it arrives with the cells and
+cannot be lost with a passed-over frame.
+
+- The window knows a shape again by its **key**, a number unique in the whole list, which the library
+  hands out to each shape and keeps across frames (two shapes may have the same kind and place: the hovered row and the
+  current one), and by its kind. A shape whose rect changed does not fade. A fade starts when a record's colour or
+  alpha differs from the one it is going to, and has `fade` > 0; with 0 it is there at once. A
+  record sent again unchanged leaves a running fade alone.
+- **Cut short**, it goes on from the colour it has: a new fade starts there; `fade` 0 (the mouse is
+  back) jumps to the hover colour.
+- **Text with the box:** the record's flag *text too* makes the window fade the text colour of the
+  cells in the rect, from the colour it shows to the one the cells now have, in step with the box.
+  It needs no data: the window has both. So dark text on a light hover ground never stands on the
+  dark ground. Lines without a colour of their own follow the text.
+- A fade ends at once, at its target, when a character in its rect changes, a move takes its rows,
+  its record is gone, the grid changes size, the pane is hidden or another window takes it over.
+- **Scrolling under a resting mouse fades nothing:** the library gives a `fade` only when hover
+  left because the mouse moved. When content moved instead, it says 0.
+- **A shape that only hover shows** (a row's fill) stays in the list with alpha 0 after it is left.
+  The library drops it at that widget's first paint more than the fade time later. No timer and no
+  frame for it: left in the list, it shows nothing.
+- **Redrawn** is the shape's own rect, once a refresh while the fade runs; after the last step the
+  window asks for no further frame. (hyq's kept picture draws the first small change whole,
+  `kept.rs`; whether a fade starts with one such frame is to be measured.)
+
+A fade is not in the cells: copy, agents and `both_looks` see the target colours from the start,
+and the TUI look has no fade. hyq gets a test with a set clock: colours of box and text at 0, 50
+and 100 ms, and a fade cut short halfway.
+
+## 6. The protocol addition, and falling back
+
+A feature bit `6 SHAPES`, meaningful only with `CELLS`; on when both `Hello`s have it.
+
+- `Buffers` gains two fields at its end: where the shape area lies in a buffer, and how many
+  records it holds (at most 4096).
+- With `SHAPES`, T30 and P17 (a screen looks as the same cells printed) hold for a grid without
+  shapes or marks only; the protocol text says so. The printed screen is the TUI look.
+- The area: a count (4 bytes), 4 zero bytes, then records. It is written between the two writes of
+  the frame's number (P18), and every buffer holds the whole list.
+- Second plane, two new bits (24 and 25 are in use, 26 on are free): **26** a shape stands for this
+  cell's ground, **27** for its character, only ever with 26. A terminal without `SHAPES` ignores them (hyq's decoder
+  reads only the bits it knows, `zemes/screen.rs`). The second plane is read only where the cell's
+  bit 31 is set (A.4), so a marked cell has bit 31 too. **Cost in hyq:** such rows leave `bring`'s
+  fast path for the character-by-character one, and `look` reads 8 more bytes for each marked cell.
+  Step 1 measures it on a screen full of marks; if it shows, hyq gets a fast path for cells whose
+  second plane holds marks only. Marks in the cells are kept over marks in the list because a pop-up
+  that overwrites cells then removes the marks under it by itself.
+
+A record, 40 bytes (**proposed**):
+
+| at | size | |
+|---|---|---|
+| 0 | 8 | column, row (i16), columns, rows (u16) |
+| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground), flags (cut sides, one side's strip), radius, line width (quarter pixels) |
+| 12 | 4 | inset left, top, right, bottom in sixteenths of a cell |
+| 16 | 12 | fill, line colour, encoded as a cell's colour; 4 zero bytes |
+| 28 | 4 | box: the title gap's first column and width; shadow: blur and strength |
+| 32 | 8 | fade in ms (u16), fill alpha, line alpha, 1: text too, 1 zero byte, key (u16) |
+
+**Limits**, so that a program can do no more than with text: the terminal copies the list before it
+looks at it, clamps every number, clips every shape to its pane, skips unknown kinds, and stops
+drawing shapes once their summed area is eight times the screen (overdraw). No shader, path,
+pointer or length from outside.
+
+**Falling back** needs no special path, because the cells are the whole TUI screen:
+
+- A terminal without `SHAPES`: the feature is off, `shape` does nothing, no cell is marked.
+- Zemes ends mid-run (`Gone`, hang-up): the app prints its screen (P29); escape codes know nothing
+  of the two bits, so it is the TUI look.
+- Another window takes over, one without shapes: it ignores the bits and the list and shows the
+  TUI look at once. The app stops making shapes at that window's `Hello` and sends the screen
+  whole. A window with shapes taking over gets them with the whole screen of P22.
+- What the terminal copies into its own screen at `Drop` or a crash (T34) is the cells **without
+  their marks**. hyq puts the decoded cells into the pane's own screen (`pane.rs`, `copy_screen`),
+  which has no list: a mark carried along would leave that ground or border unpainted for good. The
+  copy clears the marks. Test: a program with marked cells ends without a last print, and the pane
+  shows every ground and border character.
+
+## 7. Copying, selecting, screenshots, agents
+
+- **Copy, selection, search, links, agents reading a pane**: the cells, unchanged, border
+  characters included. Nothing about them differs between the looks.
+- **Selection highlight** is hyq's and is drawn over shapes and under characters, as over grounds.
+- **Screenshots** of a window or pane show the graphical look, as they show pictures.
+- **hyq's drawn-text tests** must treat bit 26/27 cells as their characters.
+
+## 8. Order of work
+
+Each step is of use alone and leaves both looks working.
+
+1. **Trial: one window.** Protocol bit and area; hyq draws box and shadow and runs the hover
+   fade; library has ground records, `canvas.shape`, `canvas.frame`, the menu, the text field, the clickable surface
+   and a list's rows. A small demo with a list, some buttons, a panel, a field and a pop-up, to
+   feel the hover. Measured: bytes a frame, hyq's time for a hover and
+   for opening the pop-up against shared cells, the copy of rows full of marks, a quiet frame's
+   allocations. `both_looks` comes
+   with this step. The user looks at it.
+2. The tree's pills and strip, split and divider lines, scrollbar.
+3. Tabs, menu bar, modal, picker, prompt, finder, settings, key guide, toasts, hints.
+4. `ShapeLook` in the themes, tuning on the real screen.
+5. Icons for chevrons, checks and radios.
+
+Not in any step: pixel layout, free text, movement between cells. The hover fade is the one thing
+the window animates.
