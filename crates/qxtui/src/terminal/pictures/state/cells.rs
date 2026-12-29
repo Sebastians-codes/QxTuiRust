@@ -160,8 +160,9 @@ pub struct Cells {
     off: bool,
     /// The terminal said hello and takes them.
     offered: bool,
-    /// The one frames go to draws shapes.
+    /// The one frames go to draws shapes, and lets rows and shapes glide.
     shapes: bool,
+    glides: bool,
     over: Over,
     /// The last one asked for, on any connection.
     generation: u32,
@@ -269,6 +270,18 @@ impl State {
         if self.is_link(session) && std::mem::replace(&mut self.cells.shapes, drawn) != drawn {
             self.look_at_cells();
         }
+    }
+
+    /// Whether it lets rows and shapes glide too.
+    pub fn cells_glides(&mut self, session: u32, glides: bool) {
+        if self.is_link(session) && std::mem::replace(&mut self.cells.glides, glides) != glides {
+            self.look_at_cells();
+        }
+    }
+
+    /// Whether what goes out from here on goes to a terminal that lets rows and shapes glide.
+    pub fn cells_glide(&self) -> bool {
+        self.cells.glides && self.cells_draw_shapes()
     }
 
     /// Whether what goes out from here on goes to a terminal that draws shapes.

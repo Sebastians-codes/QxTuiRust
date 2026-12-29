@@ -514,7 +514,7 @@ impl Guess<'_> {
             self.list.push(Shape { fill_alpha: 255, ..ground });
         }
         let state = PartState { disabled: self.known.state.disabled, ..state };
-        parts::shapes(part, at, state, self.theme, self.known.under.terminal, |mut shape| {
+        parts::lay(part, at, state, self.theme, self.known.under, |mut shape| {
             with(&mut shape);
             self.list.extend(shape.clipped(shown));
         });

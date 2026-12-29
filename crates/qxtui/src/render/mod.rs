@@ -37,4 +37,4 @@ pub use lines::{CHARACTER, GROUND};
 pub use pacer::FramePacer;
 pub use renderer::{RenderResult, Renderer, write_lines};
 pub use ring_history::RingHistory;
-pub use shapes::{Cut, Kind, Shape};
+pub use shapes::{Cut, Kind, Scrolled, Shape};

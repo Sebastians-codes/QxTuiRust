@@ -6,7 +6,7 @@ use crate::render::{CHARACTER, GROUND};
 fn painted(w: i32, h: i32, paint: impl FnOnce(&mut Canvas<'_>)) -> CellBuffer {
     let mut b = CellBuffer::new(w, h);
     let all = Rect::new(0, 0, w, h);
-    paint(&mut Canvas::new(&mut b, all, all, &Theme::NIGHT, &mut None));
+    paint(&mut Canvas::new(&mut b, all, all, &Theme::NIGHT));
     b
 }
 
@@ -46,8 +46,7 @@ fn a_canvas_counts_from_the_widget_and_keeps_to_it() {
     let theme = Theme::NIGHT;
     let mut b = CellBuffer::new(20, 4);
     let widget = Rect::new(4, 1, 12, 2);
-    let mut hint = None;
-    let mut c = Canvas::new(&mut b, widget, widget, &theme, &mut hint);
+    let mut c = Canvas::new(&mut b, widget, widget, &theme);
     c.fill(Color::DEFAULT);
     let dim = TextStyle { fg: c.color(ThemeRole::Dim), ..TextStyle::default() };
     c.text(0, 0, "level", dim);
@@ -68,8 +67,7 @@ fn a_widget_half_off_screen_paints_what_shows() {
     let mut b = CellBuffer::new(6, 3);
     let widget = Rect::new(-3, -1, 8, 3);
     let theme = Theme::NIGHT;
-    let mut hint = None;
-    let mut c = Canvas::new(&mut b, widget, widget, &theme, &mut hint);
+    let mut c = Canvas::new(&mut b, widget, widget, &theme);
     c.text(0, 1, "abcdefgh", TextStyle::default());
     c.style(0, 1, 100, Style::UNDERLINE);
     c.style(0, 0, i32::MAX, Style::UNDERLINE);
@@ -84,10 +82,11 @@ fn a_canvas_within_the_canvas_scrolls_the_whole_widget() {
     let mut b = CellBuffer::new(20, 5);
     let widget = Rect::new(4, 1, 12, 3);
     let theme = Theme::NIGHT;
-    let mut hint = None;
-    let mut c = Canvas::new(&mut b, widget, widget, &theme, &mut hint);
-    c.clipped(Rect::new(1, 1, 5, 1)).scroll_hint(2);
-    assert_eq!(hint, Some((widget, 2)));
+    let mut said = Vec::new();
+    let mut c = Canvas::new(&mut b, widget, widget, &theme).with_scrolls(&mut said);
+    c.clipped(Rect::new(1, 1, 5, 1)).scrolls(Rect::new(0, 0, 12, 3), 2);
+    let visible = Rect::new(5, 2, 5, 1);
+    assert_eq!(said, [Said { area: widget, visible, offset: 2 }]);
 }
 
 #[test]
@@ -99,8 +98,7 @@ fn a_shape_lies_on_the_grounds_behind_it_and_keeps_them_when_painted_alone() {
     let widget = Rect::new(2, 1, 6, 3);
     let button = Shape { area: Rect::new(0, 0, 6, 3), fill: red, ..Shape::default() };
     let mut paint = |list: &mut Vec<Shape>, before: Option<&[Shape]>| {
-        let mut hint = None;
-        let mut c = Canvas::new(&mut b, widget, widget, &theme, &mut hint).with_shapes(
+        let mut c = Canvas::new(&mut b, widget, widget, &theme).with_shapes(
             list,
             before,
             Default::default(),
@@ -150,11 +148,7 @@ fn text_on_a_dark_fill_is_white_only_where_shapes_are_drawn() {
 fn shaped(b: &mut CellBuffer, theme: &Theme, paint: impl FnOnce(&mut Canvas<'_>)) -> Vec<Shape> {
     let all = Rect::new(0, 0, b.width(), b.height());
     let mut list = Vec::new();
-    paint(&mut Canvas::new(b, all, all, theme, &mut None).with_shapes(
-        &mut list,
-        None,
-        Default::default(),
-    ));
+    paint(&mut Canvas::new(b, all, all, theme).with_shapes(&mut list, None, Default::default()));
     b.shapes_mut().clone_from(&list);
     b.mark_all_dirty();
     b.mark_shapes();
@@ -229,9 +223,8 @@ fn a_panel_on_the_terminals_own_ground_takes_its_colours_from_what_that_looks_li
     let mut b = CellBuffer::new(20, 6);
     let mut list = Vec::new();
     let all = Rect::new(0, 0, 20, 6);
-    let mut hint = None;
     let under = Under { terminal, ..Under::default() };
-    Canvas::new(&mut b, all, all, &theme, &mut hint).with_shapes(&mut list, None, under).frame(
+    Canvas::new(&mut b, all, all, &theme).with_shapes(&mut list, None, under).frame(
         all,
         &BoxStyle::ROUNDED,
         None,
@@ -601,9 +594,8 @@ fn a_small_part_needs_the_pages_ground_under_it_only_where_something_else_is() {
     let ground = Color::DEFAULT;
     let mut paint = |part, on: Option<Part>, before: Option<&[Shape]>| {
         let mut list = Vec::new();
-        let mut hint = None;
         let mut canvas =
-            Canvas::new(&mut b, all, all, &theme, &mut hint).with_shapes(&mut list, before, under);
+            Canvas::new(&mut b, all, all, &theme).with_shapes(&mut list, before, under);
         on.into_iter().for_each(|on| canvas.part(on, all, PartState::default()));
         canvas.part(part, Rect::new(1, 0, 1, 1), PartState::default());
         list
@@ -665,8 +657,8 @@ fn quiet_text_is_dim_where_the_raised_ground_has_come_up_to_its_colour() {
     let mut b = CellBuffer::new(4, 1);
     let all = Rect::new(0, 0, 4, 1);
     let mut ink = |terminal: Option<Color>, theme: &Theme| {
-        let (mut list, mut hint) = (Vec::new(), None);
-        let canvas = Canvas::new(&mut b, all, all, theme, &mut hint);
+        let mut list = Vec::new();
+        let canvas = Canvas::new(&mut b, all, all, theme);
         match terminal {
             Some(terminal) => {
                 let under = Under { terminal, ..Under::default() };
@@ -693,8 +685,7 @@ fn the_current_row_of_a_list_is_marked_the_same_in_every_theme_where_shapes_are_
     let theme = Theme { current_row: RowMark::Fill, ..Theme::very_vague() };
     let mut b = CellBuffer::new(4, 1);
     let all = Rect::new(0, 0, 4, 1);
-    let mut hint = None;
-    let plain = Canvas::new(&mut b, all, all, &theme, &mut hint);
+    let plain = Canvas::new(&mut b, all, all, &theme);
     assert_eq!(plain.row_colors(true, theme.text), theme.row_colors(true, theme.text));
     let mut list = Vec::new();
     let drawn = plain.with_shapes(&mut list, None, Under::default());

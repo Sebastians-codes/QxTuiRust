@@ -1,6 +1,7 @@
 //! The parts the graphical look is made of: a widget names one, where it is and what state it
 //! is in, and how it becomes shapes is decided here and nowhere else.
 
+use super::Under;
 use crate::core::theme::{Theme, ThemeRole};
 use crate::render::{Kind, Shape};
 use crate::{Color, Rect};
@@ -252,6 +253,55 @@ pub(crate) fn edge(theme: &Theme, terminal: Color) -> Color {
 pub(crate) fn popup_ground(theme: &Theme, terminal: Color) -> Option<(Color, Color)> {
     let own = theme.panel_bg.is_default() && terminal.is_rgb();
     own.then(|| (theme.overlay_ground(), terminal.lifted(theme.shapes.lift.popup)))
+}
+
+/// Appends the shapes of `part` at `area` for the terminal that `under` tells of. Where that
+/// lets glide what changes its place, the mark of the current one of several and the knob of a
+/// switch are there once, over what each of them has at rest, and go from place to place.
+pub(super) fn lay(
+    part: Part,
+    area: Rect,
+    state: PartState,
+    theme: &Theme,
+    under: Under,
+    mut push: impl FnMut(Shape),
+) {
+    let terminal = under.terminal;
+    // it is known again by what stays as it goes: the columns of its list, the row of its tabs,
+    // the track it is on
+    let (mark, a, b) = match part {
+        Part::Row(_) | Part::BareRow(_) => (0, area.x, area.w),
+        Part::Tab(_) => (1, area.y, 0),
+        Part::Mark { sign: Sign::Switch(_), .. } => (2, area.x, area.y),
+        _ => return shapes(part, area, state, theme, terminal, push),
+    };
+    if !under.glides {
+        return shapes(part, area, state, theme, terminal, push);
+    }
+    let place = a.wrapping_mul(31).wrapping_add(b) as u16 & 0x3FF;
+    let (mut nth, mut rested) = (0, false);
+    shapes(part, area, state, theme, terminal, |mut shape| {
+        let shown = match shape.kind {
+            Kind::Shadow => shape.strength > 0,
+            _ => shape.fill_alpha > 0 || shape.line_alpha > 0,
+        };
+        let holds = shape.stands.is_some();
+        // what is only there to fade in
+        if !shown && !holds && shape.blocks.is_none() {
+            return;
+        }
+        let glides = if mark == 2 { !holds } else { state.current };
+        if glides {
+            // the light of the pointer that was on it still goes out
+            if holds && !std::mem::replace(&mut rested, true) {
+                let (fill_alpha, line_alpha) = (0, 0);
+                push(Shape { fill_alpha, line_alpha, stands: None, ..shape });
+            }
+            shape.glides = Some(0x8000 | mark << 13 | place << 3 | nth);
+            nth += 1;
+        }
+        push(shape);
+    });
 }
 
 /// Appends the shapes of `part` at `area`, lowest first.

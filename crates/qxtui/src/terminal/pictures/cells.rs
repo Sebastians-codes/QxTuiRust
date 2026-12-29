@@ -9,7 +9,7 @@ use super::state::cells::{Next, Ring};
 use super::{Pictures, message, monotonic};
 use crate::Size;
 use crate::render::shared::Moved;
-use crate::render::{Caret, CellBuffer, RenderResult, Shape};
+use crate::render::{Caret, CellBuffer, RenderResult, Scrolled, Shape};
 use crate::terminal::Presenter;
 use crate::terminal::pictures::memory::Mapped;
 
@@ -54,8 +54,9 @@ pub struct Screen {
     last: Option<usize>,
     frame: u64,
     caret: Option<Caret>,
-    /// The shapes of the last frame, and which buffers hold them.
+    /// The shapes and the scrolled areas of the last frame, and which buffers hold them.
     shapes: Vec<Shape>,
+    scrolled: Vec<Scrolled>,
     shaped: Vec<bool>,
     leaving: Leaving,
 }
@@ -63,8 +64,9 @@ pub struct Screen {
 impl Screen {
     pub fn new(link: Pictures) -> Self {
         let (ring, stale, last) = (None, Vec::new(), None);
-        let (shapes, shaped, leaving) = (Vec::new(), Vec::new(), Leaving::No);
-        Self { link, ring, stale, last, frame: 0, caret: None, shapes, shaped, leaving }
+        let (shapes, scrolled, shaped) = (Vec::new(), Vec::new(), Vec::new());
+        let (caret, leaving) = (None, Leaving::No);
+        Self { link, ring, stale, last, frame: 0, caret, shapes, scrolled, shaped, leaving }
     }
 
     /// The app is done with the terminal.
@@ -80,6 +82,11 @@ impl Screen {
     /// Whether the terminal draws shapes under what goes to it.
     pub fn draws_shapes(&self) -> bool {
         self.link.0.state().cells_draw_shapes()
+    }
+
+    /// Whether it lets rows that scroll, and shapes, glide to their places.
+    pub fn glides(&self) -> bool {
+        self.link.0.state().cells_glide()
     }
 
     /// What the loop times its next frame by; `waits` says that it has one to make.
@@ -192,9 +199,13 @@ impl Screen {
                 }
             }
         }
-        if ring.sheet.has_shapes() && self.shapes != cells.shapes() {
+        if ring.sheet.has_shapes()
+            && (self.shapes != cells.shapes() || self.scrolled != cells.scrolled())
+        {
             self.shapes.clear();
             self.shapes.extend_from_slice(cells.shapes());
+            self.scrolled.clear();
+            self.scrolled.extend_from_slice(cells.scrolled());
             self.shaped.fill(false);
         }
         // a frame whose shapes the buffer of the last one lacks has something to say
@@ -225,7 +236,7 @@ impl Screen {
             }
         }
         if !std::mem::replace(&mut self.shaped[buffer], true) {
-            ring.sheet.put_shapes(&self.shapes, new.numbers_mut());
+            ring.sheet.put_shapes(&self.shapes, &self.scrolled, new.numbers_mut());
         }
         let old = old.filter(|_| !whole);
         let runs =

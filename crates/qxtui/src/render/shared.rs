@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use super::buffer::is_wide;
-use super::{Cell, CellBuffer, Shape, lines, shapes, width};
+use super::{Cell, CellBuffer, Scrolled, Shape, lines, shapes, width};
 use crate::Size;
 
 /// Most runs told of a row: there is no room for more.
@@ -156,18 +156,19 @@ impl Sheet {
         (count, &shown[self.area + 2..][..count * shapes::WORDS])
     }
 
-    /// Writes the list, or as much of it as there is room for: their count, a number of no
-    /// meaning, and the records.
-    pub fn put_shapes(&self, list: &[Shape], to: &mut [u32]) {
+    /// Writes the list, or as much of it as there is room for: the count, a number of no
+    /// meaning, and the records, the scrolled areas after the shapes.
+    pub fn put_shapes(&self, list: &[Shape], scrolled: &[Scrolled], to: &mut [u32]) {
         if !self.has_shapes() {
             return;
         }
-        let count = list.len().min(self.most);
+        let count = (list.len() + scrolled.len()).min(self.most);
         let area = &mut to[self.area..][..2 + count * shapes::WORDS];
         (area[0], area[1]) = (count as u32, 0);
         let (records, _) = area[2..].as_chunks_mut::<{ shapes::WORDS }>();
-        for (record, shape) in records.iter_mut().zip(list) {
-            *record = shape.words();
+        let words = list.iter().map(Shape::words).chain(scrolled.iter().map(Scrolled::words));
+        for (record, words) in records.iter_mut().zip(words) {
+            *record = words;
         }
     }
 

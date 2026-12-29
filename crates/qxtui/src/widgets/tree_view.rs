@@ -704,7 +704,7 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
         let content = (width - i32::from(self.show_scrollbar)).max(1);
         self.offset = self.offset.clamp(0, self.last_offset(height));
         let scrolled = self.offset != self.painted_offset;
-        canvas.scroll_hint(self.offset - self.painted_offset);
+        canvas.scrolls(Rect::new(0, 0, content, height), self.offset);
         self.painted_offset = self.offset;
         if total == 0
             && let Some(empty) = &self.empty_text

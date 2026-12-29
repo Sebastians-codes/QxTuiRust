@@ -40,7 +40,6 @@ impl App for Plain {
 struct Page {
     top: i32,
     changes: [u32; 32],
-    painted: Option<i32>,
 }
 
 impl Styled for Page {}
@@ -48,12 +47,8 @@ impl Styled for Page {}
 impl Widget<Plain> for Page {
     type Event = ();
 
-    fn paint(&mut self, cx: &View<'_, Plain>, canvas: &mut Canvas<'_>) {
-        if let Some(was) = self.painted.replace(self.top)
-            && cx.intact()
-        {
-            canvas.scroll_hint(self.top - was);
-        }
+    fn paint(&mut self, _cx: &View<'_, Plain>, canvas: &mut Canvas<'_>) {
+        canvas.scrolls(canvas.bounds(), self.top);
         canvas.fill(Color::DEFAULT);
         for y in 0..canvas.height() {
             let line = self.top + y;
@@ -236,7 +231,7 @@ impl Play {
             label
         };
         let labels = (0..LABELS).map(&mut label).collect();
-        let page = ui.add(root, Page { top: 0, changes: [0; 32], painted: None });
+        let page = ui.add(root, Page { top: 0, changes: [0; 32] });
         ui.style_mut(page).unwrap().grow = 1.0;
         let terminal = HeadlessTerminal::new(SCREEN).unwrap();
         let handle = terminal.handle();

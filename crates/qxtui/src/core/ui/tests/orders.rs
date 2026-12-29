@@ -31,7 +31,6 @@ impl App for Plain {
 /// Numbered lines from `top` on; it says when they are the last ones, moved.
 struct Lines {
     top: i32,
-    painted: Option<i32>,
 }
 
 impl Styled for Lines {}
@@ -39,12 +38,8 @@ impl Styled for Lines {}
 impl Widget<Plain> for Lines {
     type Event = ();
 
-    fn paint(&mut self, cx: &View<'_, Plain>, canvas: &mut Canvas<'_>) {
-        if let Some(was) = self.painted.replace(self.top)
-            && cx.intact()
-        {
-            canvas.scroll_hint(self.top - was);
-        }
+    fn paint(&mut self, _cx: &View<'_, Plain>, canvas: &mut Canvas<'_>) {
+        canvas.scrolls(canvas.bounds(), self.top);
         canvas.fill(crate::Color::DEFAULT);
         let style = crate::render::TextStyle {
             fg: crate::Color::palette(3),
@@ -303,7 +298,7 @@ impl Play {
         settings.animate = rng.one_in(3);
         settings.shadows = rng.one_in(3);
         ui.set_overlay_settings(settings);
-        let lines = ui.add(root, Lines { top: 0, painted: None });
+        let lines = ui.add(root, Lines { top: 0 });
         ui.style_mut(lines).unwrap().height = Some(5);
         let room = [30, 300, 4096][rng.below(3) as usize];
         let chunk = [20, 200, 64 * 1024][rng.below(3) as usize];

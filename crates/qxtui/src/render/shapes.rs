@@ -56,6 +56,7 @@ impl Cut {
 const STRIP: u32 = 1 << 4;
 const GRADIENT: u32 = 1 << 5;
 const UPRIGHT: u32 = 1 << 6;
+const GLIDES: u32 = 1 << 7;
 
 /// One record. Lengths across cells are sixteenths of a cell, radius and line width quarters
 /// of a logical pixel, which the terminal scales; so none of it depends on the font.
@@ -91,6 +92,10 @@ pub struct Shape {
     pub text_too: bool,
     /// Says which shape of the list before this one is: unique in a list.
     pub key: u16,
+    /// With a number, the terminal lets it glide to where it is from where the widget's one of
+    /// the same number and kind was, in the time of its fade; without, or in a terminal that
+    /// can't, it is there at once. Numbers from 0x8000 on are those of the library's parts.
+    pub glides: Option<u16>,
     /// The ground of the cells the shape stands for, which the terminal is not sent: cells in
     /// its area that have it are not painted themselves. `None` stands for no cell.
     pub stands: Option<Color>,
@@ -151,6 +156,7 @@ impl Default for Shape {
             fade: 0,
             text_too: false,
             key: 0,
+            glides: None,
             stands: None,
             every: false,
             blocks: None,
@@ -197,9 +203,6 @@ impl Shape {
 
     /// The record as it lies in memory.
     pub fn words(&self) -> [u32; WORDS] {
-        let short = |n: i32| n.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as u16;
-        let long = |n: i32| n.clamp(0, i32::from(u16::MAX)) as u16;
-        let pair = |a: u16, b: u16| u32::from(a) | u32::from(b) << 16;
         let four = |a: u8, b: u8, c: u8, d: u8| u32::from_le_bytes([a, b, c, d]);
         let kind = match self.kind {
             Kind::Box => 1,
@@ -218,6 +221,9 @@ impl Shape {
         if self.kind == Kind::Line && self.area.h > self.area.w {
             flags |= UPRIGHT;
         }
+        if self.glides.is_some() {
+            flags |= GLIDES;
+        }
         let [left, top, right, bottom] = self.inset;
         let [x, y, to_x, to_y] = self.ends.map(|end| end as u16);
         let stroke = self.kind == Kind::Stroke;
@@ -225,9 +231,10 @@ impl Shape {
             Kind::Shadow => four(self.blur, self.strength, 0, 0),
             _ => pair(self.gap.0, self.gap.1),
         };
+        let [at, size] = place(self.area);
         [
-            pair(short(self.area.x), short(self.area.y)),
-            pair(long(self.area.w), long(self.area.h)),
+            at,
+            size,
             four(kind, flags as u8, self.radius, self.line_width),
             if stroke { pair(x, y) } else { four(left, top, right, bottom) },
             self.fill.raw() as u32,
@@ -243,6 +250,53 @@ impl Shape {
             u32::from(self.text_too) | u32::from(self.key) << 16,
         ]
     }
+}
+
+/// A part of the screen that shows rows of something longer: when another row is the first one
+/// there, the terminal lets them glide.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Scrolled {
+    pub area: Rect,
+    /// Says which one of the list before this one is: unique among them.
+    pub key: u16,
+    /// The row that is the first one in the area.
+    pub offset: i32,
+    /// Milliseconds the way takes, about.
+    pub time: u16,
+    /// The rows are there at once.
+    pub at_once: bool,
+}
+
+impl Scrolled {
+    /// The part of it inside `clip`, whose first row is another one when the top is cut off;
+    /// `None` when nothing is left.
+    pub fn clipped(self, clip: Rect) -> Option<Self> {
+        let area = self.area.intersect(clip);
+        let offset = self.offset.saturating_add(area.y.saturating_sub(self.area.y));
+        (!area.is_empty()).then_some(Self { area, offset, ..self })
+    }
+
+    /// The record as it lies in memory.
+    pub fn words(&self) -> [u32; WORDS] {
+        let mut words = [0; WORDS];
+        [words[0], words[1]] = place(self.area);
+        words[2] = 8 | u32::from(self.at_once) << 8;
+        words[3] = self.offset as u32;
+        words[8] = self.time.into();
+        words[9] = u32::from(self.key) << 16;
+        words
+    }
+}
+
+/// Where a record lies: column and row, columns and rows.
+fn place(area: Rect) -> [u32; 2] {
+    let short = |n: i32| n.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as u16;
+    let long = |n: i32| n.clamp(0, i32::from(u16::MAX)) as u16;
+    [pair(short(area.x), short(area.y)), pair(long(area.w), long(area.h))]
+}
+
+fn pair(a: u16, b: u16) -> u32 {
+    u32::from(a) | u32::from(b) << 16
 }
 
 #[cfg(test)]

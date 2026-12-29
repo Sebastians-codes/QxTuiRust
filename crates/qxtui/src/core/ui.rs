@@ -40,6 +40,7 @@ mod time;
 mod tip;
 mod toast;
 mod told;
+mod windows;
 mod work;
 
 pub use drag::{Drag, DragData, DropEffect, Lift};
@@ -211,6 +212,8 @@ struct Slot<A: App> {
     failed: bool,
     /// What it laid under its cells at its last paint.
     shapes: Vec<Shape>,
+    /// What scrolls in it.
+    windows: Vec<windows::Window>,
     /// The one ground there was round its edge before it painted there, and what its last paint
     /// left there.
     behind: Option<Color>,
@@ -238,6 +241,8 @@ pub(crate) struct Store<A: App> {
     pub(crate) looks: Looks,
     /// Where the pointer last was, in cells.
     pub(crate) pointer: Option<crate::Point>,
+    /// Where the button now held down was pressed.
+    held_from: Option<Point>,
     /// [`OverlaySettings::at_top`], for the widgets that place a box.
     pub(crate) overlays_at_top: bool,
     /// [`OverlaySettings::original_look`], likewise.
@@ -493,6 +498,7 @@ impl<A: App> Ui<A> {
                 drag: None,
                 looks: Looks::default(),
                 pointer: None,
+                held_from: None,
                 overlays_at_top: false,
                 original_look: false,
                 shaped: false,
@@ -597,6 +603,7 @@ impl<A: App> Ui<A> {
                 slot.node = layout;
                 slot.resizable = Resizable::No;
                 slot.shapes.clear();
+                slot.windows.clear();
                 index
             }
             None => {
@@ -620,6 +627,7 @@ impl<A: App> Ui<A> {
                     painted_times: 0,
                     failed: false,
                     shapes: Vec::new(),
+                    windows: Vec::new(),
                     behind: None,
                     left: None,
                     memory: None,
@@ -1614,6 +1622,8 @@ impl<A: App> Ui<A> {
             let to = self.store.slots[index as usize].rect;
             self.mark(index as usize);
             if from != to {
+                // it may stand over rows that glide now, or no more
+                self.shapes.changed |= self.shapes.glides;
                 let parent = self.store.slots[index as usize].parent;
                 let above = (parent != NONE).then(|| &self.store.slots[parent as usize].widget);
                 if above.and_then(|w| w.as_deref()).is_some_and(|w| w.flags().paints_by_children) {
@@ -1728,12 +1738,14 @@ impl<A: App> Ui<A> {
             let before = cells.set_clip(clip);
             let ground = ui.store.ground.filter(|_| layer.is_none());
             let theme_ground = ground.map_or(Color::DEFAULT, |role| ui.store.theme.get(role));
-            let mut hint = None;
             let popup = match layer {
                 Some(_) => ui.store.theme.overlay_ground(),
                 None => Color::DEFAULT,
             };
-            let under = Under { terminal: ui.shapes.terminal, theme: theme_ground, popup };
+            let (terminal, glides) = (ui.shapes.terminal, ui.shapes.glides);
+            let under = Under { terminal, theme: theme_ground, popup, glides };
+            let mut said = std::mem::take(&mut ui.shapes.said);
+            said.clear();
             let (old, new, scratch) = ui.shapes.lend(&mut ui.store.slots[i].shapes);
             // an overlay with the original look lays no shapes
             let guesses = ui.store.shaped && !(layer.is_some() && ui.store.original_look);
@@ -1750,8 +1762,9 @@ impl<A: App> Ui<A> {
                     slot.behind = if own { slot.behind } else { rim.ground };
                 }
             }
-            let mut canvas = Canvas::new(cells, rect, clip, &ui.store.theme, &mut hint)
-                .with_pictures(ui.gallery.brush());
+            let mut canvas = Canvas::new(cells, rect, clip, &ui.store.theme)
+                .with_pictures(ui.gallery.brush())
+                .with_scrolls(&mut said);
             if ui.store.shaped {
                 canvas = canvas.with_shapes(new, known.then_some(old), under);
             }
@@ -1805,10 +1818,13 @@ impl<A: App> Ui<A> {
             let slot = &mut ui.store.slots[i];
             slot.memory = memory;
             ui.shapes.keep(&mut slot.shapes);
+            ui.shapes.said = said;
+            let time = ui.store.theme.shapes.glide;
+            let moved = ui.shapes.keep_windows(&mut slot.windows, rect, ui.store.held_from, time);
             cells.set_clip(before);
-            // a hint names rows of the screen, which an overlay's cells are not
-            if let (None, Some((rect, delta))) = (layer, hint) {
-                ui.renderer.scroll_hint(rect, delta);
+            // the rows of the screen, which an overlay's cells are not
+            if let (None, Some((rows, up))) = (layer, moved) {
+                ui.renderer.scroll_hint(rows, up);
             }
             if off {
                 dim(cells, area, &ui.store.theme);

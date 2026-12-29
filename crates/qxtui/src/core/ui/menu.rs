@@ -414,6 +414,7 @@ impl<A: App> Widget<A> for ContextMenu<A> {
         if self.scroll + rows < self.items.len() {
             more(canvas, b.bottom() - 1, Sign::ChevronDown, "▾");
         }
+        canvas.scrolls(Rect::new(b.x + 1, b.y + 1, b.w - 2, rows as i32), self.scroll as i32);
         let shown = self.items.iter().enumerate().skip(self.scroll).take(rows);
         for (row, (i, item)) in shown.enumerate() {
             let y = b.y + 1 + row as i32;

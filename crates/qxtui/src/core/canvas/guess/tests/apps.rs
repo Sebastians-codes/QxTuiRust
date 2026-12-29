@@ -163,9 +163,9 @@ fn a_view_with_the_librarys_scrollbar_has_the_look_of_its() {
             let (bar, view) =
                 (Track { top: 2, height: 8 }, Scroll { offset, visible: 10, total: 40 });
             // its cells alone, as one that paints them by hand does: the library's names itself
-            let (mut cells, mut hint) = (CellBuffer::new(1, 10), None);
+            let mut cells = CellBuffer::new(1, 10);
             let all = Rect::new(0, 0, 1, 10);
-            let mut own = Canvas::new(&mut cells, all, all, &theme, &mut hint);
+            let mut own = Canvas::new(&mut cells, all, all, &theme);
             let (thumb, track) = (theme.dim, theme.faint);
             vscroll::draw(&mut own, 0, bar, view, thumb, track, ScrollbarStyle::Braille, REST);
             for y in 2..10 {

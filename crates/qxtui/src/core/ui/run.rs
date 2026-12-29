@@ -98,6 +98,10 @@ impl Host {
         self.screen.draws_shapes()
     }
 
+    pub(super) fn glides(&self) -> bool {
+        self.screen.glides()
+    }
+
     /// Whether [`Host::show`] has something to do though nothing changed.
     pub(super) fn due(&self) -> bool {
         self.screen.due()

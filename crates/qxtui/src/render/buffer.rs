@@ -2,7 +2,7 @@
 
 use super::lines::{self, Lines, More};
 use super::renderer::PARALLEL_CELLS;
-use super::{CHARACTER, Cell, GROUND, Kind, Shape, Style, scan, width};
+use super::{CHARACTER, Cell, GROUND, Kind, Scrolled, Shape, Style, scan, width};
 use crate::{Color, Rect};
 use std::ops::Range;
 
@@ -17,6 +17,8 @@ pub struct CellBuffer {
     pub(super) lines: Lines,
     /// What a terminal with `SHAPES` draws under the cells, in paint order.
     shapes: Vec<Shape>,
+    /// Which parts of it show rows of something longer.
+    scrolled: Vec<Scrolled>,
     row_dirty: Vec<bool>,
     width: i32,
     height: i32,
@@ -49,6 +51,7 @@ impl CellBuffer {
             cells: vec![Cell::EMPTY; width as usize * height as usize],
             lines: Lines::default(),
             shapes: Vec::new(),
+            scrolled: Vec::new(),
             row_dirty: vec![true; height as usize],
             width,
             height,
@@ -75,6 +78,16 @@ impl CellBuffer {
 
     pub fn shapes_mut(&mut self) -> &mut Vec<Shape> {
         &mut self.shapes
+    }
+
+    /// The parts of the screen that show rows of something longer, for a terminal that lets
+    /// them glide.
+    pub fn scrolled(&self) -> &[Scrolled] {
+        &self.scrolled
+    }
+
+    pub fn scrolled_mut(&mut self) -> &mut Vec<Scrolled> {
+        &mut self.scrolled
     }
 
     /// Limits painting to `clip` (cut to the buffer) and answers the clip set before, to put

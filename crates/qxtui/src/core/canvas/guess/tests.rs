@@ -77,8 +77,7 @@ impl Look {
         let behind = rim(&cells, area, Color::DEFAULT).ground;
         let mut list = Vec::new();
         cells.set_clip(area);
-        let mut hint = None;
-        let canvas = Canvas::new(&mut cells, self.rect, area, &self.theme, &mut hint);
+        let canvas = Canvas::new(&mut cells, self.rect, area, &self.theme);
         paint(&mut canvas.with_shapes(&mut list, None, Under::default()));
         let selects = self.selects;
         let known = Known {

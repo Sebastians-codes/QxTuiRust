@@ -19,7 +19,8 @@ pub struct Canvas<'a> {
     rect: Rect,
     clip: Rect,
     theme: &'a Theme,
-    hint: &'a mut Option<(Rect, i32)>,
+    /// Where [`Canvas::scrolls`] leaves what it is told; `None` where nobody asks.
+    said: Option<&'a mut Vec<Said>>,
     /// `None` where there are no pictures.
     brush: Option<Brush<'a>>,
     /// Where the widget's shapes go; `None` where there are none.
@@ -32,15 +33,13 @@ impl<'a> Canvas<'a> {
     /// `rect` is the widget's place in the buffer and `clip` what of it shows, less when a
     /// parent cuts it off. Text keeps to `clip`; the rest is held by the buffer's own clip,
     /// which whoever paints a widget sets to the same.
-    /// What [`Canvas::scroll_hint`] says is left in `hint`, for the renderer.
-    pub fn new(
-        buf: &'a mut CellBuffer,
-        rect: Rect,
-        clip: Rect,
-        theme: &'a Theme,
-        hint: &'a mut Option<(Rect, i32)>,
-    ) -> Self {
-        Self { buf, rect, clip, theme, hint, brush: None, shapes: None, overlaid: false }
+    pub fn new(buf: &'a mut CellBuffer, rect: Rect, clip: Rect, theme: &'a Theme) -> Self {
+        Self { buf, rect, clip, theme, said: None, brush: None, shapes: None, overlaid: false }
+    }
+
+    pub(super) fn with_scrolls(mut self, said: &'a mut Vec<Said>) -> Self {
+        self.said = Some(said);
+        self
     }
 
     /// The canvas of a terminal that draws shapes: they go to `list`. `before` are those of the
@@ -128,7 +127,7 @@ impl<'a> Canvas<'a> {
         {
             list.push(Shape { kind: Kind::Ground, area, fill: ground, ..Shape::default() });
         }
-        parts::shapes(part, at, state, theme, under.terminal, |mut shape| {
+        parts::lay(part, at, state, theme, under, |mut shape| {
             // for the cells as they will be, so that what is laid next knows it
             if shape.stands == Some(Color::DEFAULT) && !under.theme.is_default() {
                 shape.stands = Some(under.theme);
@@ -186,18 +185,23 @@ impl<'a> Canvas<'a> {
     pub fn clipped(&mut self, area: Rect) -> Canvas<'_> {
         let at = Rect::new(self.screen_x(area.x), self.screen_y(area.y), area.w, area.h);
         let clip = self.clip.intersect(at);
-        let (buf, hint) = (&mut *self.buf, &mut *self.hint);
+        let (buf, said) = (&mut *self.buf, self.said.as_deref_mut());
         let brush = self.brush.as_mut().map(Brush::again);
         let shapes = self.shapes.as_mut().map(Laying::again);
         let (rect, theme, overlaid) = (self.rect, self.theme, self.overlaid);
-        Canvas { buf, rect, clip, theme, hint, brush, shapes, overlaid }
+        Canvas { buf, rect, clip, theme, said, brush, shapes, overlaid }
     }
 
-    /// Says that the widget holds what it held at its last paint, moved `delta` rows
-    /// (positive: up), so that the terminal may scroll it rather than be sent it again.
-    pub fn scroll_hint(&mut self, delta: i32) {
-        if delta != 0 {
-            *self.hint = Some((self.rect, delta));
+    /// Says that `area` shows rows of something longer, of which row `offset` is the first one
+    /// there. To be said at every paint, whether they moved or not: where the terminal can, they
+    /// then glide to their new place, and any other shows the same rows at once. In the area is
+    /// only what scrolls, so a header that stays, a frame or a scrollbar lies outside. A widget
+    /// with several such areas names them in the same order each time.
+    pub fn scrolls(&mut self, area: Rect, offset: i32) {
+        let visible = self.visible();
+        let area = Rect::new(self.screen_x(area.x), self.screen_y(area.y), area.w, area.h);
+        if let Some(said) = &mut self.said {
+            said.push(Said { area, visible, offset });
         }
     }
 
@@ -477,13 +481,22 @@ pub(crate) fn lit(theme: &Theme, ground: Color) -> Color {
     }
 }
 
+/// What one [`Canvas::scrolls`] said: the area on the screen, and what may be written there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Said {
+    pub area: Rect,
+    pub visible: Rect,
+    pub offset: i32,
+}
+
 struct Laying<'a> {
     list: &'a mut Vec<Shape>,
     before: Option<&'a [Shape]>,
     under: Under,
 }
 
-/// What the default ground of a cell stands for, under the shapes being laid.
+/// What the shapes being laid come onto: what the default ground of a cell stands for there,
+/// and how the terminal shows them.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Under {
     /// What the terminal's own ground looks like, where it has said.
@@ -494,6 +507,8 @@ pub(super) struct Under {
     /// The ground of the pop-up the widget is in, which has a box of its own under all of them;
     /// [`Color::DEFAULT`]: it is in none.
     pub popup: Color,
+    /// What changes its place glides there.
+    pub glides: bool,
 }
 
 impl Laying<'_> {
