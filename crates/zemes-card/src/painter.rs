@@ -19,8 +19,9 @@ const SAME: (u32, u32) = (vk::QUEUE_FAMILY_IGNORED, vk::QUEUE_FAMILY_IGNORED);
 pub struct Painter {
     ring: Option<Ring>,
     readback: Option<Readback>,
-    /// The cards that showed buffers this one could draw into.
-    good: Vec<Option<u64>>,
+    /// The other cards that showed buffers this one could draw into, `None` among them where a
+    /// terminal didn't say which it has.
+    pub(crate) good: Vec<Option<u64>>,
     /// Breaks a rule on purpose: frames are said to be done while the card is still at them.
     pub early: bool,
     gpu: Arc<Gpu>,
@@ -85,7 +86,10 @@ impl Painter {
         if self.ring.as_ref().is_some_and(|had| had.id == ring.id) {
             return Ok(());
         }
-        if !self.good.contains(&ring.window) {
+        // A driver knows the buffers of its own card. The device to try others on isn't made for
+        // nothing: NVIDIA's holds up the whole program for up to 0.3 s meanwhile.
+        let own = ring.window == Some(self.gpu.found.node);
+        if !own && !self.good.contains(&ring.window) {
             attempt(&self.gpu.found, ring, buffer)?;
             self.good.push(ring.window);
         }
@@ -173,8 +177,8 @@ impl Readback {
     }
 }
 
-/// Draws into a buffer on a device made for this alone: a driver that accepts what it can't
-/// use may lose the device it is used on.
+/// Draws into another card's buffer on a device made for this alone: a driver that accepts what
+/// it can't use may lose the device it is used on.
 fn attempt(card: &Found, ring: &CardRing, buffer: usize) -> Result<(), Fault> {
     let gpu = Arc::new(card.open()?);
     let ring = Ring::take(&gpu, ring)?;

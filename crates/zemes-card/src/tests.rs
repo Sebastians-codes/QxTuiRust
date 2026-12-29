@@ -186,32 +186,61 @@ fn a_frame_read_back_is_the_one_drawn() {
     }
 }
 
-/// Nothing of it reaches the device the program draws with.
+/// A device to try buffers on is made for another card's, and for those of a terminal that doesn't
+/// say which it has: once for each.
 #[test]
-fn buffers_that_are_none_are_refused() {
+fn only_the_buffers_of_another_card_are_tried_first() {
     for card in found() {
         let gpu = Arc::new(card.open().unwrap());
         let mut painter = Painter::new(&gpu);
-        let size = Size::new(640, 360);
-        let (_shown, mut ring) = Window::new(&gpu, &card, size, 1).unwrap();
-        let good = std::mem::take(&mut ring.buffers);
-        // memory that is no card's
-        ring.buffers = (0..2)
-            .map(|_| {
-                let flags = rustix::fs::MemfdFlags::CLOEXEC;
-                let fd = rustix::fs::memfd_create("no-card", flags).unwrap();
-                rustix::fs::ftruncate(&fd, 4 << 20).unwrap();
-                fd
-            })
-            .collect();
-        assert!(painter.take(&ring, 0).is_err(), "{}: a file", card.name);
-        // smaller than they are said to be
-        (ring.buffers, ring.size) = (good, Size::new(640, 3600));
-        assert!(painter.take(&ring, 0).is_err(), "{}: too small", card.name);
-        ring.size = size;
-        painter.take(&ring, 0).unwrap();
-        let scene = Scene::new(&gpu, size).unwrap();
-        let drawn = painter.draw(1, |device, commands, into| scene.draw(1, device, commands, into));
-        assert!(drawn.unwrap().is_none_or(|fence| is_done(&fence, 5)), "{}", card.name);
+        let size = Size::new(64, 32);
+        let (own, other) = (Some(card.node), Some(card.node + 1));
+        let mut shown = Vec::new(); // the buffers belong to it
+        let windows = [own, own, None, other, own, None, other];
+        let tried: [&[Option<u64>]; 7] =
+            [&[], &[], &[None], &[None, other], &[None, other], &[None, other], &[None, other]];
+        for ((id, window), tried) in (1..).zip(windows).zip(tried) {
+            let (keeps, mut ring) = Window::new(&gpu, &card, size, id).unwrap();
+            ring.window = window;
+            painter.take(&ring, 0).unwrap();
+            assert_eq!(painter.good, tried, "{}, ring {id}", card.name);
+            shown.push(keeps);
+        }
+    }
+}
+
+/// The device the program draws with goes on after them, whichever card they are said to be from.
+#[test]
+fn buffers_that_are_none_are_refused() {
+    for card in found() {
+        for window in [Some(card.node), None] {
+            let what = format!("{}, a window on {window:?}", card.name);
+            let gpu = Arc::new(card.open().unwrap());
+            let mut painter = Painter::new(&gpu);
+            let size = Size::new(640, 360);
+            let (_shown, mut ring) = Window::new(&gpu, &card, size, 1).unwrap();
+            ring.window = window;
+            let good = std::mem::take(&mut ring.buffers);
+            // memory that is no card's
+            ring.buffers = (0..2)
+                .map(|_| {
+                    let flags = rustix::fs::MemfdFlags::CLOEXEC;
+                    let fd = rustix::fs::memfd_create("no-card", flags).unwrap();
+                    rustix::fs::ftruncate(&fd, 4 << 20).unwrap();
+                    fd
+                })
+                .collect();
+            assert!(painter.take(&ring, 0).is_err(), "{what}: a file");
+            // smaller than they are said to be
+            (ring.buffers, ring.size) = (good, Size::new(640, 3600));
+            assert!(painter.take(&ring, 0).is_err(), "{what}: too small");
+            assert_eq!(painter.good, [], "{what}: known as good");
+            ring.size = size;
+            painter.take(&ring, 0).expect(&what);
+            let scene = Scene::new(&gpu, size).unwrap();
+            let drawn =
+                painter.draw(1, |device, commands, into| scene.draw(1, device, commands, into));
+            assert!(drawn.unwrap().is_none_or(|fence| is_done(&fence, 5)), "{what}");
+        }
     }
 }
