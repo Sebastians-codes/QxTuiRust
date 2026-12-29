@@ -933,6 +933,8 @@ finer, and in its turn in the list: over the records before it and under those a
 the same frame as everything else in the list, so it keeps its place beside a drawing's point. A
 program that cuts the rectangle at its left or top takes the cells cut away off x and y, as for a
 drawing.
+Every character is as wide as the cells it takes on the grid, a wide one two, so a text is exactly
+its columns wide: the program centres it and looks for overlaps without asking.
 
 **Limits.** The terminal copies the record and then the string before it looks at them. It skips a
 record whose x or y is not finite, or whose text is empty, longer than 256 bytes, not UTF-8 or has a
