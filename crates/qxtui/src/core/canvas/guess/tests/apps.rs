@@ -152,7 +152,7 @@ fn a_folded_panels_rail_is_a_line() {
 }
 
 #[test]
-fn a_view_with_the_librarys_scrollbar_has_a_track_and_a_thumb() {
+fn a_view_with_the_librarys_scrollbar_has_the_look_of_its() {
     let theme = Theme::very_vague();
     for offset in 0..=30 {
         let mut look = Look::new(30, 10);
@@ -173,11 +173,19 @@ fn a_view_with_the_librarys_scrollbar_has_a_track_and_a_thumb() {
                 c.text(29, y, cell.ch().encode_utf8(&mut [0; 4]), ink(cell.fg, PANEL));
             }
         });
-        let kinds: Vec<Kind> = list.iter().map(|s| s.kind).collect();
-        assert_eq!(kinds, [Kind::Line, Kind::Box], "at {offset}: {list:?}");
+        // the same as the library's, whose own thumb goes by finer steps
+        let ([track, _, thumb], Part::Scrollbar { from, .. }) = (
+            &list[..],
+            vscroll::smooth(8, Scroll { offset, visible: 10, total: 40 }, PANEL, PANEL),
+        ) else {
+            panic!("at {offset}: {list:?}")
+        };
+        assert_eq!((track.area, track.stands), (Rect::new(33, 4, 1, 8), Some(PANEL)));
+        let top = (thumb.area.y - track.area.y) * 16 + i32::from(thumb.inset[1]);
+        assert!((top - from).abs() <= 4, "at {offset}: {top} and not {from}");
         // as long at every offset, to the quarter of a row
-        let quarters = list[1].area.h * 4 - i32::from(list[1].inset[1] + list[1].inset[3]) / 4;
-        assert_eq!(quarters, 8, "at {offset}: {:?}", list[1]);
+        let quarters = thumb.area.h * 4 - i32::from(thumb.inset[1] + thumb.inset[3]) / 4;
+        assert_eq!(quarters, 8, "at {offset}: {thumb:?}");
     }
 }
 

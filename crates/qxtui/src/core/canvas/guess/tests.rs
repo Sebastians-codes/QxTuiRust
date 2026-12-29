@@ -795,7 +795,6 @@ fn column(c: &mut Canvas<'_>, y: i32, cells: &str, track: Color, thumb: Color) {
 #[test]
 fn a_thumb_on_its_track_is_a_scrollbar() {
     let theme = Theme::very_vague();
-    let track = |y, h| (Part::Line(Color::DEFAULT, theme.faint), Rect::new(11, y, 1, h), REST);
     // the cells, and the thumb's first row, its rows and the quarters it leaves free
     let cases = [
         ("│⣿⣿│││││", 1, 2, [0, 0]),
@@ -805,20 +804,26 @@ fn a_thumb_on_its_track_is_a_scrollbar() {
         ("││││││▐▐", 6, 2, [0, 0]),
         ("││┃│││││", 2, 1, [0, 0]),
     ];
+    let ground = Color::DEFAULT;
+    let held = PartState { pressed: true, ..REST };
     for (cells, y, h, [above, below]) in cases {
-        let mut look = Look::new(12, 9);
-        let list = look.paint(|c| {
-            c.text(0, 0, "a heading", on(Color::DEFAULT));
-            c.text(0, 3, "text", on(Color::DEFAULT));
-            column(c, 1, cells, theme.faint, OTHER);
-        });
-        let line = look.named(&[track(1, 8)]);
-        let [bar, thumb] = list[..] else { panic!("{cells}: {list:?}") };
-        assert_eq!(bar, line[0], "{cells}");
-        assert_eq!(thumb.area, Rect::new(15, 3 + y, 1, h), "{cells}");
-        assert_eq!((thumb.fill, thumb.fill_to), (OTHER, None), "{cells}");
-        assert_eq!([thumb.inset[1], thumb.inset[3]], [above * 4, below * 4], "{cells}");
-        assert!(thumb.every && thumb.stands == Some(Color::DEFAULT), "{cells}");
+        let (from, to) = (y * 16 + above * 4, (y + h) * 16 - below * 4);
+        let part = Part::Scrollbar { ground, thumb: ground, from, to };
+        // a grey of lines and the accent say what the look's own say, another colour is kept
+        for (color, state) in [(theme.dim, REST), (theme.accent, held), (OTHER, REST)] {
+            let mut look = Look::new(12, 9);
+            let list = look.paint(|c| {
+                c.text(0, 0, "a heading", on(Color::DEFAULT));
+                c.text(0, 3, "text", on(Color::DEFAULT));
+                column(c, 1, cells, theme.faint, color);
+            });
+            let mut bar = look.named(&[(part, Rect::new(11, 1, 1, 8), state)]);
+            let thumb = bar.last_mut().unwrap();
+            assert_eq!(thumb.area, Rect::new(15, 3 + y, 1, h), "{cells}");
+            assert!(color == OTHER || thumb.fill == color, "{cells}");
+            thumb.fill = color;
+            assert_eq!(list, bar, "{cells}");
+        }
     }
 }
 
@@ -836,6 +841,8 @@ fn a_thumb_without_a_track_is_one_in_a_column_that_is_free_otherwise() {
         let list = look.paint(paint(cells, theme.accent));
         let [thumb] = list[..] else { panic!("{cells}: {list:?}") };
         assert!(thumb.kind == Kind::Box && thumb.every, "{cells}: {thumb:?}");
+        let cut = if cells.contains('⣶') { [4, 8] } else { [0, 0] };
+        assert_eq!([thumb.inset[1], thumb.inset[3]], cut, "{cells}");
     }
     // one row alone may be the mark of that row, and a colour of its own says something else
     look.stays(paint("  ▐   ", theme.accent));
@@ -978,6 +985,45 @@ fn a_row_that_clicks_as_one_is_hovered_or_current() {
         list_of(c, &[(1, RAISED)]);
         c.text(0, 3, "  ", on(OTHER));
     });
+}
+
+#[test]
+fn the_current_row_has_the_looks_mark_where_nothing_else_is() {
+    let accent = Theme::very_vague().accent;
+    let mut look = Look::pressable(20, 5);
+    look.element = |at| at.y as u64;
+    let cases = [
+        (" ", TEXT, Part::Row(RAISED)),
+        ("▎", accent, Part::Row(RAISED)),
+        ("▌", accent, Part::Row(RAISED)),
+        // a glyph of its own, and a bar that says something with its colour
+        ("•", TEXT, Part::BareRow(RAISED)),
+        ("▎", OTHER, Part::BareRow(RAISED)),
+    ];
+    for (first, fg, part) in cases {
+        look.shows(&[(part, row(2), CURRENT)], |c| {
+            list_of(c, &[(2, RAISED)]);
+            c.text(0, 2, first, ink(fg, RAISED));
+        });
+    }
+}
+
+#[test]
+fn a_plus_and_a_cross_are_signs_on_a_button_and_text_in_a_row() {
+    let named = |sign, x| {
+        let ink = Color::rgb(220, 220, 230);
+        (Part::Mark { sign, ink, ground: RAISED }, Rect::new(x, 0, 1, 1), REST)
+    };
+    let whole = (button(RAISED), Rect::new(0, 0, 10, 1), REST);
+    for (text, sign, x) in [("+ note", Sign::Plus, 2), ("note ×", Sign::Close, 7)] {
+        Look::pressable(10, 1).shows(&[whole, named(sign, x)], |c| {
+            c.fill(RAISED);
+            c.text(2, 0, text, on(RAISED));
+        });
+    }
+    let mut look = Look::pressable(20, 5);
+    look.element = |at| at.y as u64;
+    look.stays(|c| rows(c, &["+ let a = 2;", "× 3 of them", "⌕ needle", "", "  text"]));
 }
 
 #[test]

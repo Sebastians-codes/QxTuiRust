@@ -451,7 +451,9 @@ impl CellBuffer {
                 () if shape.kind == Kind::Stroke && cell.bg == stands => GROUND | CHARACTER,
                 () if (drawn || shape.every) && cell.bg == stands => GROUND | CHARACTER,
                 () if drawn => GROUND | CHARACTER,
-                () if matches!(cell.ch(), '▐' | '▌') && shape.blocks == Some(cell.fg) => {
+                () if shape.blocks == Some(cell.fg)
+                    && matches!(cell.ch(), '▐' | '▌' | '▍' | '▎') =>
+                {
                     GROUND | CHARACTER
                 }
                 () if shape.stands.is_some() && cell.bg == stands => GROUND,

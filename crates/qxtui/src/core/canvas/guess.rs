@@ -898,16 +898,29 @@ impl Guess<'_> {
     fn lay_scrollbar(&mut self, bar: Scrollbar) {
         let Scrollbar { track, ink, thumb, cut, color } = bar;
         let ground = self.sheet.ground(thumb.x, thumb.y).unwrap_or_default();
-        let rest = PartState::default();
-        if let Some(ink) = ink {
-            self.lay(Part::Line(ground, self.edge_ink(ink)), track, ground, rest);
+        let theme = self.theme;
+        // its widget says with its colour whether it is held; the greys of lines say nothing
+        let held = color == theme.accent;
+        let greys = [Color::DEFAULT, theme.border, theme.dim, theme.faint];
+        let own = (!held && !greys.contains(&color)).then_some(color);
+        let state = PartState { pressed: held, ..PartState::default() };
+        let cut = cut.map(|quarters| quarters * 4);
+        // one without a track is given none
+        if ink.is_none() {
+            self.lay_as(Part::Thumb(ground), thumb, ground, state, |shape| {
+                (shape.radius, shape.inset[1], shape.inset[3]) = (u8::MAX, cut[0], cut[1]);
+                shape.fill = own.unwrap_or(shape.fill);
+            });
+            return;
         }
-        self.lay_as(Part::Thumb(ground), thumb, ground, rest, |shape| {
-            // its widget says with its colour whether it is held
-            if !color.is_default() {
-                shape.fill = color;
+        let from = (thumb.y - track.y) * 16 + i32::from(cut[0]);
+        let to = (thumb.bottom() - track.y) * 16 - i32::from(cut[1]);
+        let part = Part::Scrollbar { ground, thumb: ground, from, to };
+        self.lay_as(part, track, ground, state, |shape| {
+            // the thumb itself stands for no cells, those are the track's
+            if shape.stands.is_none() {
+                shape.fill = own.unwrap_or(shape.fill);
             }
-            (shape.inset[1], shape.inset[3]) = (cut[0] * 4, cut[1] * 4);
         });
     }
 
@@ -967,7 +980,13 @@ impl Guess<'_> {
                 lit = Some((band.area, band.behind));
             }
             let state = PartState { current, ..self.state(band.area, false) };
-            self.lay(Part::Row(band.ground), band.area, band.behind, state);
+            // the mark of the current one stands in for a bar there, and on nothing else
+            let mut first = (band.area.y..band.area.bottom()).map(|y| (band.area.x, y));
+            let row = match first.all(|(x, y)| self.sheet.blank(x, y) || self.is_bar(x, y)) {
+                true => Part::Row(band.ground),
+                false => Part::BareRow(band.ground),
+            };
+            self.lay(row, band.area, band.behind, state);
         }
         if let Some(kept) = memory.as_deref_mut() {
             self.leave(kept, lit);
@@ -1911,6 +1930,10 @@ impl Guess<'_> {
             // a tree has a tick box behind the chevron
             for _ in 0..2 {
                 let Some((sign, at)) = self.sign_at(x, y) else { break };
+                // before the text of a row these are text, as in a diff
+                if matches!(sign, Sign::Plus | Sign::Close | Sign::Search) {
+                    break;
+                }
                 let ticked = matches!(sign, Sign::Check(_) | Sign::Radio(_));
                 let area = Rect::new(x, y, shown.right() - x, 1);
                 let own = area.w >= 4 && self.is_element(area, bounds) || ticked && whole;

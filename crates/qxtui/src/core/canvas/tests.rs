@@ -526,7 +526,8 @@ fn the_strip_of_the_current_row_leaves_the_first_cell_to_the_row() {
     let theme = Theme::very_vague();
     let (accent, ground) = (theme.accent, theme.faint);
     let current = PartState { current: true, ..PartState::default() };
-    for (first, mark) in [(" ", GROUND), ("▌", GROUND | CHARACTER)] {
+    let bar = GROUND | CHARACTER;
+    for (first, mark) in [(" ", GROUND), ("▌", bar), ("▍", bar), ("▎", bar), ("a", GROUND)] {
         let mut b = CellBuffer::new(4, 1);
         shaped(&mut b, &theme, |c| {
             c.part(Part::Row(ground), c.bounds(), current);
