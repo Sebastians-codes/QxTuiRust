@@ -26,7 +26,7 @@ struct Run {
 
 impl Run {
     fn new(refresh: u64, lead: u64) -> Self {
-        let beat = Beat { at: 5_000 * MS, refresh, lead, unseen: 0, skipped: 0 };
+        let beat = Beat { at: 5_000 * MS, refresh, lead, unseen: 0 };
         let (timing, there, begins) = (Timing::default(), VecDeque::new(), 6_000 * MS);
         let looks = beat.taken_from(begins);
         Self { timing, beat, begins, ended: 0, way: 0, sent: 0, there, seen: 0, looks }
@@ -63,7 +63,6 @@ impl Run {
                 newest = Some(frame);
             }
             if let Some(frame) = newest {
-                self.beat.skipped += u64::from(frame > self.seen + 1);
                 self.seen = frame;
             }
             self.looks += self.beat.refresh;
@@ -77,7 +76,7 @@ impl Run {
     /// One frame, and whether the next begins at a refresh whatever it takes.
     fn rests_after(&mut self, takes: u64) -> bool {
         self.frame(0, takes);
-        self.timing.resting
+        self.timing.resting > 0
     }
 
     /// When the terminal takes the last frame.
@@ -191,7 +190,7 @@ fn where_no_margin_helps_frames_begin_at_the_refreshes() {
         let before = run.taken();
         run.way = refresh - 2 * MS;
         run.missed(10, |_| MS);
-        assert!(run.timing.resting);
+        assert!(run.timing.resting > 0);
         // the first comes a refresh late, and the others after it
         assert!(run.taken() - before <= 12 * refresh);
         for n in 0..REST[0] - 20 {
@@ -210,50 +209,60 @@ fn where_no_margin_helps_frames_begin_at_the_refreshes() {
 }
 
 #[test]
-fn what_is_over_is_tried_with_all_the_margin_there_is_and_then_forgotten() {
+fn after_a_rest_it_is_tried_with_all_the_margin_there_is() {
     for refresh in [HZ60, HZ144] {
         let mut run = Run::resting(refresh);
         run.way = 0;
-        let rested = (1..20_000).find(|_| !run.rests_after(MS)).unwrap();
-        // the words on the last late ones were still to come
-        assert!((REST[0]..=REST[0] + 2 * WEIGHT).contains(&rested), "{rested}");
+        assert_eq!((1..20_000).find(|_| !run.rests_after(MS)), Some(REST[0]));
         assert_eq!(run.timing.margin, refresh / 2);
-        assert_eq!(run.missed(10_000, |_| MS), 0);
+        // what was missed before counts no more: one alone doesn't end it
+        run.way = refresh;
+        run.frame(0, MS);
+        run.way = 0;
+        assert!((0..10_000).all(|_| !run.rests_after(MS)));
         assert_eq!((run.timing.margin, run.timing.rest), (MARGIN, REST[0]));
     }
 }
 
 #[test]
-fn frames_stay_at_the_refreshes_while_some_are_missed_even_so() {
+fn what_is_missed_at_the_refreshes_does_not_prolong_a_rest() {
     for refresh in [HZ60, HZ144] {
-        for (every, stays) in [(20, true), (200, true), (300, false)] {
+        for every in [1, 20, 200] {
             let mut run = Run::resting(refresh);
-            let mut rested = 0;
-            for n in 0..10_000 {
-                // one that comes with the next is never shown
+            let rested = (1..20_000).find(|n| {
                 run.way = if n % every == 0 { refresh } else { 0 };
-                rested += usize::from(run.rests_after(MS));
-            }
-            assert_eq!(rested == 10_000, stays, "{every}: {rested}");
-            // and no longer than the longest rest once that is over
-            run.way = 0;
-            let rested = (0..20_000).find(|_| !run.rests_after(MS)).unwrap();
-            assert!(rested <= REST[1], "{rested}");
+                !run.rests_after(MS)
+            });
+            assert_eq!(rested, Some(REST[0]), "{every}");
         }
     }
 }
 
 #[test]
-fn long_frames_do_not_keep_the_others_at_the_refreshes() {
+fn a_rest_is_the_shorter_the_longer_frames_began_late_before_it() {
+    let mut run = Run::resting(HZ144);
+    run.missed(20_000, |_| MS);
+    let mut rests = |late: u32| {
+        run.way = 0;
+        assert!((0..20_000).any(|_| !run.rests_after(MS)));
+        assert!((0..late).all(|_| !run.rests_after(MS)));
+        run.way = HZ144;
+        assert!((0..20_000).any(|_| run.rests_after(MS)));
+        run.timing.resting
+    };
+    // those that were missed until then began late too
+    let rested = rests(3000);
+    assert!((REST[1] - 3020..=REST[1] - 3000).contains(&rested), "{rested}");
+    assert_eq!(rests(20_000), REST[0]);
+}
+
+#[test]
+fn long_frames_do_not_send_the_others_to_the_refreshes() {
     for refresh in [HZ60, HZ144] {
         for long in [refresh * 11 / 10, 2 * refresh, 3 * refresh] {
-            let mut run = Run::resting(refresh);
-            run.way = 0;
-            let skipped = run.beat.skipped;
+            let mut run = Run::settled(refresh, LEAD);
             let takes = |n: u32| if n % 20 == 10 { long } else { MS };
-            let rested = (0..20_000).find(|&n| !run.rests_after(takes(n))).unwrap();
-            assert!(rested <= REST[0] + 2 * WEIGHT, "{long}: {rested}");
-            assert!(run.beat.skipped - skipped > 10, "{long}: none was skipped");
+            assert!((0..20_000).all(|n| !run.rests_after(takes(n))), "{long}");
         }
     }
 }
@@ -261,7 +270,7 @@ fn long_frames_do_not_keep_the_others_at_the_refreshes() {
 #[test]
 fn a_few_that_are_missed_leave_the_others_late() {
     // one among so many, and whether that is too often in the long run
-    for (every, too_often) in [(100, true), (200, true), (300, false), (1000, false)] {
+    for (every, too_often) in [(50, true), (90, true), (150, false), (1000, false)] {
         for refresh in [HZ60, HZ144] {
             let mut run = Run::settled(refresh, LEAD);
             let rests = (0..20_000).any(|n| {
@@ -275,7 +284,7 @@ fn a_few_that_are_missed_leave_the_others_late() {
     for (count, too_many) in [(3, false), (4, true)] {
         let mut run = Run::settled(HZ144, LEAD);
         let rests = (0..200).any(|n| {
-            run.way = if n % 25 == 0 && n / 25 < count { HZ144 } else { 0 };
+            run.way = if n % 16 == 0 && n / 16 < count { HZ144 } else { 0 };
             run.rests_after(MS)
         });
         assert_eq!(rests, too_many, "{count}");
@@ -283,22 +292,17 @@ fn a_few_that_are_missed_leave_the_others_late() {
 }
 
 #[test]
-fn a_pause_neither_ends_a_rest_nor_counts_against_beginning_late() {
+fn a_rest_counts_frames_and_not_the_time() {
     let mut run = Run::resting(HZ144);
     run.way = 0;
-    for _ in 0..10 {
-        run.frame(0, MS);
-    }
-    let against = run.timing.against;
+    let rests = run.timing.resting;
     for pause in 1..50 {
         run.timing.stop();
-        // what the terminal went past while nothing followed anything
-        run.beat.skipped += 1;
         run.begins += 100 * MS;
         for _ in 0..3 {
             assert!(run.rests_after(MS));
         }
-        assert_eq!(run.timing.against, against - 3 * pause);
+        assert_eq!(run.timing.resting, rests - 3 * pause);
     }
 }
 
@@ -360,7 +364,7 @@ fn whatever_a_terminal_says_no_frame_begins_before_the_last_one_ended() {
     let odd = [0, 1, 999_999, 1_000_000, u64::from(u32::MAX), u64::MAX];
     for (at, lead) in odd.iter().flat_map(|&at| odd.map(|lead| (at, lead))) {
         for refresh in [1_000_000, 1_000_000_000] {
-            let beat = Beat { at, refresh, lead, unseen: 2, skipped: 0 };
+            let beat = Beat { at, refresh, lead, unseen: 2 };
             let mut timing = Timing::default();
             for now in odd {
                 assert!(timing.next(beat, now.saturating_sub(5), now) >= now);

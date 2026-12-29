@@ -262,7 +262,7 @@ fn the_cells_stay_until_what_was_printed_is_out() {
 #[test]
 fn a_frame_begins_at_the_first_refresh_that_leaves_half_of_one_between() {
     let check = |at: u64, refresh: u64, began: u64| {
-        let next = Beat { at, refresh, lead: 0, unseen: 0, skipped: 0 }.after(began);
+        let next = Beat { at, refresh, lead: 0, unseen: 0 }.after(began);
         let said = format!("{at} every {refresh}, begun at {began}: {next}");
         assert_eq!(next.abs_diff(at) % refresh, 0, "{said}");
         let earliest = began + refresh / 2;
@@ -287,8 +287,7 @@ fn a_frame_begins_at_the_first_refresh_that_leaves_half_of_one_between() {
     // what a terminal may say, whatever it means by it
     for at in [0, 1, u64::MAX] {
         for began in [0, 1, u64::MAX] {
-            let beat = Beat { at, refresh: 1_000_000, lead: 0, unseen: 0, skipped: 0 };
-            assert!(beat.after(began) >= began);
+            assert!(Beat { at, refresh: 1_000_000, lead: 0, unseen: 0 }.after(began) >= began);
         }
     }
 }

@@ -58,8 +58,6 @@ pub struct Beat {
     pub lead: u64,
     /// How many frames were sent after the one it said last that it showed.
     pub unseen: u64,
-    /// How often it showed a frame without having shown the one sent before it.
-    pub skipped: u64,
 }
 
 impl Beat {
@@ -188,8 +186,6 @@ pub struct Cells {
     /// The last frame that was sent, and the last one it said it showed.
     sent: u64,
     seen: u64,
-    /// How often that one wasn't the next after the one before.
-    skipped: u64,
     /// Nobody sees the screen.
     hidden: bool,
     /// The loop has something to draw once somebody does.
@@ -297,9 +293,7 @@ impl State {
             refresh: u64::from(refresh).clamp(Beat::REFRESH[0], Beat::REFRESH[1]),
             lead: lead.into(),
             unseen: 0,
-            skipped: 0,
         });
-        cells.skipped += u64::from(frame > cells.seen + 1);
         cells.seen = frame;
         cells.hidden = false;
         if std::mem::take(&mut cells.held) {
@@ -326,8 +320,7 @@ impl State {
             _ if !shown => Pace::Own,
             _ if cells.hidden => Pace::Hidden,
             Some(beat) => {
-                let unseen = cells.sent.saturating_sub(cells.seen);
-                Pace::Screen(Beat { unseen, skipped: cells.skipped, ..beat })
+                Pace::Screen(Beat { unseen: cells.sent.saturating_sub(cells.seen), ..beat })
             }
             None => Pace::Own,
         }
