@@ -1102,7 +1102,7 @@ impl<A: App> Ui<A> {
                 fade(&mut back, band, theme, &mut self.overlays.dim.0, most);
                 rows.fill(true);
                 if shaped {
-                    self.shapes.fade(theme.fade_into());
+                    self.shapes.fade(theme.fade_into(), theme.dim);
                 }
             }
             if let Some(rect) = placed.rect {
@@ -1122,6 +1122,11 @@ impl<A: App> Ui<A> {
                     let own = self.order.get(*start..*end).unwrap_or_default();
                     let own = own.iter().map(|&i| &self.store.slots[i as usize].shapes[..]);
                     self.shapes.layer(own, area, ground, from);
+                    if self.shapes.glides {
+                        let order = self.order.get(*start..*end).unwrap_or_default();
+                        let list = &mut self.shapes.over_windows;
+                        windows::gather(&self.store.slots, order, area, list);
+                    }
                 }
                 let shade = (cast && placed.shadow).then_some(Shade {
                     theme,

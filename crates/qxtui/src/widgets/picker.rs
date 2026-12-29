@@ -479,6 +479,7 @@ impl<A: App> Widget<A> for Picker {
         let first_line = b.y + self.head(original);
         let rows = usize::try_from(b.h - self.chrome(original)).unwrap_or(0);
         let end = self.shown.len().min(self.top.saturating_add(rows));
+        canvas.scrolls(Rect::new(b.x + 1, first_line, b.w - 2, rows as i32), self.top as i32);
         for row in self.top..end {
             let y = first_line + (row - self.top) as i32;
             let current = row == self.cursor;

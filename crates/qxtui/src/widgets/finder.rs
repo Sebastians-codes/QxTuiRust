@@ -900,6 +900,10 @@ impl Finder {
         self.top = self.top.min(self.cursor).max((self.cursor + 1).saturating_sub(rows));
         self.top = self.top.min(self.view.len().saturating_sub(rows));
 
+        // the last column is the scrollbar's when there is one
+        let across = list.w - i32::from(self.view.len() > rows);
+        canvas.scrolls(Rect::new(list.x, y0, across, rows as i32), self.top as i32);
+
         let mut hits = [0; fuzzy::MAX_POSITIONS];
         let matched = !searching && !self.query.trim().is_empty();
         for (row, item) in self.view.iter().enumerate().skip(self.top).take(rows) {
@@ -907,10 +911,8 @@ impl Finder {
             let y = y0 + (row - self.top) as i32;
             let colors = canvas.row_colors(current, text);
             let row_bg = colors.bg;
-            // all of them, so that the current one fades into the next; the last column is the
-            // scrollbar's when there is one
+            // all of them, so that the current one fades into the next
             let state = PartState { current, focus: true, ..PartState::default() };
-            let across = list.w - i32::from(self.view.len() > rows);
             canvas.part(Part::Row(row_bg), Rect::new(list.x, y, across, 1), state);
             // a filled row: the accent, and text that can be read on it
             let solid = current && !colors.bar;
@@ -1012,6 +1014,7 @@ impl Finder {
                 shown.tokens.push(tokens);
             }
         }
+        canvas.scrolls(r, shown.top as i32);
         for (i, line) in shown.lines.iter().enumerate().skip(shown.top).take(rows) {
             let y = r.y + (i - shown.top) as i32;
             let is_marked = preview.line == Some(i);

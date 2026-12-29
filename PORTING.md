@@ -88,6 +88,9 @@ without it, so parity stands unchanged.
   charts and the like: at the screen's pixels where the terminal has `DRAW`, else in braille
   (docs/GRAPHICS.md 5.2). With none on the screen no list is kept, and a buffer of cells is as
   without them.
+- Free text: `Canvas::free_text` writes a line at a point between cells, for a chart's axis, a
+  diagram's box or a name beside a dot. The nearest cells have it on every terminal; one with `TEXT`
+  draws it at its point (docs/GRAPHICS.md 5.3).
 
 ## Left out for now
 

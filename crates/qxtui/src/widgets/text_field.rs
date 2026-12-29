@@ -565,6 +565,7 @@ impl<A: App> Widget<A> for TextField {
             return;
         }
         let (rows, top, cursor) = self.edit.scroll_rows(width, height);
+        canvas.scrolls(Rect::new(1, 0, width, height), top as i32);
         let count = usize::try_from(height).unwrap_or(0);
         self.shown_rows.clear();
         self.shown_rows.extend(rows.iter().skip(top).take(count).cloned());

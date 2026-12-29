@@ -199,6 +199,7 @@ impl<A: App> Widget<A> for SuggestionPopup {
             }
         }
         self.top = self.top.min(items.len().saturating_sub(rows));
+        canvas.scrolls(b, self.top as i32);
         let theme = canvas.theme();
         let (text, accent, panel) = (theme.text, theme.accent, theme.panel_bg);
         for (row, (i, item)) in items.iter().enumerate().skip(self.top).take(rows).enumerate() {

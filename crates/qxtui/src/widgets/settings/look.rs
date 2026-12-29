@@ -336,6 +336,7 @@ impl<A: App> SettingsView<A> {
         self.scroll = self.scroll.min(self.rows.len().saturating_sub(height));
         let mut canvas = canvas.clipped(list);
         let canvas = &mut canvas;
+        canvas.scrolls(list, self.scroll as i32);
         // what the pointer is on, as the rows are now
         let row_at = |y: i32| usize::try_from(y - list.y).ok().map(|r| r + self.scroll);
         let pointed = self.pointer.filter(|&(x, y)| list.contains(x, y));

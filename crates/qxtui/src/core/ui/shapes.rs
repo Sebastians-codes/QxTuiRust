@@ -1,12 +1,13 @@
 //! The shapes of the screen (docs/GRAPHICS.md): each widget keeps those it laid at its last
 //! paint, and a frame gathers them in paint order under its cells.
 
-use super::{App, MOUNTED, Ui};
+use super::{App, MOUNTED, Ui, windows};
 use crate::core::canvas::guess::Scratch;
-use crate::core::canvas::{Part, PartState, Under, lay_grounds, parts};
+use crate::core::canvas::{Part, PartState, Said, Under, lay_grounds, parts};
 use crate::core::theme::{Theme, ThemeRole};
-use crate::render::drawing::{BRAILLE_ROW, Drawings, Units};
-use crate::render::{CellBuffer, Kind, Shape};
+use crate::render::drawing::{BRAILLE_ROW, Units};
+use crate::render::shapes::Named;
+use crate::render::{CellBuffer, Kind, Scrolled, Shape, free_text};
 use crate::{Color, Rect, Size};
 
 #[derive(Default)]
@@ -18,6 +19,11 @@ pub(super) struct Gathered {
     list: Vec<Shape>,
     /// Those of the screen with its overlays, made while they are laid.
     over: Vec<Shape>,
+    /// What the widget being painted says scrolls, and of the whole screen what may glide, as
+    /// `list` and `over`.
+    pub said: Vec<Said>,
+    windows: Vec<Scrolled>,
+    pub over_windows: Vec<Scrolled>,
     /// Some widget's differ from what `list` was made of.
     pub changed: bool,
     /// The last frame was of the screen with overlays.
@@ -26,8 +32,8 @@ pub(super) struct Gathered {
     pub refused: bool,
     /// The app has animations off: whatever changes is there at once.
     pub still: bool,
-    /// The lists of the drawings among all of these.
-    pub drawings: Drawings,
+    /// The lists of the drawings among all of these, and the free texts.
+    pub named: Named,
     /// What the terminal's own ground looks like, once it has said.
     pub terminal: Color,
     /// A test's word that shapes are drawn, where there is no terminal to say it.
@@ -36,21 +42,30 @@ pub(super) struct Gathered {
     /// The same of drawings, with how many units a row is high.
     #[cfg(test)]
     pub assumed_sharp: Option<f32>,
-    /// The last key handed out.
+    /// And of free texts.
+    #[cfg(test)]
+    pub assumed_texts: bool,
+    /// The same of a terminal that lets what changes its place glide.
+    #[cfg(test)]
+    pub assumed_glides: bool,
+    /// That is how it is: the terminal does, and nothing is `still`.
+    pub glides: bool,
+    /// The last key handed out, and the last one for what scrolls.
     key: u16,
+    pub window_key: u16,
     scratch: Scratch,
 }
 
 impl Gathered {
     /// Takes a widget's shapes for the time it paints, and answers them with an empty list for
-    /// the new ones, the lists of drawings and those for guessing at shapes.
+    /// the new ones, what shapes name and the lists for guessing at them.
     pub fn lend(
         &mut self,
         kept: &mut Vec<Shape>,
-    ) -> (&[Shape], &mut Vec<Shape>, &mut Drawings, &mut Scratch) {
+    ) -> (&[Shape], &mut Vec<Shape>, &mut Named, &mut Scratch) {
         std::mem::swap(&mut self.old, kept);
         self.new.clear();
-        (&self.old, &mut self.new, &mut self.drawings, &mut self.scratch)
+        (&self.old, &mut self.new, &mut self.named, &mut self.scratch)
     }
 
     /// The disabled look of what was just laid, as `dim` gives it to the cells: coloured
@@ -66,13 +81,17 @@ impl Gathered {
             }
             if shape.stands.is_some_and(|ground| fills.contains(&ground)) {
                 shape.stands = Some(faint);
-                if !matches!(shape.kind, Kind::Stroke | Kind::Drawing) {
+                if !matches!(shape.kind, Kind::Stroke | Kind::Drawing | Kind::Text) {
                     (shape.fill, shape.fill_to) = (faint, None);
                 }
             }
             if shape.kind == Kind::Drawing {
                 // as every dot it would be made of
                 shape.tint(ink, 1.0);
+                continue;
+            }
+            if shape.kind == Kind::Text {
+                (shape.fill, shape.text.bold) = (ink, false);
                 continue;
             }
             if fills.contains(&shape.fill) {
@@ -96,14 +115,20 @@ impl Gathered {
 
     /// Gives the widget what it has laid.
     pub fn keep(&mut self, kept: &mut Vec<Shape>) {
+        if !self.glides {
+            self.new.iter_mut().for_each(|shape| shape.glides = None);
+        }
         // the window knows a shape again by its key where kind and place are the same, and only
-        // then can it fade
-        let place = |shape: &Shape| (shape.kind, shape.area);
+        // then can it fade; one that glides it knows by key and kind wherever it was
+        let place = |shape: &Shape| {
+            (shape.kind, shape.glides, shape.glides.map_or(shape.area, |_| Rect::default()))
+        };
         let alike = |(new, old): (&Shape, &Shape)| Shape { key: old.key, ..*new } == *old;
         let same = self.old.len() == self.new.len() && self.new.iter().zip(&self.old).all(alike);
         self.changed |= !same;
         let mut next = 0;
-        for shape in &mut self.new {
+        // a free text never fades, and needs no key
+        for shape in self.new.iter_mut().filter(|shape| shape.kind != Kind::Text) {
             // mostly the list is the last one
             let (before, after) = self.old.split_at_mut(next);
             let found = after.iter_mut().chain(before);
@@ -114,8 +139,11 @@ impl Gathered {
                 next = (next + at + 1) % self.old.len();
             }
         }
-        let mut free = self.old.iter().map(|old| old.key).filter(|key| *key != 0);
-        for shape in self.new.iter_mut().filter(|shape| shape.key == 0) {
+        // with the key of one that glided, another would come from where that was
+        let free = self.old.iter().filter(|old| old.key != 0 && old.glides.is_none());
+        let mut free = free.map(|old| old.key);
+        let keyless = |shape: &&mut Shape| shape.key == 0 && shape.kind != Kind::Text;
+        for shape in self.new.iter_mut().filter(keyless) {
             shape.key = free.next().unwrap_or_else(|| {
                 self.key = self.key.wrapping_add(1).max(1);
                 self.key
@@ -125,14 +153,17 @@ impl Gathered {
         self.old.clear();
     }
 
-    /// What is below a backdrop fades, as its cells do.
-    pub fn fade(&mut self, into: Color) {
+    /// What is below a backdrop fades, as its cells do: text without a colour takes `ink`.
+    pub fn fade(&mut self, into: Color, ink: Color) {
         let faded = |color: Color| color.faded(into, 0.5);
         for shape in &mut self.over {
-            if shape.kind == Kind::Drawing {
-                shape.tint(into, 0.5);
-            } else {
-                shape.fill = faded(shape.fill);
+            match shape.kind {
+                Kind::Drawing => shape.tint(into, 0.5),
+                Kind::Text => {
+                    shape.fill = if shape.fill.is_default() { ink } else { faded(shape.fill) };
+                    shape.text.bold = false;
+                }
+                _ => shape.fill = faded(shape.fill),
             }
             shape.line = faded(shape.line);
             shape.fill_to = shape.fill_to.map(faded);
@@ -183,6 +214,7 @@ impl Gathered {
         let shadow = shadow && !whole && theme.shapes.shadow_strength > 0;
         let spread = Shape { area, ..Shape::default() }.spread();
         let reach = if shadow { spread } else { area };
+        self.cover(reach);
         let from = self.over.len();
         lay_grounds(cells, &mut self.over, None, from, reach.intersect(screen), Under::default());
         parts::shapes(part, area, PartState::default(), theme, terminal, |mut shape| {
@@ -272,6 +304,11 @@ impl<A: App> Ui<A> {
         let drawn = drawn || self.shapes.assumed;
         let drawn = drawn && !self.shapes.refused;
         self.set_shapes(drawn);
+        let glides = self.host.as_ref().is_some_and(|host| host.glides());
+        #[cfg(test)]
+        let glides = glides || self.shapes.assumed_glides;
+        let still = self.shapes.still || self.store.theme.shapes.glide == 0;
+        self.set_glides(glides && drawn && !still);
         let sharp = self.host.as_ref().is_some_and(|host| host.draws_drawings());
         let sharp = sharp.then(|| match self.cell_pixels() {
             Size { w: 0, .. } => BRAILLE_ROW,
@@ -280,6 +317,21 @@ impl<A: App> Ui<A> {
         #[cfg(test)]
         let sharp = sharp.or(self.shapes.assumed_sharp);
         self.set_sharp(sharp.filter(|_| drawn));
+        let texts = self.host.as_ref().is_some_and(|host| host.draws_texts());
+        #[cfg(test)]
+        let texts = texts || self.shapes.assumed_texts;
+        if std::mem::replace(&mut self.store.texts, texts && drawn) != (texts && drawn) {
+            self.lay_ground_again();
+        }
+    }
+
+    /// Whether what changes its place glides there from here on.
+    fn set_glides(&mut self, on: bool) {
+        if self.shapes.glides != on {
+            self.shapes.glides = on;
+            // some parts are laid otherwise for it
+            self.lay_ground_again();
+        }
     }
 
     /// How large a cell is in the units of a [`Canvas::drawing`](crate::core::Canvas::drawing).
@@ -354,6 +406,20 @@ impl<A: App> Ui<A> {
             }
         }
         self.shapes.over = over;
+        let mut list = std::mem::take(&mut self.shapes.over_windows);
+        list.clear();
+        // what has the original look says nothing of what it covers
+        if self.shapes.glides && !self.overlays.settings.original_look {
+            self.page_windows(&mut list);
+        }
+        self.shapes.over_windows = list;
+    }
+
+    fn page_windows(&self, list: &mut Vec<Scrolled>) {
+        let end =
+            if self.overlays.is_empty() { self.order.len() } else { self.overlays.range(0).start };
+        let screen = Rect::new(0, 0, self.size.w, self.size.h);
+        windows::gather(&self.store.slots, &self.order[..end], screen, list);
     }
 
     /// Puts the list of the screen's shapes under its cells and works out which cells they
@@ -368,6 +434,7 @@ impl<A: App> Ui<A> {
             // to be made anew once the page stands alone
             self.shapes.changed = true;
             self.shapes.list.clone_from(&self.shapes.over);
+            self.shapes.windows.clone_from(&self.shapes.over_windows);
         } else if changed {
             let page = self.page();
             self.shapes.list.clear();
@@ -378,6 +445,12 @@ impl<A: App> Ui<A> {
                     self.shapes.list.extend_from_slice(&slot.shapes);
                 }
             }
+            let mut list = std::mem::take(&mut self.shapes.windows);
+            list.clear();
+            if self.shapes.glides {
+                self.page_windows(&mut list);
+            }
+            self.shapes.windows = list;
         }
         if over || changed {
             // a page with nothing on it needs none of its ground
@@ -387,11 +460,15 @@ impl<A: App> Ui<A> {
                 self.shapes.list.clear();
             }
             hush(&mut self.shapes.list, whole);
-            if !self.shapes.drawings.is_empty() {
-                let Self { shapes, store, .. } = self;
-                // a widget that is not shown may be again before it paints
-                let kept = store.slots.iter().flat_map(|slot| &slot.shapes);
-                shapes.drawings.sweep(shapes.list.iter().chain(kept));
+            let Self { shapes, store, .. } = self;
+            let Gathered { list, named: Named { drawings, texts }, .. } = shapes;
+            // a widget that is not shown may be again before it paints
+            let kept = || store.slots.iter().flat_map(|slot| &slot.shapes);
+            if !drawings.is_empty() {
+                drawings.sweep(list.iter().chain(kept()));
+            }
+            if !texts.is_empty() {
+                texts.sweep(list.iter().chain(kept()));
             }
         }
         if self.shapes.still {
@@ -403,8 +480,11 @@ impl<A: App> Ui<A> {
             let grounds = grounds.filter(|s| s.page(whole).is_none());
             grounds.filter(|s| s.fill == own).for_each(|s| s.fill = shown);
         }
-        let list = &self.shapes.list;
+        let Gathered { list, named, .. } = &mut self.shapes;
         let screen = self.overlays.composed().unwrap_or(&mut self.base);
+        if !named.texts.is_empty() {
+            free_text::settle(list, &named.texts, screen);
+        }
         // a buffer with a list has or had marks
         let other = other && (self.store.shaped || !screen.shapes().is_empty());
         if other {
@@ -417,7 +497,11 @@ impl<A: App> Ui<A> {
         if other || changed || !list.is_empty() {
             screen.mark_shapes();
         }
-        changed
+        let scrolled = screen.scrolled() != &self.shapes.windows[..];
+        if scrolled {
+            screen.scrolled_mut().clone_from(&self.shapes.windows);
+        }
+        changed || scrolled
     }
 }
 
