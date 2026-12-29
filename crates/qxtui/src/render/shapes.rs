@@ -2,6 +2,7 @@
 //! shadows, lines and flat grounds, as records of forty bytes in cell units (docs/GRAPHICS.md
 //! §6). The cells stay the whole text interface; a record only says how some of them look.
 
+use super::drawing::Camera;
 use crate::{Color, Rect};
 
 /// Most records a screen can hold.
@@ -23,7 +24,38 @@ pub enum Kind {
     Ground,
     /// A straight stroke with round ends from one point to another, for marks like a tick.
     Stroke,
+    /// Lines, discs and rings from lists of their own (docs/PICTURE-PROTOCOL.md, A.9).
+    Drawing,
 }
+
+/// From where a drawing is seen, as its record says it: where its point (0, 0) lies in cells
+/// right of and below the area's first corner, and the zoom.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Seen {
+    pub x: f32,
+    pub y: f32,
+    pub zoom: f32,
+}
+
+impl Seen {
+    /// What `camera` sees where a cell is `row` units high.
+    pub fn by(camera: Camera, row: f32) -> Self {
+        Self { x: camera.x / 2.0, y: camera.y / row, zoom: camera.zoom }
+    }
+
+    fn bits(self) -> [u32; 3] {
+        [self.x, self.y, self.zoom].map(f32::to_bits)
+    }
+}
+
+/// To the bit, as the terminal gets it: a number that is none is the same as itself.
+impl PartialEq for Seen {
+    fn eq(&self, other: &Self) -> bool {
+        self.bits() == other.bits()
+    }
+}
+
+impl Eq for Seen {}
 
 /// Which sides of a shape were cut off by its widget's edge: no corner and no line is drawn
 /// there.
@@ -53,6 +85,9 @@ impl Cut {
     }
 }
 
+/// The kind of a drawing's record.
+const DRAWING: u32 = 6;
+
 const STRIP: u32 = 1 << 4;
 const GRADIENT: u32 = 1 << 5;
 const UPRIGHT: u32 = 1 << 6;
@@ -71,6 +106,10 @@ pub struct Shape {
     /// A stroke's two ends, x and y of each in sixteenths of a cell from the area's first
     /// corner; outside the area where that was cut.
     pub ends: [i16; 4],
+    /// Of a drawing, whose `fill` is a tint and `fill_alpha` how far all its colours go there.
+    pub seen: Seen,
+    /// A drawing's points and marks, by their versions.
+    pub lists: [u32; 2],
     pub fill: Color,
     pub fill_alpha: u8,
     /// With this, the fill goes from `fill` at the top to it at the bottom.
@@ -139,6 +178,8 @@ impl Default for Shape {
             radius: 0,
             line_width: 0,
             ends: [0; 4],
+            seen: Seen::default(),
+            lists: [0; 2],
             fill: Color::DEFAULT,
             fill_alpha: 255,
             fill_to: None,
@@ -191,8 +232,28 @@ impl Shape {
             *end = i32::from(*end).saturating_sub(*gone).clamp(i16::MIN.into(), i16::MAX.into())
                 as i16;
         }
+        self.seen.x -= (area.x - whole.x) as f32;
+        self.seen.y -= (area.y - whole.y) as f32;
         (self.area, self.cut) = (area, self.cut.any_of(cut));
         Some(self)
+    }
+
+    /// All its colours gone `t` of the way to `into`, on top of the tint it has.
+    pub(crate) fn tint(&mut self, into: Color, t: f32) {
+        let had = f32::from(self.fill_alpha) / 255.0;
+        let has = 1.0 - (1.0 - had) * (1.0 - t);
+        // both tints as one: the later one has its share of it whole
+        self.fill = if had == 0.0 { into } else { self.fill.faded(into, t / has) };
+        self.fill_alpha = (has * 255.0).round() as u8;
+    }
+
+    /// A drawing's record, but for the number of its header.
+    fn drawn(&self) -> [u32; WORDS] {
+        let place = Self { kind: Kind::Ground, ..*self }.words();
+        let [x, y, zoom] = self.seen.bits();
+        let tint = self.fill.raw() as u32;
+        let (amount, key) = (u32::from(self.fill_alpha) << 16, u32::from(self.key) << 16);
+        [place[0], place[1], DRAWING, x, y, zoom, tint, 0, amount, key]
     }
 
     /// The record as it lies in memory.
@@ -207,6 +268,7 @@ impl Shape {
             Kind::Line => 3,
             Kind::Ground => 4,
             Kind::Stroke => 5,
+            Kind::Drawing => return self.drawn(),
         };
         let mut flags = self.cut.bits();
         if self.strip {

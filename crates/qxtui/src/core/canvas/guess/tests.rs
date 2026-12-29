@@ -2,8 +2,9 @@
 //! painted the way widgets of real programs paint it.
 
 use super::*;
-use crate::core::canvas::Canvas;
+use crate::core::canvas::{Canvas, Sharp};
 use crate::render::TextStyle;
+use crate::render::drawing::{Camera, Drawings, Marks, Points};
 
 mod apps;
 
@@ -79,7 +80,8 @@ impl Look {
         cells.set_clip(area);
         let mut hint = None;
         let canvas = Canvas::new(&mut cells, self.rect, area, &self.theme, &mut hint);
-        paint(&mut canvas.with_shapes(&mut list, None, Under::default()));
+        let sharp = Sharp { drawings: &mut Drawings::default(), row: 4.0 };
+        paint(&mut canvas.with_shapes(&mut list, None, Under::default(), Some(sharp)));
         let selects = self.selects;
         let known = Known {
             flags: self.flags,
@@ -736,6 +738,27 @@ fn drawings_and_tables_stay() {
     // guides at each step of the indent
     let code = ["│ if a {", "│ │ b();", "│ │ c();", "│ }", "│"];
     Look::new(20, 5).stays(|c| rows(c, &code));
+}
+
+#[test]
+fn what_lies_over_a_drawing_stays() {
+    let (points, marks) = (Points::new(), Marks::new());
+    let paint = |drawn: bool| {
+        let mut list = Look::new(24, 6).paint(|c| {
+            if drawn {
+                let camera = Camera { x: 0.0, y: 0.0, zoom: 1.0 };
+                c.drawing(c.bounds(), (&points, &marks), camera, Color::DEFAULT);
+            }
+            let card = Rect::new(4, 1, 12, 4);
+            (1..5).for_each(|y| _ = c.text(4, y, "            ", on(RAISED)));
+            framed(c, card, &BoxStyle::ROUNDED, TEXT, RAISED);
+            c.text(7, 2, "a note", on(RAISED));
+        });
+        list.retain(|shape| shape.kind != Kind::Drawing);
+        list
+    };
+    assert!(!paint(false).is_empty(), "nothing there to take for something");
+    assert_eq!(paint(true), []);
 }
 
 #[test]

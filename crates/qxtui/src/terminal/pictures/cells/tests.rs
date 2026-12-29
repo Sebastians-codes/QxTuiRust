@@ -16,6 +16,7 @@ struct Bench {
     link: Pictures,
     screen: Screen,
     cells: CellBuffer,
+    drawings: Drawings,
     drawn: i32,
 }
 
@@ -45,7 +46,8 @@ impl Bench {
         let link = Pictures::default();
         far.connect(&link);
         let cells = CellBuffer::new(LARGE.w, LARGE.h);
-        let mut bench = Self { far, screen: Screen::new(link.clone()), link, cells, drawn: 0 };
+        let (screen, drawings) = (Screen::new(link.clone()), Drawings::default());
+        let mut bench = Self { far, screen, link, cells, drawings, drawn: 0 };
         bench.place();
         bench
     }
@@ -88,7 +90,8 @@ impl Bench {
         self.cells.fill_rect(Rect::new(0, 0, LARGE.w, LARGE.h), cell);
         let (x, y) = caret(self.drawn);
         let (caret, presenter) = (Some(Caret::new(x, y)), &self.far.presenter);
-        self.screen.share(place, &mut self.cells, caret, None, presenter).is_some()
+        let shown = (&mut self.cells, &self.drawings);
+        self.screen.share(place, shown, caret, None, presenter).is_some()
     }
 
     /// Leaves the next frame as it is in the middle of being written: its number taken away,
@@ -134,7 +137,11 @@ fn a_shape_there_is_no_room_for_stands_for_no_cell() {
     assert_ne!(b.cells.mark(4, 0), 0);
     let place = b.place();
     let presenter = &b.far.presenter;
-    assert!(b.screen.share(place, &mut b.cells, b.screen.caret, None, presenter).is_some());
+    assert!(
+        b.screen
+            .share(place, (&mut b.cells, &b.drawings), b.screen.caret, None, presenter)
+            .is_some()
+    );
     assert_eq!((b.cells.mark(0, 0) != 0, b.cells.mark(4, 0)), (true, 0));
     let ring = b.screen.ring.as_ref().unwrap();
     assert_eq!(ring.sheet.listed(ring.buffers[place.buffer].numbers()).0, 1);
@@ -153,7 +160,11 @@ fn shapes_alone_make_a_frame_and_every_buffer_it_goes_into_has_the_list() {
         b.cells.shapes_mut().push(shape(x));
         let (place, last) = (b.place(), b.screen.frame);
         let presenter = &b.far.presenter;
-        assert!(b.screen.share(place, &mut b.cells, b.screen.caret, None, presenter).is_some());
+        assert!(
+            b.screen
+                .share(place, (&mut b.cells, &b.drawings), b.screen.caret, None, presenter)
+                .is_some()
+        );
         assert_eq!(b.screen.frame, last + 1, "a frame for the list alone");
         let ring = b.screen.ring.as_ref().unwrap();
         let (count, records) = ring.sheet.listed(ring.buffers[place.buffer].numbers());
@@ -162,7 +173,11 @@ fn shapes_alone_make_a_frame_and_every_buffer_it_goes_into_has_the_list() {
     // the same list again is no frame, and the next buffer of other cells still gets it
     let (place, last) = (b.place(), b.screen.frame);
     let presenter = &b.far.presenter;
-    assert!(b.screen.share(place, &mut b.cells, b.screen.caret, None, presenter).is_some());
+    assert!(
+        b.screen
+            .share(place, (&mut b.cells, &b.drawings), b.screen.caret, None, presenter)
+            .is_some()
+    );
     assert_eq!(b.screen.frame, last);
     let place = b.place();
     assert!(b.draw(place));
@@ -227,7 +242,9 @@ fn a_buffer_whose_frame_nobody_took_is_written_again_the_next_time() {
     let cell = Cell::new(letter(1), Color::DEFAULT, Color::DEFAULT);
     b.cells.fill_rect(Rect::new(0, 0, LARGE.w, LARGE.h), cell);
     let caret = Some(Caret::new(9, 9));
-    assert!(b.screen.share(place, &mut b.cells, caret, None, &b.far.presenter).is_none());
+    assert!(
+        b.screen.share(place, (&mut b.cells, &b.drawings), caret, None, &b.far.presenter).is_none()
+    );
     let ring = b.screen.ring.as_mut().unwrap();
     let new = ring.buffers[place.buffer].numbers_mut();
     let store = ring.store.as_mut().unwrap().bytes_mut();
@@ -410,7 +427,11 @@ fn a_full_store_of_addresses_brings_new_buffers_with_an_empty_one() {
         let address = format!("https://{n}.example/{}", "x".repeat(1000));
         b.cells.fill_rect(Rect::new(0, 0, LARGE.w, LARGE.h), Cell::EMPTY);
         b.cells.set_link(Rect::new(0, 0, 4, 1), &address);
-        assert!(b.screen.share(place, &mut b.cells, None, None, &b.far.presenter).is_some());
+        assert!(
+            b.screen
+                .share(place, (&mut b.cells, &b.drawings), None, None, &b.far.presenter)
+                .is_some()
+        );
     }
     b.far.pump(&b.link);
     assert_eq!(b.far.broken(), Vec::<String>::new());

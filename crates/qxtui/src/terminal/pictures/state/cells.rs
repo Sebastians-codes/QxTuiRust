@@ -160,8 +160,9 @@ pub struct Cells {
     off: bool,
     /// The terminal said hello and takes them.
     offered: bool,
-    /// The one frames go to draws shapes.
+    /// The one frames go to draws shapes, and drawings among them.
     shapes: bool,
+    drawings: bool,
     over: Over,
     /// The last one asked for, on any connection.
     generation: u32,
@@ -269,6 +270,18 @@ impl State {
         if self.is_link(session) && std::mem::replace(&mut self.cells.shapes, drawn) != drawn {
             self.look_at_cells();
         }
+    }
+
+    /// Whether it draws drawings too.
+    pub fn cells_drawings(&mut self, session: u32, drawn: bool) {
+        if self.is_link(session) && std::mem::replace(&mut self.cells.drawings, drawn) != drawn {
+            self.look_at_cells();
+        }
+    }
+
+    /// Whether what goes out from here on goes to a terminal that draws drawings.
+    pub fn cells_draw_drawings(&self) -> bool {
+        self.cells.drawings && self.cells_draw_shapes()
     }
 
     /// Whether what goes out from here on goes to a terminal that draws shapes.
@@ -580,6 +593,9 @@ fn ring(came: &message::Ring, size: Size, attached: &mut Vec<OwnedFd>) -> Option
     let mut sheet = Sheet::new(size, came.offset, came.stride)?;
     if came.records > 0 {
         sheet = sheet.with_shapes(came.area, came.records)?;
+    }
+    if came.drawn > 0 {
+        sheet = sheet.with_drawings(came.drawings, came.drawn)?;
     }
     let len = sheet.needed() * 4;
     let good = came.kind == OF_CELLS

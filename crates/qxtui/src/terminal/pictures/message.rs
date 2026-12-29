@@ -18,6 +18,7 @@ pub const PACE: u32 = 1 << 2;
 pub const CELLS: u32 = 1 << 4;
 pub const ELSEWHERE: u32 = 1 << 5;
 pub const SHAPES: u32 = 1 << 6;
+pub const DRAW: u32 = 1 << 7;
 
 /// The kinds of buffers asked for: memory, and memory a graphics card draws into.
 pub const MEMORY: u32 = 1;
@@ -97,6 +98,9 @@ pub struct Ring {
     /// room for.
     pub area: u64,
     pub records: u32,
+    /// With `DRAW` as well: where the lists of drawings lie, and the bytes for them.
+    pub drawings: u64,
+    pub drawn: u32,
 }
 
 /// A message from the terminal.
@@ -211,6 +215,8 @@ pub fn read(m: &[u8], attached: usize) -> Option<Said> {
             texts: if m.len() < 72 { 0 } else { u64_at(m, 64) },
             area: if m.len() >= 88 { u64_at(m, 72) } else { 0 },
             records: if m.len() >= 88 { u32_at(m, 80) } else { 0 },
+            drawings: if m.len() >= 104 { u64_at(m, 88) } else { 0 },
+            drawn: if m.len() >= 104 { u32_at(m, 96) } else { 0 },
         }),
         0x8003 => Said::Refused { picture, generation, why: u32_at(m, 16) },
         0x8004 => Said::Gone { picture, generation },
@@ -277,7 +283,7 @@ impl Bytes {
 pub fn hello(token: &Token) -> Bytes {
     Bytes::new(0x0001)
         .u32(VERSION.into())
-        .u32(CARD | FENCE | PACE | CELLS | SHAPES)
+        .u32(CARD | FENCE | PACE | CELLS | SHAPES | DRAW)
         .put(token)
         .done()
 }
@@ -382,7 +388,7 @@ mod tests {
     fn what_is_said_lies_where_the_protocol_has_it() {
         let m = hello(b"0123456789abcdef0123456789abcdef");
         assert_eq!((head(&m), m.len()), ((48, 1, 0), 48));
-        assert_eq!((u32_at(&m, 8), u32_at(&m, 12), &m[16..20]), (1, 87, &b"0123"[..]));
+        assert_eq!((u32_at(&m, 8), u32_at(&m, 12), &m[16..20]), (1, 215, &b"0123"[..]));
 
         let wanted = Wanted {
             picture: 5,
@@ -485,6 +491,8 @@ mod tests {
             texts: 0,
             area: 0,
             records: 0,
+            drawings: 0,
+            drawn: 0,
         };
         assert_eq!(read(&said(0x8002, 3, &body), 3), Some(Said::Buffers(ring)));
         // descriptors that got lost, or more than there are buffers
@@ -499,6 +507,10 @@ mod tests {
         let shaped = [&cells[..], &[8192, 0, 4096, 0]].concat();
         let Some(Said::Buffers(ring)) = read(&said(0x8002, 3, &shaped), 3) else { panic!() };
         assert_eq!((ring.area, ring.records), (8192, 4096));
+        assert_eq!((ring.drawings, ring.drawn), (0, 0));
+        let drawn = [&shaped[..], &[1 << 18, 0, 1_573_120, 0]].concat();
+        let Some(Said::Buffers(ring)) = read(&said(0x8002, 3, &drawn), 3) else { panic!() };
+        assert_eq!((ring.area, ring.drawings, ring.drawn), (8192, 1 << 18, 1_573_120));
 
         let short = [
             (0x8003, vec![5, 6, 2, 0], Said::Refused { picture: 5, generation: 6, why: 2 }),

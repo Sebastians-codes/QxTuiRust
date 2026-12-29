@@ -11,6 +11,7 @@ use super::told::{self, Told};
 use super::{App, Ui, next_bit};
 use crate::anim::Clock;
 use crate::geom::Size;
+use crate::render::drawing::Drawings;
 use crate::render::{CellBuffer, FramePacer, RenderResult, Renderer};
 use crate::terminal::pictures::cells::{Pace, Screen, Way};
 use crate::terminal::pictures::monotonic;
@@ -64,6 +65,7 @@ impl Host {
         &mut self,
         renderer: &mut Renderer,
         cells: &mut CellBuffer,
+        drawings: &Drawings,
         out: &mut Vec<u8>,
         now: Duration,
     ) -> Option<RenderResult> {
@@ -72,8 +74,9 @@ impl Host {
             Way::Share(place) => {
                 let moved = renderer.take_moved();
                 let before = self.screen.frame();
+                let shown = (&mut *cells, drawings);
                 let result =
-                    self.screen.share(place, cells, renderer.caret, moved, &self.presenter);
+                    self.screen.share(place, shown, renderer.caret, moved, &self.presenter);
                 // one nobody took counts too: it is tried again
                 if self.screen.frame() != before && self.screen.unseen() {
                     self.unseen_until = now.saturating_add(UNSEEN);
@@ -96,6 +99,10 @@ impl Host {
 
     pub(super) fn draws_shapes(&self) -> bool {
         self.screen.draws_shapes()
+    }
+
+    pub(super) fn draws_drawings(&self) -> bool {
+        self.screen.draws_drawings()
     }
 
     /// Whether [`Host::show`] has something to do though nothing changed.

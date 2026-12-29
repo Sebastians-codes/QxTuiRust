@@ -8,6 +8,8 @@ pub use super::state::cells::{Beat, Pace};
 use super::state::cells::{Next, Ring};
 use super::{Pictures, message, monotonic};
 use crate::Size;
+use crate::render::drawing::Drawings;
+use crate::render::drawing::area::Area;
 use crate::render::shared::Moved;
 use crate::render::{Caret, CellBuffer, RenderResult, Shape};
 use crate::terminal::Presenter;
@@ -57,6 +59,8 @@ pub struct Screen {
     /// The shapes of the last frame, and which buffers hold them.
     shapes: Vec<Shape>,
     shaped: Vec<bool>,
+    /// What the buffers hold of the drawings among them.
+    area: Area,
     leaving: Leaving,
 }
 
@@ -64,7 +68,8 @@ impl Screen {
     pub fn new(link: Pictures) -> Self {
         let (ring, stale, last) = (None, Vec::new(), None);
         let (shapes, shaped, leaving) = (Vec::new(), Vec::new(), Leaving::No);
-        Self { link, ring, stale, last, frame: 0, caret: None, shapes, shaped, leaving }
+        let (frame, caret, area) = (0, None, Area::default());
+        Self { link, ring, stale, last, frame, caret, shapes, shaped, area, leaving }
     }
 
     /// The app is done with the terminal.
@@ -80,6 +85,11 @@ impl Screen {
     /// Whether the terminal draws shapes under what goes to it.
     pub fn draws_shapes(&self) -> bool {
         self.link.0.state().cells_draw_shapes()
+    }
+
+    /// Whether it draws drawings among them too.
+    pub fn draws_drawings(&self) -> bool {
+        self.link.0.state().cells_draw_drawings()
     }
 
     /// What the loop times its next frame by; `waits` says that it has one to make.
@@ -139,6 +149,9 @@ impl Screen {
             self.stale.resize(ring.buffers.len(), vec![true; ring.sheet.height()]);
             self.shaped.clear();
             self.shaped.resize(ring.buffers.len(), false);
+            // their lists have no place in it yet
+            self.shapes.clear();
+            self.area = Area::new(ring.buffers.len());
             (self.ring, self.last) = (Some(ring), None);
         }
         match next {
@@ -169,10 +182,10 @@ impl Screen {
 
     /// Brings the buffer up to `cells` and tells the terminal. `None` when nobody took it: the
     /// frame is still to come then, and its marks stay.
-    pub fn share(
+    pub(crate) fn share(
         &mut self,
         place: Place,
-        cells: &mut CellBuffer,
+        (cells, drawings): (&mut CellBuffer, &Drawings),
         caret: Option<Caret>,
         moved: Option<Moved>,
         presenter: &Presenter,
@@ -195,6 +208,10 @@ impl Screen {
         if ring.sheet.has_shapes() && self.shapes != cells.shapes() {
             self.shapes.clear();
             self.shapes.extend_from_slice(cells.shapes());
+            let room = ring.sheet.drawings().len();
+            if room > 0 {
+                self.area.arrange(&self.shapes, drawings, room);
+            }
             self.shaped.fill(false);
         }
         // a frame whose shapes the buffer of the last one lacks has something to say
@@ -226,6 +243,10 @@ impl Screen {
         }
         if !std::mem::replace(&mut self.shaped[buffer], true) {
             ring.sheet.put_shapes(&self.shapes, new.numbers_mut());
+            let area = &mut new.numbers_mut()[ring.sheet.drawings()];
+            if !area.is_empty() {
+                self.area.put(buffer, drawings, area);
+            }
         }
         let old = old.filter(|_| !whole);
         let runs =

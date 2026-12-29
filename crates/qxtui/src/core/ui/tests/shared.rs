@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
+use super::drawings::Web;
 use super::orders::Rng;
 use super::*;
 use crate::anim::Clock;
@@ -848,4 +849,122 @@ fn a_repaint_lays_no_ground_over_the_widgets_own_shapes() {
     let here: Vec<&Shape> = shapes.iter().filter(|s| s.area.contains(x, y)).collect();
     let track = here.iter().position(|s| s.area.w == 5 && s.area.h == 1).unwrap();
     assert_ne!(here[track - 1].kind, Kind::Ground, "{here:?}");
+}
+
+/// An app at rest that shows a web over a terminal that draws it.
+fn drawing_web() -> (Play, Id<Web>) {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_drawings();
+    let root = play.ui.root(Container::column());
+    let web = play.ui.add(root, Web::new().grow(1.0));
+    play.shares = true;
+    play.rest().unwrap();
+    (play, web)
+}
+
+/// Cells of braille on the screen.
+fn dots(play: &Play) -> usize {
+    let cells = Sight::drawn(&play.ui).cells;
+    cells.iter().filter(|cell| ('\u{2800}'..='\u{28FF}').contains(&cell.ch)).count()
+}
+
+fn frames(play: &Play) -> usize {
+    let counts = play.far.counts();
+    counts.whole + counts.parts
+}
+
+#[test]
+fn a_drawing_comes_to_the_terminal_as_the_app_has_it_in_every_frame() {
+    let (mut play, web) = drawing_web();
+    let mut rng = Rng(5);
+    for n in 0..300 {
+        let shown = play.ui.get_mut(web).unwrap();
+        match rng.below(6) {
+            0 => {
+                let at = rng.below(5) as usize;
+                shown.points.edit()[at] = [rng.below(40) as f32, rng.below(40) as f32];
+            }
+            1 => {
+                let ring = shown.ring.edit();
+                ring[0].alpha = rng.below(256) as u8;
+            }
+            2 if shown.marks.len() < 900 => {
+                let more = shown.marks[0];
+                shown.marks.edit().extend(std::iter::repeat_n(more, rng.below(500) as usize));
+            }
+            2 => shown.marks.edit().truncate(2),
+            3 if n % 9 == 0 => {
+                let size = Size::new(20 + rng.below(20) as i32, 6 + rng.below(6) as i32);
+                play.act(Act::Resize(size)).unwrap();
+            }
+            _ => shown.camera.zoom = 0.5 + rng.below(100) as f32 / 40.0,
+        }
+        play.turn().unwrap();
+        if rng.one_in(3) {
+            // the cells are blank before and after: only the drawing tells the frames apart
+            let zoom = play.ui.get(web).unwrap().camera.zoom.to_bits();
+            let shows = |play: &Play| play.far.drawn().iter().all(|drawn| drawn.record[5] == zoom);
+            play.until(|play| play.settled() && !play.ui.unsent && shows(play)).unwrap();
+            play.rest().unwrap();
+            let web = play.ui.get(web).unwrap();
+            let drawn = play.far.drawn();
+            assert_eq!(drawn.len(), 2);
+            for (drawn, marks) in drawn.iter().zip([&web.marks, &web.ring]) {
+                let points = web.points.iter().map(|point| point.map(f32::to_bits));
+                assert_eq!(drawn.points, points.collect::<Vec<_>>());
+                assert_eq!(drawn.marks, marks.iter().map(|m| m.words()).collect::<Vec<_>>());
+                assert_eq!(drawn.record[5], web.camera.zoom.to_bits());
+            }
+        }
+    }
+    assert!(frames(&play) > 150, "{}", frames(&play));
+}
+
+#[test]
+fn a_still_drawing_sends_nothing_and_a_list_alone_makes_a_frame() {
+    let (mut play, web) = drawing_web();
+    let before = frames(&play);
+    for _ in 0..5 {
+        play.ui.invalidate(web);
+        play.turn().unwrap();
+    }
+    play.rest().unwrap();
+    assert_eq!(frames(&play), before);
+    play.ui.get_mut(web).unwrap().ring.edit()[0].alpha = 100;
+    play.turn().unwrap();
+    play.rest().unwrap();
+    assert_eq!(frames(&play), before + 1);
+    assert_eq!(play.far.drawn()[1].marks[0][4] >> 8 & 0xFF, 100);
+}
+
+#[test]
+fn a_drawing_is_braille_at_once_when_the_cells_go_another_way() {
+    let (mut play, _) = drawing_web();
+    assert_eq!(dots(&play), 0);
+    play.allow(false);
+    play.shares = false;
+    // no frame between with neither
+    while play.ui.store.sharp.is_some() {
+        assert_eq!(dots(&play), 0);
+        play.turn().unwrap();
+    }
+    assert!(dots(&play) > 10);
+    play.rest().unwrap();
+    play.allow(true);
+    play.shares = true;
+    play.rest().unwrap();
+    assert_eq!((dots(&play), play.far.drawn().len()), (0, 2));
+}
+
+#[test]
+fn a_terminal_that_draws_shapes_and_no_drawings_gets_braille() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_shapes();
+    let root = play.ui.root(Container::column());
+    play.ui.add(root, Web::new().grow(1.0));
+    play.shares = true;
+    play.rest().unwrap();
+    assert!(play.ui.screen().shapes().iter().all(|shape| shape.kind != Kind::Drawing));
+    assert!(dots(&play) > 10);
+    assert!(play.far.shows_cells() && play.far.drawn().is_empty());
 }

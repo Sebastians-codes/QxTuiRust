@@ -67,3 +67,46 @@ fn a_stroke_carries_its_ends_and_keeps_them_in_place_when_cut() {
     let cut = stroke.clipped(Rect::new(3, 0, 10, 10)).expect("some of it shows");
     assert_eq!((cut.area, cut.ends), (Rect::new(3, 1, 2, 1), [-15, 8, 24, 9]));
 }
+
+#[test]
+fn a_drawings_record_says_where_its_first_point_lies_whatever_is_cut() {
+    let area = Rect::new(-3, 2, 20, 10);
+    let camera = Camera { x: 5.0, y: 9.0, zoom: 1.5 };
+    let shape = Shape {
+        area,
+        kind: Kind::Drawing,
+        seen: Seen::by(camera, 4.5),
+        fill: Color::rgb(1, 2, 3),
+        fill_alpha: 7,
+        fade: 9,
+        key: 0x1234,
+        ..Shape::default()
+    };
+    let [x, y, zoom] = [2.5_f32, 2.0, 1.5].map(f32::to_bits);
+    let place = [2 << 16 | 0xFFFD, 10 << 16 | 20];
+    let rest = [6, x, y, zoom, 0x4001_0203, 0, 7 << 16, 0x1234 << 16];
+    assert_eq!(shape.words(), [&place[..], &rest].concat()[..]);
+
+    // three columns and a row less: the point is where it was on the screen
+    let cut = shape.clipped(Rect::new(0, 3, 10, 5)).unwrap();
+    assert_eq!((cut.area, cut.seen), (Rect::new(0, 3, 10, 5), Seen { x: -0.5, y: 1.0, zoom: 1.5 }));
+}
+
+#[test]
+fn a_tint_on_a_tint_is_what_the_two_come_to_one_after_the_other() {
+    let (ink, under) = (Color::rgb(200, 100, 0), Color::rgb(0, 0, 100));
+    let mut shape = Shape { kind: Kind::Drawing, fill_alpha: 0, ..Shape::default() };
+    shape.tint(ink, 0.5);
+    assert_eq!((shape.fill, shape.fill_alpha), (ink, 128));
+    shape.tint(under, 0.5);
+    // a quarter of the colour itself is left, a quarter is the first tint and half the second
+    assert_eq!(shape.fill_alpha, 192);
+    let share = |of: u8| f32::from(of) / 192.0 * 255.0;
+    let [r, g, b] = [shape.fill.r(), shape.fill.g(), shape.fill.b()].map(share);
+    assert!(
+        (r - 88.0).abs() < 4.0 && (g - 44.0).abs() < 4.0 && (b - 88.0).abs() < 4.0,
+        "{r} {g} {b}"
+    );
+    shape.tint(ink, 1.0);
+    assert_eq!((shape.fill, shape.fill_alpha), (ink, 255));
+}

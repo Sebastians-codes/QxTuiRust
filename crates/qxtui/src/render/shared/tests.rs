@@ -438,3 +438,43 @@ fn a_full_store_is_replaced_only_where_a_fresh_one_would_do() {
     sheet.put_row(&screen, 0, &mut to, &mut texts, &mut []);
     assert!(!texts.sent());
 }
+
+#[test]
+fn the_drawings_have_room_behind_the_shapes_or_there_are_none() {
+    let plain = sheet(6, 2);
+    let shaped = plain.with_shapes((plain.needed() as u64 * 4 + 8) & !7, 32).unwrap();
+    let behind = (shaped.needed() as u64 * 4).next_multiple_of(8);
+    let least = drawing::area::LEAST;
+    let room = shaped.with_drawings(behind, least).unwrap();
+    assert_eq!(room.drawings(), behind as usize / 4..(behind as usize + least as usize) / 4);
+    assert_eq!(room.needed(), room.drawings().end);
+    assert!(shaped.drawings().is_empty());
+    for (at, size) in
+        [(behind - 8, least), (behind + 4, least), (behind, least - 8), (1 << 40, least)]
+    {
+        assert!(shaped.with_drawings(at, size).is_none(), "{at} {size}");
+    }
+    assert!(plain.with_drawings(behind, least).is_none(), "without shapes");
+}
+
+#[test]
+fn each_drawing_has_the_number_of_its_header_and_one_too_many_is_no_shape() {
+    let plain = sheet(6, 2);
+    let shaped = plain.with_shapes((plain.needed() as u64 * 4 + 8) & !7, 32).unwrap();
+    let mut buffer = vec![0; shaped.needed()];
+    let drawing = Shape { area: Rect::new(0, 0, 6, 2), kind: Kind::Drawing, ..Shape::default() };
+    let boxed = Shape { kind: Kind::Box, ..drawing };
+    let list = [&[boxed, drawing, boxed][..], &[drawing; 9]].concat();
+    shaped.put_shapes(&list, &mut buffer);
+    let (count, records) = shaped.listed(&buffer);
+    assert_eq!(count, 12);
+    let numbers: Vec<_> = records.chunks(10).map(|r| (r[2] & 0xFF, r[2] >> 16 & 0xFF)).collect();
+    let kinds: Vec<_> = numbers.iter().map(|n| n.0).collect();
+    assert_eq!(
+        kinds,
+        [boxed.words()[2] & 0xFF, 6, boxed.words()[2] & 0xFF, 6, 6, 6, 6, 6, 6, 6, 0, 0]
+    );
+    let of_drawings: Vec<_> = numbers.iter().filter(|n| n.0 == 6).map(|n| n.1).collect();
+    assert_eq!(of_drawings, [0, 1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(records[10 * 10..], [0; 20]);
+}

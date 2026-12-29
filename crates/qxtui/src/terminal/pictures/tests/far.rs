@@ -13,7 +13,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{MemfdFlags, SealFlags};
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 
-use super::glass::{Counts, Glass, Sight, Trouble};
+use super::glass::{Counts, Drawn, Glass, Sight, Trouble};
 use crate::Size;
 use crate::terminal::pictures::memory::Mapped;
 use crate::terminal::pictures::packets::{Got, Packets, Sent};
@@ -139,6 +139,9 @@ struct Store {
     counts: Counts,
     /// Its Zemes says that it draws shapes.
     shapes: bool,
+    /// And drawings among them, and those that it shows.
+    draws: bool,
+    drawn: Vec<Drawn>,
     /// Rules the program broke.
     broken: Vec<String>,
 }
@@ -341,6 +344,17 @@ impl Far {
     /// To be called before the app connects: its hello says so.
     pub fn draws_shapes(&self) {
         self.store().shapes = true;
+    }
+
+    /// The same, of drawings among the shapes.
+    pub fn draws_drawings(&self) {
+        self.draws_shapes();
+        self.store().draws = true;
+    }
+
+    /// The drawings of the last frame.
+    pub fn drawn(&self) -> Vec<Drawn> {
+        self.store().drawn.clone()
     }
 
     pub fn shows_cells(&self) -> bool {
@@ -700,6 +714,7 @@ const PACE: u32 = 4;
 const CELLS: u32 = 16;
 const ELSEWHERE: u32 = 32;
 const SHAPES: u32 = 64;
+const DRAW: u32 = 128;
 
 impl Serving {
     fn hello(&self, elsewhere: bool) -> Vec<u8> {
@@ -712,7 +727,9 @@ impl Serving {
         let window = [WINDOW as u32, (WINDOW >> 32) as u32];
         let [kind, low, high] = if more & CARD == 0 { [0; 3] } else { [1, window[0], window[1]] };
         let more = if self.glass.is_some() { more | CELLS } else { more };
-        let more = if self.store.lock().unwrap().shapes { more | SHAPES } else { more };
+        let store = self.store.lock().unwrap();
+        let more = if store.shapes { more | SHAPES } else { more };
+        let more = if store.draws { more | DRAW } else { more };
         let body = [1, PACE | more, 1 << 28, 0, longest, longest, 64, kind, low, high, 0, 0];
         message(0x8001, 0, &body)
     }
@@ -787,6 +804,7 @@ impl Serving {
         if let Some(glass) = &self.glass {
             let mut store = self.store.lock().unwrap();
             (store.glass, store.counts) = (glass.shows(), glass.counts);
+            store.drawn.clone_from(&glass.drawn);
         }
     }
 
@@ -963,7 +981,9 @@ impl Serving {
                 } else {
                     std::mem::take(&mut self.misfit).then_some(Trouble::Misfit)
                 };
-                match self.glass.as_mut().unwrap().ring(m, trouble) {
+                let glass = self.glass.as_mut().unwrap();
+                glass.draws = self.store.lock().unwrap().draws;
+                match glass.ring(m, trouble) {
                     _ if !on_first => self.broken("a question for cells to the window".into()),
                     Ok(Some((answer, made))) => {
                         let made: Vec<_> = made.iter().map(AsFd::as_fd).collect();
