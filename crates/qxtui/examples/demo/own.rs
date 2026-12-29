@@ -1,6 +1,6 @@
 //! Widgets as an app writes its own: they fill, frame and write text, and name no part. Where
-//! shapes are drawn, the library recognises the buttons, fields, rows, lines, tick boxes, scrollbars
-//! and cards here; the drawing at the bottom it leaves alone.
+//! shapes are drawn, the library recognises the buttons, choices, switches, fields, rows, lines, tick
+//! boxes, scrollbars and cards here; the drawing at the bottom it leaves alone.
 
 use qxtui::core::canvas::Canvas;
 use qxtui::core::{App, Cx, Flags, Id, Styled, Ui, View, Widget};
@@ -16,6 +16,7 @@ pub fn page<A: App>(ui: &mut Ui<A>, parent: Id<Container>) -> Id<Container> {
     ui.add(bar, Press("Save").width(8));
     ui.add(bar, Press("Run ▾").width(9));
     ui.add(bar, Tools::default().grow(1.0));
+    ui.add(page, Modes::default().height(1));
     ui.add(page, Entry::default().height(3));
     ui.add(page, Rule.height(1));
     let middle = ui.add(page, Container::row().grow(1.0));
@@ -355,6 +356,68 @@ impl<A: App> Widget<A> for Choices {
 
     fn click_element(&self, _cx: &View<'_, A>, at: Point) -> u64 {
         (self.top + at.y) as u64
+    }
+}
+
+const MODES: [&str; 3] = [" List ", " Grid ", " Board "];
+/// Where the switch beside them begins.
+const SWITCH: i32 = 29;
+
+/// One of a few modes on one ground, and a switch with rounded ends.
+#[derive(Default)]
+struct Modes {
+    chosen: usize,
+    wraps: bool,
+}
+
+impl Modes {
+    /// The mode at column `x`.
+    fn mode(x: i32) -> Option<usize> {
+        let mut end = 0;
+        MODES.iter().position(|label| {
+            end += label.len() as i32;
+            x < end
+        })
+    }
+}
+
+impl Styled for Modes {}
+
+impl<A: App> Widget<A> for Modes {
+    type Event = ();
+
+    fn flags(&self) -> Flags {
+        Flags { clickable: true, ..Flags::default() }
+    }
+
+    fn paint(&mut self, _cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
+        let theme = canvas.theme();
+        let (text, faint, accent) = (theme.text, theme.faint, theme.accent);
+        let ink = canvas.ink_on(accent);
+        let mut x = 0;
+        for (i, label) in MODES.into_iter().enumerate() {
+            let (fg, bg) = if i == self.chosen { (ink, accent) } else { (text, faint) };
+            canvas.text(x, 0, label, TextStyle { fg, bg, ..TextStyle::default() });
+            x += label.len() as i32;
+        }
+        canvas.text(SWITCH - 6, 0, "Wrap", plain(text));
+        let (bg, knob) = if self.wraps { (accent, "  ●") } else { (faint, "●  ") };
+        canvas.text(SWITCH, 0, "▐", plain(bg));
+        canvas.text(SWITCH + 1, 0, knob, TextStyle { fg: text, bg, ..TextStyle::default() });
+        canvas.text(SWITCH + 4, 0, "▌", plain(bg));
+    }
+
+    fn click(&mut self, cx: &mut Cx<'_, A, ()>, at: Point) {
+        if let Some(mode) = Modes::mode(at.x) {
+            self.chosen = mode;
+        } else if (SWITCH - 6..SWITCH + 5).contains(&at.x) {
+            self.wraps = !self.wraps;
+        }
+        cx.ui.repaint();
+    }
+
+    fn click_element(&self, _cx: &View<'_, A>, at: Point) -> u64 {
+        Modes::mode(at.x).unwrap_or(MODES.len()) as u64
     }
 }
 

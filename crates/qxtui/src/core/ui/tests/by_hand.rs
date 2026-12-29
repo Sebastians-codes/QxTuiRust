@@ -69,7 +69,7 @@ impl Widget<Quiet> for Press {
                 ..PartState::default()
             };
             let Size { w, h } = canvas.size();
-            canvas.part(Part::Control(RAISED), Rect::new(0, 0, w, h), state);
+            canvas.part(Part::Button { ground: RAISED, main: false }, Rect::new(0, 0, w, h), state);
         }
         canvas.fill(RAISED);
         let style = TextStyle { bg: RAISED, ..TextStyle::default() };
@@ -344,7 +344,10 @@ fn a_field_is_one_from_its_first_caret_on() {
     assert_eq!(page.stands(RAISED, well), None, "no caret was in it");
     page.ui.focus(entry);
     page.turn();
-    let glows = |page: &Page| page.within(Rect::new(0, 0, 40, 1)).len();
+    let glows = |page: &Page| {
+        let shapes = page.within(Rect::new(0, 0, 40, 1));
+        shapes.iter().filter(|s| s.kind == Kind::Shadow && s.strength > 0).count()
+    };
     assert_eq!(page.stands(RAISED, well), Some(well), "with the caret");
     let focused = glows(&page);
     let mut key = KeyEvent::of(Key::Char);

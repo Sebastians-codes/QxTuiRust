@@ -146,6 +146,11 @@ const HOVER: PartState = PartState { hover: true, ..REST };
 const FOCUS: PartState = PartState { focus: true, ..REST };
 const CURRENT: PartState = PartState { current: true, ..REST };
 
+/// A button in a grey of its app's.
+fn button(ground: Color) -> Part {
+    Part::Button { ground, main: false }
+}
+
 fn rows(canvas: &mut Canvas<'_>, lines: &[&str]) {
     for (y, line) in lines.iter().enumerate() {
         canvas.text(0, y as i32, line, on(Color::DEFAULT));
@@ -162,20 +167,20 @@ fn a_filled_button_is_a_control_in_the_state_it_is_in() {
     };
     let whole = Rect::new(0, 0, 8, 1);
     let mut look = Look::pressable(8, 1);
-    look.shows(&[(Part::Control(RAISED), whole, REST)], paint);
-    look.at(3, 0).shows(&[(Part::Control(RAISED), whole, HOVER)], paint);
+    look.shows(&[(button(RAISED), whole, REST)], paint);
+    look.at(3, 0).shows(&[(button(RAISED), whole, HOVER)], paint);
     look.state.pressed = true;
     let pressed = PartState { pressed: true, ..HOVER };
-    look.shows(&[(Part::Control(RAISED), whole, pressed)], paint);
+    look.shows(&[(button(RAISED), whole, pressed)], paint);
     look.state = PartState { disabled: true, ..REST };
-    look.shows(&[(Part::Control(RAISED), whole, look.state)], paint);
+    look.shows(&[(button(RAISED), whole, look.state)], paint);
     look.state = FOCUS;
-    look.shows(&[(Part::Control(RAISED), whole, FOCUS)], paint);
+    look.shows(&[(button(RAISED), whole, FOCUS)], paint);
 }
 
 #[test]
 fn a_button_three_rows_high_is_one_control() {
-    Look::pressable(12, 3).shows(&[(Part::Control(RAISED), Rect::new(0, 0, 12, 3), REST)], |c| {
+    Look::pressable(12, 3).shows(&[(button(RAISED), Rect::new(0, 0, 12, 3), REST)], |c| {
         c.fill(RAISED);
         c.text(3, 1, "Cancel", on(RAISED));
     });
@@ -187,7 +192,7 @@ fn half_blocks_beside_a_label_say_where_the_keyboard_is() {
     let mut look = Look::pressable(20, 1);
     look.state = FOCUS;
     let (ok, no) = (Rect::new(1, 0, 6, 1), Rect::new(9, 0, 6, 1));
-    look.shows(&[(Part::Control(RAISED), ok, REST), (Part::Control(RAISED), no, FOCUS)], |c| {
+    look.shows(&[(button(RAISED), ok, REST), (button(RAISED), no, FOCUS)], |c| {
         c.text(1, 0, "  OK  ", on(RAISED));
         c.text(9, 0, "  No  ", on(RAISED));
         c.text(9, 0, "▌", ink(accent, RAISED));
@@ -206,8 +211,8 @@ fn each_button_of_a_bar_is_a_control_and_only_the_one_under_the_pointer_lit() {
     let (build, test, run) = (Rect::new(0, 0, 7, 1), Rect::new(9, 0, 6, 1), Rect::new(17, 0, 5, 1));
     look.at(10, 0).shows(
         &[
-            (Part::Control(RAISED), build, REST),
-            (Part::Control(RAISED), test, HOVER),
+            (button(RAISED), build, REST),
+            (button(RAISED), test, HOVER),
             (Part::Control(OTHER), run, REST),
         ],
         paint,
@@ -218,10 +223,8 @@ fn each_button_of_a_bar_is_a_control_and_only_the_one_under_the_pointer_lit() {
 fn a_chevron_at_the_end_of_a_buttons_label_is_drawn() {
     let mark =
         Part::Mark { sign: Sign::ChevronDown, ink: Color::rgb(220, 220, 230), ground: RAISED };
-    let parts = [
-        (Part::Control(RAISED), Rect::new(0, 0, 10, 1), REST),
-        (mark, Rect::new(7, 0, 1, 1), REST),
-    ];
+    let parts =
+        [(button(RAISED), Rect::new(0, 0, 10, 1), REST), (mark, Rect::new(7, 0, 1, 1), REST)];
     Look::pressable(10, 1).shows(&parts, |c| {
         c.fill(RAISED);
         c.text(2, 0, "File ▾", on(RAISED));
@@ -265,6 +268,237 @@ fn what_is_like_a_button_but_is_none_stays() {
     Look::new(16, 1).stays(|c| {
         c.fill(RAISED);
         c.text(5, 0, "Status", on(RAISED));
+    });
+}
+
+#[test]
+fn a_button_in_the_accent_is_the_main_one_and_a_colour_of_its_own_stays() {
+    let accent = Theme::very_vague().accent;
+    let whole = Rect::new(0, 0, 8, 1);
+    let paint = |bg| {
+        move |c: &mut Canvas<'_>| {
+            c.fill(bg);
+            c.text(2, 0, "Send", on(bg));
+        }
+    };
+    let main = Part::Button { ground: accent, main: true };
+    Look::pressable(8, 1).shows(&[(main, whole, REST)], paint(accent));
+    Look::pressable(8, 1).shows(&[(Part::Control(OTHER), whole, REST)], paint(OTHER));
+    // a light grey under dark text, which could not be read on the look's own
+    let light = Color::rgb(200, 200, 200);
+    Look::pressable(8, 1).shows(&[(Part::Control(light), whole, REST)], |c| {
+        c.fill(light);
+        c.text(2, 0, "Send", ink(PAGE, light));
+    });
+}
+
+#[test]
+fn a_button_that_says_something_with_its_grey_keeps_it() {
+    const ON: Color = Color::rgb(80, 80, 96);
+    let whole = Rect::new(0, 0, 8, 1);
+    let paint = |bg| {
+        move |c: &mut Canvas<'_>| {
+            c.fill(bg);
+            c.text(2, 0, "Bold", on(bg));
+        }
+    };
+    // lighter under the pointer is no more than that
+    let mut look = Look::pressable(8, 1);
+    look.shows(&[(button(RAISED), whole, REST)], paint(RAISED));
+    look.at(3, 0).shows(&[(button(ON), whole, HOVER)], paint(ON));
+    look.state.hover = false;
+    look.shows(&[(button(RAISED), whole, REST)], paint(RAISED));
+    // turned on, it is another at rest
+    look.shows(&[(Part::Control(ON), whole, REST)], paint(ON));
+    look.shows(&[(Part::Control(RAISED), whole, REST)], paint(RAISED));
+    // and one of several is unlike the others
+    let (left, right) = (Rect::new(1, 0, 6, 1), Rect::new(9, 0, 6, 1));
+    let parts = [(Part::Control(RAISED), left, REST), (Part::Control(ON), right, REST)];
+    Look::pressable(16, 1).shows(&parts, |c| {
+        c.text(1, 0, " List ", on(RAISED));
+        c.text(9, 0, " Grid ", on(ON));
+    });
+}
+
+/// `text` on `ground` with the half blocks that round its ends, from the first of them on.
+fn round(c: &mut Canvas<'_>, (x, y): (i32, i32), text: &str, ground: Color) {
+    let end = x + 1 + text.chars().count() as i32;
+    c.text(x, y, "▐", ink(ground, Color::DEFAULT));
+    c.text(x + 1, y, text, on(ground));
+    c.text(end, y, "▌", ink(ground, Color::DEFAULT));
+}
+
+#[test]
+fn the_rounded_ends_of_a_button_are_part_of_it() {
+    let whole = Rect::new(0, 0, 10, 1);
+    let mut look = Look::pressable(10, 1);
+    look.shows(&[(button(RAISED), whole, REST)], |c| round(c, (0, 0), "  Save  ", RAISED));
+    // the pointer on an end is on the button
+    look.at(0, 0);
+    look.shows(&[(button(RAISED), whole, HOVER)], |c| round(c, (0, 0), "  Save  ", RAISED));
+    let (ok, no) = (Rect::new(1, 1, 6, 1), Rect::new(9, 1, 6, 1));
+    let mut look = Look::pressable(24, 3);
+    look.shows(&[(button(RAISED), ok, REST), (button(RAISED), no, REST)], |c| {
+        round(c, (1, 1), " OK ", RAISED);
+        round(c, (9, 1), " No ", RAISED);
+    });
+}
+
+// ---- switches
+
+fn switch(ground: Color, on: bool) -> Part {
+    Part::Mark { sign: Sign::Switch(on), ink: Theme::very_vague().text, ground }
+}
+
+#[test]
+fn a_dot_at_one_end_of_a_short_ground_is_a_switch() {
+    let accent = Theme::very_vague().accent;
+    let whole = Rect::new(0, 0, 5, 1);
+    let mut look = Look::pressable(5, 1);
+    look.shows(&[(switch(RAISED, false), whole, REST)], |c| _ = c.text(0, 0, " ●   ", on(RAISED)));
+    look.shows(&[(switch(accent, true), whole, REST)], |c| _ = c.text(0, 0, "   ● ", on(accent)));
+    look.at(0, 0);
+    look.shows(&[(switch(accent, true), whole, HOVER)], |c| round(c, (0, 0), "  ●", accent));
+    // beside their labels, one below the other
+    let at = |y| Rect::new(20, y, 5, 1);
+    let mut look = Look::pressable(27, 4);
+    look.shows(
+        &[(switch(RAISED, false), at(1), REST), (switch(RAISED, false), at(2), REST)],
+        |c| {
+            rows(c, &["", " Wrap lines", " Line numbers"]);
+            c.text(20, 1, " ●   ", on(RAISED));
+            round(c, (20, 2), "●  ", RAISED);
+        },
+    );
+}
+
+#[test]
+fn a_dot_on_a_ground_is_not_always_a_switch() {
+    // in the middle, with a word, on a long track, or two of them
+    for text in ["  ●  ", " ● on", " ●       ", "●   ●"] {
+        let w = text.chars().count() as i32;
+        let mut look = Look::pressable(27, 3);
+        let list = look.paint(|c| {
+            rows(c, &["", " Wrap"]);
+            c.text(25 - w, 1, text, on(RAISED));
+        });
+        let knobs = list.iter().filter(|shape| shape.radius == u8::MAX).count();
+        assert_eq!(knobs, 0, "{text}: {list:?}");
+    }
+    // nothing to press, or selected
+    Look::new(5, 1).stays(|c| _ = c.text(0, 0, " ●   ", on(RAISED)));
+    let mut look = Look::pressable(27, 3);
+    look.selects = true;
+    look.stays(|c| {
+        rows(c, &["", " Wrap"]);
+        c.text(20, 1, " ●   ", on(RAISED));
+    });
+}
+
+// ---- choices
+
+/// The days, weeks and months of a calendar, `chosen` of them on `ground`.
+fn choice(c: &mut Canvas<'_>, (x, y): (i32, i32), chosen: usize, ground: Color) {
+    let mut at = x;
+    for (i, label) in [" Day ", " Week ", " Month "].into_iter().enumerate() {
+        c.text(at, y, label, on(if i == chosen { ground } else { RAISED }));
+        at += label.len() as i32;
+    }
+}
+
+fn days(x: i32, y: i32) -> [Rect; 4] {
+    let at = |from, w| Rect::new(x + from, y, w, 1);
+    [at(0, 18), at(0, 5), at(5, 6), at(11, 7)]
+}
+
+#[test]
+fn labels_on_one_ground_with_one_on_another_are_a_choice() {
+    let accent = Theme::very_vague().accent;
+    let track = Part::Trough(RAISED);
+    let [all, day, week, month] = days(0, 0);
+    let mut look = Look::pressable(18, 1);
+    let rest = (Part::Segment(RAISED), day, REST);
+    let chosen = (Part::Segment(accent), week, CURRENT);
+    let paint = |c: &mut Canvas<'_>| choice(c, (0, 0), 1, accent);
+    look.shows(&[(track, all, REST), rest, chosen, (Part::Segment(RAISED), month, REST)], paint);
+    look.at(13, 0);
+    look.shows(&[(track, all, REST), rest, chosen, (Part::Segment(RAISED), month, HOVER)], paint);
+    // beside its label
+    let [all, day, week, month] = days(12, 1);
+    let parts = [
+        (track, all, REST),
+        (Part::Segment(accent), day, CURRENT),
+        (Part::Segment(RAISED), week, REST),
+        (Part::Segment(RAISED), month, REST),
+    ];
+    Look::pressable(40, 3).shows(&parts, |c| {
+        rows(c, &["", " Show"]);
+        choice(c, (12, 1), 0, accent);
+    });
+}
+
+#[test]
+fn a_choice_of_two_is_told_by_the_accent_and_by_what_is_clicked() {
+    let accent = Theme::very_vague().accent;
+    let paint = |ground| {
+        move |c: &mut Canvas<'_>| {
+            c.text(0, 0, " Off ", on(RAISED));
+            c.text(5, 0, " On ", on(ground));
+        }
+    };
+    let (off, turned) = (Rect::new(0, 0, 5, 1), Rect::new(5, 0, 4, 1));
+    let mut look = Look::pressable(9, 1);
+    look.element = |at| u64::from(at.x >= 5);
+    let parts = [
+        (Part::Trough(RAISED), Rect::new(0, 0, 9, 1), REST),
+        (Part::Segment(RAISED), off, REST),
+        (Part::Segment(accent), turned, CURRENT),
+    ];
+    look.shows(&parts, paint(accent));
+    let troughs = |look: &mut Look, ground| {
+        let list = look.paint(paint(ground));
+        list.iter().filter(|shape| shape.radius == u8::MAX).count()
+    };
+    assert_eq!(troughs(&mut look, OTHER), 0);
+    look.element = |_| 0;
+    assert_eq!(troughs(&mut look, accent), 0);
+}
+
+#[test]
+fn what_is_like_a_choice_but_is_none_has_no_track() {
+    let accent = Theme::very_vague().accent;
+    let none = |mut look: Look, paint: &dyn Fn(&mut Canvas<'_>)| {
+        let list = look.paint(paint);
+        assert!(list.iter().all(|shape| shape.radius != u8::MAX), "{list:?}");
+    };
+    // a bar of menus with one open, and a status bar with its mode
+    none(Look::pressable(40, 1), &|c| {
+        c.fill(RAISED);
+        c.text(1, 0, "File  Edit  View", on(RAISED));
+        c.text(6, 0, " Edit ", on(accent));
+    });
+    none(Look::pressable(40, 1), &|c| {
+        c.fill(RAISED);
+        c.text(0, 0, " NORMAL ", on(accent));
+        c.text(9, 0, "Main.cs", on(RAISED));
+        c.text(30, 0, "Ln 1  LF", on(RAISED));
+    });
+    // a word picked out in a sentence, and one that is selected
+    none(Look::pressable(18, 1), &|c| {
+        c.text(0, 0, " one two three    ", on(RAISED));
+        c.text(5, 0, "two", on(accent));
+    });
+    let mut look = Look::pressable(18, 1);
+    look.selects = true;
+    none(look, &|c| choice(c, (0, 0), 1, accent));
+    // a text field, which holds the mouse
+    let mut look = Look::pressable(18, 1);
+    look.flags.captures_mouse = true;
+    none(look, &|c| choice(c, (0, 0), 1, accent));
+    // the head of a table is as wide as what is below it
+    none(Look::pressable(18, 4), &|c| {
+        choice(c, (0, 0), 1, accent);
+        rows(c, &["", " 1    2     3", " 4    5     6"]);
     });
 }
 
@@ -365,6 +599,11 @@ fn framed(c: &mut Canvas<'_>, area: Rect, style: &BoxStyle, fg: Color, bg: Color
     put(x + w - 1, y + h - 1, style.bottom_right);
 }
 
+/// A shadow or glow that is only there to fade in from.
+fn faded(shape: &Shape) -> bool {
+    shape.kind == Kind::Shadow && shape.strength == 0
+}
+
 #[test]
 fn a_frame_on_a_ground_of_its_own_is_a_card_in_that_colour() {
     let theme = Theme::very_vague();
@@ -377,7 +616,8 @@ fn a_frame_on_a_ground_of_its_own_is_a_card_in_that_colour() {
         framed(c, card, &BoxStyle::ROUNDED, theme.border, RAISED);
         c.text(7, 2, "a note", on(RAISED));
     });
-    let [body] = list[..] else { panic!("{list:?}") };
+    let shown: Vec<Shape> = list.into_iter().filter(|s| !faded(s)).collect();
+    let [body] = shown[..] else { panic!("{shown:?}") };
     assert_eq!((body.kind, body.stands), (Kind::Box, Some(RAISED)));
     assert_eq!(body.area, Rect::new(8, 3, 12, 4));
     let filled = super::parts::shaded(card, RAISED, theme.shapes.gradient);
@@ -650,6 +890,23 @@ fn a_row_that_clicks_as_one_is_hovered_or_current() {
 }
 
 #[test]
+fn a_row_goes_on_behind_the_count_and_the_switch_on_it() {
+    let mut look = Look::pressable(30, 5);
+    look.element = |at| at.y as u64;
+    let parts = [
+        (Part::Row(RAISED), Rect::new(0, 2, 30, 1), CURRENT),
+        (switch(OTHER, false), Rect::new(23, 2, 5, 1), REST),
+        (Part::Badge(OTHER), Rect::new(12, 2, 4, 1), REST),
+    ];
+    look.shows(&parts, |c| {
+        rows(c, &["", " inbox", "", " sent"]);
+        c.text(0, 2, " drafts                       ", on(RAISED));
+        c.text(12, 2, " 12 ", on(OTHER));
+        c.text(23, 2, " ●   ", on(OTHER));
+    });
+}
+
+#[test]
 fn a_row_lit_as_the_library_does_it_is_hovered() {
     let mut look = Look::pressable(20, 5);
     let lit = lit(&look.theme, Color::DEFAULT);
@@ -774,12 +1031,13 @@ fn painting_again_needs_no_more_room_than_the_first_times() {
             c.text(20, 7, " tag ", ink(Color::DEFAULT, OTHER));
         });
         assert!(found.len() > 5, "{found:?}");
-        let Scratch { runs, rows, blocks, corners, frames, bands, places } = &look.scratch;
+        let Scratch { runs, rows, blocks, joined, corners, frames, bands, places } = &look.scratch;
         let kept = look.memory.as_ref().map_or(0, |memory| memory.places.capacity());
         rooms.push([
             runs.capacity(),
             rows.capacity(),
             blocks.capacity(),
+            joined.capacity(),
             corners.capacity(),
             frames.capacity(),
             bands.capacity(),
@@ -793,9 +1051,9 @@ fn painting_again_needs_no_more_room_than_the_first_times() {
 
 #[test]
 fn whatever_the_cells_hold_nothing_breaks_and_nothing_is_laid_outside() {
-    const SIGNS: [&str; 28] = [
-        " ", " ", " ", " ", " ", "a", "b", "漢", "─", "─", "│", "│", "┌", "┐", "└", "┘", "╭", "╮",
-        "╰", "╯", "├", "┤", "▌", "▐", "▾", "▏", "█", "⣿",
+    const SIGNS: [&str; 30] = [
+        "●", "○", " ", " ", " ", " ", " ", "a", "b", "漢", "─", "─", "│", "│", "┌", "┐", "└", "┘",
+        "╭", "╮", "╰", "╯", "├", "┤", "▌", "▐", "▾", "▏", "█", "⣿",
     ];
     let theme = Theme::very_vague();
     let grounds = [Color::DEFAULT, Color::DEFAULT, PAGE, RAISED, OTHER, theme.accent];

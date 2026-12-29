@@ -30,7 +30,8 @@ fn the_push_buttons_of_a_window_are_controls() {
     for bg in [accent(), LIT] {
         let mut look = Look::pressable(12, 1);
         look.page = POPUP;
-        look.shows(&[(Part::Control(bg), Rect::new(0, 0, 12, 1), REST)], |c| {
+        let part = Part::Button { ground: bg, main: bg == accent() };
+        look.shows(&[(part, Rect::new(0, 0, 12, 1), REST)], |c| {
             c.fill(bg);
             c.text(3, 0, "Delete", TextStyle { bold: true, ..on(bg) });
         });
