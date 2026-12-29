@@ -1009,6 +1009,23 @@ fn the_current_row_has_the_looks_mark_where_nothing_else_is() {
 }
 
 #[test]
+fn beside_a_row_with_the_bar_no_other_is_the_current_one() {
+    let accent = Theme::very_vague().accent;
+    let barred = |c: &mut Canvas<'_>| {
+        list_of(c, &[(1, RAISED), (3, OTHER)]);
+        c.text(0, 1, "▌", ink(accent, RAISED));
+    };
+    let current = (Part::Row(RAISED), row(1), CURRENT);
+    let mut look = Look::pressable(20, 5);
+    look.element = |at| at.y as u64;
+    look.shows(&[current], barred);
+    // also where the other was the current one before there was a bar
+    look.shows(&[(Part::Row(OTHER), row(3), CURRENT)], |c| list_of(c, &[(3, OTHER)]));
+    look.shows(&[current], barred);
+    look.at(5, 3).shows(&[current, (Part::Row(OTHER), row(3), HOVER)], barred);
+}
+
+#[test]
 fn a_plus_and_a_cross_are_signs_on_a_button_and_text_in_a_row() {
     let named = |sign, x| {
         let ink = Color::rgb(220, 220, 230);

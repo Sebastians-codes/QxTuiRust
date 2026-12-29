@@ -966,10 +966,12 @@ impl Guess<'_> {
                 bands.push(Band { area, ground, behind, bar, on });
             }
         }
-        // one that stands out is the current one; of several, nothing says what they are
+        // one that stands out is the current one, unless a bar says which is; of several, nothing
+        // says what they are
+        let barred = bands.iter().any(|band| band.bar);
         let away = |band: &&Band| !band.on && !band.bar;
-        let one = bands.iter().filter(away).count() == 1;
-        let last = memory.as_ref().and_then(|m| m.current);
+        let one = !barred && bands.iter().filter(away).count() == 1;
+        let last = memory.as_ref().and_then(|m| m.current).filter(|_| !barred);
         if let Some(band) = bands.iter().find(away).filter(|_| one) {
             memory.get_or_insert_default().current = Some(band.ground);
         }

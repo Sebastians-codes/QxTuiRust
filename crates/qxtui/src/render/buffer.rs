@@ -412,7 +412,7 @@ impl CellBuffer {
             }
             for n in 0..self.shapes.len() {
                 let shape = self.shapes[n];
-                self.mark_row_of(&shape, y);
+                self.mark_row_of(&shape, n, y);
             }
         }
     }
@@ -431,29 +431,40 @@ impl CellBuffer {
         }
     }
 
-    /// The shadow or glow of a part shows round it on the cells that have only the page's
-    /// ground, where that lies under all shapes; cells without a ground let it show anyway.
-    fn mark_cast(&mut self, shape: &Shape, y: usize) {
+    /// The shadow or glow of a part, number `n` of the list, shows round it on the cells that
+    /// have only the page's ground, where that lies under all shapes; cells without a ground let
+    /// it show anyway. On another shape a cell of that colour is a patch the shape would show
+    /// through.
+    fn mark_cast(&mut self, shape: &Shape, n: usize, y: usize) {
         let reach = shape.spread();
         if shape.strength == 0 || (y as i32) < reach.y || y as i32 >= reach.bottom() {
             return;
         }
         let whole = Rect::new(0, 0, self.width, self.height);
         let Some(page) = self.shapes.first().and_then(|first| first.page(whole)) else { return };
+        let row = Rect::new(reach.x, y as i32, reach.w, 1);
+        let crosses = |s: &Shape| s.covers() && !s.area.intersect(row).is_empty();
+        let covered = self.shapes[1..n].iter().any(crosses);
         for x in reach.x.max(0)..reach.right().min(self.width) {
             let at = y * self.width as usize + x as usize;
-            if self.cells[at].bg == page {
+            if self.cells[at].bg != page {
+                continue;
+            }
+            let here = |s: &&Shape| s.covers() && s.area.contains(x, y as i32);
+            let under = covered.then(|| self.shapes[..n].iter().rev().find(here)).flatten();
+            if under.is_none_or(|s| s.kind == Kind::Ground && s.fill == page) {
                 let kept = lines::mark(&self.lines.more, &self.cells[at], at) & CHARACTER;
                 self.put_mark(y, at, GROUND | kept);
             }
         }
     }
 
-    fn mark_row_of(&mut self, shape: &Shape, y: usize) {
+    /// `shape` is number `n` of the list.
+    fn mark_row_of(&mut self, shape: &Shape, n: usize, y: usize) {
         match shape.kind {
             // a pop-up's has no colour of its own
             Kind::Shadow if shape.fill.is_default() => return self.mark_shadowed(shape, y),
-            Kind::Shadow => return self.mark_cast(shape, y),
+            Kind::Shadow => return self.mark_cast(shape, n, y),
             _ => {}
         }
         let Some(stands) = shape.stands.or(shape.blocks) else { return };

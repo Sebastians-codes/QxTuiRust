@@ -563,6 +563,35 @@ fn the_strip_of_the_current_row_leaves_the_first_cell_to_the_row() {
 }
 
 #[test]
+fn a_shadow_shows_on_the_pages_ground_and_not_through_what_lies_on_a_card() {
+    let whole = Rect::new(0, 0, 20, 3);
+    let [page, card, button] = [20, 60, 90].map(|v| Color::rgb(v, v, v));
+    let at = Rect::new(5, 1, 6, 1);
+    let marks = |carded: bool| {
+        let mut b = CellBuffer::new(20, 3);
+        b.fill_rect(whole, Cell::new(' ', Color::DEFAULT, page));
+        let flat = Shape { kind: Kind::Ground, area: whole, fill: page, ..Shape::default() };
+        b.shapes_mut().push(flat);
+        if carded {
+            // which leaves cells of the page's colour to the right of the button
+            b.fill_rect(Rect::new(0, 0, 11, 3), Cell::new(' ', Color::DEFAULT, card));
+            let stands = Some(card);
+            let shape = Shape { kind: Kind::Box, area: whole, stands, ..Shape::default() };
+            b.shapes_mut().push(shape);
+        }
+        b.fill_rect(at, Cell::new(' ', Color::DEFAULT, button));
+        let shadow = Shape { kind: Kind::Shadow, area: at, strength: 80, ..Shape::default() };
+        b.shapes_mut().push(Shape { fill: Color::rgb(0, 0, 0), ..shadow });
+        let stands = Some(button);
+        b.shapes_mut().push(Shape { kind: Kind::Box, area: at, stands, ..Shape::default() });
+        b.mark_shapes();
+        [11, 12, 13].map(|x| b.mark(x, 1))
+    };
+    assert_eq!(marks(false), [GROUND, GROUND, 0]);
+    assert_eq!(marks(true), [0, 0, 0]);
+}
+
+#[test]
 fn a_small_part_needs_the_pages_ground_under_it_only_where_something_else_is() {
     let theme = Theme::very_vague();
     let page = Color::rgb(250, 250, 250);
