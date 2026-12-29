@@ -128,12 +128,78 @@ enum Part {
     Frame {
         halves: Vec<(char, char)>,
         may_park: bool,
+        block: Option<Block>,
     },
     /// The numbers of the frame before them, the first of them its length.
     Numbers,
     Lines {
         halves: Vec<(char, char)>,
     },
+}
+
+/// A block caret on a blank, whose colours the port sends before the caret and the C# doesn't
+/// (parity/DIVERGENCES.md).
+struct Block {
+    /// The bytes that send the blank.
+    blank: Vec<u8>,
+    /// Those that put the caret in its place, right after them.
+    place: Vec<u8>,
+    /// Another caret than the last frame's: the blank has to be there.
+    moved: bool,
+}
+
+impl Block {
+    fn new(b: &CellBuffer, caret: Caret, last: Option<Caret>) -> Option<Self> {
+        let cell = b.get(caret.x, caret.y).filter(Cell::is_blank)?;
+        let place = format!("\x1b[{};{}H", caret.y + 1, caret.x + 1);
+        let style = cell.style();
+        let mut blank = format!("{place}\x1b[0");
+        let line = if style.has(Style::CURLY_UNDERLINE) {
+            ";4:3"
+        } else if style.has(Style::DOUBLE_UNDERLINE) {
+            ";4:2"
+        } else {
+            ";4"
+        };
+        let lines = Style::UNDERLINE | Style::DOUBLE_UNDERLINE | Style::CURLY_UNDERLINE;
+        for (flag, code) in [
+            (Style::BOLD, ";1"),
+            (Style::FAINT, ";2"),
+            (Style::ITALIC, ";3"),
+            (lines, line),
+            (Style::BLINK, ";5"),
+            (Style::STRIKE, ";9"),
+        ] {
+            blank += if style.has(flag) { code } else { "" };
+        }
+        let color = |kind: u8, c: Color| match c {
+            c if c.is_default() => String::new(),
+            c if c.is_rgb() => format!(";{kind};2;{};{};{}", c.r(), c.g(), c.b()),
+            c => format!(";{kind};5;{}", c.raw()),
+        };
+        blank += &format!("{}{}m", color(38, cell.fg), color(48, cell.bg));
+        let underline = b.underline(caret.x, caret.y);
+        if style.has(lines) && !underline.is_default() {
+            blank += &format!("\x1b[{}m", &color(58, underline)[1..]);
+        }
+        blank.push(' ');
+        let moved = last != Some(caret);
+        (caret.shape == CaretShape::Block).then(|| Self {
+            blank: blank.into_bytes(),
+            place: place.into_bytes(),
+            moved,
+        })
+    }
+
+    /// Takes the blank out of a frame; answers how many bytes that were.
+    fn take(&self, frame: &mut Vec<u8>) -> usize {
+        let place = frame.windows(self.place.len()).rposition(|bytes| bytes == self.place);
+        let found = place.filter(|&at| frame[..at].ends_with(&self.blank));
+        assert!(found.is_some() || !self.moved, "a block caret came to a blank not sent again");
+        let Some(at) = found else { return 0 };
+        frame.drain(at - self.blank.len()..at);
+        self.blank.len()
+    }
 }
 
 struct Answer {
@@ -147,6 +213,7 @@ fn port(script: &Script, cores: usize) -> Answer {
     let mut r = Renderer::new(1, 1);
     let mut reply = Reply::new();
     let mut parts = Vec::new();
+    let mut last_caret = None;
     for line in script.lines() {
         let mut l = Line::new(line);
         match l.verb() {
@@ -231,7 +298,11 @@ fn port(script: &Script, cores: usize) -> Answer {
                 let big =
                     cores > 1 && back.height() >= 16 && back.width() * back.height() >= 20_000;
                 let may_park = big && r.caret.is_none() && !r.relative_rows;
-                parts.extend([Part::Frame { halves, may_park }, Part::Numbers]);
+                // where rows are counted from the last frame's, no caret is shown
+                let caret = r.caret.filter(|_| !r.relative_rows);
+                let block = caret.and_then(|caret| Block::new(&back, caret, last_caret));
+                last_caret = caret;
+                parts.extend([Part::Frame { halves, may_park, block }, Part::Numbers]);
                 let mut out = Vec::new();
                 let res = r.render(&mut back, &mut out, l.bool());
                 reply.push(out);
@@ -524,21 +595,30 @@ impl Gen {
     }
 }
 
-/// Runs `script` on both sides; answers how many frames had the port's parking taken out.
+/// What was taken out of the port's frames before comparing them.
+#[derive(Default)]
+struct Taken {
+    parkings: usize,
+    /// Blanks under a block caret.
+    blanks: usize,
+}
+
+/// Runs `script` on both sides, and counts in `taken` what it takes out of the port's frames.
 #[track_caller]
-fn check(oracle: &mut Oracle, script: &Script, cores: usize) -> usize {
+fn check(oracle: &mut Oracle, script: &Script, cores: usize, taken: &mut Taken) {
     let want = oracle.ask(script);
     let mut got = port(script, cores);
-    let mut unparked = 0;
     // how much longer the last frame was in the port than in what is compared
     let mut extra = 0;
     for ((theirs, ours), part) in want.iter().zip(&mut got.reply).zip(&got.parts) {
         match part {
-            Part::Frame { halves, may_park } => {
-                extra = allow_halves(theirs, ours, halves);
+            Part::Frame { halves, may_park, block } => {
+                extra = block.as_ref().map_or(0, |block| block.take(ours));
+                taken.blanks += usize::from(extra > 0);
+                extra += allow_halves(theirs, ours, halves);
                 if *may_park && unpark(theirs, ours) {
                     extra += PARK.len();
-                    unparked += 1;
+                    taken.parkings += 1;
                 }
             }
             Part::Numbers if extra > 0 => {
@@ -554,7 +634,6 @@ fn check(oracle: &mut Oracle, script: &Script, cores: usize) -> usize {
         }
     }
     parity::assert_replies(script, &want, &got.reply);
-    unparked
 }
 
 fn cores(oracle: &mut Oracle) -> usize {
@@ -566,9 +645,11 @@ fn cores(oracle: &mut Oracle) -> usize {
 fn frames_are_the_same_bytes() {
     let mut oracle = Oracle::start();
     let cores = cores(&mut oracle);
+    let mut taken = Taken::default();
     for seed in 0..3000 {
-        check(&mut oracle, &Gen::scenario(seed, None), cores);
+        check(&mut oracle, &Gen::scenario(seed, None), cores, &mut taken);
     }
+    assert!(taken.blanks > 100, "only {} blanks under a block caret", taken.blanks);
 }
 
 #[test]
@@ -576,12 +657,13 @@ fn big_frames_are_the_same_bytes() {
     let mut oracle = Oracle::start();
     let cores = cores(&mut oracle);
     // around the size where frames are split into bands, and well past it
-    let mut unparked = 0;
+    let mut taken = Taken::default();
     for (i, size) in [(200, 99), (200, 100), (1334, 15), (1250, 16), (320, 120), (401, 57)]
         .into_iter()
         .enumerate()
     {
-        unparked += check(&mut oracle, &Gen::scenario(1000 + i as u64, Some(size)), cores);
+        let script = Gen::scenario(1000 + i as u64, Some(size));
+        check(&mut oracle, &script, cores, &mut taken);
     }
-    assert!(cores < 2 || unparked > 0, "no banded frame was parked: nothing was tried");
+    assert!(cores < 2 || taken.parkings > 0, "no banded frame was parked: nothing was tried");
 }

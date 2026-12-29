@@ -83,11 +83,12 @@ internal static class Renders
                 {
                     int w = l.Int(), h = l.Int();
                     back.Resize(w, h, l.Bool());
+                    LinedBlanks.Mark(back); // what it takes for shown is compared with a marked frame
                     renderer.ResizeToContent(back);
                     break;
                 }
                 case "snap":
-                    Halve(back);
+                    Mend(back);
                     if (snap.Width != back.Width || snap.Height != back.Height) snap.Resize(back.Width, back.Height);
                     back.Raw.CopyTo(snap.Raw);
                     break;
@@ -96,23 +97,29 @@ internal static class Renders
                 case "request_clear": renderer.RequestClear(); break;
                 case "render":
                 {
-                    Halve(back);
+                    Mend(back);
                     output.ResetWrittenCount();
                     var res = renderer.Render(back, output, l.Bool());
-                    r.Add(output.WrittenSpan);
+                    r.Add(LinedBlanks.Shown(output));
                     r.Add($"{res.BytesWritten} {res.DirtyCells} {res.DamageRects} {(res.FullRepaint ? 1 : 0)} " +
                           $"{(renderer.ResyncPending ? 1 : 0)} {(renderer.ClearPending ? 1 : 0)}");
                     break;
                 }
                 case "lines":
-                    Halve(back);
+                    Mend(back);
                     output.ResetWrittenCount();
                     Renderer.WriteLines(back, output, l.Bool());
-                    r.Add(output.WrittenSpan);
+                    r.Add(LinedBlanks.Shown(output));
                     break;
                 default: throw new ArgumentException(l.Verb);
             }
         }
+    }
+
+    private static void Mend(CellBuffer b)
+    {
+        Halve(b);
+        LinedBlanks.Mark(b);
     }
 
     private static void ScrubIfMade(CellBuffer? b)

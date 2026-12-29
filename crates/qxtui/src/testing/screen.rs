@@ -396,14 +396,15 @@ impl ScreenCell {
         Self { ch, pad, fg: cell.fg, bg: cell.bg, style: cell.style(), underline }
     }
 
-    /// The same without what nobody sees. A blank has no ink but for the lines through and under
-    /// it, and those are printed in the colour of the text before them; a right half looks as its
-    /// left one does.
+    /// The same without what nobody sees. A blank has ink only where a line through or under it
+    /// is drawn in its text colour; a right half looks as its left one does.
     pub fn seen(mut self) -> Self {
         if self.pad {
             return Self { pad: true, ..BLANK };
         }
-        if self.ch == ' ' {
+        let inked = self.style.has(Style::STRIKE)
+            || self.style.has(UNDERLINES) && self.underline.is_default();
+        if self.ch == ' ' && !inked {
             self.fg = Color::DEFAULT;
             self.style = Style::from_bits(self.style.bits() & LINES.bits());
         }

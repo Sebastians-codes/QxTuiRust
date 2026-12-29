@@ -122,10 +122,11 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   Test: `a_removed_field_takes_its_edit_menu_along_where_the_csharp_one_pastes_into_it`.
   Agreed by the overseer.
 
-- **A spinner nobody sees has no timer** (`Widgets/Spinner.cs`). The original's turns, and wakes
-  the app, for as long as it is in the tree. The port's stops while it is off the screen,
-  collapsed, detached or under an overlay that hides it, and goes on where it stood: once back,
-  it shows another step than the original's. Tests:
+- **A spinner out of sight rests** (`Widgets/Spinner.cs`). The original's turns, and wakes the
+  app, for as long as it is in the tree. The port's stops while it is off the screen, collapsed,
+  detached, or on the page under an overlay that blocks it, and goes on where it stood: once
+  back, it shows another step than the original's. Inside a pop-up that another one covers it
+  keeps its timer. Tests:
   `one_pushed_off_the_screen_has_no_timer_until_it_is_back`,
   `spinners_that_leave_the_screen_and_come_back_stand_where_the_csharp_ones_stand`
   (`crates/parity/tests/spinner.rs`). Agreed by the overseer.
@@ -300,6 +301,30 @@ Parity takes those 6 bytes out of exactly those frames, and the benchmarks hash 
 parking.
 
 Pinned by `a_frame_written_in_bands_parks_the_cursor` (render/renderer/tests.rs).
+
+### A blank whose text colour shows has its own
+
+`Render/Renderer.cs:691` (frames) and `:824` (plain lines) send a blank in the text colour the
+terminal has already, as nobody sees it. But a line through a blank, and one under it whose
+colour is not set apart, are drawn in that colour: a struck or underlined blank gets its line in
+the colour of the text before it. The port sends such a blank as it sends a character, with its
+own text colour and whole style. Many terminals also draw a block cursor in the text colour of
+its cell, so the port sends the blank under one again, in its own colours, right before it places
+the cursor: when the cursor changes, and when the frame draws over that cell or scrolls. Every
+other blank keeps the pen, as in the C#.
+
+A character is what the C# sends in its own colour, so for the first kind parity puts one in the
+C#'s buffer in place of exactly those blanks, and makes it a blank again in the bytes
+(`parity/oracle/LinedBlanks.cs`); the port's frames are compared as they are. It is DEL, which
+no app has in a cell: text that holds it is painted with a blank there. The blank under a block
+cursor is taken out of the port's frame, byte for byte what its cell asks for and only in its
+place (`Block` in `tests/render.rs`).
+
+Pinned by `a_line_through_or_under_a_blank_has_the_blanks_own_colour`,
+`a_block_caret_on_a_blank_sends_it_in_its_own_colours`,
+`a_blank_whose_text_colour_nobody_sees_keeps_the_pens` and
+`lines_and_a_block_caret_on_blanks_have_the_blanks_colours_in_every_frame`
+(render/renderer/tests.rs). Agreed by the overseer.
 
 ### Half an emoji beside half of another wide character draws the emoji
 
