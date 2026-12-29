@@ -79,11 +79,18 @@ What this leaves looking poor, and stays so: a panel keeps a whole cell of borde
 title; buttons are one row high, so a radius beyond half a row is not possible and there is no
 vertical padding; a split line takes a full column; spacing is in steps of about 9x20 px.
 
-## 4. Widgets as shapes
+## 4. Widgets as parts, parts as shapes
 
-A widget paints its cells as now, and adds shapes with `canvas.shape(...)`, which does nothing when
-shapes are off. The cells themselves stay exactly what the TUI would show, characters, colours and
-shadow included. What the window paints follows from two rules.
+A widget draws nothing of the graphical look itself. It names a **part**, where it is and its state
+(`canvas.part(part, rect, state)`), and paints its cells as now; where shapes are off the call does
+nothing. How a part becomes shapes, cell marks and fades, with the theme's `ShapeLook`, is decided in
+one module (`core/canvas/parts.rs`), so an app's own widgets get the look by the same call. The
+parts: surface, pop-up, title bar, control, field, row, line, grip, thumb, sign (chevrons, check,
+radio, switch), badge. `canvas.shape` stays for a shape of an app's own. The cells themselves stay
+exactly what the TUI would show, characters, colours and shadow included.
+
+The shapes are plain: box, shadow, line, ground and **stroke** (two ends, a width, round ends). A
+tick or a chevron is two strokes, a grip's dot one. The terminal knows shapes only, no widgets.
 
 **Paint order:** the pane's own ground; then the records of the list, in order; then the grounds of
 the unmarked cells whose ground is not the default; then the characters of the cells not marked ch,
@@ -92,11 +99,12 @@ label or an app's own fill inside a box stay on top of that box, and an unmarked
 the records show.
 
 **A marked cell** is one a shape stands for: **bg**, its ground is not painted from the cell but
-comes from the list; **ch**, its character is not painted either (only with bg). A shape marks the
-cells of its rect whose ground, when the widget has painted, is the shape's own fill (nothing else:
-a selection inside has another ground and stays unmarked), and the cells its line or border runs
-through (bg and ch). A row's shape that hover has left marks the cells whose ground is what lies
-behind it.
+comes from the list; **ch**, its character is not painted either (only with bg). The marks come from
+the finished cells and the list, not from what a widget says: a shape marks the cells of its area
+whose ground is the one it stands for (a selection inside has another ground and stays unmarked),
+the box characters its line or border runs through (bg and ch), and a stroke the character it
+takes the place of. A drop shadow without a colour, a pop-up's, marks the cells beside and below
+its box; other shadows mark none.
 
 **What lies behind** is in the list too. Before a shape takes cells, the library looks at each: one
 not yet bg-marked and not default has its ground sent as a **ground record** (a flat rect, one for a
@@ -106,30 +114,45 @@ are set when the paint returns. The library keeps the records with the widget's 
 paints of that widget alone; when the parent repaints, the child reads afresh. That this holds for
 every way a widget is repainted is to be shown by step 1's `every_way` run.
 
-| widget | shapes | cells marked | hover / focus / pressed |
-|---|---|---|---|
-| clickable custom widget, modal chip | rounded fill | bg | the fill's colour, as its cells have it / a ring inside the cells / darker fill |
-| text field | rounded box with border | bg | border brighter / accent border |
-| panel, `canvas.frame` | rounded box through the border cells, gap for the title | bg ch on the border | accent border when focused |
-| panel header chip and lead | rounded fill | bg | as buttons |
-| tree, list rows | rounded fill under the current and the hovered row, accent strip on the current; pill behind a detail | bg (the `▌`: bg ch) | hover fill, fading out; the current row follows focus |
-| split, divider | 1 px line in the cell's middle | bg ch | accent, 2 px, while hovered or dragged |
-| scrollbar | rounded track and thumb, at the braille's quarter-cell steps | bg ch | wider when hovered, inside its column |
-| menu bar, menu | pop-up box, shadow, rounded current row, separator line | bg, ch | current row |
-| tab strip | rounded-top tab for the current one, strip line | bg, bg ch on `▎` | hover ground; × gets a round ground |
-| modal, picker, prompt, finder, settings, key guide | pop-up box, shadow; fields, rows and buttons as above | bg, ch on borders | as their parts |
-| toast, hint, suggestion list | pop-up box, shadow | bg, ch | a toast's role colour as a left strip |
-| check, radio, chevrons (settings, tree, panel) | stay characters in step 1; later `icon` shapes | - / ch | |
-| spinner, label, braille graphs, pictures | none | - | |
+What each widget and drawn element names. "Now" is what this step draws; "rest" is step 2.
+
+| widget or element | parts | cells marked | state | when |
+|---|---|---|---|---|
+| panel, `canvas.frame` | surface, title bar | bg; ch on the border | accent edge and glow when focused | now |
+| panel's chips, fold arrows | badge, sign | bg, ch | hover | now |
+| split, divider | line, grip | bg, ch | accent and twice as wide, and a pill under the dots, while hovered, dragged or focused | now |
+| menu (context, a bar's) | pop-up, row, line | bg; ch on the border | current row raised, with its strip | now |
+| pop-ups, drag ghost | pop-up, on a shadow | bg; ch on the border | what lies below dims with the cells | now |
+| text field | field | bg | glow and accent edge when focused | now |
+| tree rows | row | bg | current raised, hover fills and fades out | now |
+| tree chevrons | sign | bg, ch | | now |
+| an app's clickable, focusable widget with one ground | control | bg | hover, focus | now |
+| tree's marked-row bar and detail pill | row's strip, badge | bg, ch | | rest |
+| scrollbar | thumb in a track | bg, ch | hover | rest |
+| menu bar titles and icons | row, control, sign | bg, ch | hover, open | rest |
+| tab strip | control (current tab), line, sign (×) | bg, ch | current, hover | rest |
+| modal and its chips, prompt | control, badge (the pop-up is there already) | bg | focus, pressed | rest |
+| picker, finder, suggestion list | field, row, line | bg | current, hover | rest |
+| settings | row, field, control, sign (check, radio, switch, chevrons) | bg, ch | current, disabled | rest |
+| key guide, key caps | badge | bg | | rest |
+| toast, hint, tooltip | pop-up, row's strip in the role's colour | bg, ch | | rest |
+| drag hint, drop mark, scroll hints, focus marks | row, sign | bg, ch | | rest |
+| selection, caret | none: hyq paints them over the shapes | - | | |
+| spinner, label, braille graphs, pictures, plain text | none: text only | - | | |
+
+A menu bar's icons are characters the app gives. `‹ › ▴ ▾ + ⌕` can be drawn from strokes and a
+box; every other one (`▣ ◫ ⚙ ♪` and whatever else) stays its character.
 
 **An app's own `paint(canvas)` keeps working**, unchanged. What it draws with `canvas.frame` gets
-the box. What it fills with a non-default ground over its whole rect, on a widget that is
-`clickable` and `focusable` (the demo's `Button`), gets the rounded control surface. Box characters
-it writes by hand stay characters. So an app's own drawing may look square next to the rest.
+a surface. What it fills with one non-default ground over its whole rect, on a widget that is
+`clickable` and `focusable` (the demo's `Button`) and names no part, is drawn as a control. Box
+characters it writes by hand stay characters. So an app's own drawing may look square next to the
+rest until it names parts.
 
-**The theme gains** `shapes: ShapeLook`: radius of a control, panel and pop-up, border width,
-border colour, shadow blur and strength, control ground. Defaults come from the theme's colours.
-(`Theme` is a struct with public fields; one made with `Theme::new` is not affected.)
+**The theme gains** `shapes: ShapeLook`: radius of a control, panel and pop-up, line width, shadow
+blur and strength, gradient, glow, fade, and a control ground and edge colour of its own. Defaults
+come from the theme's colours. (`Theme` is a struct with public fields; one made with `Theme::new`
+is not affected.)
 
 ## 5. Pop-ups, scrolling, clipping, redrawing
 
@@ -269,7 +292,7 @@ A record, 40 bytes (**proposed**):
 | at | size | |
 |---|---|---|
 | 0 | 8 | column, row (i16), columns, rows (u16) |
-| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground), flags (cut sides, one side's strip), radius, line width (quarter pixels) |
+| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground, 5 stroke), flags, radius, line width (quarter pixels); docs/PICTURE-PROTOCOL.md A.8 has all of it |
 | 12 | 4 | inset left, top, right, bottom in sixteenths of a cell |
 | 16 | 12 | fill, line colour, encoded as a cell's colour; 4 zero bytes |
 | 28 | 4 | box: the title gap's first column and width; shadow: blur and strength |
@@ -306,17 +329,14 @@ pointer or length from outside.
 
 Each step is of use alone and leaves both looks working.
 
-1. **Trial: one window.** Protocol bit and area; hyq draws box and shadow and runs the hover
-   fade; library has ground records, `canvas.shape`, `canvas.frame`, the menu, the text field, the clickable surface
-   and a list's rows. A small demo with a list, some buttons, a panel, a field and a pop-up, to
-   feel the hover. Measured: bytes a frame, hyq's time for a hover and
-   for opening the pop-up against shared cells, the copy of rows full of marks, a quiet frame's
-   allocations. `both_looks` comes
-   with this step. The user looks at it.
-2. The tree's pills and strip, split and divider lines, scrollbar.
-3. Tabs, menu bar, modal, picker, prompt, finder, settings, key guide, toasts, hints.
-4. `ShapeLook` in the themes, tuning on the real screen.
-5. Icons for chevrons, checks and radios.
+1. **The shared part, splits and the first widgets.** The protocol bit, area and stroke; hyq draws
+   the five shapes and runs the hover fade; the parts module; panel, split, divider, menu, pop-ups,
+   text field, tree rows and chevrons, plain controls. A demo with both looks. Measured: bytes a
+   frame, hyq's time for a hover and for opening a pop-up against shared cells, the copy of rows
+   full of marks, a quiet frame's allocations. The user looks at it.
+2. **All the rest, one task:** every "rest" row of §4's table. Each widget names parts in a line or
+   two; what is new is only how the parts module draws a switch's and a tab's state, and the icons.
+3. `ShapeLook` in the theme files, tuning on the real screen.
 
 Not in any step: pixel layout, free text, movement between cells. The hover fade is the one thing
 the window animates.
