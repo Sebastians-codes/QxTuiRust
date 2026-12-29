@@ -753,5 +753,4 @@ fn the_row_the_pointer_leaves_stays_in_the_shapes_to_fade_out() {
     assert_eq!(over(3, true), None, "only the row left last stays");
     assert_eq!(over(1, false), Some((255, false)), "motion off");
     assert_eq!(over(0, false), Some((0, false)), "motion off");
-
 }
