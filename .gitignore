@@ -3,3 +3,6 @@
 /parity/.out
 /parity/oracle/bin/
 /parity/oracle/obj/
+/parity/.out-whole/
+/parity/whole/bin/
+/parity/whole/obj/
