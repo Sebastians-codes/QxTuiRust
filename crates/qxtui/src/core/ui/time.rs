@@ -15,6 +15,8 @@ pub(super) enum Due {
     Listed(u32),
     /// The pushed-down look after a click.
     Flash(WidgetId),
+    /// The end of the wait for the terminal to say what its mouse reports count.
+    Units,
 }
 
 pub(super) struct Timer<A: App> {
@@ -115,6 +117,7 @@ impl<A: App> Ui<A> {
         let gone = |id: WidgetId| store.find(id).is_none();
         self.timers.cancel_if(|due| match due {
             Due::Tick(id, _) | Due::Animation(id, _) | Due::Flash(id) => gone(id),
+            Due::Units => false,
             Due::Listed(place) => {
                 let place = &mut listed[place as usize];
                 let ends = matches!(place, Some(Timer { to: To::Widget(id, _), .. }) if gone(*id));
@@ -148,6 +151,7 @@ impl<A: App> Ui<A> {
                     self.call(id, |w, ui| w.animate(app, ui, id, key, value));
                 }
             }
+            (Due::Units, Step::Cycle(_)) => self.give_up_on_units(),
             (Due::Flash(id), Step::Value(_)) => {
                 if self.store.find(id).is_some() {
                     self.invalidate(id);
