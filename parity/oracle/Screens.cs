@@ -1567,8 +1567,6 @@ internal static class Screens
                 EmptyText = empty.Length > 0 ? empty : null,
                 Detail = n => _details.GetValueOrDefault(n),
                 HighlightHoverRow = !_unlit,
-                // the port's tree opens no folder under a drag yet
-                DragExpandDelay = TimeSpan.Zero,
                 NodeDragOver = (_, node) =>
                     node is not null && _keys[node] % 2 == 0 ? DropEffect.Move : DropEffect.None,
             };

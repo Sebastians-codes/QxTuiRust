@@ -6,6 +6,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
+use super::told::{self, Told};
 use super::{App, Ui, next_bit};
 use crate::anim::Clock;
 use crate::geom::Size;
@@ -35,6 +36,7 @@ pub(super) struct Host {
     terminal: Box<dyn Terminal>,
     pub(super) presenter: Presenter,
     pub(super) parser: KeyParser,
+    pub(super) told: Told,
     pub(super) pacer: Option<FramePacer>,
     /// What the terminal said of the next frame's time when the last turn ended.
     pub(super) pace: Pace,
@@ -165,7 +167,8 @@ impl<A: App> Ui<A> {
         self.host = Some(Box::new(Host {
             terminal,
             presenter,
-            parser: KeyParser::new(),
+            parser: told::parser(),
+            told: Told::default(),
             pacer: FramePacer::new(self.frame_rate),
             pace: Pace::Own,
             zero: monotonic().saturating_sub(nanos(self.timers.clock.now())),
@@ -190,12 +193,21 @@ impl<A: App> Ui<A> {
     }
 
     /// The size of a cell in pixels, 0 by 0 where the terminal doesn't say.
-    pub(in crate::core) fn cell_pixels(&self) -> Size {
-        let Some(host) = &self.host else { return Size::new(0, 0) };
-        match host.parser.cell_pixels() {
-            (w, h) if w > 0 && h > 0 => Size::new(w, h),
-            _ => host.terminal.identity().map_or(Size::new(0, 0), |its| its.cell),
+    pub fn cell_pixels(&self) -> Size {
+        let none = Size::new(0, 0);
+        let Some(host) = &self.host else { return none };
+        let (w, h) = host.parser.cell_pixels();
+        if w > 0 && h > 0 {
+            return Size::new(w, h);
         }
+        let told = host.terminal.identity().map_or(none, |its| its.cell);
+        if told.w > 0 && told.h > 0 {
+            return told;
+        }
+        // foot answers for the window only; a cell under 4 pixels is not one
+        let ((w, h), size) = (host.parser.window_pixels(), self.size);
+        let cell = Size::new(w / size.w.max(1), h / size.h.max(1));
+        if cell.w >= 4 && cell.h >= 4 { cell } else { none }
     }
 
     /// Runs the app until [`Ui::quit`] or the terminal's end. It sleeps while there is
@@ -253,7 +265,11 @@ impl<A: App> Ui<A> {
             host.parser.feed(&read[..n], now);
         }
         self.gallery.hear(&mut host.parser, &*host.terminal);
+        self.heed_terminal();
+        let Some(host) = &mut self.host else { return };
         if host.terminal.take_resize() {
+            self.ask_cell_size();
+            let Some(host) = &mut self.host else { return };
             host.presenter.abort_in_flight();
             host.screen.cut();
             let Size { w, h } = host.terminal.size();
@@ -486,6 +502,8 @@ impl<A: App> Ui<A> {
         let terminal = self.host.as_ref().map(|host| &*host.terminal);
         self.gallery.entered(same, terminal, self.timers.clock.now());
         self.ask_keyboard(true);
+        // behind the other questions: an answer of its own must not end theirs
+        self.enter_again_as_told(same);
         // keys went up while the terminal was away
         self.release_keys();
         self.renderer.resync();

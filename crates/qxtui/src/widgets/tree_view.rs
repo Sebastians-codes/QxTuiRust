@@ -9,7 +9,9 @@ mod model;
 
 use std::any::Any;
 use std::hash::Hash;
+use std::time::Duration;
 
+use crate::anim::AnimId;
 use crate::core::canvas::Canvas;
 use crate::core::theme::ThemeRole;
 use crate::core::{App, Cx, Drag, DragData, DropEffect, Flags, Lift, Styled, View, Widget};
@@ -23,6 +25,9 @@ pub use model::TreeItem;
 
 /// Dark ink on the accent and title backgrounds.
 const DARK: Color = Color::palette(232);
+
+/// How long a drag rests on a closed folder before it opens.
+const REST: Duration = Duration::from_millis(600);
 
 /// What a tree says.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,6 +61,9 @@ pub struct TreeView<K> {
     take: Option<Take<K>>,
     /// The node a drop would land on now.
     drop: Option<K>,
+    /// The node a drag is over, and the timer that opens it if it is a closed folder.
+    resting: Option<K>,
+    rest_timer: Option<AnimId>,
     /// The press a drag may yet come of, in cells.
     armed: Option<Point>,
     /// A node pressed among several selected, to be left alone selected if no drag comes.
@@ -83,6 +91,9 @@ pub struct TreeView<K> {
     pub sticky_selection: bool,
     /// The row under the pointer is softly lit.
     pub highlight_hover_row: bool,
+    /// A closed folder a drag rests on this long opens, so a drop can reach inside. Zero
+    /// leaves it shut.
+    pub drag_expand_delay: Duration,
 }
 
 impl<K: Clone + Eq + Hash + 'static> TreeView<K> {
@@ -95,6 +106,8 @@ impl<K: Clone + Eq + Hash + 'static> TreeView<K> {
             over: None,
             take: None,
             drop: None,
+            resting: None,
+            rest_timer: None,
             armed: None,
             collapse_to: None,
             grab: None,
@@ -109,6 +122,7 @@ impl<K: Clone + Eq + Hash + 'static> TreeView<K> {
             scroll_off: 0,
             sticky_selection: false,
             highlight_hover_row: true,
+            drag_expand_delay: REST,
         }
     }
 
@@ -174,6 +188,7 @@ impl<K: Clone + Eq + Hash + 'static> TreeView<K> {
         self.collapse_to = None;
         self.armed = None;
         self.drop = None;
+        self.resting = None;
         self.grab = None;
     }
 
@@ -383,9 +398,27 @@ impl<K: Clone + Eq + Hash + 'static> TreeView<K> {
         let Some(grab) = self.grab else { return };
         let rect = cx.ui.rect();
         let track = Track { top: rect.y, height: rect.h };
-        let at = vscroll::Point { y: event.y, pixel: None };
-        let to = track.drag(at, 0, grab, self.scroll(rect.h));
+        let to = track.drag(pointer(event), cx.ui.cell_pixels().h, grab, self.scroll(rect.h));
         self.scroll_to(cx, to);
+    }
+
+    /// A drag is over `node` now. A closed folder starts its wait; staying on it goes on
+    /// waiting.
+    fn rest_on<A: App>(&mut self, cx: &mut Cx<'_, A, TreeEvent<K>>, node: Option<u32>) {
+        if node.map(|node| self.model.key(node)) == self.resting.as_ref() {
+            return;
+        }
+        if let Some(timer) = self.rest_timer.take() {
+            cx.ui.cancel(timer);
+        }
+        self.resting = node.map(|node| self.model.key(node).clone());
+        let closed = node.is_some_and(|node| {
+            let node = self.model.node(node);
+            node.has_children() && !node.expanded
+        });
+        if closed && !self.drag_expand_delay.is_zero() {
+            self.rest_timer = Some(cx.ui.after(0, self.drag_expand_delay));
+        }
     }
 
     /// The selection gesture is the press's: only it has the modifiers.
@@ -520,9 +553,9 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             MouseKind::Press => {
                 let rect = cx.ui.rect();
                 if self.show_scrollbar && event.x >= rect.right() - 1 {
-                    let at = vscroll::Point { y: event.y, pixel: None };
                     let track = Track { top: rect.y, height: rect.h };
-                    self.grab = Some(track.grab(at, 0, self.scroll(rect.h)));
+                    let cell = cx.ui.cell_pixels().h;
+                    self.grab = Some(track.grab(pointer(event), cell, self.scroll(rect.h)));
                     self.drag_thumb(cx, event);
                     return true;
                 }
@@ -588,6 +621,7 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
         at: Point,
     ) -> DropEffect {
         let node = self.node_in_row(at, cx.ui.rect().w);
+        self.rest_on(cx, node);
         let onto = node.map(|node| self.model.key(node));
         let effect = self.over.as_ref().map_or(DropEffect::None, |over| over(&*cx.app, drag, onto));
         let lit = onto.filter(|_| effect != DropEffect::None);
@@ -599,6 +633,7 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
     }
 
     fn drag_leave(&mut self, cx: &mut Cx<'_, A, TreeEvent<K>>, _drag: &Drag) {
+        self.rest_on(cx, None);
         if self.drop.take().is_some() {
             cx.ui.repaint();
         }
@@ -617,6 +652,14 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             take(&mut *cx.app, drag, onto.as_ref(), effect);
         } else if let Some(keys) = drag.payload().downcast_ref::<Vec<K>>() {
             cx.ui.emit(TreeEvent::Dropped { keys: keys.clone(), onto, effect });
+        }
+    }
+
+    fn tick(&mut self, cx: &mut Cx<'_, A, TreeEvent<K>>, _key: u32, _cycle: i64) {
+        self.rest_timer = None;
+        let Some(key) = &self.resting else { return };
+        if cx.ui.drag().is_some() && self.model.set_expanded(key, true) {
+            cx.ui.emit(TreeEvent::Toggled(key.clone()));
         }
     }
 
@@ -761,6 +804,11 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             );
         }
     }
+}
+
+/// Where a report points, to the pixel where the terminal says.
+fn pointer(event: &MouseEvent) -> vscroll::Point {
+    vscroll::Point { y: event.y, pixel: (event.py >= 0).then_some(event.py) }
 }
 
 #[cfg(test)]

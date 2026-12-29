@@ -232,6 +232,9 @@ impl Screen {
             presenter.submit_control(&shape);
         }
         if !self.link.0.with(|state| state.cells_written(screen)) {
+            // what stands here now is not the frame last taken, and rows that look as in that
+            // one lose their marks: without this they would keep the refused frame's
+            self.stale[buffer].fill(true);
             return None;
         }
         (self.last, self.caret) = (Some(buffer), caret);

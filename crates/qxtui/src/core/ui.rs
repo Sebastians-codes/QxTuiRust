@@ -34,6 +34,7 @@ mod run;
 mod time;
 mod tip;
 mod toast;
+mod told;
 mod work;
 
 pub use drag::{Drag, DragData, DropEffect, Lift};
@@ -347,6 +348,8 @@ pub struct Ui<A: App> {
 
     /// A resize the next frame has to take on.
     resized: bool,
+    /// [`Ui::set_hardware_scroll`] was called: the terminal's name no longer decides it.
+    hardware_scroll_set: bool,
     base: CellBuffer,
     renderer: Renderer,
     /// Counts whatever may have overwritten painted cells behind their widgets' backs.
@@ -508,6 +511,7 @@ impl<A: App> Ui<A> {
             drag_serial: 0,
             drag_scroll: drag::AutoScroll::default(),
             resized: false,
+            hardware_scroll_set: false,
             base: CellBuffer::new(width, height),
             renderer: Renderer::new(width, height),
             epoch: 0,
@@ -1160,8 +1164,9 @@ impl<A: App> Ui<A> {
     }
 
     /// Lets the terminal scroll what a widget says has moved, where it is as wide as the
-    /// screen: only for a terminal known to do it cleanly.
+    /// screen. It is on by itself for a terminal known to do that cleanly; this overrides it.
     pub fn set_hardware_scroll(&mut self, on: bool) {
+        self.hardware_scroll_set = true;
         self.renderer.hardware_scroll = on;
     }
 
