@@ -4,7 +4,7 @@ use crate::core::pictures::{Brush, PictureId};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::render::frame::{self, BoxStyle};
 use crate::render::key_hints::{self, HintColors};
-use crate::render::{Cell, CellBuffer, Style, TextStyle, text, width, wrap};
+use crate::render::{Cell, CellBuffer, Kind, Shape, Style, TextStyle, text, width, wrap};
 use crate::{Color, Rect, Size};
 
 /// (0, 0) is the widget's top left cell wherever it stands on screen, and nothing drawn here
@@ -17,6 +17,8 @@ pub struct Canvas<'a> {
     hint: &'a mut Option<(Rect, i32)>,
     /// `None` where there are no pictures.
     brush: Option<Brush<'a>>,
+    /// Where the widget's shapes go; `None` where there are none.
+    shapes: Option<Laying<'a>>,
     /// In an overlay, whose ground a field has to stand out from.
     pub(crate) overlaid: bool,
 }
@@ -33,7 +35,41 @@ impl<'a> Canvas<'a> {
         theme: &'a Theme,
         hint: &'a mut Option<(Rect, i32)>,
     ) -> Self {
-        Self { buf, rect, clip, theme, hint, brush: None, overlaid: false }
+        Self { buf, rect, clip, theme, hint, brush: None, shapes: None, overlaid: false }
+    }
+
+    /// The canvas of a terminal that draws shapes: they go to `list`. `before` are those of the
+    /// last paint, when the cells still hold what was painted then.
+    pub(super) fn with_shapes(
+        mut self,
+        list: &'a mut Vec<Shape>,
+        before: Option<&'a [Shape]>,
+    ) -> Self {
+        self.shapes = Some(Laying { list, before });
+        self
+    }
+
+    /// Whether shapes are drawn: where they are not, [`Canvas::shape`] does nothing.
+    pub fn has_shapes(&self) -> bool {
+        self.shapes.is_some()
+    }
+
+    /// Lays a shape under the widget's cells, its area in the widget's cells. To be called
+    /// before those cells are painted: what lies behind them is read now.
+    pub fn shape(&mut self, mut shape: Shape) {
+        if self.shapes.is_none() {
+            return;
+        }
+        let at = shape.area;
+        shape.area = Rect::new(self.screen_x(at.x), self.screen_y(at.y), at.w, at.h);
+        let own = Rect::new(self.rect.x, self.rect.y, self.rect.w, self.rect.h);
+        let screen = Rect::new(0, 0, self.buf.width(), self.buf.height());
+        let Some(shape) = shape.clipped(own.intersect(self.clip).intersect(screen)) else {
+            return;
+        };
+        let Some(Laying { list, before }) = &mut self.shapes else { return };
+        lay_grounds(self.buf, list, *before, shape.area);
+        list.push(shape);
     }
 
     pub(super) fn with_pictures(mut self, brush: Option<Brush<'a>>) -> Self {
@@ -48,8 +84,9 @@ impl<'a> Canvas<'a> {
         let clip = self.clip.intersect(at);
         let (buf, hint) = (&mut *self.buf, &mut *self.hint);
         let brush = self.brush.as_mut().map(Brush::again);
+        let shapes = self.shapes.as_mut().map(Laying::again);
         let (rect, theme, overlaid) = (self.rect, self.theme, self.overlaid);
-        Canvas { buf, rect, clip, theme, hint, brush, overlaid }
+        Canvas { buf, rect, clip, theme, hint, brush, shapes, overlaid }
     }
 
     /// Says that the widget holds what it held at its last paint, moved `delta` rows
@@ -292,6 +329,64 @@ impl<'a> Canvas<'a> {
 
     fn screen_y(&self, y: i32) -> i32 {
         self.rect.y.saturating_add(y)
+    }
+}
+
+struct Laying<'a> {
+    list: &'a mut Vec<Shape>,
+    before: Option<&'a [Shape]>,
+}
+
+impl Laying<'_> {
+    fn again(&mut self) -> Laying<'_> {
+        Laying { list: self.list, before: self.before }
+    }
+}
+
+/// Adds the grounds under `area` as shapes of their own, for a shape that is to lie there: what
+/// it leaves open, round a corner, then shows what was there.
+fn lay_grounds(buf: &CellBuffer, list: &mut Vec<Shape>, before: Option<&[Shape]>, area: Rect) {
+    let behind = |x: i32, y: i32| {
+        // where the widget's own shape lay, the cells hold what it painted there itself
+        let holds = |s: &&Shape| s.area.contains(x, y);
+        match before {
+            Some(before) if before.iter().filter(holds).any(|s| s.kind != Kind::Ground) => {
+                let ground = before.iter().filter(holds).find(|s| s.kind == Kind::Ground);
+                ground.map_or(Color::DEFAULT, |s| s.fill)
+            }
+            _ => buf.get(x, y).map_or(Color::DEFAULT, |cell| cell.bg),
+        }
+    };
+    let first = list.len();
+    for y in area.y..area.bottom() {
+        let mut x = area.x;
+        while x < area.right() {
+            let (start, fill) = (x, behind(x, y));
+            x += 1;
+            while x < area.right() && behind(x, y) == fill {
+                x += 1;
+            }
+            if !fill.is_default() {
+                add_ground(list, first, Rect::new(start, y, x - start, 1), fill);
+            }
+        }
+    }
+}
+
+/// A run of one ground, joined to one of those from `first` on that it goes on downwards.
+fn add_ground(list: &mut Vec<Shape>, first: usize, run: Rect, fill: Color) {
+    let above = list[first..].iter_mut().find(|s| {
+        s.fill == fill && s.area.x == run.x && s.area.w == run.w && s.area.bottom() == run.y
+    });
+    match above {
+        Some(above) => above.area.h += 1,
+        None => list.push(Shape {
+            kind: Kind::Ground,
+            area: run,
+            fill,
+            fill_alpha: 255,
+            ..Shape::default()
+        }),
     }
 }
 

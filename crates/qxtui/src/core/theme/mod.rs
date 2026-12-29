@@ -160,6 +160,63 @@ pub struct Theme {
     pub key_hints: KeyHintStyle,
     /// Colours set by name: a token kind's ([`TokenKind::role`]), or one of the app's own.
     pub custom: NamedColors,
+    /// How the graphical look draws, where the terminal has one.
+    pub shapes: ShapeLook,
+}
+
+/// The numbers of the graphical look (docs/GRAPHICS.md). Lengths are in quarter pixels, and
+/// strengths go to 255.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShapeLook {
+    pub control_radius: u8,
+    pub panel_radius: u8,
+    pub popup_radius: u8,
+    pub line_width: u8,
+    pub shadow_blur: u16,
+    pub shadow_strength: u16,
+    /// How much a gradient lightens its top and darkens its bottom.
+    pub gradient: u8,
+    /// The strength of the light around what has the focus.
+    pub glow: u16,
+    /// How long, in milliseconds, what hover leaves takes to fade out; 0: at once.
+    pub fade: u16,
+    /// The ground of a raised control. Unset: one that stands out from the panel's.
+    pub control: Option<Color>,
+    /// The colour of borders. Unset: the theme's.
+    pub edge: Option<Color>,
+}
+
+impl ShapeLook {
+    pub const STRONG: ShapeLook = ShapeLook {
+        control_radius: 24,
+        panel_radius: 44,
+        popup_radius: 48,
+        line_width: 4,
+        shadow_blur: 40,
+        shadow_strength: 230,
+        gradient: 20,
+        glow: 110,
+        fade: 100,
+        control: None,
+        edge: None,
+    };
+
+    /// The colours a surface of `ground` goes from at its top to at its bottom. A palette
+    /// colour can't be shaded: the terminal alone knows what it looks like.
+    pub fn shades(&self, ground: Color) -> (Color, Option<Color>) {
+        if !ground.is_rgb() || self.gradient == 0 {
+            return (ground, None);
+        }
+        let by = f32::from(self.gradient) / 255.0;
+        let (light, dark) = (Color::rgb(255, 255, 255), Color::rgb(0, 0, 0));
+        (ground.mix(light, by), Some(ground.mix(dark, by)))
+    }
+}
+
+impl Default for ShapeLook {
+    fn default() -> Self {
+        Self::STRONG
+    }
 }
 
 const fn p(index: u8) -> Color {
@@ -377,6 +434,7 @@ impl Theme {
             current_row: RowMark::Fill,
             key_hints: KeyHintStyle::Text,
             custom: NamedColors::NONE,
+            shapes: ShapeLook::STRONG,
         }
     }
 

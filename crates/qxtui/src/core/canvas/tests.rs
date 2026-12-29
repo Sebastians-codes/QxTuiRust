@@ -87,3 +87,41 @@ fn a_canvas_within_the_canvas_scrolls_the_whole_widget() {
     c.clipped(Rect::new(1, 1, 5, 1)).scroll_hint(2);
     assert_eq!(hint, Some((widget, 2)));
 }
+
+#[test]
+fn a_shape_lies_on_the_grounds_behind_it_and_keeps_them_when_painted_alone() {
+    let (blue, red) = (Color::rgb(0, 0, 9), Color::rgb(9, 0, 0));
+    let theme = Theme::NIGHT_RGB;
+    let mut b = CellBuffer::new(12, 4);
+    b.fill_rect(Rect::new(0, 0, 12, 3), Cell::new(' ', Color::DEFAULT, blue));
+    let widget = Rect::new(2, 1, 6, 3);
+    let button = Shape { area: Rect::new(0, 0, 6, 3), fill: red, ..Shape::default() };
+    let mut paint = |list: &mut Vec<Shape>, before: Option<&[Shape]>| {
+        let mut hint = None;
+        let mut c =
+            Canvas::new(&mut b, widget, widget, &theme, &mut hint).with_shapes(list, before);
+        c.shape(button);
+        c.fill(red);
+    };
+    let mut first = Vec::new();
+    paint(&mut first, None);
+    let [ground, shape] = first[..] else { panic!("{first:?}") };
+    // the third row had the terminal's own ground, which needs no shape
+    assert_eq!(
+        (ground.kind, ground.area, ground.fill),
+        (Kind::Ground, Rect::new(2, 1, 6, 2), blue)
+    );
+    assert_eq!((shape.kind, shape.area), (Kind::Box, widget));
+    // its own red is what the cells hold now
+    let mut again = Vec::new();
+    paint(&mut again, Some(&first));
+    assert_eq!(again, first);
+}
+
+#[test]
+fn without_shapes_there_are_none() {
+    painted(4, 1, |c| {
+        assert!(!c.has_shapes());
+        c.shape(Shape { area: Rect::new(0, 0, 4, 1), ..Shape::default() });
+    });
+}
