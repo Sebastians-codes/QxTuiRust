@@ -160,6 +160,29 @@ fn rows(canvas: &mut Canvas<'_>, lines: &[&str]) {
 // ---- buttons
 
 #[test]
+fn what_a_known_part_lies_on_is_what_is_beside_it_now() {
+    let paint = |page: Color| {
+        move |c: &mut Canvas<'_>| {
+            c.fill(page);
+            c.text(1, 1, " Save ", on(RAISED));
+            c.text(10, 1, " 3 ", on(OTHER));
+        }
+    };
+    let lit = Color::rgb(30, 34, 52);
+    let mut look = Look::pressable(20, 3);
+    for page in [PAGE, lit, PAGE] {
+        let list = look.lists(paint(page));
+        let grounds: Vec<(Color, Rect)> = list
+            .iter()
+            .filter(|shape| shape.kind == Kind::Ground)
+            .map(|shape| (shape.fill, shape.area))
+            .collect();
+        let under = [Rect::new(5, 3, 6, 1), Rect::new(14, 3, 3, 1)];
+        assert_eq!(grounds, under.map(|area| (page, area)), "{list:?}");
+    }
+}
+
+#[test]
 fn a_filled_button_is_a_control_in_the_state_it_is_in() {
     let paint = |c: &mut Canvas<'_>| {
         c.fill(RAISED);

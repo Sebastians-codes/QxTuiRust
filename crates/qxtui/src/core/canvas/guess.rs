@@ -1533,7 +1533,18 @@ impl Guess<'_> {
         };
         let bounds = self.sheet.bounds();
         let whole = area == bounds;
-        let behind = if whole { self.known.behind? } else { place.behind };
+        // what it lies on may have another colour by now, as a card that has the keyboard
+        let beside = || {
+            let near = self.capped(area);
+            let shows = |&x: &i32| self.sheet.shown.contains(x, shown.y);
+            let mut sides = [near.x - 1, near.right()]
+                .into_iter()
+                .filter(shows)
+                .filter_map(|x| self.sheet.ground(x, shown.y));
+            let first = sides.next()?;
+            sides.all(|side| side == first).then_some(first)
+        };
+        let behind = if whole { self.known.behind? } else { beside().unwrap_or(place.behind) };
         let ends = |y| {
             let (first, last) = row(y);
             first == Some(ground) || last == Some(ground)

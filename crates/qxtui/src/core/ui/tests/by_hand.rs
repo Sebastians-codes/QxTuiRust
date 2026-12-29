@@ -322,6 +322,57 @@ fn it_is_found_again_when_the_page_is_painted_anew_and_on_any_ground() {
     assert_eq!(page.stands(RAISED, BUTTON), None, "on its own colour");
 }
 
+/// Two buttons and a lone count in one widget, in the greys of the theme.
+struct Greys;
+
+impl Styled for Greys {}
+
+impl Widget<Quiet> for Greys {
+    type Event = ();
+
+    fn flags(&self) -> Flags {
+        Flags { clickable: true, ..Flags::default() }
+    }
+
+    fn paint(&mut self, _cx: &View<'_, Quiet>, canvas: &mut Canvas<'_>) {
+        let (fg, bg) = (canvas.theme().text, canvas.theme().faint);
+        canvas.fill(Color::DEFAULT);
+        let style = TextStyle { fg, bg, ..TextStyle::default() };
+        canvas.text(0, 0, " one ", style);
+        canvas.text(8, 0, " two ", style);
+        canvas.text(1, 2, "a name", TextStyle { fg, ..TextStyle::default() });
+        canvas.text(16, 2, " 3 ", style);
+    }
+}
+
+#[test]
+fn after_a_change_of_theme_nothing_is_left_of_the_last_one() {
+    let themed = |panel: Color, text: u8, faint: u8| {
+        let mut theme = Theme::very_vague();
+        (theme.panel_bg, theme.text) = (panel, Color::rgb(text, text, text));
+        theme.faint = Color::rgb(faint, faint, faint);
+        theme
+    };
+    let dark = themed(Color::DEFAULT, 220, 60);
+    let light = themed(Color::rgb(252, 252, 252), 40, 214);
+    let page = |themes: &[&Theme]| {
+        let mut page = Page::new(true);
+        page.ui.set_ground(Some(ThemeRole::PanelBg));
+        let root = page.ui.root(Container::column());
+        let row = page.ui.add(root, Container::row().height(1));
+        page.ui.add(row, Press::new(Way::ByHand).width(8));
+        page.ui.add(root, Greys.width(20).height(3));
+        for theme in themes {
+            page.ui.set_theme((*theme).clone());
+            page.turn();
+        }
+        let shapes = page.ui.screen().shapes().iter();
+        shapes.map(|s| Shape { key: 0, ..*s }).collect::<Vec<Shape>>()
+    };
+    assert_eq!(page(&[&dark, &light]), page(&[&light]), "light after dark");
+    assert_eq!(page(&[&light, &dark]), page(&[&dark]), "dark after light");
+}
+
 #[test]
 fn rows_are_rows_once_their_ground_went_with_the_pointer() {
     let mut page = Page::new(true);

@@ -1185,7 +1185,8 @@ impl<A: App> Ui<A> {
         self.base.clear();
         for slot in &mut self.store.slots {
             slot.shapes.clear();
-            slot.left = None;
+            // what was found has the old colours, in it and behind it
+            (slot.memory, slot.left) = (None, None);
         }
         self.shapes.changed = true;
         self.overlays.lay_again();
