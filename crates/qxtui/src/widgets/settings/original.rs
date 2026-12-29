@@ -207,6 +207,7 @@ impl<A: App> SettingsView<A> {
         self.scroll = self.scroll.min(self.rows.len().saturating_sub(height));
         let drawn = Rect::new(list.x - 1, list.y, list.w + 2, list.h);
         let mut canvas = canvas.clipped(drawn);
+        canvas.scrolls(drawn, self.scroll as i32);
         let end = self.rows.len().min(self.scroll + height);
         for r in self.scroll..end {
             let y = list.y + (r - self.scroll) as i32;

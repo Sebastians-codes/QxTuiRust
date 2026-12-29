@@ -12,11 +12,11 @@ use super::orders::Rng;
 use super::*;
 use crate::anim::Clock;
 use crate::core::{ContextMenu, MenuItem};
-use crate::render::{Caret, CaretShape, GROUND, Kind, Style, TextStyle};
-use crate::terminal::MouseKind;
+use crate::render::{Anchor, Caret, CaretShape, GROUND, Kind, Style, TextStyle};
 use crate::terminal::pictures::tests::far::{Cards, Far, Fault, Manner, Zemes};
 use crate::terminal::pictures::tests::glass::Counts;
 use crate::terminal::{HeadlessHandle, HeadlessTerminal};
+use crate::terminal::{Key, MouseKind};
 use crate::testing::ScreenCell;
 use crate::widgets::{Modal, Setting, SettingsSection, SettingsView, TreeItem, TreeView};
 use crate::{Color, Point};
@@ -41,7 +41,6 @@ impl App for Plain {
 struct Page {
     top: i32,
     changes: [u32; 32],
-    painted: Option<i32>,
 }
 
 impl Styled for Page {}
@@ -49,12 +48,8 @@ impl Styled for Page {}
 impl Widget<Plain> for Page {
     type Event = ();
 
-    fn paint(&mut self, cx: &View<'_, Plain>, canvas: &mut Canvas<'_>) {
-        if let Some(was) = self.painted.replace(self.top)
-            && cx.intact()
-        {
-            canvas.scroll_hint(self.top - was);
-        }
+    fn paint(&mut self, _cx: &View<'_, Plain>, canvas: &mut Canvas<'_>) {
+        canvas.scrolls(canvas.bounds(), self.top);
         canvas.fill(Color::DEFAULT);
         for y in 0..canvas.height() {
             let line = self.top + y;
@@ -237,7 +232,7 @@ impl Play {
             label
         };
         let labels = (0..LABELS).map(&mut label).collect();
-        let page = ui.add(root, Page { top: 0, changes: [0; 32], painted: None });
+        let page = ui.add(root, Page { top: 0, changes: [0; 32] });
         ui.style_mut(page).unwrap().grow = 1.0;
         let terminal = HeadlessTerminal::new(SCREEN).unwrap();
         let handle = terminal.handle();
@@ -967,4 +962,278 @@ fn a_terminal_that_draws_shapes_and_no_drawings_gets_braille() {
     assert!(play.ui.screen().shapes().iter().all(|shape| shape.kind != Kind::Drawing));
     assert!(dots(&play) > 10);
     assert!(play.far.shows_cells() && play.far.drawn().is_empty());
+}
+
+#[test]
+fn what_scrolls_is_told_only_to_a_terminal_that_lets_it_glide() {
+    let mut there = Vec::new();
+    for glides in [false, true] {
+        let mut play = Play::new(Zemes::Here, false);
+        play.far.draws_drawings();
+        if glides {
+            play.far.lets_glide();
+        }
+        // without animation nothing glides
+        let settings = play.ui.overlay_settings();
+        play.ui.set_overlay_settings(OverlaySettings { animate: true, ..settings });
+        let root = play.ui.root(Container::row());
+        let rows = (1..40).map(|n| TreeItem::new(n, format!("row {n}")));
+        let rows = rows.fold(TreeItem::new(0, "root"), TreeItem::child);
+        let tree = play.ui.add(root, TreeView::new(rows).without_root().grow(1.0));
+        play.ui.add(root, Web::new().width(12));
+        play.ui.focus(tree);
+        play.shares = true;
+        play.rest().unwrap();
+        for row in [0, 5, 30, 38, 2] {
+            while play.ui.get(tree).unwrap().selected() != Some(&(row + 1)) {
+                let down = play.ui.get(tree).unwrap().selected().is_none_or(|&at| at <= row);
+                let key = KeyEvent::of(if down { Key::Down } else { Key::Up });
+                play.ui.dispatch_key(&mut Plain, &key);
+            }
+            play.turn().unwrap();
+            play.rest().unwrap();
+            assert_eq!(play.far.drawn().len(), 2, "the drawing beside it stays");
+            let records = play.far.gliding();
+            let of = |kind: u32| records.iter().filter(move |r| r[2] & 0xFF == kind);
+            let areas: Vec<i32> = of(8).map(|r| r[3] as i32).collect();
+            let marks: Vec<u32> = of(1).map(|r| r[9] >> 16).collect();
+            if glides {
+                let offset = play.ui.screen().scrolled()[0].offset;
+                assert_eq!(areas, [offset], "{records:x?}");
+                there.push((offset, marks));
+            } else {
+                assert!(records.is_empty(), "{records:x?}");
+            }
+        }
+        // cells that go another way take it all along
+        play.allow(false);
+        play.shares = false;
+        play.rest().unwrap();
+        assert!(play.ui.screen().scrolled().is_empty());
+    }
+    assert!(there.iter().any(|(offset, _)| *offset > 20), "{there:?}");
+    assert!(there.iter().all(|(_, marks)| !marks.is_empty() && *marks == there[0].1), "{there:?}");
+}
+
+/// A name at a place of its own beside a few rows of others, over a terminal that draws it.
+struct Labels {
+    names: Vec<([f32; 2], String)>,
+    anchor: Anchor,
+}
+
+impl Styled for Labels {}
+
+impl<A: App> Widget<A> for Labels {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
+        canvas.fill(Color::DEFAULT);
+        for (at, name) in &self.names {
+            canvas.free_text(*at, name, TextStyle::default(), self.anchor);
+        }
+    }
+}
+
+/// An app at rest that shows the names over a terminal that draws free texts.
+fn labelled(names: &[([f32; 2], &str)]) -> (Play, Id<Labels>) {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_texts();
+    let root = play.ui.root(Container::column());
+    let names = names.iter().map(|&(at, name)| (at, name.to_string())).collect();
+    let labels = Labels { names, anchor: Anchor::Middle };
+    let labels = play.ui.add(root, labels.grow(1.0));
+    play.shares = true;
+    play.rest().unwrap();
+    (play, labels)
+}
+
+/// The places and texts of what the terminal draws, counted from the screen's first cell.
+fn placed(play: &Play) -> Vec<([f32; 2], String)> {
+    let texts = play.far.placed().into_iter().map(|placed| {
+        let [x, y] = [placed.record[0] as i16, (placed.record[0] >> 16) as i16].map(f32::from);
+        let [right, down] = [placed.record[3], placed.record[4]].map(f32::from_bits);
+        ([x + right, y + down], placed.text)
+    });
+    texts.collect()
+}
+
+#[test]
+fn free_texts_come_to_the_terminal_where_the_app_has_them_in_every_frame() {
+    let (mut play, labels) = labelled(&[]);
+    let mut rng = Rng(11);
+    let words = ["one", "two words", "界 wide", "é", "a longer name than most"];
+    let mut most = 0;
+    for _ in 0..200 {
+        let shown = play.ui.get_mut(labels).unwrap();
+        let mut quarters = |most: u64| rng.below(most * 4) as f32 / 4.0;
+        // one to a row, so that none covers another
+        let at = |quarters: &mut dyn FnMut(u64) -> f32, row: usize| {
+            [quarters(24), row as f32 * 2.0 + quarters(1)]
+        };
+        match shown.names.len() {
+            row @ 0..4 => {
+                let name = words[quarters(5) as usize].to_string();
+                shown.names.push((at(&mut quarters, row), name));
+            }
+            _ if quarters(6) < 1.0 => shown.names.clear(),
+            many => {
+                let row = quarters(many as u64) as usize;
+                shown.names[row].0 = at(&mut quarters, row);
+            }
+        }
+        play.turn().unwrap();
+        play.rest().unwrap();
+        // two frames may differ in nothing but the place of a text
+        let want = play.ui.get(labels).unwrap().names.clone();
+        play.until(|play| play.settled() && !play.ui.unsent && placed(play) == want).unwrap();
+        most = most.max(want.len());
+    }
+    assert!(most == 4 && frames(&play) > 150, "{}", frames(&play));
+}
+
+#[test]
+fn a_moving_free_text_makes_a_frame_and_sends_its_string_once() {
+    let (mut play, labels) = labelled(&[([12.0, 2.0], "a name")]);
+    let of = |play: &Play| play.far.placed()[0].record[5];
+    let (place, mut before) = (of(&play), frames(&play));
+    for n in 0..40 {
+        // within its cells, and out of them
+        let to = [12.0 + n as f32 / 8.0, 2.25];
+        play.ui.get_mut(labels).unwrap().names[0].0 = to;
+        play.turn().unwrap();
+        play.rest().unwrap();
+        play.until(|play| placed(play) == [(to, "a name".to_string())]).unwrap();
+        assert_eq!((of(&play), frames(&play)), (place, before + 1));
+        before += 1;
+    }
+    for _ in 0..5 {
+        play.ui.invalidate(labels);
+        play.turn().unwrap();
+    }
+    play.rest().unwrap();
+    assert_eq!(frames(&play), before, "at rest nothing is sent");
+}
+
+/// A line that stays, and under it rows with a name each that stands between two of them.
+struct Named {
+    top: i32,
+}
+
+impl Styled for Named {}
+
+impl<A: App> Widget<A> for Named {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
+        let Size { w, h } = canvas.size();
+        let rows = Rect::new(0, 1, w, h - 1);
+        canvas.scrolls(rows, self.top);
+        canvas.fill(Color::DEFAULT);
+        canvas.free_text([4.5, 0.0], "stays", TextStyle::default(), Anchor::Start);
+        let mut canvas = canvas.clipped(rows);
+        // the one before the first may still show its lower part
+        for row in (self.top - 1).max(0)..self.top + h {
+            let at = [w as f32 / 2.0, (1 + row - self.top) as f32 + 0.25];
+            canvas.free_text(at, &format!("name {row}"), TextStyle::default(), Anchor::Middle);
+        }
+    }
+}
+
+#[test]
+fn a_free_text_in_rows_that_scroll_goes_with_them() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_texts();
+    play.far.lets_glide();
+    let settings = play.ui.overlay_settings();
+    play.ui.set_overlay_settings(OverlaySettings { animate: true, ..settings });
+    let root = play.ui.root(Container::column());
+    let page = play.ui.add(root, Named { top: 0 }.grow(1.0));
+    play.shares = true;
+    play.rest().unwrap();
+    let mut cut = 0;
+    for top in [0, 3, 4, 9, 7, 0] {
+        play.ui.get_mut(page).unwrap().top = top;
+        play.ui.invalidate(page);
+        play.turn().unwrap();
+        play.rest().unwrap();
+        let [area] = play.far.gliding()[..] else { panic!("{:x?}", play.far.gliding()) };
+        assert_eq!((area[2], area[3] as i32), (8, top));
+        let place = |r: &[u32]| {
+            let [x, y] = [r[0] as i16, (r[0] >> 16) as i16].map(i32::from);
+            Rect::new(x, y, (r[1] & 0xFFFF) as i32, (r[1] >> 16) as i32)
+        };
+        let rows = place(&area);
+        let (texts, places) = (play.far.placed(), placed(&play));
+        assert!(texts.len() as i32 >= rows.h, "{} texts", texts.len());
+        for (text, ([_, y], name)) in texts.iter().zip(places) {
+            // what lies wholly in the area goes along, and what reaches out of it stands
+            let at = place(&text.record);
+            let Some(row) = name.strip_prefix("name ") else {
+                assert!(at.intersect(rows).is_empty(), "{name}: {at:?} in {rows:?}");
+                continue;
+            };
+            assert_eq!(at.intersect(rows), at, "{name}: {at:?} in {rows:?}");
+            let row: i32 = row.parse().unwrap();
+            assert_eq!(y, (rows.y + row - top) as f32 + 0.25, "{name}, first row {top}");
+            cut += usize::from(row < top);
+        }
+    }
+    assert!(cut > 0, "none was cut at the edge");
+}
+
+#[test]
+fn a_store_that_is_full_leaves_a_free_text_to_its_cells_until_there_is_a_new_one() {
+    let (mut play, labels) = labelled(&[]);
+    let rings = play.far.counts().rings;
+    // the terminal's store holds 4096 bytes
+    for n in 0..60 {
+        let name = format!("{n} {}", "x".repeat(200));
+        play.ui.get_mut(labels).unwrap().names = vec![([12.5, 1.5], name.clone())];
+        play.turn().unwrap();
+        play.until(|play| placed(play).iter().any(|placed| placed.1 == name)).unwrap();
+    }
+    play.rest().unwrap();
+    assert!(play.far.counts().rings > rings + 1);
+}
+
+#[test]
+fn a_free_text_is_plain_cells_at_once_when_they_go_another_way() {
+    let (mut play, _) = labelled(&[([12.25, 2.5], "a name")]);
+    let marked = |play: &Play| {
+        let screen = play.ui.screen();
+        let cells = (0..screen.height()).flat_map(|y| (0..screen.width()).map(move |x| (x, y)));
+        cells.filter(|&(x, y)| screen.mark(x, y) != 0).count()
+    };
+    let read = |play: &Play| {
+        let cells = Sight::drawn(&play.ui).cells;
+        let all: String = cells.iter().map(|cell| cell.ch).collect();
+        all.contains("a name")
+    };
+    assert!(marked(&play) > 0 && read(&play));
+    play.allow(false);
+    play.shares = false;
+    while play.ui.store.texts {
+        assert!(read(&play));
+        play.turn().unwrap();
+    }
+    // no frame between with neither
+    assert_eq!((marked(&play), read(&play)), (0, true));
+    play.rest().unwrap();
+    play.allow(true);
+    play.shares = true;
+    play.rest().unwrap();
+    assert_eq!((play.far.placed().len(), read(&play)), (1, true));
+}
+
+#[test]
+fn a_terminal_that_draws_shapes_and_no_free_texts_gets_cells_without_marks() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_shapes();
+    let root = play.ui.root(Container::column());
+    let names = vec![([12.25, 2.5], "a name".to_string())];
+    play.ui.add(root, Labels { names, anchor: Anchor::End }.grow(1.0));
+    play.shares = true;
+    play.rest().unwrap();
+    assert!(play.ui.screen().shapes().iter().all(|shape| shape.kind != Kind::Text));
+    assert!(play.far.shows_cells() && play.far.placed().is_empty());
 }

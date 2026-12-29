@@ -1,5 +1,5 @@
 use super::*;
-use crate::render::{Style, TextStyle};
+use crate::render::{CHARACTER, FreeText, Style, TextStyle};
 use crate::{Color, Rect};
 
 struct Random(u64);
@@ -465,7 +465,7 @@ fn each_drawing_has_the_number_of_its_header_and_one_too_many_is_no_shape() {
     let drawing = Shape { area: Rect::new(0, 0, 6, 2), kind: Kind::Drawing, ..Shape::default() };
     let boxed = Shape { kind: Kind::Box, ..drawing };
     let list = [&[boxed, drawing, boxed][..], &[drawing; 9]].concat();
-    shaped.put_shapes(&list, &mut buffer);
+    shaped.put_shapes(&list, &[], &[], &mut buffer);
     let (count, records) = shaped.listed(&buffer);
     assert_eq!(count, 12);
     let numbers: Vec<_> = records.chunks(10).map(|r| (r[2] & 0xFF, r[2] >> 16 & 0xFF)).collect();
@@ -477,4 +477,68 @@ fn each_drawing_has_the_number_of_its_header_and_one_too_many_is_no_shape() {
     let of_drawings: Vec<_> = numbers.iter().filter(|n| n.0 == 6).map(|n| n.1).collect();
     assert_eq!(of_drawings, [0, 1, 2, 3, 4, 5, 6, 7]);
     assert_eq!(records[10 * 10..], [0; 20]);
+}
+
+#[test]
+fn what_scrolls_lies_behind_the_shapes_and_is_cut_first() {
+    let plain = sheet(6, 2);
+    let shaped = plain.with_shapes((plain.needed() as u64 * 4 + 8) & !7, 32).unwrap();
+    let mut buffer = vec![0; shaped.needed()];
+    let area = Rect::new(0, 0, 6, 2);
+    let boxed = Shape { area, ..Shape::default() };
+    let areas = [1, 2].map(|key| Scrolled { area, key, offset: 7, ..Scrolled::default() });
+    for (shapes, count) in [(0, 2), (3, 5), (30, 32), (31, 32), (32, 32), (40, 32)] {
+        shaped.put_shapes(&vec![boxed; shapes], &[], &areas, &mut buffer);
+        let (listed, records) = shaped.listed(&buffer);
+        assert_eq!(listed, count);
+        let (records, _) = records.as_chunks::<10>();
+        let shapes = shapes.min(count);
+        assert!(records[..shapes].iter().all(|r| *r == boxed.words()), "{shapes} shapes");
+        let rest = areas.iter().map(Scrolled::words).take(count - shapes);
+        assert!(records[shapes..].iter().copied().eq(rest), "{shapes} shapes");
+    }
+}
+
+#[test]
+fn a_free_text_that_finds_no_room_in_the_store_is_read_in_its_cells() {
+    let names = ["one", "a second", "two"];
+    let mut screen = CellBuffer::new(12, 3);
+    let mut free = FreeTexts::default();
+    for (y, name) in (0..).zip(names) {
+        let area = Rect::new(0, y, 10, 1);
+        let columns = screen.write_text(1, y, name, LOOK);
+        let cells = Rect::new(1, y, columns, 1);
+        let text = FreeText { id: free.keep(name), cells, ..FreeText::default() };
+        let stands = Some(LOOK.bg);
+        screen.shapes_mut().push(Shape {
+            kind: Kind::Text,
+            area,
+            stands,
+            text,
+            ..Shape::default()
+        });
+    }
+    screen.mark_shapes();
+    // for the first and the last of them, 8 bytes each, after the 8 that stay empty
+    let (mut texts, mut store, mut places) = (Texts::default(), vec![0; 24], Vec::new());
+    let read = |store: &[u8], place: u32| {
+        let at = place as usize * 8;
+        let len = u32::from_le_bytes(store[at..][..4].try_into().unwrap()) as usize;
+        String::from_utf8(store[at + 4..][..len].to_vec()).unwrap()
+    };
+    let marked = |screen: &CellBuffer| [0, 1, 2].map(|y| screen.mark(1, y) & CHARACTER != 0);
+    assert_eq!(marked(&screen), [true; 3]);
+    screen.clear_dirty();
+    texts.place_free(&mut screen, &free, &mut store, &mut places);
+    let plain: Vec<bool> = screen.shapes().iter().map(|shape| shape.text.plain).collect();
+    assert_eq!((plain, marked(&screen)), (vec![false, true, false], [true, false, true]));
+    assert_eq!(screen.row_dirty(), [false, true, false]);
+    let drawn: Vec<String> = places.iter().map(|&place| read(&store, place)).collect();
+    assert_eq!(drawn, ["one", "two"]);
+
+    // moved, each is where it was in the store
+    let (before, was) = (store.clone(), places.clone());
+    screen.shapes_mut().iter_mut().for_each(|shape| shape.seen.x += 0.25);
+    texts.place_free(&mut screen, &free, &mut store, &mut places);
+    assert!((store, places, texts.used) == (before, was, 24));
 }

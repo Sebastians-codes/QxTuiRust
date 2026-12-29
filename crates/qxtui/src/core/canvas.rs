@@ -4,6 +4,7 @@ use crate::core::pictures::{Brush, PictureId};
 use crate::core::theme::{RowColors, Theme, ThemeRole};
 use crate::render::drawing::{BRAILLE_ROW, Camera, Drawings, Marks, Points, Units, draw_braille};
 use crate::render::frame::{self, BoxStyle};
+use crate::render::free_text::{self, Anchor, FreeText, FreeTexts};
 use crate::render::key_hints::{self, HintColors, KeyHintStyle};
 use crate::render::{Cell, CellBuffer, Kind, Seen, Shape, Style, TextStyle, text, width, wrap};
 use crate::{Color, Rect, Size};
@@ -20,7 +21,8 @@ pub struct Canvas<'a> {
     rect: Rect,
     clip: Rect,
     theme: &'a Theme,
-    hint: &'a mut Option<(Rect, i32)>,
+    /// Where [`Canvas::scrolls`] leaves what it is told; `None` where nobody asks.
+    said: Option<&'a mut Vec<Said>>,
     /// `None` where there are no pictures.
     brush: Option<Brush<'a>>,
     /// Where the widget's shapes go; `None` where there are none.
@@ -35,25 +37,15 @@ impl<'a> Canvas<'a> {
     /// `rect` is the widget's place in the buffer and `clip` what of it shows, less when a
     /// parent cuts it off. Text keeps to `clip`; the rest is held by the buffer's own clip,
     /// which whoever paints a widget sets to the same.
-    /// What [`Canvas::scroll_hint`] says is left in `hint`, for the renderer.
-    pub fn new(
-        buf: &'a mut CellBuffer,
-        rect: Rect,
-        clip: Rect,
-        theme: &'a Theme,
-        hint: &'a mut Option<(Rect, i32)>,
-    ) -> Self {
-        Self {
-            buf,
-            rect,
-            clip,
-            theme,
-            hint,
-            brush: None,
-            shapes: None,
-            overlaid: false,
-            looks: Color::DEFAULT,
-        }
+    pub fn new(buf: &'a mut CellBuffer, rect: Rect, clip: Rect, theme: &'a Theme) -> Self {
+        let looks = Color::DEFAULT;
+        let (said, brush, shapes, overlaid) = (None, None, None, false);
+        Self { buf, rect, clip, theme, said, brush, shapes, overlaid, looks }
+    }
+
+    pub(super) fn with_scrolls(mut self, said: &'a mut Vec<Said>) -> Self {
+        self.said = Some(said);
+        self
     }
 
     /// The canvas of a terminal that draws shapes: they go to `list`. `before` are those of the
@@ -65,7 +57,15 @@ impl<'a> Canvas<'a> {
         under: Under,
         sharp: Option<Sharp<'a>>,
     ) -> Self {
-        self.shapes = Some(Laying { list, before, under, sharp });
+        self.shapes = Some(Laying { list, before, under, sharp, texts: None });
+        self
+    }
+
+    /// The canvas of a terminal that draws free texts too, which are kept in `texts`.
+    pub(super) fn with_texts(mut self, texts: &'a mut FreeTexts) -> Self {
+        if let Some(laying) = &mut self.shapes {
+            laying.texts = Some(texts);
+        }
         self
     }
 
@@ -135,7 +135,8 @@ impl<'a> Canvas<'a> {
         if let Some(on) = on {
             self.lay_own(on, at.intersect(visible));
         }
-        parts::shapes(part, at, state, theme, under.terminal, |mut shape| {
+        let row = under.row_of(self.said.as_deref().map_or(&[], Vec::as_slice), at);
+        parts::lay(part, (at, row), state, theme, under, |mut shape| {
             // for the cells as they will be, so that what is laid next knows it
             if shape.stands == Some(Color::DEFAULT) && !under.theme.is_default() {
                 shape.stands = Some(under.theme);
@@ -195,7 +196,9 @@ impl<'a> Canvas<'a> {
         if !ground.is_default()
             && ground != under.popup
             && !(ground == under.theme && bare(list, area.x, area.y))
-            && !list.iter().any(|s| s.area.contains(area.x, area.y) && s.stands == Some(ground))
+            && !list
+                .iter()
+                .any(|s| s.area.contains(area.x, area.y) && s.stands == Some(ground) && s.covers())
         {
             list.push(Shape { kind: Kind::Ground, area, fill: ground, ..Shape::default() });
         }
@@ -250,18 +253,24 @@ impl<'a> Canvas<'a> {
     pub fn clipped(&mut self, area: Rect) -> Canvas<'_> {
         let at = Rect::new(self.screen_x(area.x), self.screen_y(area.y), area.w, area.h);
         let clip = self.clip.intersect(at);
-        let (buf, hint) = (&mut *self.buf, &mut *self.hint);
+        let (buf, said) = (&mut *self.buf, self.said.as_deref_mut());
         let brush = self.brush.as_mut().map(Brush::again);
         let shapes = self.shapes.as_mut().map(Laying::again);
         let Self { rect, theme, overlaid, looks, .. } = *self;
-        Canvas { buf, rect, clip, theme, hint, brush, shapes, overlaid, looks }
+        Canvas { buf, rect, clip, theme, said, brush, shapes, overlaid, looks }
     }
 
-    /// Says that the widget holds what it held at its last paint, moved `delta` rows
-    /// (positive: up), so that the terminal may scroll it rather than be sent it again.
-    pub fn scroll_hint(&mut self, delta: i32) {
-        if delta != 0 {
-            *self.hint = Some((self.rect, delta));
+    /// Says that `area` shows rows of something longer, of which row `offset` is the first one
+    /// there. To be said at every paint, whether they moved or not: where the terminal can, they
+    /// then glide to their new place, and any other shows the same rows at once. In the area is
+    /// only what scrolls, so a header that stays, a frame or a scrollbar lies outside. To be
+    /// called before the rows are painted: a switch or a tab in them is known again by its row.
+    /// A widget with several such areas names them in the same order each time.
+    pub fn scrolls(&mut self, area: Rect, offset: i32) {
+        let visible = self.visible();
+        let area = Rect::new(self.screen_x(area.x), self.screen_y(area.y), area.w, area.h);
+        if let Some(said) = &mut self.said {
+            said.push(Said { area, visible, offset });
         }
     }
 
@@ -333,6 +342,67 @@ impl<'a> Canvas<'a> {
         }
         let (x, y) = (self.screen_x(x), self.screen_y(y));
         self.buf.write_text_clipped(self.clip, x, y, line, style)
+    }
+
+    /// Writes one line whose `anchor` is at (x, y), in cells but as fine as wanted; y is its
+    /// upper edge. The terminal draws it there where it can. The cells nearest to it have it in
+    /// any case, written as [`Canvas::text`] does, and are what is copied, searched and pointed
+    /// at. It comes after the ground it lies on and what it covers: with something painted over
+    /// it, or on a ground that is not `style`'s, it is read in its cells alone. Answers those
+    /// cells, also the ones outside the widget.
+    pub fn free_text(
+        &mut self,
+        [x, y]: [f32; 2],
+        line: &str,
+        style: TextStyle,
+        anchor: Anchor,
+    ) -> Rect {
+        if !(x.is_finite() && y.is_finite()) {
+            return Rect::default();
+        }
+        // far enough out for any screen, and near enough to count on with
+        let [x, y] = [x, y].map(|at| at.clamp(-1e6, 1e6));
+        let columns = width::of_text(line);
+        let left = anchor.begin(x, columns);
+        let nearest = |at: f32| (at + 0.5).floor() as i32;
+        let cells = Rect::new(nearest(left), nearest(y), columns, 1);
+        self.text(cells.x, cells.y, line, style);
+        self.lay_text([x, y], left, line, style, FreeText { anchor, cells, ..Default::default() });
+        cells
+    }
+
+    /// The shape of the free text just written, and the ground it lies on where it reaches
+    /// beyond its cells.
+    fn lay_text(
+        &mut self,
+        [x, y]: [f32; 2],
+        left: f32,
+        line: &str,
+        style: TextStyle,
+        text: FreeText,
+    ) {
+        let (visible, origin) = (self.visible(), [self.rect.x, self.rect.y]);
+        let own = text.cells;
+        let cells = Rect::new(self.screen_x(own.x), self.screen_y(own.y), own.w, own.h);
+        let Some(Laying { list, under, texts: Some(texts), .. }) = &mut self.shapes else { return };
+        if !free_text::is_drawable(line) {
+            return;
+        }
+        let [first, top] = [left, y].map(|at| at.floor() as i32);
+        let [last, end] = [left + own.w as f32, y + 1.0].map(|at| at.ceil() as i32);
+        let area = Rect::new(origin[0] + first, origin[1] + top, last - first, end - top);
+        let shape = Shape {
+            kind: Kind::Text,
+            area,
+            seen: Seen { x: x - first as f32, y: y - top as f32, zoom: 0.0 },
+            fill: style.fg,
+            stands: Some(if style.bg.is_default() { under.theme } else { style.bg }),
+            ..Shape::default()
+        };
+        let Some(shape) = shape.clipped(visible) else { return };
+        lay_behind(self.buf, list, &shape, *under);
+        let text = FreeText { id: texts.keep(line), bold: style.bold, cells, ..text };
+        list.push(Shape { text, ..shape });
     }
 
     /// [`Canvas::text`] in at most `columns`: longer text ends in "…".
@@ -541,12 +611,22 @@ pub(crate) fn lit(theme: &Theme, ground: Color) -> Color {
     }
 }
 
+/// What one [`Canvas::scrolls`] said: the area on the screen, and what may be written there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Said {
+    pub area: Rect,
+    pub visible: Rect,
+    pub offset: i32,
+}
+
 struct Laying<'a> {
     list: &'a mut Vec<Shape>,
     before: Option<&'a [Shape]>,
     under: Under,
     /// `None` where drawings are made of braille.
     sharp: Option<Sharp<'a>>,
+    /// `None` where free texts stay in their cells.
+    texts: Option<&'a mut FreeTexts>,
 }
 
 /// What a canvas needs where the terminal draws drawings itself.
@@ -556,7 +636,8 @@ pub(super) struct Sharp<'a> {
     pub row: f32,
 }
 
-/// What the default ground of a cell stands for, under the shapes being laid.
+/// What the shapes being laid come onto: what the default ground of a cell stands for there,
+/// and how the terminal shows them.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Under {
     /// What the terminal's own ground looks like, where it has said.
@@ -567,9 +648,25 @@ pub(super) struct Under {
     /// The ground of the pop-up the widget is in, which has a box of its own under all of them;
     /// [`Color::DEFAULT`]: it is in none.
     pub popup: Color,
+    /// What changes its place glides there.
+    pub glides: bool,
 }
 
 impl Under {
+    /// The number by which the row of a part at `area` is known from paint to paint: in rows
+    /// that scroll the one it has among them, as another part may come to where it was.
+    pub fn row_of(&self, said: &[Said], area: Rect) -> i32 {
+        if !self.glides {
+            return area.y;
+        }
+        let holds = |said: &Said| !said.area.intersect(area).is_empty();
+        said.iter().rposition(holds).map_or(area.y, |at| {
+            let row = area.y.wrapping_sub(said[at].area.y).wrapping_add(said[at].offset);
+            // apart from the same row of another area, and of the screen
+            row.wrapping_add((at as i32 + 1).wrapping_mul(331))
+        })
+    }
+
     /// The colour a cell of the default ground has on the screen, as far as it is known.
     pub fn looks(&self) -> Color {
         let known = [self.popup, self.theme, self.terminal];
@@ -581,13 +678,35 @@ impl Laying<'_> {
     fn again(&mut self) -> Laying<'_> {
         let sharp = self.sharp.as_mut();
         let sharp = sharp.map(|sharp| Sharp { drawings: sharp.drawings, row: sharp.row });
-        Laying { list: self.list, before: self.before, under: self.under, sharp }
+        let texts = self.texts.as_deref_mut();
+        Laying { list: self.list, before: self.before, under: self.under, sharp, texts }
     }
 }
 
 /// Whether no shape of `list` lies at (x, y) between the cells and what is under all of them.
 pub(super) fn bare(list: &[Shape], x: i32, y: i32) -> bool {
     !list.iter().any(|s| s.area.contains(x, y) && s.covers())
+}
+
+/// Adds the grounds under a free text whose cells are written. There may be many of those, and
+/// mostly all of one lies on the same: [`lay_grounds`] looks at the list for each cell.
+fn lay_behind(buf: &CellBuffer, list: &mut Vec<Shape>, text: &Shape, under: Under) {
+    let (area, Some(ground)) = (text.area, text.stands) else { return };
+    let meets = |s: &&Shape| s.covers() && !s.area.intersect(area).is_empty();
+    if let Some(shape) = list.iter().rev().find(meets) {
+        let on = if shape.kind == Kind::Ground { Some(shape.fill) } else { shape.stands };
+        if on != text.stands || shape.area.intersect(area) != area {
+            lay_grounds(buf, list, None, 0, area, under);
+        }
+    } else if ground != under.theme && ground != under.popup {
+        let mut cells =
+            (area.y..area.bottom()).flat_map(|y| (area.x..area.right()).map(move |x| (x, y)));
+        if cells.all(|(x, y)| buf.get(x, y).is_some_and(|cell| cell.bg == ground)) {
+            list.push(Shape { kind: Kind::Ground, area, fill: ground, ..Shape::default() });
+        } else {
+            lay_grounds(buf, list, None, 0, area, under);
+        }
+    }
 }
 
 /// Adds the grounds under `area` as shapes of their own, for a shape that is to lie there: what
@@ -602,12 +721,16 @@ pub(super) fn lay_grounds(
     grounds: Under,
 ) {
     // a line or a mark on a shape stands for no cells, those are still the shape's
-    let stands = |s: &Shape| s.kind != Kind::Ground && s.stands.is_some();
+    let stands = |s: &Shape| s.kind != Kind::Ground && s.covers();
     let stood = |list: &[Shape], x: i32, y: i32, ground: Color| {
         let above = list[merge_from..].iter().rev();
         let under = above.chain(list[..merge_from].iter().rev());
         // a stroke for no ground, as a grip's, says nothing of what it was drawn on
-        let says = |s: &&Shape| s.kind != Kind::Stroke || s.stands.is_some();
+        let says = |s: &&Shape| match s.kind {
+            Kind::Stroke => s.stands.is_some(),
+            // it has the ground of what is under it
+            kind => kind != Kind::Text,
+        };
         let mut here = under.filter(|s| s.area.contains(x, y)).filter(says).peekable();
         // this very ground may be the last thing laid there
         here.peek().is_some_and(|s| s.kind == Kind::Ground && s.fill == ground)
@@ -620,7 +743,9 @@ pub(super) fn lay_grounds(
         let again = || list.iter().filter(holds).any(stands);
         match before {
             Some(before)
-                if !again() && before.iter().filter(holds).any(|s| s.kind != Kind::Ground) =>
+                if !again()
+                    && (before.iter().filter(holds))
+                        .any(|s| !matches!(s.kind, Kind::Ground | Kind::Text)) =>
             {
                 // only what lies under them all was behind: a ground higher up is on a shape.
                 // A sign on the theme's ground has none laid under it

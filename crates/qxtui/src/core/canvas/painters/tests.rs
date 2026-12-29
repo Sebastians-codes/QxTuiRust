@@ -8,9 +8,9 @@ use crate::render::{CHARACTER, CellBuffer, GROUND, Kind, Shape};
 fn painted(shaped: bool, paint: impl Fn(&mut Canvas<'_>)) -> (CellBuffer, Vec<Shape>) {
     let mut b = CellBuffer::new(12, 1);
     let all = Rect::new(0, 0, 12, 1);
-    let (mut list, mut hint) = (Vec::new(), None);
+    let mut list = Vec::new();
     let theme = Theme::NIGHT;
-    let mut canvas = Canvas::new(&mut b, all, all, &theme, &mut hint);
+    let mut canvas = Canvas::new(&mut b, all, all, &theme);
     if shaped {
         canvas = canvas.with_shapes(&mut list, None, Under::default(), None);
     }

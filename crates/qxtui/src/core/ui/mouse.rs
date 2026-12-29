@@ -165,6 +165,13 @@ impl<A: App> Ui<A> {
         let kind = event.kind;
         let from = self.store.pointer.replace(Point::new(event.x, event.y));
         self.crossed(from);
+        match kind {
+            Press if event.button < EXTRA_BUTTONS => self.store.held_from = self.store.pointer,
+            Release if event.button < EXTRA_BUTTONS => self.store.held_from = None,
+            // no button is held: its release was lost
+            Motion if event.button == 3 => self.store.held_from = None,
+            _ => {}
+        }
         if matches!(kind, WheelUp | WheelDown) && self.ctrl_wheel(app, event) {
             return;
         }

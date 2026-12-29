@@ -467,6 +467,14 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
 
 ## Text and painters
 
+- **A region's flag spelled with tags** (`Render/UnicodeWidth.cs`, a C# bug). 🏴 followed by
+  the tags U+E0020 to U+E007F is one flag. The C# gives each tag a column of its own and
+  paints it into a cell; every terminal measured (foot, ghostty, hyq) takes 2 columns for the
+  whole flag, so the rest of the row moved left on screen. The port's tags take no column, and
+  like other characters without one are not painted: the black flag shows. The width test
+  allows just the tags. Pinned by `a_flag_spelled_with_tags_is_as_wide_as_its_black_flag` and
+  `the_cursor_steps_over_a_flag_spelled_with_tags`. Agreed by the overseer.
+
 - **A cell of a widget that is off the buffer** (`Core/Canvas.cs`, `Style` and the indexer), with
   no clip set, throws. The port has no such cell and leaves it. Pinned by
   `a_widget_half_off_screen_paints_what_shows`; the canvas test styles no such cell.

@@ -27,6 +27,7 @@ This text is enough to implement either side, together with the "Unicode placeho
 | `CELLS` | takes a program's whole screen as cells (annex A) | |
 | `SHAPES` | draws boxes, shadows and lines under those cells (A.8) | |
 | `DRAW` | draws lines, discs and rings at any angle and size among those shapes (A.9) | |
+| `GLIDE` | moves scrolled rows and shapes to their new place smoothly (A.8) | |
 
 A terminal with only the needed part is a complete one. It needs no graphics card and no particular
 graphics library.
@@ -313,6 +314,7 @@ ask again.
 | 6 | `SHAPES` | A.8; only with `CELLS` |
 | 7 | `DRAW` | A.9; only with `SHAPES` |
 | 8 | `TEXT` | A.10; only with `SHAPES` |
+| 9 | `GLIDE` | A.8; only with `SHAPES` |
 
 A feature is on when both `Hello`s have it (`ELSEWHERE`: when the terminal's has). Unknown bits are
 ignored. New things come as features and as fields at the end of a message. The version changes only
@@ -775,7 +777,7 @@ the list with the one before, by key.
 | at | size | |
 |---|---|---|
 | 0 | 8 | column, row (i16), columns, rows (u16) |
-| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground, 5 stroke; 6 drawing, laid out in A.9; 7 text, A.10), flags, radius, line width, a byte each; radius and width in quarter pixels |
+| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground, 5 stroke; 6 drawing, laid out in A.9; 7 text, A.10; 8 scroll area, laid out below), flags, radius, line width, a byte each; radius and width in quarter pixels |
 | 12 | 4 | inset left, top, right, bottom, in sixteenths of a cell; stroke: its first end, x and y (i16) |
 | 16 | 12 | fill, line colour, second fill, encoded as a cell's colour; stroke: the third word is its other end, x and y (i16) |
 | 28 | 4 | box: the first column of the gap in its upper line and the gap's width (u16); shadow: blur in pixels and strength (u8), 2 zero bytes |
@@ -787,7 +789,12 @@ cover eight screens, each counted as its box with 2.25 times its blur added on e
 
 Flags: 1, 2, 4 and 8 that the left, top, right or bottom side was cut away, where there is no
 corner and no line; 16 a strip in the line's colour down the left side; 32 the fill goes from the
-first colour at the top to the second at the bottom; 64 a line that runs down, not across.
+first colour at the top to the second at the bottom; 64 a line that runs down, not across; 128 it
+glides (below).
+
+A gradient runs over the box the record says, less its insets. A program that cuts such a box at
+the top or bottom gives the two colours the whole box has at the cuts, so what is left looks as
+it did.
 
 A record with a fade says where to go from what is shown, in that time, if the list before had a
 record of the same key, kind, place and size; any other is there at once. A terminal may leave out
@@ -797,9 +804,55 @@ A stroke goes straight from its first end to its other, in sixteenths of a cell 
 first corner, in the line's colour and as wide as the line width, with round ends; two equal ends
 make a dot. Only what lies in the area is drawn, and an end may lie outside it.
 
+**Gliding (`GLIDE`).** The program says what scrolled and what changed its place, once, with the
+frame that has the new state; the terminal shows the way there at its own pace. Without `GLIDE` a
+program sends neither flag 128 nor kind 8.
+
+A record of the kinds 1 to 5 with flag 128 is known by its key and kind alone, wherever it was. If
+the list before had one with the flag too, its rectangle goes from where it is shown to where it now
+is in the time of its fade, and its colours with it; with a fade of 0 it is there at once. A program
+gives a key with this flag to one record of a kind in a list.
+
+A **scroll area** is a record that paints nothing. It says that its rectangle is a window onto rows
+of something longer, and which of them is the first one in it:
+
+| at | size | a scroll area |
+|---|---|---|
+| 0 | 8 | column, row (i16), columns, rows (u16), as in every record |
+| 8 | 4 | kind 8, flags: 1 at once; 2 zero bytes |
+| 12 | 4 | offset: the row of the content that stands in the rectangle's first row (i32) |
+| 16 | 16 | zero |
+| 32 | 4 | the time to glide in milliseconds (u16), 2 zero bytes |
+| 36 | 4 | zero (u16), key (u16): the same for one scrolling thing from frame to frame |
+
+- The offset is absolute, so a frame passed over loses nothing. The terminal compares it with that
+  of the frame it last **drew** for the key; the difference is how many rows the content went up
+  (below 0: down). The cells are those of the new place, the same as without the record. The time
+  says about how long the way may take; the terminal chooses how it slows down.
+- The rectangle holds only what scrolls. A header that stays, a scrollbar or a frame lies outside.
+- What is in the rectangle goes along: cells, and records that lie wholly in it. A record that
+  reaches out of it stands.
+- One with flag 128 goes along too if it is new or if the rows took it to its new place: its old
+  one, moved by the difference. So the mark of a row stays on it when the wheel turns. Any other
+  goes from its old place on the screen to its new one: the mark that stays at the lower edge
+  stands still while the list moves up under it. Where the rows are shown at once, so is what went
+  with them.
+- The terminal shows the frame at once, without a glide, where the key is new, the rectangle or the
+  screen has another size or place, the flag says so, the offset changed by more rows than the
+  rectangle has, or fewer than half of the rows that stayed in it have the cells they had, taken
+  along by the difference. Rows that are blank on both sides are not counted there, and with none
+  left to count it doesn't glide.
+- The area stays in the list while nothing moves. One that is gone, and comes back, is new.
+- While a glide runs, a place the terminal reports to the program (the pointer) is the cell that
+  is **seen** there, not the one that will be. A press on a row that has already left ends the glide
+  and is not reported.
+- A program leaves the record out where anything else lies over the rectangle: the cells are one
+  layer, and what lies over would go along. Scroll areas don't overlap; a terminal skips one that
+  overlaps one before it, and all after the 64th.
+
 **Limits.** The terminal copies the list before it looks at it, clamps every number, cuts every
 shape to the screen, skips kinds it doesn't know, and draws no more once the areas of those drawn
-add up to eight screens.
+add up to eight screens. A scroll area counts for nothing there.
 
 ### A.9 Drawings (`DRAW`)
 

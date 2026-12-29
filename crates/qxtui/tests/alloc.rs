@@ -14,10 +14,10 @@ use qxtui::color::Color;
 use qxtui::core::canvas::Canvas;
 use qxtui::core::{App, Styled, Ui, View, Widget};
 use qxtui::geom::Size;
-use qxtui::render::CellBuffer;
 use qxtui::render::drawing::{Camera, Mark, Marks, Measure, Points};
 use qxtui::render::status_line::{StatusItem, StatusLine};
-use qxtui::terminal::{HeadlessTerminal, KeyEvent, Terminal, Waker};
+use qxtui::render::{Anchor, CellBuffer, TextStyle};
+use qxtui::terminal::{HeadlessTerminal, Key, KeyEvent, Terminal, Waker};
 use qxtui::text::syntax::{SyntaxLines, for_name};
 use qxtui::widgets::{
     BarButton, Container, Finder, FinderItem, FinderPreview, Label, Menu, MenuBar, Modal, Picker,
@@ -385,7 +385,8 @@ fn whole_frames_with_links_are_drawn_without_allocating() {
     assert_eq!(painted, 0);
 }
 
-/// A web of lines and dots that moves and is looked at from elsewhere in every frame.
+/// A web of lines and dots that moves and is looked at from elsewhere in every frame, and the
+/// names of some dots, which move along.
 struct Web(Points, Marks, u32);
 
 impl Web {
@@ -413,6 +414,12 @@ impl Widget<Game> for Web {
         canvas.fill(ground);
         let camera = Camera { x: 2.0, y: 3.0, zoom };
         canvas.drawing(canvas.bounds(), (&self.0, &self.1), camera, ground);
+        let style = TextStyle { bg: ground, ..TextStyle::default() };
+        let [mut x, y] = canvas.units().cells([2.0, 3.0]);
+        x += (self.2 % 40) as f32 / 16.0;
+        for (name, row) in ["one", "two words", "界 wide"].iter().zip(0_u8..) {
+            canvas.free_text([x + 9.0, y + f32::from(row)], name, style, Anchor::Middle);
+        }
     }
 }
 
@@ -438,9 +445,10 @@ fn whole_frames_of_a_drawing_in_braille_are_drawn_without_allocating() {
 const DRAWN: u32 = 1_573_120;
 
 /// Talks with an app as a terminal does that takes the screen from shared memory
-/// (docs/PICTURE-PROTOCOL.md, annex A), and with it shapes and drawings if it `draws`. Tells of
-/// every frame once its buffer is free again: how many marks its first drawing has.
-fn take_cells(listener: &OwnedFd, frames: &Sender<u32>, draws: bool) {
+/// (docs/PICTURE-PROTOCOL.md, annex A), and with it shapes, drawings, free texts and what glides
+/// if it `draws`. Tells of every frame once its buffer is free again: how many marks its first
+/// drawing has, and how many free texts there are.
+fn take_cells(listener: &OwnedFd, frames: &Sender<[u32; 2]>, draws: bool) {
     let app = rustix::net::accept(listener).unwrap();
     let say = |kind: u32, body: &[u32], attached: &[OwnedFd]| {
         let head = [8 + body.len() as u32 * 4, kind | (attached.len() as u32) << 16];
@@ -455,7 +463,7 @@ fn take_cells(listener: &OwnedFd, frames: &Sender<u32>, draws: bool) {
         let _ = sent;
     };
     let mut read = [0; 4096];
-    let (mut buffers, mut drawings) = (Vec::new(), 0);
+    let (mut buffers, mut shapes, mut drawings) = (Vec::new(), 0, 0);
     loop {
         let into = &mut [IoSliceMut::new(&mut read)];
         let mut none = RecvAncillaryBuffer::default();
@@ -468,12 +476,12 @@ fn take_cells(listener: &OwnedFd, frames: &Sender<u32>, draws: bool) {
         match words.collect::<Vec<_>>()[..] {
             [] => return,
             [_, 0x0001, ..] => {
-                let features = 4 | 16 | if draws { 64 | 128 } else { 0 };
+                let features = 4 | 16 | if draws { 64 | 128 | 256 | 512 } else { 0 };
                 say(0x8001, &[1, features, 1 << 28, 0, 4096, 4096, 64, 0, 0, 0, 0, 0], &[])
             }
             [_, 0x0005, generation, w, h, ..] => {
                 let (offset, stride) = (16, w * 12);
-                let shapes = (offset + stride * h + w * h * 8 + h * 32).next_multiple_of(8);
+                shapes = (offset + stride * h + w * h * 8 + h * 32).next_multiple_of(8);
                 drawings = shapes + 8 + 256 * 40;
                 let len = if draws { drawings + DRAWN } else { shapes };
                 let memory = |len: u32| {
@@ -490,13 +498,18 @@ fn take_cells(listener: &OwnedFd, frames: &Sender<u32>, draws: bool) {
                 say(0x8002, &body, &buffers);
             }
             [_, 0x0006, generation, buffer, low, high, ..] => {
-                let mut count = [0; 4];
+                let read = |at: u32| {
+                    let mut word = [0; 4];
+                    rustix::io::pread(&buffers[buffer as usize], &mut word, at.into()).unwrap();
+                    u32::from_le_bytes(word)
+                };
+                let mut there = [0; 2];
                 if draws {
-                    let at = u64::from(drawings) + 16;
-                    rustix::io::pread(&buffers[buffer as usize], &mut count, at).unwrap();
+                    let kinds = (0..read(shapes)).map(|n| read(shapes + 16 + n * 40) & 0xFF);
+                    there = [read(drawings + 16), kinds.filter(|kind| *kind == 7).count() as u32];
                 }
                 say(0x8005, &[0, generation, buffer, 0, low, high], &[]);
-                let _ = frames.send(u32::from_le_bytes(count));
+                let _ = frames.send(there);
             }
             _ => {}
         }
@@ -524,7 +537,7 @@ fn allocated_for_shared_frames(draws: bool) -> u64 {
     let (frame, frames) = channel();
     let terminal = std::thread::spawn(move || take_cells(&listener, &frame, draws));
 
-    let (mut ui, mut app) = (Ui::new(60, 10), Game::default());
+    let (mut ui, mut app) = (Ui::new(60, 14), Game::default());
     let root = ui.root(Container::column());
     let strip = ui.add(root, TabStrip::new((0..20).map(|i| format!("file{i}.rs"))));
     let linked = ui.add(root, Linked(0));
@@ -533,7 +546,11 @@ fn allocated_for_shared_frames(draws: bool) -> u64 {
     if let Some(web) = web {
         ui.style_mut(web).unwrap().grow = 1.0;
     }
-    let screen = HeadlessTerminal::new(Size { w: 60, h: 10 }).unwrap();
+    let rows = (1..40).map(|n| TreeItem::new(n, format!("row {n}")));
+    let rows = rows.fold(TreeItem::new(0, "root"), TreeItem::child);
+    let tree = ui.add(root, TreeView::new(rows).without_root().height(4));
+    ui.focus(tree);
+    let screen = HeadlessTerminal::new(Size { w: 60, h: 14 }).unwrap();
     let term = screen.handle();
     ui.connect(screen).unwrap();
     ui.turn(&mut app);
@@ -546,18 +563,20 @@ fn allocated_for_shared_frames(draws: bool) -> u64 {
     for i in 0..120 {
         ui.get_mut(strip).unwrap().set_selected(i % 20);
         ui.invalidate(linked);
+        // its rows scroll, and the mark of the current one goes along
+        ui.dispatch_key(&mut app, &KeyEvent::of(if i / 30 % 2 == 0 { Key::Down } else { Key::Up }));
         web.into_iter().for_each(|web| ui.invalidate(web));
         // the first ones make what the later ones use
         made *= u64::from(i > 20);
-        let marks = loop {
+        let there = loop {
             assert!(Instant::now() < end, "frame {i} never came");
-            if let Ok(marks) = frames.try_recv() {
-                break marks;
+            if let Ok(there) = frames.try_recv() {
+                break there;
             }
             made += allocations(|| ui.turn(&mut app));
             std::thread::sleep(Duration::from_micros(100));
         };
-        assert!(i <= 20 || marks == if draws { 1300 } else { 0 }, "frame {i} has {marks} marks");
+        assert!(i <= 20 || there == if draws { [1300, 3] } else { [0; 2] }, "{i}: {there:?}");
     }
     drop(ui);
     terminal.join().unwrap();

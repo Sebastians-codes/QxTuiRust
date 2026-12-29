@@ -2,7 +2,7 @@
 
 use super::lines::{self, Lines, More};
 use super::renderer::PARALLEL_CELLS;
-use super::{CHARACTER, Cell, GROUND, Kind, Shape, Style, scan, width};
+use super::{CHARACTER, Cell, GROUND, Kind, Scrolled, Shape, Style, scan, width};
 use crate::{Color, Rect};
 use std::ops::Range;
 
@@ -17,6 +17,8 @@ pub struct CellBuffer {
     pub(super) lines: Lines,
     /// What a terminal with `SHAPES` draws under the cells, in paint order.
     shapes: Vec<Shape>,
+    /// Which parts of it show rows of something longer.
+    scrolled: Vec<Scrolled>,
     row_dirty: Vec<bool>,
     width: i32,
     height: i32,
@@ -49,6 +51,7 @@ impl CellBuffer {
             cells: vec![Cell::EMPTY; width as usize * height as usize],
             lines: Lines::default(),
             shapes: Vec::new(),
+            scrolled: Vec::new(),
             row_dirty: vec![true; height as usize],
             width,
             height,
@@ -75,6 +78,16 @@ impl CellBuffer {
 
     pub fn shapes_mut(&mut self) -> &mut Vec<Shape> {
         &mut self.shapes
+    }
+
+    /// The parts of the screen that show rows of something longer, for a terminal that lets
+    /// them glide.
+    pub fn scrolled(&self) -> &[Scrolled] {
+        &self.scrolled
+    }
+
+    pub fn scrolled_mut(&mut self) -> &mut Vec<Scrolled> {
+        &mut self.scrolled
     }
 
     /// Limits painting to `clip` (cut to the buffer) and answers the clip set before, to put
@@ -459,12 +472,33 @@ impl CellBuffer {
         }
     }
 
+    /// The cells of a free text that is drawn at its place are not painted. Those round them
+    /// that it reaches into let it show.
+    fn mark_text(&mut self, shape: &Shape, y: usize) {
+        let row = y as i32;
+        let area = shape.area;
+        if shape.text.plain || row < area.y || row >= area.bottom() {
+            return;
+        }
+        for x in area.x.max(0)..area.right().min(self.width) {
+            let at = y * self.width as usize + x as usize;
+            if Some(self.cells[at].bg) == shape.stands {
+                let kept = match shape.text.cells.contains(x, row) {
+                    true => CHARACTER,
+                    false => lines::mark(&self.lines.more, &self.cells[at], at) & CHARACTER,
+                };
+                self.put_mark(y, at, GROUND | kept);
+            }
+        }
+    }
+
     /// `shape` is number `n` of the list.
     fn mark_row_of(&mut self, shape: &Shape, n: usize, y: usize) {
         match shape.kind {
             // a pop-up's has no colour of its own
             Kind::Shadow if shape.fill.is_default() => return self.mark_shadowed(shape, y),
             Kind::Shadow => return self.mark_cast(shape, n, y),
+            Kind::Text => return self.mark_text(shape, y),
             _ => {}
         }
         let Some(stands) = shape.stands.or(shape.blocks) else { return };

@@ -2349,7 +2349,7 @@ impl Widget<Shell> for Scrolled {
             let row = format!("row {}", y + self.0);
             canvas.text(0, y, &row, TextStyle::default());
         }
-        canvas.scroll_hint(self.0);
+        canvas.scrolls(canvas.bounds(), self.0);
     }
 }
 

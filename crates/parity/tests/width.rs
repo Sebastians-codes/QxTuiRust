@@ -16,6 +16,11 @@ fn port(script: &Script) -> Reply {
                     let mut digits = String::new();
                     for cp in from..=to {
                         match char::from_u32(cp as u32) {
+                            // DIVERGENCES.md: C# gives each tag a column, the port none
+                            Some(c @ '\u{E0020}'..='\u{E007F}') => {
+                                assert_eq!(width::of(c), 0);
+                                digits.push('1');
+                            }
                             Some(c) => _ = write!(digits, "{}", width::of(c)),
                             None => digits.push('-'),
                         }

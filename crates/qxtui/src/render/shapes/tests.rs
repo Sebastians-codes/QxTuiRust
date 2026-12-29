@@ -55,6 +55,48 @@ fn a_cut_shape_says_which_sides_it_lost_and_keeps_no_inset_there() {
     assert_eq!(shape.clipped(Rect::new(10, 0, 4, 4)), None);
 }
 
+/// The colour a terminal fills a gradient with at the middle of screen row `y`.
+fn colour_in(shape: &Shape, y: i32) -> [f32; 3] {
+    let [top, bottom] = [shape.inset[1], shape.inset[3]].map(|n| f32::from(n) / 16.0);
+    let first = shape.area.y as f32 + top;
+    let last = shape.area.bottom() as f32 - bottom;
+    let t = ((y as f32 + 0.5 - first) / (last - first)).clamp(0.0, 1.0);
+    let (from, to) = (shape.fill, shape.fill_to.expect("a gradient"));
+    let channel = |a: u8, b: u8| f32::from(a) + (f32::from(b) - f32::from(a)) * t;
+    [channel(from.r(), to.r()), channel(from.g(), to.g()), channel(from.b(), to.b())]
+}
+
+#[test]
+fn a_cut_cards_rows_keep_the_colours_they_have_in_the_whole_card() {
+    let card = Shape {
+        area: Rect::new(0, 4, 8, 9),
+        inset: [0, 4, 0, 8],
+        fill: Color::rgb(10, 200, 60),
+        fill_to: Some(Color::rgb(250, 20, 60)),
+        ..Shape::default()
+    };
+    let same = |piece: &Shape| {
+        for y in piece.area.y..piece.area.bottom() {
+            let (is, was) = (colour_in(piece, y), colour_in(&card, y));
+            let off = is.iter().zip(was).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(off <= 1.0, "row {y} of {:?}: {is:?} for {was:?}", piece.area);
+        }
+    };
+    // as scrolled out at the top, at the bottom and at both
+    for from in card.area.y..card.area.bottom() {
+        for to in from + 1..=card.area.bottom() {
+            let piece = card.clipped(Rect::new(0, from, 8, to - from)).expect("some of it");
+            same(&piece);
+            // cut again, as at the screen's edge after its area's
+            if to - from > 2 {
+                same(&piece.clipped(Rect::new(0, from + 1, 8, to - from - 2)).expect("some"));
+            }
+        }
+    }
+    let sides = card.clipped(Rect::new(2, 0, 3, 40)).expect("some of it");
+    assert_eq!((sides.fill, sides.fill_to), (card.fill, card.fill_to));
+}
+
 #[test]
 fn a_stroke_carries_its_ends_and_keeps_them_in_place_when_cut() {
     let area = Rect::new(2, 1, 3, 1);
@@ -109,4 +151,52 @@ fn a_tint_on_a_tint_is_what_the_two_come_to_one_after_the_other() {
     );
     shape.tint(ink, 1.0);
     assert_eq!((shape.fill, shape.fill_alpha), (ink, 255));
+}
+
+#[test]
+fn a_shape_that_glides_says_so_and_changes_in_nothing_else() {
+    for kind in [Kind::Box, Kind::Shadow, Kind::Line, Kind::Ground, Kind::Stroke] {
+        let shape = Shape { kind, area: Rect::new(1, 2, 3, 4), key: 9, ..Shape::default() };
+        let mut words = Shape { glides: Some(4), ..shape }.words();
+        assert_eq!(words[2] >> 8 & 0x80, 0x80, "{kind:?}");
+        words[2] &= !0x8000;
+        assert_eq!(words, shape.words(), "{kind:?}");
+    }
+}
+
+#[test]
+fn what_scrolls_lies_as_the_protocol_has_it() {
+    let area = Rect::new(-1, 2, 30, 7);
+    let scrolled = Scrolled { area, key: 0x1234, offset: -2, time: 90, at_once: false };
+    let words = [0x0002_FFFF, 0x0007_001E, 8, -2_i32 as u32, 0, 0, 0, 0, 90, 0x1234_0000];
+    assert_eq!(scrolled.words(), words);
+    let at_once = Scrolled { at_once: true, ..scrolled }.words();
+    assert_eq!(at_once[2], 0x0108);
+}
+
+#[test]
+fn a_free_texts_record_says_where_its_anchor_lies_whatever_is_cut() {
+    let shape = Shape {
+        area: Rect::new(-3, 2, 20, 2),
+        kind: Kind::Text,
+        seen: Seen { x: 5.5, y: 0.25, zoom: 0.0 },
+        fill: Color::rgb(1, 2, 3),
+        fill_alpha: 255,
+        ..Shape::default()
+    };
+    let [x, y] = [5.5_f32, 0.25].map(f32::to_bits);
+    let place = [2 << 16 | 0xFFFD, 2 << 16 | 20];
+    // its place in the store is only known when it is written there
+    let rest = [7, x, y, 0, 0x4001_0203, 0, 255 << 16, 0];
+    assert_eq!(shape.words(), [&place[..], &rest].concat()[..]);
+    let looks = [(Anchor::Start, true, 4), (Anchor::Middle, false, 1), (Anchor::End, true, 6)];
+    for (anchor, bold, flags) in looks {
+        let text = FreeText { anchor, bold, ..FreeText::default() };
+        assert_eq!(Shape { text, ..shape }.words()[2], 7 | flags << 8);
+    }
+    let plain = FreeText { plain: true, ..FreeText::default() };
+    assert_eq!(Shape { text: plain, ..shape }.words(), [0; 10]);
+
+    let cut = shape.clipped(Rect::new(0, 3, 10, 5)).unwrap();
+    assert_eq!((cut.area, cut.seen.x, cut.seen.y), (Rect::new(0, 3, 10, 1), 2.5, -0.75));
 }
