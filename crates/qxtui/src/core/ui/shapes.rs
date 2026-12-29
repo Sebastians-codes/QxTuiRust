@@ -44,18 +44,31 @@ impl Gathered {
 
     /// Gives the widget what it has laid.
     pub fn keep(&mut self, kept: &mut Vec<Shape>) {
-        // a shape is known again by its place among those of its kind of record
-        for grounds in [false, true] {
-            let of = |s: &&Shape| (s.kind == Kind::Ground) == grounds;
-            let mut before = self.old.iter().filter(of).map(|s| s.key);
-            for shape in self.new.iter_mut().filter(|s| (s.kind == Kind::Ground) == grounds) {
-                shape.key = before.next().unwrap_or_else(|| {
-                    self.key = self.key.wrapping_add(1);
-                    self.key
-                });
+        // the window knows a shape again by its key where kind and place are the same, and only
+        // then can it fade
+        let place = |shape: &Shape| (shape.kind, shape.area);
+        let alike = |(new, old): (&Shape, &Shape)| Shape { key: old.key, ..*new } == *old;
+        let same = self.old.len() == self.new.len() && self.new.iter().zip(&self.old).all(alike);
+        self.changed |= !same;
+        let mut next = 0;
+        for shape in &mut self.new {
+            // mostly the list is the last one
+            let (before, after) = self.old.split_at_mut(next);
+            let found = after.iter_mut().chain(before);
+            let mut found = found.enumerate().filter(|(_, old)| old.key != 0);
+            shape.key = 0;
+            if let Some((at, old)) = found.find(|(_, old)| place(old) == place(shape)) {
+                shape.key = std::mem::take(&mut old.key);
+                next = (next + at + 1) % self.old.len();
             }
         }
-        self.changed |= self.old != self.new;
+        let mut free = self.old.iter().map(|old| old.key).filter(|key| *key != 0);
+        for shape in self.new.iter_mut().filter(|shape| shape.key == 0) {
+            shape.key = free.next().unwrap_or_else(|| {
+                self.key = self.key.wrapping_add(1).max(1);
+                self.key
+            });
+        }
         std::mem::swap(&mut self.new, kept);
         self.old.clear();
     }

@@ -63,6 +63,9 @@ pub(crate) struct Memory {
     list: bool,
     /// The ground of a list's current row, as last seen away from the pointer.
     current: Option<Color>,
+    /// The row that only the pointer lights, the one it lit before, and what is behind them.
+    lit: Option<(Rect, Color)>,
+    left: Option<(Rect, Color)>,
 }
 
 /// Something that stays what it was taken for while it is there, whatever a caret or a
@@ -869,10 +872,35 @@ impl Guess<'_> {
         if let Some(band) = bands.iter().find(away).filter(|_| one) {
             memory.get_or_insert_default().current = Some(band.ground);
         }
+        let mut lit = None;
         for band in bands.iter().filter(|band| band.bar || band.on || one) {
             let current = band.bar || !band.on || last == Some(band.ground);
+            if !current {
+                lit = Some((band.area, band.behind));
+            }
             let state = PartState { current, ..self.state(band.area, false) };
             self.lay(Part::Row(band.ground), band.area, band.behind, state);
+        }
+        if let Some(kept) = memory.as_deref_mut() {
+            self.leave(kept, lit);
+        }
+    }
+
+    /// The row the light left stays among the shapes, on the ground it has again, so that it
+    /// can fade out.
+    fn leave(&mut self, kept: &mut Memory, lit: Option<(Rect, Color)>) {
+        if lit != kept.lit {
+            kept.left = kept.lit;
+            kept.lit = lit;
+        }
+        kept.left = kept.left.filter(|&(area, behind)| {
+            let ends =
+                [Point::new(area.x, area.y), Point::new(area.right() - 1, area.bottom() - 1)];
+            let again = |at: Point| self.sheet.ground(at.x, at.y) == Some(behind);
+            ends.into_iter().all(again) && self.free(area)
+        });
+        if let Some((area, behind)) = kept.left {
+            self.lay(Part::Row(behind), area, behind, PartState::default());
         }
     }
 

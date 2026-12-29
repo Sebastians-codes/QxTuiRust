@@ -12,6 +12,7 @@ use crate::core::{Flags, Id, Overlay};
 use crate::render::frame::BoxStyle;
 use crate::render::{Kind, Shape, TextStyle};
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
+use crate::widgets::{TreeItem, TreeView};
 use crate::{Color, Point, Size};
 
 const RAISED: Color = Color::rgb(60, 60, 70);
@@ -573,4 +574,52 @@ fn the_characters_of_a_tick_box_and_a_scrollbar_are_not_sent_where_shapes_stand_
         let expected: Vec<i32> = (1..=w).chain([19]).collect();
         assert_eq!(row, expected, "row {y}");
     }
+}
+
+/// Moves the pointer from row to row, and looks each time at the row it left.
+fn leaves_rows_that_fade(mut page: Page) {
+    let row = |page: &Page, y: i32| {
+        let shapes = page.ui.screen().shapes().iter();
+        let mut own = shapes.filter(|s| s.kind == Kind::Box && s.area.y == y && s.area.w > 8);
+        own.next().copied()
+    };
+    for y in [1, 2] {
+        page.mouse(MouseKind::Motion, 4, y);
+    }
+    let mut last = 2;
+    // on and on, back, over the one before, and beside all of them
+    for y in [3, 4, 3, 1, 4, 2, 3, 11, 2, 1] {
+        let lit = row(&page, last);
+        page.mouse(MouseKind::Motion, 4, y);
+        if last < 11 {
+            let (lit, left) = (lit.unwrap(), row(&page, last).unwrap());
+            assert_eq!((left.key, left.area), (lit.key, lit.area), "from {last} to {y}");
+            assert!(left.fade > 0 && left.fill_alpha == 0, "from {last} to {y}: {left:?}");
+            assert!(lit.fill_alpha > 0, "from {last} to {y}: {lit:?}");
+        }
+        let mut keys: Vec<u16> = page.ui.screen().shapes().iter().map(|s| s.key).collect();
+        keys.sort_unstable();
+        assert!(keys.windows(2).all(|two| two[0] != two[1]), "from {last} to {y}: {keys:?}");
+        last = y;
+    }
+}
+
+#[test]
+fn the_row_the_pointer_leaves_fades_in_a_list_by_hand() {
+    let mut page = Page::new(true);
+    let root = page.ui.root(Container::column());
+    page.ui.add(root, Rows.height(6));
+    page.turn();
+    leaves_rows_that_fade(page);
+}
+
+#[test]
+fn the_row_the_pointer_leaves_fades_in_a_tree() {
+    let mut page = Page::new(true);
+    let root = page.ui.root(Container::column());
+    let leaves = ["a", "b", "c", "d", "e"].map(|name| TreeItem::new(name, name));
+    let tree = leaves.into_iter().fold(TreeItem::new("r", "r"), TreeItem::child);
+    page.ui.add(root, TreeView::new(tree).height(6));
+    page.turn();
+    leaves_rows_that_fade(page);
 }

@@ -638,7 +638,14 @@ fn a_row_that_clicks_as_one_is_hovered_or_current() {
     // the current one stays it with the pointer on it
     look.at(5, 1);
     let both = PartState { hover: true, ..CURRENT };
-    look.shows(&[(Part::Row(RAISED), row(1), both)], |c| list_of(c, &[(1, RAISED)]));
+    // and the row that was lit before can fade out
+    let left = (Part::Row(Color::DEFAULT), row(3), REST);
+    look.shows(&[(Part::Row(RAISED), row(1), both), left], |c| list_of(c, &[(1, RAISED)]));
+    // until something is on its ground
+    look.shows(&[(Part::Row(RAISED), row(1), both)], |c| {
+        list_of(c, &[(1, RAISED)]);
+        c.text(0, 3, "  ", on(OTHER));
+    });
 }
 
 #[test]
@@ -655,7 +662,8 @@ fn a_ground_that_goes_with_the_pointer_makes_it_a_list() {
     look.at(5, 2).shows(&[(Part::Row(RAISED), row(2), HOVER)], |c| list_of(c, &[(2, RAISED)]));
     // from then on without the pointer too
     (look.pointer, look.state.hover) = (None, false);
-    look.shows(&[(Part::Row(RAISED), row(4), CURRENT)], |c| list_of(c, &[(4, RAISED)]));
+    let left = (Part::Row(Color::DEFAULT), row(2), REST);
+    look.shows(&[(Part::Row(RAISED), row(4), CURRENT), left], |c| list_of(c, &[(4, RAISED)]));
 }
 
 #[test]
