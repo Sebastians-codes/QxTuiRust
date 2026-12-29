@@ -101,6 +101,10 @@ pub struct Shape {
     /// Half blocks in its area whose ink is this are stood for by it: the rounded ends and the
     /// bars that the text look makes of them. Like `every`, no part of the record.
     pub blocks: Option<Color>,
+    /// The fill it takes where its widget is disabled, whatever its own colour: for a shape that
+    /// is there in place of characters, or behind such a one and has to stay apart from it. Like
+    /// `every`, no part of the record.
+    pub off: Option<Color>,
 }
 
 impl Shape {
@@ -138,6 +142,7 @@ impl Default for Shape {
             stands: None,
             every: false,
             blocks: None,
+            off: None,
         }
     }
 }

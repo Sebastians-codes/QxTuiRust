@@ -49,6 +49,10 @@ impl Gathered {
         let (text, fills) = (theme.get(ThemeRole::Text), super::coloured(theme));
         let edge = parts::edge(theme, self.terminal);
         for shape in &mut self.new {
+            if let Some(off) = shape.off {
+                (shape.fill, shape.fill_to) = (off, None);
+                continue;
+            }
             if shape.stands.is_some_and(|ground| fills.contains(&ground)) {
                 shape.stands = Some(faint);
                 if shape.kind != Kind::Stroke {

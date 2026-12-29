@@ -1,7 +1,7 @@
 //! The parts the graphical look is made of: a widget names one, where it is and what state it
 //! is in, and how it becomes shapes is decided here and nowhere else.
 
-use crate::core::theme::Theme;
+use crate::core::theme::{Theme, ThemeRole};
 use crate::render::{Kind, Shape};
 use crate::{Color, Rect};
 
@@ -568,12 +568,18 @@ pub(crate) fn shapes(
                 (pill.radius, pill.inset) = (u8::MAX, [0, 5, 0, 5]);
                 pill
             };
-            push(pill(area, empty));
+            // an empty track in the edges' colour says nothing that could go dim
+            let pale = match () {
+                () if on.to_rgb().luma() < 128 => theme.faint,
+                () => toward(on, theme.faint, 0.25),
+            };
+            push(Shape { off: (empty != edge).then_some(pale), ..pill(area, empty) });
             if sixteenths > 0 {
                 let columns = sixteenths.saturating_add(15) / 16;
                 let done = Rect::new(area.x, area.y, columns, 1);
                 let mut done = pill(done, if fill.is_default() { theme.accent } else { fill });
                 done.inset[2] = (columns.saturating_mul(16) - sixteenths).clamp(0, 15) as u8;
+                done.off = Some(theme.get(ThemeRole::Dim));
                 push(done);
             }
         }
@@ -584,6 +590,7 @@ pub(crate) fn shapes(
             let mut column = filled(area, if ink.is_default() { theme.accent } else { ink });
             (column.radius, column.inset) = (8, [2, 16 - height.min(16), 2, 0]);
             column.cut.bottom = true;
+            column.off = Some(theme.get(ThemeRole::Dim));
             push(column);
         }
     }
