@@ -7,7 +7,7 @@
 
 mod model;
 
-use crate::core::canvas::{Part, PartState, Sign, lit};
+use crate::core::canvas::{Part, PartState, lit};
 use std::any::Any;
 use std::hash::Hash;
 use std::time::Duration;
@@ -70,6 +70,9 @@ pub struct TreeView<K> {
     grab: Option<Grab>,
     /// The pointer was on the scrollbar at the last paint.
     on_bar: bool,
+    /// Whether the folder arrows were last painted as shapes, which reach into the column
+    /// after their own.
+    drawn: bool,
     /// The row the last paint lit under the pointer.
     lit: Option<i32>,
     /// The row the light was on before.
@@ -114,6 +117,7 @@ impl<K: Clone + Eq + Hash + 'static> TreeView<K> {
             collapse_to: None,
             grab: None,
             on_bar: false,
+            drawn: false,
             lit: None,
             left: None,
             painted_offset: 0,
@@ -611,11 +615,12 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
         }
     }
 
-    /// A click on a node's own mark opens or closes it.
+    /// A click on a node's own mark, as far as it is seen, opens or closes it.
     fn click(&mut self, cx: &mut Cx<'_, A, TreeEvent<K>>, at: Point) {
         let width = cx.ui.rect().w;
         if let Some(node) = self.node_in_row(at, width)
-            && at.x == self.model.depth(node).saturating_mul(2)
+            && let own = self.model.depth(node).saturating_mul(2)
+            && (at.x == own || (self.drawn && at.x == own.saturating_add(1)))
         {
             self.toggle(cx, node);
         }
@@ -739,6 +744,7 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
         let shown = usize::try_from(height).unwrap_or(0);
         // a rimmed row shows its own light: greyed cells would cover what stands for them
         let mut band = lit_now;
+        self.drawn = canvas.has_shapes();
         for (y, &index) in (0..).zip(self.model.rows().iter().skip(first).take(shown)) {
             let node = self.model.node(index);
             let depth = self.model.depth(index);
@@ -791,15 +797,18 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             let indent = depth.saturating_mul(2);
             // the edge marker sits left of the glyph; at depth 0 the glyph is in column 0, so
             // the fill and the accent name carry it alone
-            let strip = |canvas: &mut Canvas<'_>, through| {
-                let part = Part::Strip { ink: accent, ground, through };
-                canvas.part(part, Rect::new(0, y, 1, 1), PartState::default());
-            };
             if selected && !bar && depth > 0 {
-                strip(canvas, false);
+                let part = Part::Strip { ink: accent, ground };
+                canvas.part(part, Rect::new(0, y, 1, 1), PartState::default());
                 canvas.text(0, y, "▌", TextStyle { fg: accent, bg: set_bg, bold: false });
             } else if implied && !bar {
-                strip(canvas, true);
+                let under = inside.unwrap_or(0).saturating_mul(2);
+                let part = Part::Guide { ink: accent, ground };
+                canvas.part(
+                    part,
+                    Rect::new(0, y, under.saturating_add(2), 1),
+                    PartState::default(),
+                );
                 canvas.text(0, y, "▏", TextStyle { fg: accent, ..TextStyle::default() });
             }
 
@@ -816,9 +825,8 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
                 theme.get(role)
             };
             if node.has_children() {
-                let sign = if node.expanded { Sign::ChevronDown } else { Sign::ChevronRight };
-                let part = Part::Mark { sign, ink: fg, ground };
-                canvas.part(part, Rect::new(indent, y, 1, 1), PartState::default());
+                let part = Part::Folder { open: node.expanded, ink: fg, ground };
+                canvas.part(part, Rect::new(indent, y, 2, 1), PartState::default());
             }
             canvas.text(indent, y, glyph, TextStyle { fg, bg: row_bg, bold: false });
 
@@ -849,8 +857,12 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
                 let fg = if solid { dark } else { theme.get(ThemeRole::Dim) };
                 let style = TextStyle { fg, bg: row_bg, bold: false };
                 let at = content.saturating_sub(detail_width);
-                let pill = Rect::new(at.saturating_sub(1), y, detail_width.saturating_add(1), 1);
-                canvas.part(Part::Count(ground), pill, PartState::default());
+                // a name cut short runs up to the digits
+                let tight = width::of_text(&node.label) >= room;
+                let free = i32::from(!tight);
+                let pill = Rect::new(at - free, y, detail_width + free, 1);
+                let state = PartState { current: bar, hover, ..Default::default() };
+                canvas.part(Part::Count { ground, tight, own: false }, pill, state);
                 canvas.text(at, y, &self.detail_text, style);
             }
         }

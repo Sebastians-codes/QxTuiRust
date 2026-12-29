@@ -150,7 +150,7 @@ impl Gathered {
             push(Shape { area, stands: Some(own), fill_alpha: 0, ..Shape::default() });
         }
         let edge = Rect::new(area.x, area.y, 1, area.h);
-        let strip = Part::Strip { ink: theme.accent, ground, through: false };
+        let strip = Part::Strip { ink: theme.accent, ground };
         parts::shapes(strip, edge, PartState::default(), theme, self.terminal, push);
     }
 

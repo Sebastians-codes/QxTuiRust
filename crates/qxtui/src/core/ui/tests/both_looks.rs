@@ -524,7 +524,7 @@ impl Widget<Heard> for Rounded {
         canvas.text(0, 0, "▐", ink(cap));
         canvas.text(1, 0, " go ", TextStyle { bg: cap, ..TextStyle::default() });
         canvas.text(5, 0, "▌", ink(cap));
-        let strip = Part::Strip { ink: accent, ground: Color::DEFAULT, through: false };
+        let strip = Part::Strip { ink: accent, ground: Color::DEFAULT };
         canvas.part(strip, Rect::new(0, 1, 1, 1), PartState::default());
         canvas.text(0, 1, "▌", ink(accent));
         let current = PartState { current: true, ..PartState::default() };
@@ -634,4 +634,41 @@ fn a_disabled_rule_in_the_accent_goes_dim() {
     let shapes = side.ui.screen().shapes();
     let line = shapes.iter().find(|s| s.kind == Kind::Line).expect("a line").line;
     assert_eq!(line, side.ui.theme().get(ThemeRole::Dim));
+}
+
+#[test]
+fn a_drawn_folder_arrow_is_hit_where_it_is_seen_and_a_character_only_in_its_column() {
+    for shaped in [false, true] {
+        let mut ui = Ui::<Heard>::new(20, 6);
+        ui.shapes.assumed = shaped;
+        let folder = TreeItem::new("a", "a").child(TreeItem::new("x", "x"));
+        let root = TreeItem::new("r", "r").child(folder).child(TreeItem::new("b", "b"));
+        let tree = ui.root(TreeView::new(root).without_root());
+        ui.on(tree, say);
+        let mut side = Side { ui, app: Heard::default(), ids: Vec::new(), out: Vec::new() };
+        side.turn();
+        // whether a click there opened or closed something
+        let mut toggles = |x, y| {
+            side.app.0.clear();
+            for kind in [MouseKind::Press, MouseKind::Release] {
+                let event = MouseEvent {
+                    x,
+                    y,
+                    kind,
+                    button: 0,
+                    px: -1,
+                    py: -1,
+                    shift: false,
+                    ctrl: false,
+                    alt: false,
+                };
+                side.ui.dispatch_mouse(&mut side.app, &event);
+                side.turn();
+            }
+            side.app.0.iter().any(|told| told.starts_with("Toggled"))
+        };
+        assert_eq!([(0, 0), (1, 0), (2, 0)].map(|(x, y)| toggles(x, y)), [true, shaped, false]);
+        // "b", the last row, has no arrow
+        assert!(!toggles(1, 1) && !toggles(0, 1), "{shaped}");
+    }
 }

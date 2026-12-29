@@ -9,7 +9,7 @@ use std::cell::Cell as Slot;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
-use super::parts::{self, Part, PartState, Sign};
+use super::parts::{self, Part, PartState, Sign, is_count};
 use super::{Theme, Under, bare, lit};
 use crate::core::theme::ThemeRole;
 use crate::core::widget::Flags;
@@ -1340,6 +1340,12 @@ impl Guess<'_> {
         }
     }
 
+    /// The characters of one row of `area`.
+    fn written(&self, area: Rect) -> impl DoubleEndedIterator<Item = char> {
+        let at = move |x| if self.sheet.blank(x, area.y) { ' ' } else { self.sheet.ch(x, area.y) };
+        (area.x..area.right()).map(at)
+    }
+
     fn lay_place(&mut self, place: Place) {
         let Place { kind, area, ground, behind, .. } = place;
         let around = self.capped(area);
@@ -1358,6 +1364,10 @@ impl Guess<'_> {
             Placed::Control => Part::Control(ground),
             Placed::Switch(on) => {
                 Part::Mark { sign: Sign::Switch(on), ink: self.theme.text, ground }
+            }
+            // its colour is the widget's own
+            Placed::Badge | Placed::Count if is_count(self.written(area)) => {
+                Part::Count { ground, tight: false, own: true }
             }
             Placed::Badge | Placed::Count | Placed::Choice => Part::Badge(ground),
         };

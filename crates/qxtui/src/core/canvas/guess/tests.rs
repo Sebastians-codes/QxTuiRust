@@ -534,15 +534,19 @@ fn what_is_like_a_choice_but_is_none_has_no_track() {
 // ---- tags
 
 #[test]
-fn a_short_padded_ground_beside_text_is_a_badge() {
-    let mut look = Look::new(24, 3);
-    look.shows(&[(Part::Badge(OTHER), Rect::new(9, 1, 4, 1), REST)], |c| {
-        c.text(1, 0, "alpha", on(Color::DEFAULT));
-        c.text(1, 1, "inbox", on(Color::DEFAULT));
-        c.text(9, 1, " 12 ", on(OTHER));
-        c.text(1, 2, "gamma", on(Color::DEFAULT));
-    });
+fn a_short_padded_ground_beside_text_is_a_badge_and_a_count_s_where_it_is_digits() {
+    for (text, part) in [(" 12 ", COUNT), (" v2 ", Part::Badge(OTHER))] {
+        let mut look = Look::new(24, 3);
+        look.shows(&[(part, Rect::new(9, 1, 4, 1), REST)], |c| {
+            c.text(1, 0, "alpha", on(Color::DEFAULT));
+            c.text(1, 1, "inbox", on(Color::DEFAULT));
+            c.text(9, 1, text, on(OTHER));
+            c.text(1, 2, "gamma", on(Color::DEFAULT));
+        });
+    }
 }
+
+const COUNT: Part = Part::Count { ground: OTHER, tight: false, own: true };
 
 /// A list of names, each with `counts` behind it that end at column 22.
 fn counted(c: &mut Canvas<'_>, counts: &[&str], ground: Color) {
@@ -556,7 +560,7 @@ fn counted(c: &mut Canvas<'_>, counts: &[&str], ground: Color) {
 fn counts_right_below_one_another_are_badges_where_a_click_tells_the_rows_apart() {
     let mut look = Look::pressable(24, 4);
     look.element = |at| at.y as u64;
-    let badge = |x, y, w| (Part::Badge(OTHER), Rect::new(x, y, w, 1), REST);
+    let badge = |x, y, w| (COUNT, Rect::new(x, y, w, 1), REST);
     let all = [badge(19, 0, 3), badge(18, 1, 4), badge(18, 2, 4), badge(19, 3, 3)];
     look.shows(&all, |c| counted(c, &[" 2 ", " 14 ", " 31 ", " 7 "], OTHER));
     // the current row may have their ground
@@ -596,7 +600,7 @@ fn of_the_counts_in_a_column_all_are_badges_or_none() {
     Look::pressable(24, 4).stays(|c| counted(c, &[" 2 ", " 14 ", "", " 7 "], OTHER));
     Look::new(24, 4).stays(|c| counted(c, &[" 7 ", "", " 14 ", " 2 "], OTHER));
     // each alone, they are
-    let badge = |x, y, w| (Part::Badge(OTHER), Rect::new(x, y, w, 1), REST);
+    let badge = |x, y, w| (COUNT, Rect::new(x, y, w, 1), REST);
     Look::new(24, 4).shows(&[badge(19, 0, 3), badge(18, 2, 4)], |c| {
         counted(c, &[" 7 ", "", " 14 ", ""], OTHER);
     });
@@ -1050,7 +1054,7 @@ fn a_row_goes_on_behind_the_count_and_the_switch_on_it() {
     let parts = [
         (Part::Row(RAISED), Rect::new(0, 2, 30, 1), CURRENT),
         (switch(OTHER, false), Rect::new(23, 2, 5, 1), REST),
-        (Part::Badge(OTHER), Rect::new(12, 2, 4, 1), REST),
+        (COUNT, Rect::new(12, 2, 4, 1), REST),
     ];
     look.shows(&parts, |c| {
         rows(c, &["", " inbox", "", " sent"]);

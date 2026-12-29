@@ -37,6 +37,11 @@ between cells. Some colours and marks of cells may differ, where a shape says th
   on the text look's; then it is the theme's dim (`Canvas::raised_ink`).
 - The selected tab has no underline of cells: the tab's own accent line stands there.
 
+One exception to "never what hits it": a tree's folder arrow. Drawn, it stands clear of the row's
+rim and so reaches into the blank column after its own, and a click there opens or closes the folder
+as one on its own column does: who clicks the arrow they see must hit it. In the text look, and on a
+row without an arrow, that column selects.
+
 This is decided. Hover counts at once in both looks; only its fading out (§5.1) is
 the graphical look's own.
 
@@ -101,8 +106,8 @@ A widget draws nothing of the graphical look itself. It names a **part**, where 
 nothing. How a part becomes shapes, cell marks and fades, with the theme's `ShapeLook`, is decided in
 one module (`core/canvas/parts.rs`), so an app's own widgets get the look by the same call. The
 parts: surface, pop-up, title bar, button, control, field, search, row, line, grip, scrollbar,
-sign (chevrons, check, radio, switch, close, plus, search), badge, count, chip, cap (a key), bar,
-tab, strip, disc, spin. `canvas.shape` stays for a shape of an app's own. The cells themselves stay
+sign (chevrons, check, radio, switch, close, plus, search), folder arrow, guide line, badge, count,
+chip, cap (a key), bar, tab, strip, disc, spin. `canvas.shape` stays for a shape of an app's own. The cells themselves stay
 exactly what the TUI would show, characters and colours included, but for a pop-up's shadow and
 what §0 lists.
 
@@ -155,7 +160,8 @@ What each widget and drawn element names. "Now" is what this step draws; "rest" 
 | pop-ups, drag ghost | pop-up, on a shadow | bg; ch on the border | what lies below dims with the cells | now |
 | text field | field | bg | glow and accent edge when focused | now |
 | tree rows | row | bg | current raised, hover fills and fades out | now |
-| tree chevrons | sign | bg, ch | | now |
+| tree chevrons, the line under a marked folder's | folder, guide | bg, ch | | now |
+| counts beside tree rows and in the status line | count | bg | its row's: current, hover | now |
 | an app's own widget that names nothing (§4.1) | surface, title bar, line, grip, row, button, control, field, badge, thumb, trough and segments, signs (chevrons, check, radio, switch) | as when named | hover, focus, pressed, current, disabled | now |
 | tree's marked-row bar, detail and drop row | strip, count, row | bg, ch | current, picked, dropped on | now |
 | scrollbar, everywhere | scrollbar: a round thumb in a round track, to a sixteenth of a row | bg, ch | hover | now |
@@ -223,7 +229,7 @@ equal to that or to what is behind it is no ground of its own.
 | button, control | the widget is `clickable`; one ground, 1 to 3 rows, one label in at most two inks, in the middle (one cell more or less). Either the whole widget, or set apart in a row that holds nothing else but such grounds | status and menu bars have several texts or one at the left; a big view with one ground is higher than 3 rows. A text field filled to its end: see below |
 | switch | the widget is `clickable`; a ground of 4 to 6 cells with its rounded ends, whose one character is `●` or `⬤` (turned off also `○`): at one end, with at least two cells more at the other. One ground on both sides, and a blank beside it | a dot with a word is a state, one in the middle or on a longer ground a slider |
 | trough, segments | the widget is `clickable` and does not capture the mouse; labels on one ground, about as far apart all along and from the ends, one of them alone on another ground (and one more under the pointer). `click_element` tells the labels apart, or there are three or more and it says nothing. Of two, the chosen one is in the accent | bars of menus and of states have room at one end or uneven gaps; the head of a table goes from side to side |
-| badge | the same ground, one row and at most two blanks beside the text, where the widget is not `clickable` or the row holds other text too. At the end of a list's rows also right above one another, if `click_element` says rows, all have the same room left and right, and nothing follows them. Of those in one column with one ground all are badges, or none | a column of a table on one ground has more room on one side in some row; a word selected with its blanks: see selections below |
+| badge | the same ground, one row and at most two blanks beside the text, where the widget is not `clickable` or the row holds other text too. At the end of a list's rows also right above one another, if `click_element` says rows, all have the same room left and right, and nothing follows them. Of those in one column with one ground all are badges, or none. Digits with a blank either side get the count's shape, in the ground they have | a column of a table on one ground has more room on one side in some row; a word selected with its blanks: see selections below |
 | field | the widget has the keyboard and one ground holds one cell of another ground, or `▏` in the accent: the caret. The ground is the whole widget, or has a ground of its own beside it and nothing right above or below it but a frame's edge; what is typed begins at the left. Or the ground is the theme's own field colour, unlike the panel's, at least 8 wide, with its room at the right. In a form, where one field is known, also the grounds in the same column that have a label to their left | an editor's text has the ground of its surroundings, or other lines above and below; line numbers are no label |
 | sign | chevrons: first or last in a control's label, beside a blank; or first in a row that `click_element` calls an element. Tick boxes and radio signs `☐ ☑ [ ] [x] ( ) (•)`, before a blank and a text: in the same places, behind the row's bar or chevron, or first in a clickable widget one row high that does not capture the mouse. `×`, `+` and `⌕`: only first or last in a control's label | a `+` before a row's text is text, as in a diff; `›` between words, bullets, folds in an editor's gutter; the tasks of a note, which is clicked as one whole; `[x]` alone, which closes. `● ○` and `■ □` stay, also where they are the theme's `glyphs`: they say other things too (`■` is a stop button) |
 | thumb | the last column of the widget, of a frame in it or of its overlay's box. On a track of `│` in one ink, 3 rows or more together: one run of `█`, `▐`, `┃` or of the braille a thumb is made of, in one ink, partly filled in its first and last row alone. Without a track: such braille, 3 rows or more, or 2 rows or more of the others in the theme's accent, border, dim or faint, where the rest of the column is blank. With a track it is the library's scrollbar, its thumb where the cells have it, to the quarter row; without one a thumb alone, as round. In the accent it is held; in a grey of lines it has the look's own colour, in any other its own | a chart has more of its kind to the left; the sides of boxes and tables end in corners and junctions; a ring round what has the keyboard has its other half; one row alone may mark that row |
@@ -278,7 +284,21 @@ pointer has left stays in the list of shapes, unlit, so that it fades out (§5.1
 **Cost.** Nothing for a widget that is not repainted, or that is `as_painted`: one test of a flag. For
 the others one pass over the finished cells, which stops only at a change of ground and at frame
 characters; everything else is looked at only where that pass stopped. The lists keep their capacity, so
-nothing is allocated once they have their size. COST
+nothing is allocated once they have their size. The text look, which is every other terminal and all
+scenes of `make perf`, runs without the recogniser and pays only the test of that flag.
+
+Whole frames of an app, median of 2,900 each way, with widgets that fill the screen repainted in every
+one of them, which is the worst case:
+
+| | with | without | more |
+|---|---|---|---|
+| plain page of text, 120x40 | 9.3 µs | 4.3 µs | 5.0 µs |
+| the demo's page of hand-made widgets, 120x40 | 47.3 µs | 9.7 µs | 37.6 µs |
+| full screen of code, all of it new, 200x60 | 73.6 µs | 63.1 µs | 10.5 µs |
+
+On text that is about 1 ns for each cell painted. On the page of hand-made widgets about 13 µs are the
+recogniser's own, by a profile; the rest is drawing the 58 shapes it found, which costs the same where
+widgets name them. A frame at 144 Hz has 6,900 µs.
 
 **Tests.** `guess/tests.rs` has made-up widgets for each line of the table, with the part, rect and state
 expected, and beside them look-alikes that must lay nothing. `guess/tests/apps.rs` has the cells that
