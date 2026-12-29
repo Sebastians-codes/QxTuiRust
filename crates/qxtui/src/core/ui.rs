@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::anim::{Clock, Scheduler};
 use crate::core::canvas::guess::{self, Known, Memory};
-use crate::core::canvas::{Canvas, PartState};
+use crate::core::canvas::{Canvas, PartState, Under};
 use crate::core::jobs::message;
 use crate::core::keyboard::KeyboardState;
 use crate::core::pictures::{Gallery, Looks};
@@ -828,6 +828,8 @@ impl<A: App> Ui<A> {
             slot.watched = None;
             slot.painted_times = 0;
             slot.failed = false;
+            // the next widget here is another one
+            (slot.behind, slot.left, slot.memory) = (None, None, None);
             // a slot whose generation would start over is never used again
             if slot.generation < u32::MAX {
                 slot.generation += 1;
@@ -1162,7 +1164,8 @@ impl<A: App> Ui<A> {
         self.layout.all_content_changed();
         // a shadow reaches rows that no widget paints
         self.overlays.lay_again();
-        if self.store.ground.is_some() {
+        // shapes read what lies behind them off the cells, where the old colours would stay
+        if self.store.ground.is_some() || self.store.shaped {
             self.lay_ground_again();
         } else {
             self.invalidate_all();
@@ -1178,8 +1181,13 @@ impl<A: App> Ui<A> {
     }
 
     /// A cell no widget paints again would keep the ground it was last given.
-    fn lay_ground_again(&mut self) {
+    pub(super) fn lay_ground_again(&mut self) {
         self.base.clear();
+        for slot in &mut self.store.slots {
+            slot.shapes.clear();
+            slot.left = None;
+        }
+        self.shapes.changed = true;
         self.overlays.lay_again();
         self.invalidate_all();
     }
@@ -1701,7 +1709,11 @@ impl<A: App> Ui<A> {
             let area = rect.intersect(limit);
             let intact = slot.flags & HELD != 0 && slot.painted == (area, ui.epoch);
             let clip = if slot.parent == NONE { rect } else { area };
+            // where it had a shape the cells may still hold its own last paint, so what it
+            // laid then says what lies behind
+            let known = intact || slot.painted.0 == area;
             let layer = ui.layer_holding(id);
+            let outline = layer.and_then(|layer| ui.overlays.boxed(layer));
             let cells = match layer {
                 Some(layer) => {
                     ui.overlays.changed = true;
@@ -1710,7 +1722,10 @@ impl<A: App> Ui<A> {
                 None => &mut ui.base,
             };
             let before = cells.set_clip(clip);
+            let ground = ui.store.ground.filter(|_| layer.is_none());
+            let theme_ground = ground.map_or(Color::DEFAULT, |role| ui.store.theme.get(role));
             let mut hint = None;
+            let terminal = ui.shapes.terminal;
             let (old, new, scratch) = ui.shapes.lend(&mut ui.store.slots[i].shapes);
             // an overlay with the original look lays no shapes
             let guesses = ui.store.shaped && !(layer.is_some() && ui.store.original_look);
@@ -1720,7 +1735,9 @@ impl<A: App> Ui<A> {
                 let slot = &mut ui.store.slots[i];
                 memory = slot.memory.take();
                 if !intact {
-                    let rim = guess::rim(cells, area);
+                    // the theme's ground goes onto the cells once the widget has painted
+                    let seen = |rim: Color| if rim.is_default() { theme_ground } else { rim };
+                    let rim = guess::rim(cells, area).map(seen);
                     // where nothing painted since, it is the widget's own
                     let own = rim.is_some() && rim == slot.left && slot.painted.0 == area;
                     slot.behind = if own { slot.behind } else { rim };
@@ -1729,7 +1746,8 @@ impl<A: App> Ui<A> {
             let mut canvas = Canvas::new(cells, rect, clip, &ui.store.theme, &mut hint)
                 .with_pictures(ui.gallery.brush());
             if ui.store.shaped {
-                canvas = canvas.with_shapes(new, intact.then_some(old));
+                let under = Under { terminal, theme: theme_ground };
+                canvas = canvas.with_shapes(new, known.then_some(old), under);
             }
             let view =
                 View { app, store: &ui.store, slot: index, now, intact, watches: true.into() };
@@ -1739,10 +1757,9 @@ impl<A: App> Ui<A> {
                 paint_error(&mut canvas, widget.name(), what);
             }
             let theme = &ui.store.theme;
-            let ground = ui.store.ground.filter(|_| layer.is_none()).map(|role| theme.get(role));
-            if let Some(ground) = ground {
-                stand_on(cells, area, ground);
-                shapes::stand_on(new, ground);
+            if ground.is_some() {
+                stand_on(cells, area, theme_ground);
+                shapes::stand_on(new, theme_ground);
             }
             if let Some(flags) = flags.filter(|_| failed.is_none()) {
                 let state = PartState {
@@ -1767,9 +1784,10 @@ impl<A: App> Ui<A> {
                     behind: ui.store.slots[i].behind,
                     plain: match layer {
                         Some(_) => theme.overlay_ground(),
-                        None => ground.unwrap_or_default(),
+                        None => theme_ground,
                     },
-                    outline: layer.and_then(|layer| ui.overlays.boxed(layer)),
+                    terminal,
+                    outline,
                     element: &element,
                     selects: &|| guarded::<A, _>(selected).unwrap_or(true),
                 };

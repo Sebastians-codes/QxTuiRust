@@ -177,8 +177,10 @@ pub struct ShapeLook {
     pub shadow_strength: u8,
     /// How much a gradient lightens its top and darkens its bottom.
     pub gradient: u8,
-    /// The strength of the light around what has the focus.
+    /// The strength of the light around what has the focus, and in whole pixels how far it
+    /// reaches. The line round the part says where the focus is; the light only supports it.
     pub glow: u8,
+    pub glow_blur: u8,
     /// How long, in milliseconds, what hover leaves takes to fade out; 0: at once.
     pub fade: u16,
     /// The ground of a raised control. Unset: one that stands out from the panel's.
@@ -196,7 +198,8 @@ impl ShapeLook {
         shadow_blur: 10,
         shadow_strength: 230,
         gradient: 20,
-        glow: 110,
+        glow: 55,
+        glow_blur: 6,
         fade: 100,
         control: None,
         edge: None,

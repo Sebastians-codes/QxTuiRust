@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::io;
 use std::time::Duration;
 
-use qxtui::core::canvas::Canvas;
+use qxtui::core::canvas::{Canvas, Part, PartState};
 use qxtui::core::theme::{ShadowStyle, Theme, ThemeRole};
 use qxtui::core::{
     App, ContextMenu, Cx, DragData, DropEffect, Flags, Id, MenuItem, OverlaySettings, Resizable,
@@ -22,6 +22,9 @@ use qxtui::widgets::{
     TextEvent, TextField, TreeEvent, TreeItem, TreeView,
 };
 use qxtui::{Color, Point, Size};
+
+#[path = "demo/own.rs"]
+mod own;
 
 const ROOT: u32 = 0;
 const DELAYS: [u64; 3] = [700, 200, 1500];
@@ -233,6 +236,8 @@ struct Demo {
     tree: Id<TreeView<u32>>,
     field: Id<TextField>,
     page: Id<Page>,
+    /// The page of widgets written by hand, which `o` puts in the note's place.
+    own: Id<Container>,
 }
 
 impl Demo {
@@ -629,6 +634,13 @@ impl App for Demo {
                 'c' => self.update(ui, Msg::MenuAtCorner),
                 ',' => self.update(ui, Msg::Settings),
                 '/' => ui.focus(self.field),
+                'o' => {
+                    let shown = ui.style(self.own).is_some_and(|style| !style.collapsed);
+                    ui.set_collapsed(self.own, shown);
+                    ui.set_collapsed(self.page, !shown);
+                    // what had the keyboard may be gone from view
+                    ui.focus(self.tree);
+                }
                 _ => {}
             },
             _ => {}
@@ -673,13 +685,23 @@ impl Widget<Demo> for Button {
     fn paint(&mut self, cx: &View<'_, Demo>, canvas: &mut Canvas<'_>) {
         let theme = canvas.theme();
         let (mut fg, mut bg) = (theme.text, theme.panel_bg);
+        // dark on a lit button, also where the panel is the terminal's own ground, which as a
+        // text's colour would be the light one
+        let ink = if theme.panel_bg.is_default() { theme.overlay_ground() } else { theme.panel_bg };
         if cx.pressed() {
-            (fg, bg) = (theme.panel_bg, theme.warning);
+            (fg, bg) = (ink, theme.warning);
         } else if cx.focused() {
-            (fg, bg) = (theme.panel_bg, theme.accent);
+            (fg, bg) = (ink, theme.accent);
         } else if cx.hovered() {
-            (fg, bg) = (theme.panel_bg, theme.title);
+            (fg, bg) = (ink, theme.title);
         }
+        let state = PartState {
+            hover: cx.hovered(),
+            focus: cx.focused(),
+            pressed: cx.pressed(),
+            ..PartState::default()
+        };
+        canvas.part(Part::Control(bg), canvas.bounds(), state);
         canvas.fill(bg);
         canvas.text(1, 0, self.0, TextStyle { fg, bg, bold: true });
     }
@@ -736,13 +758,13 @@ const GUIDE: &[(&str, &str)] = &[
     ("Size", "drag a line, 2x resets"),
     ("Menu", "m, arrows, → ← Enter"),
     ("", "right-click, hover Move to"),
-    ("Edges", "c: each corner in turn"),
-    ("", "right-click by an edge"),
+    ("Edges", "c corners, right-click"),
     ("Tip", "rest on a button, F8 delay"),
     ("Drag", "a note onto a folder"),
     ("", "hold at tree's top/bottom"),
     ("Flash", "click a button quickly"),
     ("Look", ", settings, F4 theme"),
+    ("", "o widgets made by hand"),
     ("", "F5 F6 motion, F7 slow"),
     ("Leave", "q or Ctrl+C, F9 panics"),
 ];
@@ -778,7 +800,10 @@ fn build(ui: &mut Ui<Demo>) -> Demo {
     let inner = (rest - right).max(0) as f32 / rest as f32;
     let body = ui.add(root, Split::new(outer).grow(1.0));
     let (left, middle) = Split::panes(ui, body, Container::column(), Split::new(inner));
-    let (page, _) = Split::panes(ui, middle, Page, Guide);
+    let (pages, _) = Split::panes(ui, middle, Container::column(), Guide);
+    let page = ui.add(pages, Page.grow(1.0));
+    let own = own::page(ui, pages);
+    ui.set_collapsed(own, true);
     for split in [body, middle] {
         if let Some(split) = ui.get_mut(split) {
             (split.min_first, split.min_second) = (12, 12);
@@ -876,6 +901,7 @@ fn build(ui: &mut Ui<Demo>) -> Demo {
         tree,
         field,
         page,
+        own,
     };
     app.apply_settings(ui);
     app.rebuild(ui);

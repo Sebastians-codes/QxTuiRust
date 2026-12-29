@@ -126,7 +126,7 @@ What each widget and drawn element names. "Now" is what this step draws; "rest" 
 | text field | field | bg | glow and accent edge when focused | now |
 | tree rows | row | bg | current raised, hover fills and fades out | now |
 | tree chevrons | sign | bg, ch | | now |
-| an app's clickable, focusable widget with one ground | control | bg | hover, focus | now |
+| an app's own widget that names nothing (§4.1) | surface, title bar, line, grip, row, control, field, badge, chevrons | as when named | hover, focus, pressed, current, disabled | now |
 | tree's marked-row bar and detail pill | row's strip, badge | bg, ch | | rest |
 | scrollbar | thumb in a track | bg, ch | hover | rest |
 | menu bar titles and icons | row, control, sign | bg, ch | hover, open | rest |
@@ -144,9 +144,8 @@ A menu bar's icons are characters the app gives. `‹ › ▴ ▾ + ⌕` can be 
 box; every other one (`▣ ◫ ⚙ ♪` and whatever else) stays its character.
 
 **An app's own `paint(canvas)` keeps working**, unchanged. What it draws with `canvas.frame` gets
-a surface. What it fills with one non-default ground over its whole rect, on a widget that is
-`clickable` and `focusable` (the demo's `Button`) and names no part, is drawn as a control. The rest
-it writes by hand stays characters today; §4.1 is how more of it will be recognised.
+a surface. What it writes by hand and names no part for is recognised where that is certain (§4.1),
+and stays characters where it is not.
 
 **The theme gains** `shapes: ShapeLook`: radius of a control, panel and pop-up, line width, shadow
 blur and strength, gradient, glow, fade, and a control ground and edge colour of its own. Defaults
@@ -155,37 +154,50 @@ is not affected.)
 
 ### 4.1 Parts a widget does not name
 
-Design, not built yet. An app's own widget that names no part gets its parts recognised from what it
-painted. The step runs in `paint_one`, right after `widget.paint`, and only reads: the finished cells
-of the widget's rect, its flags, hover, focus, pressed and the pointer. What it finds goes through
+An app's own widget that names no part gets its parts recognised from what it painted
+(`core/canvas/guess.rs`). The step runs in `paint_one`, right after `widget.paint`, and only reads: the
+finished cells of the widget's rect, its flags, its state and the pointer. What it finds goes through
 `parts::shapes` like a named part, so a guess looks like the real thing. Cells, layout and hit areas
 are not touched, and with shapes off it does not run.
 
 **What makes a guess certain.** Characters and colours alone prove little: a note can hold every
 pattern a widget paints. Three things a text cannot know do prove something, and each guess needs one:
 
-- **Measured by the widget:** it runs exactly from edge to edge of the rect.
-- **Set apart:** a ground of its own with a blank inside at both ends, and outside at both ends the
-  widget's edge, two blanks, or one blank and the next such ground. In a widget one row high one blank
-  outside is enough. Inline code, a search match or a marked word in running text has one blank.
+- **Measured by the widget:** it runs exactly from edge to edge of the rect, or of a frame found in it.
+- **Set apart:** a ground of its own with a blank inside at both ends, and outside at both ends two
+  blanks, the edge of a frame it is in or, in a widget one row high, one blank or the widget's edge.
+  Inline code, a search match or a marked word in running text has one blank.
 - **Said by the library's own knowledge:** `click_element` differs from row to row and is the same
-  across a row; the ground is exactly the one `hover_band` makes; the bar is in the theme's accent.
+  across a row; the ground is exactly the one `hover_band` makes; the bar is in the theme's accent; a
+  ground went with the pointer from row to row while nothing was pressed.
+
+Grounds are compared as they are seen: the terminal's own is the page's (or the overlay's), and a ground
+equal to that or to what is behind it is no ground of its own.
 
 | part | certain when | what it could get wrong, and why it does not |
 |---|---|---|
-| surface, title bar | a closed frame in one style and ink, four corners, no junction (`├ ┬ ┼`), at least 3 by 3, that spans the widget's whole width or height, or has one ground inside that is not the one outside. Text between blanks in its top row: title bar; in its bottom row: badge | tables have junctions; a box in a diagram or code block does not reach the edges and has the ground of its surroundings. An overlay's outermost frame is left alone: its pop-up box stands for it already |
-| line | `─` over the whole width and alone in its row, or `│` over the whole height in the first or last column, one ink and ground. A widget one cell thick that captures the mouse: with grip | indent guides, graph lanes and tree guides are in inner columns or broken by nodes; `━` and `═` are left (progress bars); a rule in a note as wide as its pane is a line either way |
-| control | the widget is `clickable`; one ground, 1 to 3 rows, one label in at most two inks with the same room at both sides (one cell more or less). Either the whole widget, or grounds set apart in a row that holds nothing else | status and menu bars have several texts or one at the left; a big view with one ground is higher than 3 rows |
-| badge | the same ground set apart, one row, where the widget is not `clickable` or the row holds other text too | a word selected with its blanks: see selections below |
-| row | one ground over the whole width (up to one cell less at each side) in 1 to 3 rows, another above and below, and: `click_element` says rows; or a bar `▌ ▍ ▎` in the accent in its first column and in no other row (current); or the pointer is on it and the ground is `hover_band`'s (hover) | an editor's current line, a changed line, a code block of one line and a selected line have the ground but none of the three. Two or more rows alike that no element joins stay cells |
-| field | the widget has the keyboard and one ground set apart, or the whole one-row widget, holds exactly one cell of another ground: the caret. Or the ground is the theme's own `field` colour, set and unlike the panel's, at least 8 wide, with room only at the right | an editor's text has the ground of its surroundings; a button on the field ground is a control by its even room |
-| sign | chevrons: first or last in a control's label, or first in a row that `click_element` calls an element, before a blank and text. Check: `[x] [ ] ☐ ☑`, radio: `(•) ( )`, at the same place | `›` between words, bullets, `a[x]`, a task list in a note or editor. `● ○ ■ □` are never signs: commit graphs and legends use them |
-| thumb | the last column (or the last inside a frame), full height, at least 3 rows: one run of block or braille characters or of a second ground, on a track that is itself drawn, with no such character to its left | bars of `█` have no track; pictures and braille graphs have the like to their left |
+| surface, title bar | a closed frame in one style, ink and ground, at least 3 by 3, that is the whole widget or has a ground of its own, unlike the one all round it. `├ ┤` in its sides are its own; no other junction is. Text in its top edge: title bar; text between blanks in its bottom edge: badge. The last corner may be `◢` | tables have junctions; a box in a diagram or code block is not the whole widget and has the ground of its surroundings. An overlay's outermost frame is left alone: its pop-up box stands for it already |
+| line | a row that holds only `─`, from side to side of the widget with the same 0 to 2 blanks at both ends, or from side to side of a frame. `│` down a widget one column wide (a sign may stand at its end), with a grip if it captures the mouse; or down the whole first or last column of a widget with no other `│` | indent guides, graph lanes and tree guides are in inner columns or broken by nodes; `━` and `═` are left (progress bars); a rule in a note as wide as its pane is a line either way |
+| row | one ground across the room, from at most one column in to at most three from the right, 1 to 3 rows, another ground above and below, and: `click_element` says rows; or `▌ ▍ ▎` in the accent in its first column, blank in all other rows (current); or the pointer is on it and the ground is `hover_band`'s; or the ground went with the pointer from one row to another (a list from then on) | an editor's current line moves with a press or a key, not with the pointer; a changed line and a code block of one line have none of these. Of several without a bar or the pointer nothing says what they are: they stay cells |
+| control | the widget is `clickable`; one ground, 1 to 3 rows, one label in at most two inks, in the middle (one cell more or less). Either the whole widget, or set apart in a row that holds nothing else but such grounds | status and menu bars have several texts or one at the left; a big view with one ground is higher than 3 rows. A text field filled to its end: see below |
+| badge | the same ground, one row and at most two blanks beside the text, where the widget is not `clickable` or the row holds other text too | a word selected with its blanks: see selections below |
+| field | the widget has the keyboard and one ground holds one cell of another ground, or `▏` in the accent: the caret. The ground is the whole widget, or has a ground of its own beside it and nothing right above or below it; what is typed begins at the left. Or the ground is the theme's own field colour, unlike the panel's, at least 8 wide, with its room at the right. In a form, where one field is known, also the grounds in the same column that have a label to their left | an editor's text has the ground of its surroundings, or other lines above and below; line numbers are no label |
+| sign | chevrons: first or last in a control's label, beside a blank; or first in a row that `click_element` calls an element | `›` between words, bullets, folds in an editor's gutter |
 
-**In doubt the cells stay.** Known losses, for which a widget names the part: a card in the middle of a
-view without a ground of its own, a stretched button with its label at the left, tabs without a ground,
-a list that has none of the three signs of a row. One known wrong guess is left: an app's own text field
-that never had the keyboard, whose text fills it to the last cell but one, looks like a button.
+Half blocks `▌` `▐` in the accent at both ends of a ground, or right beside it, say that it has the
+keyboard, and count as blanks.
+
+**In doubt the cells stay.** Losses, for which a widget names the part: a card in the middle of a view
+without a ground of its own, a stretched button with its label at the left, buttons and tabs without a
+ground, a list's current row before the pointer was over it when the list has neither a bar nor
+`click_element`, a form's fields before one had the caret, and tick boxes, radio signs and scrollbars
+that a widget draws itself.
+
+**A text field is no button.** Both can be one ground with a text in the middle, when a field is filled to
+its last cells. A field that lets the mouse select text sets `captures_mouse`; a button does not. So a
+ground that is the whole of such a widget, or the only one in its one row, is never a control. Once seen
+with a caret it is remembered as a field. What is left is a field without mouse selection that never had
+the keyboard and is filled to its end: it would name its part.
 
 **Named wins.** A guess that touches a cell of a named part's shapes is dropped, unless it lies wholly
 inside the outline of a named box of 3 rows or more (rows in a `canvas.frame`). `Flags::as_painted`
@@ -197,32 +209,25 @@ off, focused or not. A new ground set apart is taken only if the widget has no `
 asked only when there is a new one.
 
 **What lies behind.** A guess is known only after the cells are painted over. Inside the widget the
-ground behind is that of the cells beside it. At the widget's edge it is what was there before: a widget
-of up to 3 rows has it read before the paint, as now; of a higher one only the rim is read, and if it
-is not all one ground, nothing that touches the edge is guessed. Both only when it is painted
-afresh, not when it paints over itself.
+ground behind is that of the cells beside it. At the widget's edge it is what was there before: only the
+rim is read before the paint, when it is painted afresh, and if it is not all one ground, nothing that
+is the whole widget is guessed.
 
-**State.** Hover and pressed go to the guess the pointer is in, focus only to a control that is the whole
-widget and to a field, disabled to all. They are read with the paint; a widget that is not repainted when
-the pointer moves is not repainted for this. A guessed row does not fade out (§5.1): it goes with its cells.
+**State.** Hover and pressed go to the guess the pointer is in; focus to a control that is the whole
+widget or has the half blocks, and to the field with the caret; disabled to all. They are read with the
+paint; a widget that is not repainted when the pointer moves is not repainted for this. A guessed row
+does not fade out (§5.1): it goes with its cells.
 
 **Cost.** Nothing for a widget that is not repainted, or that is `as_painted`: one test of a flag. For
-the others one pass over the finished cells, which stops only at a change of ground and at the
-characters above; everything else is looked at only where that pass stopped. No allocation once the lists have
-their size. Expected, a **guess**, 10 to 20 µs for a view of 200 by 60 and well under 1 µs for a button.
-To hold: hover and typing within the 5 % of §5, measured with a full view of text, the worst case. If
-it does not hold, the pass skips rows whose cells did not change.
+the others one pass over the finished cells, which stops only at a change of ground and at frame
+characters; everything else is looked at only where that pass stopped. The lists keep their capacity, so
+nothing is allocated once they have their size. COST
 
-**Today's guess gets narrower.** A `clickable`, `focusable` widget with one ground is a control now
-at any height and with any text. It then needs a label and at most 3 rows.
-
-**Tests.** Made-up widgets, painted by hand: one for each line of the table that must be recognised, with
-the part, rect and state expected; and look-alikes that must lay nothing: a table, a diagram of boxes and
-arrows, a frame with one corner missing, code with indent guides, inline code, a commit graph, a diff, a
-selection of part of a line and of whole lines, an editor's current line, a task list in text, a status
-bar, a bar chart, a half-block logo, a braille graph. Each with shapes on and off: the same cells. A caret
-that blinks and a selection drawn past a button change no shape but the caret's own. Random cells: no panic, and a
-guess never outside the widget. The demo gets a page of such widgets that name nothing.
+**Tests.** `guess/tests.rs` has made-up widgets for each line of the table, with the part, rect and state
+expected, and beside them look-alikes that must lay nothing. `guess/tests/apps.rs` has the cells that
+xidian's, Edi's and QxGit's own widgets paint: their buttons, forms, menus, lists, file tree and bars, and
+the editor, note, diff and graphs, which stay. Random cells: no panic, no cell changed, no shape outside
+the widget.
 
 ## 5. Pop-ups, scrolling, clipping, redrawing
 

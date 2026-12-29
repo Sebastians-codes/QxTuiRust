@@ -23,6 +23,11 @@ pub(super) struct Gathered {
     was_over: bool,
     /// [`Ui::allow_shapes`] said no.
     pub refused: bool,
+    /// What the terminal's own ground looks like, once it has said.
+    pub terminal: Color,
+    /// A test's word that shapes are drawn, where there is no terminal to say it.
+    #[cfg(test)]
+    pub assumed: bool,
     /// The last key handed out.
     key: u16,
     scratch: Scratch,
@@ -69,6 +74,7 @@ impl Gathered {
     /// cover, the shadow and the box.
     pub fn surface(&mut self, cells: &CellBuffer, surface: Surface<'_>) {
         let Surface { area, shadow, ground, theme, key } = surface;
+        let terminal = self.terminal;
         let screen = Rect::new(0, 0, cells.width(), cells.height());
         let whole = area.w >= screen.w && area.h >= screen.h;
         let shadow = shadow && !whole && theme.shapes.shadow_strength > 0;
@@ -76,9 +82,9 @@ impl Gathered {
         let reach = Rect::new(area.x, area.y, area.w + 2 * i32::from(shadow), area.h);
         let reach = Rect::new(reach.x, reach.y, reach.w, reach.h + i32::from(shadow));
         let from = self.over.len();
-        lay_grounds(cells, &mut self.over, None, from, reach.intersect(screen));
+        lay_grounds(cells, &mut self.over, None, from, reach.intersect(screen), Color::DEFAULT);
         let part = Part::Popup(ground);
-        parts::shapes(part, area, PartState::default(), theme, |mut shape| {
+        parts::shapes(part, area, PartState::default(), theme, terminal, |mut shape| {
             if shape.kind == Kind::Shadow && !shadow {
                 return;
             }
@@ -134,7 +140,20 @@ impl<A: App> Ui<A> {
 
     pub(super) fn follow_shapes(&mut self) {
         let drawn = self.host.as_ref().is_some_and(|host| host.draws_shapes());
+        #[cfg(test)]
+        let drawn = drawn || self.shapes.assumed;
         self.set_shapes(drawn && !self.shapes.refused);
+    }
+
+    /// What the terminal's own ground looks like, which shapes take their colours from where
+    /// the theme leaves it showing.
+    pub(super) fn set_terminal_ground(&mut self, ground: Color) {
+        if self.shapes.terminal != ground {
+            self.shapes.terminal = ground;
+            if self.store.shaped {
+                self.lay_ground_again();
+            }
+        }
     }
 
     /// Whether the widgets lay shapes from here on, as the terminal says.
@@ -149,10 +168,9 @@ impl<A: App> Ui<A> {
             self.store.slots.iter_mut().for_each(|slot| slot.shapes.clear());
         }
         self.shapes.changed = true;
-        // cells have to be marked, or lose their marks
-        self.base.mark_all_dirty();
-        self.overlays.lay_again();
-        self.invalidate_all();
+        // cells have to be marked, or lose their marks, and what is on them now would be read
+        // as what lies behind the shapes
+        self.lay_ground_again();
     }
 
     /// Starts the list of a screen with overlays with the shapes of the page.

@@ -679,7 +679,13 @@ impl<A: App> Widget<A> for SettingsView<A> {
     type Event = SettingsEvent;
 
     fn flags(&self) -> Flags {
-        Flags { focusable: true, clickable: true, captures_mouse: true, as_painted: true, ..Flags::default() }
+        Flags {
+            focusable: true,
+            clickable: true,
+            captures_mouse: true,
+            as_painted: true,
+            ..Flags::default()
+        }
     }
 
     fn mounted(&mut self, cx: &mut Cx<'_, A, SettingsEvent>) {

@@ -42,6 +42,8 @@ pub(crate) struct Known<'a> {
     pub behind: Option<Color>,
     /// What its cells of the terminal's own ground are seen as.
     pub plain: Color,
+    /// What the terminal's own ground looks like, where it has said.
+    pub terminal: Color,
     /// The box of the overlay it is in, which has its surface already.
     pub outline: Option<Rect>,
     pub element: &'a dyn Fn(Point) -> u64,
@@ -107,11 +109,9 @@ struct Frame {
     note: Option<Rect>,
 }
 
-impl Frame {
-    fn inside(&self) -> Rect {
-        let Rect { x, y, w, h } = self.area;
-        Rect::new(x + 1, y + 1, w - 2, h - 2)
-    }
+/// What a frame at `area` leaves for the rest.
+fn inset(area: Rect) -> Rect {
+    Rect::new(area.x + 1, area.y + 1, area.w - 2, area.h - 2)
 }
 
 /// A ground across a list, and why it is a row of one.
@@ -394,15 +394,17 @@ impl Guess<'_> {
         if under.is_empty() {
             return;
         }
-        let covers = |s: &&Shape| s.kind != Kind::Ground && s.area.intersect(under) == under;
-        let stood = self.list.iter().rev().find(covers).is_some_and(|s| s.stands == Some(behind));
+        let covers = |s: &&Shape| s.area.intersect(under) == under;
+        let mut here = self.list.iter().rev().filter(covers).peekable();
+        let stood = here.peek().is_some_and(|s| s.kind == Kind::Ground && s.fill == behind)
+            || here.find(|s| s.kind != Kind::Ground).is_some_and(|s| s.stands == Some(behind));
         if !stood && !behind.is_default() {
             let ground =
                 Shape { kind: Kind::Ground, area: under, fill: behind, ..Shape::default() };
             self.list.push(Shape { fill_alpha: 255, ..ground });
         }
         let state = PartState { disabled: self.known.state.disabled, ..state };
-        parts::shapes(part, at, state, self.theme, |mut shape| {
+        parts::shapes(part, at, state, self.theme, self.known.terminal, |mut shape| {
             with(&mut shape);
             self.list.extend(shape.clipped(shown));
         });
@@ -429,17 +431,25 @@ impl Guess<'_> {
         })
     }
 
+    /// The box of the overlay the widget is in, from the widget's top left.
+    fn outline(&self) -> Option<Rect> {
+        let origin = self.sheet.origin;
+        let boxed = self.known.outline?;
+        let near = |n: i32| (-FAR..FAR).contains(&n);
+        let known = [boxed.x, boxed.y, boxed.w, boxed.h].into_iter().all(near);
+        known.then(|| Rect::new(boxed.x - origin.x, boxed.y - origin.y, boxed.w, boxed.h))
+    }
+
     // ---- frames and lines
 
-    /// Finds the closed frames and draws those that are a surface. Leaves in the list those
-    /// that are, with the one that has its surface already.
+    /// Finds the closed frames that are a surface, and draws them.
     fn frames(&mut self, scratch: &mut Scratch) {
         let Scratch { corners, frames, .. } = scratch;
         frames.clear();
         for &corner in corners.iter() {
             let Some(frame) = self.trace(corner) else { continue };
-            if self.known.outline == Some(self.on_screen(frame.area)) {
-                frames.push(frame);
+            // the overlay's own has its surface already
+            if self.outline() == Some(frame.area) {
                 continue;
             }
             let Some(behind) = self.behind_frame(&frame) else { continue };
@@ -463,6 +473,10 @@ impl Guess<'_> {
         self.lay_as(Part::Surface(frame.ink), frame.area, behind, state, |shape| {
             if shape.kind == Kind::Box {
                 shape.stands = Some(ground);
+                if frame.title {
+                    // the band takes the whole first row, and the card starts with it
+                    shape.inset[1] = 0;
+                }
                 if let Some(own) = own {
                     (shape.fill, shape.fill_to) = look.shades(own);
                     shape.fill_alpha = 255;
@@ -598,10 +612,14 @@ impl Guess<'_> {
                 self.line(rule, bounds.h == 1);
             }
         }
-        for frame in frames {
-            let inside = frame.inside();
-            for y in inside.y..inside.bottom() {
-                if let Some(rule) = self.rule(y, inside, 0) {
+        let boxed = self.outline().map(inset);
+        for inside in frames.iter().map(|frame| inset(frame.area)).chain(boxed) {
+            for y in inside.y.max(shown.y)..inside.bottom().min(shown.bottom()) {
+                // the overlay's box may have no frame of the widget's
+                let side = self.sheet.at(inside.x - 1, y);
+                if side.is_some_and(|cell| cell.is_box_drawing() && cell.ch() != '─')
+                    && let Some(rule) = self.rule(y, inside, 0)
+                {
                     self.line(rule, false);
                 }
             }
@@ -643,7 +661,8 @@ impl Guess<'_> {
         let alone = end - x >= 3
             && (x..end).all(own)
             && (end..end + inset).all(|x| self.sheet.blank(x, y))
-            && (room.x..room.right()).all(|x| self.sheet.ground(x, y) == Some(first.bg));
+            && (room.x..room.right())
+                .all(|x| self.sheet.ground(x, y).is_some_and(|g| self.sheet.alike(g, first.bg)));
         alone.then(|| Rect::new(x, y, end - x, 1))
     }
 
@@ -674,11 +693,15 @@ impl Guess<'_> {
 
     // ---- rows
 
-    /// The room `area` is in: the innermost frame around it, or the widget.
+    /// The room `area` is in: the innermost frame around it, the overlay's box or the widget.
     fn room(&self, area: Rect, frames: &[Frame]) -> Rect {
-        let around = frames.iter().rev().map(Frame::inside);
-        let mut around = around.filter(|room| room.intersect(area) == area);
-        around.next().unwrap_or(self.sheet.bounds())
+        let boxed = self.outline();
+        let around = frames.iter().rev().map(|frame| inset(frame.area));
+        // the box may have a frame of its own or none
+        let mut around = around.chain(boxed.map(inset)).chain(boxed);
+        let bounds = self.sheet.bounds();
+        let holds = |room: &Rect| room.intersect(area) == area && room.intersect(bounds) == *room;
+        around.find(holds).unwrap_or(bounds)
     }
 
     fn rows(&mut self, scratch: &mut Scratch, memory: &mut Option<Box<Memory>>) {
@@ -820,12 +843,46 @@ impl Guess<'_> {
                 }
             }
         }
+        self.form(blocks, frames, places);
         if places.len() > MOST_FOUND {
             places.clear();
         }
         for kind in [Placed::Field, Placed::Control, Placed::Badge] {
             for &place in places.iter().filter(|place| place.kind == kind) {
                 self.lay_place(place);
+            }
+        }
+    }
+
+    /// Whether there are words to the left of `area`, as beside a field of a form. A line's
+    /// number is none.
+    fn labelled(&self, area: Rect, room: Rect) -> bool {
+        (room.x..area.x - 1).any(|x| self.sheet.ch(x, area.y).is_alphabetic())
+    }
+
+    /// Of a form whose one field is known, the others: in the same column, and like it beside
+    /// a label.
+    fn form(&self, blocks: &[Block], frames: &[Frame], places: &mut Vec<Place>) {
+        let known = places.iter().find(|place| {
+            let Place { kind, area, .. } = **place;
+            kind == Placed::Field && area.h == 1 && self.labelled(area, self.room(area, frames))
+        });
+        let Some(&Place { area: known, .. }) = known else { return };
+        for block in blocks.iter().filter(|block| block.area.x == known.x && block.area.w >= 4) {
+            let Block { area, ground } = *block;
+            if self.is_plain(ground) || places.len() > MOST_FOUND {
+                continue;
+            }
+            for y in area.y..area.bottom() {
+                let area = Rect::new(area.x, y, area.w, 1);
+                let room = self.room(area, frames);
+                let taken = places.iter().any(|p| !p.area.intersect(area).is_empty());
+                if taken || !self.free(area) || !self.labelled(area, room) || self.selects() {
+                    continue;
+                }
+                if let Some(behind) = self.sides(area, ground, room, true) {
+                    places.push(Place { kind: Placed::Field, area, ground, behind });
+                }
             }
         }
     }
@@ -965,41 +1022,63 @@ impl Guess<'_> {
         if !rows.clone().all(|y| pad(area.x, y) && pad(area.right() - 1, y)) {
             return None;
         }
-        self.beside(area, ground, room)
+        let behind = self.beside(area, ground, room, false)?;
+        // with a text beside it on what would be behind it, and then its own ground again, it
+        // is the one behind, and that text the tag
+        let between = |step: i32, from: i32| {
+            let mut texts = false;
+            let mut x = from;
+            while self.sheet.ground(x, area.y) == Some(behind) {
+                texts |= !self.sheet.blank(x, area.y);
+                x += step;
+            }
+            texts && self.sheet.ground(x, area.y) == Some(ground)
+        };
+        (!between(-1, area.x - 1) && !between(1, area.right())).then_some(behind)
     }
 
     /// [`Guess::apart`] without a look at what is on it.
-    fn beside(&self, area: Rect, ground: Color, room: Rect) -> Option<Color> {
-        let one_row = self.sheet.size.h == 1;
-        let inside = |x| (room.x..room.right()).contains(&x);
-        let mut behind = None;
-        for y in area.y..area.bottom() {
-            for (x, next) in [(area.x - 1, area.x - 2), (area.right(), area.right() + 1)] {
-                if !inside(x) {
-                    if one_row { continue } else { return None }
-                }
-                let cell = self.sheet.at(x, y)?;
-                let ring = self.is_ring(x, y);
-                if !(cell.is_blank() || ring) || *behind.get_or_insert(cell.bg) != cell.bg {
-                    return None;
-                }
-                if !one_row && !ring && inside(next) && !self.sheet.blank(next, y) {
-                    return None;
-                }
-            }
-        }
+    fn beside(&self, area: Rect, ground: Color, room: Rect, field: bool) -> Option<Color> {
         // the rows above and below have it neither
         let ends = [area.x, area.right() - 1];
         let clear = [area.y - 1, area.bottom()].into_iter().all(|y| {
             ends.into_iter()
                 .all(|x| !self.sheet.shown.contains(x, y) || self.sheet.unlike(x, y, ground))
         });
-        behind.filter(|&behind| clear && !self.sheet.alike(behind, ground))
+        if clear { self.sides(area, ground, room, field) } else { None }
+    }
+
+    /// What `area` lies on, by what is to its left and right. A `field` beside its label may go
+    /// to the end of the row, or have a sign there.
+    fn sides(&self, area: Rect, ground: Color, room: Rect, field: bool) -> Option<Color> {
+        let one_row = self.sheet.size.h == 1;
+        let labelled = field && area.h == 1 && self.labelled(area, room);
+        // up to a frame that is there
+        let framed = room != self.sheet.bounds();
+        let inside = |x| (room.x..room.right()).contains(&x);
+        let mut behind = None;
+        for y in area.y..area.bottom() {
+            for (x, next) in [(area.x - 1, area.x - 2), (area.right(), area.right() + 1)] {
+                let ends = labelled && x >= area.right();
+                if !inside(x) {
+                    if one_row || framed || ends { continue } else { return None }
+                }
+                let cell = self.sheet.at(x, y)?;
+                let ring = self.is_ring(x, y);
+                if !(cell.is_blank() || ring) || *behind.get_or_insert(cell.bg) != cell.bg {
+                    return None;
+                }
+                if !(one_row || ring || ends) && inside(next) && !self.sheet.blank(next, y) {
+                    return None;
+                }
+            }
+        }
+        behind.filter(|&behind| !self.sheet.alike(behind, ground))
     }
 
     /// The ground at `area` has a caret in it: it is typed into, if it stands apart.
     fn typed(&self, area: Rect, ground: Color, caret: i32, room: Rect) -> Option<Place> {
-        let behind = self.beside(area, ground, room)?;
+        let behind = self.beside(area, ground, room, true)?;
         // a line of an editor has others above and below it, on the ground beside it
         let clear = |y| {
             (area.x..area.right()).all(|x| {
@@ -1016,7 +1095,8 @@ impl Guess<'_> {
     /// Whether the row at `area` is a text that begins at the left and can go on, or has the
     /// caret behind its end: a letter picked out in a button's label is neither.
     fn has_room(&self, area: Rect, caret: i32) -> bool {
-        let text = |x: &i32| *x != caret && !self.sheet.blank(*x, area.y);
+        let ring = |x| (x == area.x || x == area.right() - 1) && self.is_ring(x, area.y);
+        let text = |x: &i32| *x != caret && !self.sheet.blank(*x, area.y) && !ring(*x);
         let first = (area.x..area.right()).find(text);
         let last = (area.x..area.right()).rev().find(text);
         let (Some(first), Some(last)) = (first, last) else { return true };

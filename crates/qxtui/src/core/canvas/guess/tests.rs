@@ -2,8 +2,10 @@
 //! painted the way widgets of real programs paint it.
 
 use super::*;
-use crate::core::canvas::Canvas;
+use crate::core::canvas::{Canvas, Under};
 use crate::render::TextStyle;
+
+mod apps;
 
 const PAGE: Color = Color::rgb(20, 20, 26);
 const RAISED: Color = Color::rgb(60, 60, 74);
@@ -24,6 +26,7 @@ struct Look {
     outline: Option<Rect>,
     element: fn(Point) -> u64,
     memory: Option<Box<Memory>>,
+    scratch: Scratch,
 }
 
 impl Look {
@@ -42,6 +45,7 @@ impl Look {
             outline: None,
             element: |_| 0,
             memory: None,
+            scratch: Scratch::default(),
         }
     }
 
@@ -74,7 +78,7 @@ impl Look {
         cells.set_clip(area);
         let mut hint = None;
         let canvas = Canvas::new(&mut cells, self.rect, area, &self.theme, &mut hint);
-        paint(&mut canvas.with_shapes(&mut list, None));
+        paint(&mut canvas.with_shapes(&mut list, None, Under::default()));
         let selects = self.selects;
         let known = Known {
             flags: self.flags,
@@ -84,14 +88,14 @@ impl Look {
             acts: self.acts,
             behind,
             plain: Color::DEFAULT,
+            terminal: Color::DEFAULT,
             outline: self.outline,
             element: &self.element,
             selects: &|| selects,
         };
         let before = cells.cells().to_vec();
-        let mut scratch = Scratch::default();
-        let rects = (self.rect, area);
-        guess(&cells, rects, &self.theme, &known, &mut self.memory, &mut scratch, &mut list);
+        let Look { theme, memory, scratch, .. } = self;
+        guess(&cells, (self.rect, area), theme, &known, memory, scratch, &mut list);
         assert_eq!(cells.cells(), &before[..], "a guess changes no cell");
         let inside = |s: &Shape| s.area.intersect(area) == s.area;
         assert!(list.iter().all(inside), "a shape outside the widget: {list:?}");
@@ -100,10 +104,16 @@ impl Look {
 
     /// What naming `parts` would have laid; their areas are counted from the widget.
     fn named(&self, parts: &[(Part, Rect, PartState)]) -> Vec<Shape> {
-        let mut list = Vec::new();
+        let mut list: Vec<Shape> = Vec::new();
         for &(part, area, state) in parts {
             let at = Rect::new(area.x + self.rect.x, area.y + self.rect.y, area.w, area.h);
-            super::parts::shapes(part, at, state, &self.theme, |shape| list.push(shape));
+            // it starts with the band, as one that `Canvas::frame` lays
+            if let (Part::TitleBar, Some(card)) = (part, list.last_mut()) {
+                card.inset[1] = 0;
+            }
+            super::parts::shapes(part, at, state, &self.theme, Color::DEFAULT, |shape| {
+                list.push(shape);
+            });
         }
         list
     }
@@ -395,6 +405,7 @@ fn drawings_and_tables_stay() {
 fn a_rule_from_side_to_side_is_a_line() {
     let line = |x, y, w| (Part::Line(Color::DEFAULT), Rect::new(x, y, w, 1), REST);
     let paint = |c: &mut Canvas<'_>, x: i32, w: usize| {
+        c.fill(Color::DEFAULT);
         c.text(0, 0, "Recent", on(Color::DEFAULT));
         c.text(x, 1, &"─".repeat(w), on(Color::DEFAULT));
         c.text(0, 2, "file", on(Color::DEFAULT));
@@ -585,6 +596,39 @@ fn a_widget_cut_off_by_what_is_around_it_is_measured_by_its_whole() {
     let border = look.theme.border;
     // its left side can't be seen, so nothing says that the frame is closed
     look.stays(|c| framed(c, Rect::new(0, 0, 20, 5), &BoxStyle::SINGLE, border, Color::DEFAULT));
+}
+
+#[test]
+fn painting_again_needs_no_more_room_than_the_first_times() {
+    let mut look = Look::pressable(40, 9);
+    (look.state.focus, look.element) = (true, |at| at.y as u64);
+    let mut rooms = Vec::new();
+    for at in 0..12 {
+        look.acts += 1;
+        look.at(3, 1 + at % 5);
+        let found = look.paint(|c| {
+            framed(c, Rect::new(0, 0, 40, 9), &STYLES[1], Color::rgb(90, 90, 90), PAGE);
+            c.text(1, 1 + at % 5, &" ".repeat(38), ink(Color::DEFAULT, RAISED));
+            c.text(4, 7, "      ", ink(Color::DEFAULT, RAISED));
+            c.text(5, 7, " ", ink(Color::DEFAULT, OTHER));
+            c.text(20, 7, " tag ", ink(Color::DEFAULT, OTHER));
+        });
+        assert!(found.len() > 5, "{found:?}");
+        let Scratch { runs, rows, blocks, corners, frames, bands, places } = &look.scratch;
+        let kept = look.memory.as_ref().map_or(0, |memory| memory.places.capacity());
+        rooms.push([
+            runs.capacity(),
+            rows.capacity(),
+            blocks.capacity(),
+            corners.capacity(),
+            frames.capacity(),
+            bands.capacity(),
+            // the two change places with one another
+            places.capacity().min(kept),
+            places.capacity().max(kept),
+        ]);
+    }
+    assert!(rooms[3..].iter().all(|room| *room == rooms[2]), "{rooms:?}");
 }
 
 #[test]

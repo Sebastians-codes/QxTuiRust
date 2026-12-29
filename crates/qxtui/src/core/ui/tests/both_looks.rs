@@ -1,0 +1,250 @@
+//! One script of keys, the pointer, pastes and resizes, run on two apps, one laying shapes and
+//! one not. The graphical look may change what a terminal shows behind and between the cells,
+//! and nothing else.
+
+use std::fmt::Debug;
+
+use super::orders::Rng;
+use super::*;
+use crate::core::theme::{Theme, ThemeRole};
+use crate::core::{ContextMenu, MenuItem};
+use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
+use crate::widgets::{Modal, Panel, PanelEvent, Split, TabStrip, TextField, TreeItem, TreeView};
+use crate::{Color, Point, Size};
+
+#[derive(Default)]
+struct Heard(Vec<String>);
+
+impl App for Heard {
+    type Msg = String;
+
+    fn update(&mut self, _ui: &mut Ui<Self>, msg: String) {
+        self.0.push(msg);
+    }
+}
+
+fn say<E: Debug>(event: E) -> Option<String> {
+    Some(format!("{event:?}"))
+}
+
+struct Side {
+    ui: Ui<Heard>,
+    app: Heard,
+    ids: Vec<WidgetId>,
+    out: Vec<u8>,
+}
+
+impl Side {
+    fn new(shaped: bool) -> Self {
+        let mut ui = Ui::<Heard>::new(60, 18);
+        ui.shapes.assumed = shaped;
+        let root = ui.root(Container::column());
+        let tabs = ui.add(root, TabStrip::new(["one", "two", "three"]));
+        let split = ui.add(root, Split::new(0.4).grow(1.0));
+        let panel = ui.add(split, Panel::collapsible(Panel::new("notes")));
+        let leaf = |name: &str| TreeItem::new(name.to_string(), name);
+        let tree = leaf("root").child(leaf("a").child(leaf("x"))).child(leaf("b")).child(leaf("c"));
+        let tree = ui.add(panel, TreeView::new(tree).without_root().grow(1.0));
+        let right = ui.add(split, Container::column());
+        let field = ui.add(right, TextField::new());
+        let label = ui.add(right, Label::new("some plain text"));
+        ui.on(panel, say::<PanelEvent>);
+        ui.focus(tree);
+        let ids = vec![tabs.into(), split.into(), panel.into(), tree.into(), field.into()];
+        let ids = [ids, vec![right.into(), label.into()]].concat();
+        Self { ui, app: Heard::default(), ids, out: Vec::new() }
+    }
+
+    fn turn(&mut self) {
+        self.ui.turn(&mut self.app);
+        self.out.clear();
+        self.ui.frame(&mut self.app, &mut self.out);
+    }
+
+    /// Every cell and its underline, but not that the buffer keeps something about it, which
+    /// the shapes' marks alone may be.
+    fn cells(&self) -> Vec<impl PartialEq + use<>> {
+        let screen = self.ui.screen();
+        let cell = |x, y| {
+            let c = screen.get(x, y).unwrap();
+            let held = (c.ch(), c.pad_low(), c.is_pad(), c.place());
+            (held, c.fg, c.bg, c.style(), screen.underline(x, y))
+        };
+        (0..screen.height()).flat_map(|y| (0..screen.width()).map(move |x| cell(x, y))).collect()
+    }
+
+    fn rects(&self) -> Vec<Rect> {
+        self.ids.iter().map(|&id| self.ui.rect(id)).collect()
+    }
+
+    /// The list without its keys, which a fresh paint hands out anew, and each cell's marks.
+    fn laid(&self) -> (Vec<[u32; 10]>, Vec<u8>) {
+        let screen = self.ui.screen();
+        let list = screen.shapes().iter().map(|shape| {
+            let mut words = shape.words();
+            words[9] &= 0xFFFF;
+            words
+        });
+        let list = list.collect();
+        let marks = (0..screen.height())
+            .flat_map(|y| (0..screen.width()).map(move |x| screen.mark(x, y)))
+            .collect();
+        (list, marks)
+    }
+
+    /// Everything painted and laid anew, as when the terminal first says it draws shapes.
+    fn paint_afresh(&mut self) {
+        self.ui.set_shapes(false);
+        self.ui.set_shapes(true);
+        self.turn();
+    }
+
+    /// The screen's characters and colours.
+    fn text(&self) -> Vec<Option<(char, i32, i32)>> {
+        let screen = self.ui.screen();
+        let cells = (0..screen.height()).flat_map(|y| (0..screen.width()).map(move |x| (x, y)));
+        let looks = |(x, y)| screen.get(x, y).map(|c| (c.ch(), c.fg.raw(), c.bg.raw()));
+        cells.map(looks).collect()
+    }
+
+    fn hits(&mut self) -> Vec<Option<WidgetId>> {
+        let (width, height) = (self.ui.screen().width(), self.ui.screen().height());
+        let mut hits = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                hits.push(self.ui.widget_at(&self.app, x, y));
+            }
+        }
+        hits
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    Key(KeyEvent),
+    Mouse(MouseKind, i32, i32, i32),
+    Paste(&'static str),
+    Resize(i32, i32),
+    Menu(i32, i32),
+    Modal,
+}
+
+fn step(rng: &mut Rng, size: Size) -> Step {
+    let keys = [Key::Up, Key::Down, Key::Left, Key::Right, Key::Enter, Key::Escape, Key::Tab];
+    let mut at = |most: i32| rng.below(most as u64 + 2) as i32 - 1;
+    let (x, y) = (at(size.w), at(size.h));
+    match rng.below(20) {
+        0..=4 => Step::Key(KeyEvent::of(keys[rng.below(keys.len() as u64) as usize])),
+        5 => {
+            let mut key = KeyEvent::of(Key::Char);
+            key.ch = ['a', 'é', '界', ' '][rng.below(4) as usize];
+            Step::Key(key)
+        }
+        6..=9 => Step::Mouse(MouseKind::Motion, 3, x, y),
+        10..=11 => Step::Mouse(MouseKind::Press, 0, x, y),
+        12..=13 => Step::Mouse(MouseKind::Release, 0, x, y),
+        14 => Step::Mouse(MouseKind::Motion, 0, x, y),
+        15 => Step::Paste("two\nlines"),
+        16 => Step::Resize(rng.below(70) as i32 + 1, rng.below(22) as i32 + 1),
+        17 => Step::Menu(x, y),
+        18 => Step::Modal,
+        _ => Step::Mouse(MouseKind::Press, 2, x, y),
+    }
+}
+
+fn take(side: &mut Side, step: &Step) {
+    let Side { ui, app, .. } = side;
+    match *step {
+        Step::Key(key) => ui.dispatch_key(app, &key),
+        Step::Mouse(kind, button, x, y) => {
+            let (px, py, shift, ctrl, alt) = (-1, -1, false, false, false);
+            ui.dispatch_mouse(app, &MouseEvent { x, y, button, kind, px, py, shift, ctrl, alt });
+        }
+        Step::Paste(text) => {
+            ui.dispatch_paste(app, text);
+        }
+        Step::Resize(width, height) => ui.resize(width, height),
+        Step::Menu(x, y) => {
+            let items =
+                vec![MenuItem::new("first", "1".into()), MenuItem::new("second", "2".into())];
+            ui.open(ContextMenu::new(items, Point::new(x, y)));
+        }
+        Step::Modal => {
+            ui.open(Modal::new("sure?"));
+        }
+    }
+    side.turn();
+}
+
+#[test]
+fn both_looks_show_and_do_the_same() {
+    let (mut shapes, mut seen, mut compared) = (0, 0, 0);
+    for seed in 0..150 {
+        let mut rng = Rng(seed);
+        let (mut plain, mut shaped) = (Side::new(false), Side::new(true));
+        // a third of them with a theme that paints its ground, a third on a terminal that has
+        // said what its own looks like
+        match seed % 3 {
+            1 => {
+                for side in [&mut plain, &mut shaped] {
+                    let mut theme = Theme::very_vague();
+                    theme.panel_bg = Color::rgb(30, 40, 50);
+                    side.ui.set_theme(theme);
+                    side.ui.set_ground(Some(ThemeRole::PanelBg));
+                }
+            }
+            2 => shaped.ui.set_terminal_ground(Color::rgb(20, 20, 30)),
+            _ => {}
+        }
+        plain.turn();
+        shaped.turn();
+        for at in 0..60 {
+            let next =
+                step(&mut rng, Size::new(plain.ui.screen().width(), plain.ui.screen().height()));
+            take(&mut plain, &next);
+            take(&mut shaped, &next);
+            let here = format!("seed {seed}, step {at}: {next:?}");
+            assert!(plain.cells() == shaped.cells(), "cells, {here}");
+            assert_eq!(plain.ui.focused().is_some(), shaped.ui.focused().is_some(), "{here}");
+            let order = |side: &Side| side.ids.iter().position(|&id| side.ui.focused() == Some(id));
+            assert_eq!(order(&plain), order(&shaped), "focus, {here}");
+            assert_eq!(plain.rects(), shaped.rects(), "rects, {here}");
+            assert_eq!(plain.app.0, shaped.app.0, "messages, {here}");
+            let of = |side: &mut Side| {
+                let ids = side.ids.clone();
+                side.hits()
+                    .into_iter()
+                    .map(|hit| hit.map(|h| ids.iter().position(|&i| i == h)))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(of(&mut plain), of(&mut shaped), "hits, {here}");
+            assert!(plain.ui.screen().shapes().is_empty(), "{here}");
+            shapes += shaped.ui.screen().shapes().len();
+            // not at every step, so that what a partial repaint leaves behind has time to show
+            if rng.one_in(4) {
+                // a layout may take one turn more to come to rest
+                plain.turn();
+                shaped.turn();
+                let kept = shaped.laid();
+                // the text look too may keep what a fresh paint would not: nothing to
+                // compare with then
+                let was = plain.text();
+                plain.ui.invalidate_all();
+                plain.turn();
+                shaped.paint_afresh();
+                if was == plain.text() {
+                    let fresh = shaped.laid();
+                    assert_eq!(kept.0, fresh.0, "list, {here}");
+                    assert!(kept.1 == fresh.1, "marks, {here}");
+                    compared += 1;
+                }
+            }
+        }
+        seen += shaped.app.0.len();
+    }
+    // the script reaches what it is there to reach
+    assert!(
+        shapes > 50_000 && seen > 20 && compared > 500,
+        "{shapes} shapes, {seen} messages, {compared} compared"
+    );
+}

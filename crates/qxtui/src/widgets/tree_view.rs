@@ -519,7 +519,13 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
 
     fn flags(&self) -> Flags {
         // the mouse is held so that the thumb and a drag's start are followed off the tree
-        Flags { focusable: true, clickable: true, captures_mouse: true, as_painted: true, ..Flags::default() }
+        Flags {
+            focusable: true,
+            clickable: true,
+            captures_mouse: true,
+            as_painted: true,
+            ..Flags::default()
+        }
     }
 
     fn key(&mut self, cx: &mut Cx<'_, A, TreeEvent<K>>, key: &KeyEvent) -> bool {
