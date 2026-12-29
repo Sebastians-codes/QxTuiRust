@@ -79,30 +79,41 @@ vertical padding; a split line takes a full column; spacing is in steps of about
 ## 4. Widgets as shapes
 
 A widget paints its cells as now, and adds shapes with `canvas.shape(...)`, which does nothing when
-shapes are off. It marks the cells a shape stands for: **bg** (don't paint this cell's ground) or
-**ch** (don't paint its character). The cells themselves stay exactly what the TUI would show,
-characters, colours and shadow included.
+shapes are off. The cells themselves stay exactly what the TUI would show, characters, colours and
+shadow included. What the window paints follows from two rules.
 
-**The ground of a marked cell** is painted from the list, never from the cell, which holds the
-widget's own fill and no longer what was behind it. So with every bg mark the library sends **ground
-records**: flat rects, one for each run of one colour, saying what lies behind. Without them a
-rounded button on a coloured panel would have corners in the pane's colour. A default ground needs
-none. `canvas.shape` reads the colours from the cells before the widget paints over them (it is
-called first) and keeps them with the widget's shapes for later paints of that widget alone. When
-the parent repaints, the child reads them afresh. Whether this holds for every way a widget is
-repainted is to be shown by step 1's `every_way` run.
+**Paint order:** the pane's own ground; then the records of the list, in order; then the grounds of
+the unmarked cells whose ground is not the default; then the characters of the cells not marked ch,
+with hyq's selection and cursor as today. So selected text in a field, a hover band, a coloured
+label or an app's own fill inside a box stay on top of that box, and an unmarked default cell lets
+the records show.
+
+**A marked cell** is one a shape stands for: **bg**, its ground is not painted from the cell but
+comes from the list; **ch**, its character is not painted either (only with bg). A shape marks the
+cells of its rect whose ground, when the widget has painted, is the shape's own fill (nothing else:
+a selection inside has another ground and stays unmarked), and the cells its line or border runs
+through (bg and ch). A row's shape that hover has left marks the cells whose ground is what lies
+behind it.
+
+**What lies behind** is in the list too. Before a shape takes cells, the library looks at each: one
+not yet bg-marked and not default has its ground sent as a **ground record** (a flat rect, one for a
+run of one colour) just before the shape. A marked one has its records lower in the list already and
+gets none. `canvas.shape` is called before the widget paints, so it reads what is behind; the marks
+are set when the paint returns. The library keeps the records with the widget's shapes for later
+paints of that widget alone; when the parent repaints, the child reads afresh. That this holds for
+every way a widget is repainted is to be shown by step 1's `every_way` run.
 
 | widget | shapes | cells marked | hover / focus / pressed |
 |---|---|---|---|
 | clickable custom widget, modal chip | rounded fill | bg | the fill's colour, as its cells have it / a ring inside the cells / darker fill |
 | text field | rounded box with border | bg | border brighter / accent border |
-| panel, `canvas.frame` | rounded box through the border cells, gap for the title | ch on the border | accent border when focused |
+| panel, `canvas.frame` | rounded box through the border cells, gap for the title | bg ch on the border | accent border when focused |
 | panel header chip and lead | rounded fill | bg | as buttons |
 | tree, list rows | rounded fill under the current and the hovered row, accent strip on the current; pill behind a detail | bg (the `▌`: ch) | hover fill, fading out; the current row follows focus |
-| split, divider | 1 px line in the cell's middle | ch | accent, 2 px, while hovered or dragged |
-| scrollbar | rounded track and thumb, at the braille's quarter-cell steps | ch | wider when hovered, inside its column |
+| split, divider | 1 px line in the cell's middle | bg ch | accent, 2 px, while hovered or dragged |
+| scrollbar | rounded track and thumb, at the braille's quarter-cell steps | bg ch | wider when hovered, inside its column |
 | menu bar, menu | pop-up box, shadow, rounded current row, separator line | bg, ch | current row |
-| tab strip | rounded-top tab for the current one, strip line | bg, ch of `▎` | hover ground; × gets a round ground |
+| tab strip | rounded-top tab for the current one, strip line | bg, bg ch on `▎` | hover ground; × gets a round ground |
 | modal, picker, prompt, finder, settings, key guide | pop-up box, shadow; fields, rows and buttons as above | bg, ch on borders | as their parts |
 | toast, hint, suggestion list | pop-up box, shadow | bg, ch | a toast's role colour as a left strip |
 | check, radio, chevrons (settings, tree, panel) | stay characters in step 1; later `icon` shapes | - / ch | |
@@ -119,17 +130,43 @@ border colour, shadow blur and strength, control ground. Defaults come from the 
 
 ## 5. Pop-ups, scrolling, clipping, redrawing
 
-**Order.** The window paints cell grounds, then the shapes in list order, then characters and
-lines. The list is in paint order: the tree, then each pop-up layer. A pop-up's box is opaque, so
-it covers the shapes under it; its cells already replaced the text and the marks under it. A see-through pop-up
-(`overlay = Some(Color::DEFAULT)`) lets shapes show as it lets the ground show.
+**Order.** The list is in paint order: the tree, then each pop-up layer. A pop-up writes into a
+buffer of its own, so what lies behind it is only known where the layers are laid (`lay_over`).
+There, before a layer is copied onto the screen, the library does for it what `canvas.shape` does
+for a widget, with the same rule: for the strip its shadow will reach and the cells its inset box
+leaves open, every cell not bg-marked and not default gets a ground record, appended after all the
+lower layers' records and before this layer's; a cell a lower shape marked gets none, so that
+button's corners stay round under the shadow. It is done again whenever those rows are laid again,
+as the shadow is. Then come the layer's shadow, its box and the rest of its records. A layer's box
+record is always there, also for a pop-up that draws no frame, and hides what is under it; with a
+see-through ground (`overlay = Some(Color::DEFAULT)`) it paints the pane's own ground anew, in
+place of what is below, as the cells do.
 
 **Shadows.** The library shades the cells as today (`darken`, `soft` with its `▌▀▘` in blank
 cells), so both looks have the same cells, and a copy at a takeover or crash still has a shadow. In
-the graphical look those cells are marked: bg, with ground records holding the colours from before
-the shading, and ch where `soft` put a half block. The window draws the soft shadow shape over that
-ground. Text under a shadow keeps its dimmer colour. A shadow reaches at most two columns sideways
-and one row down (today's reach); hyq cuts it there.
+the graphical look the shaded cells are bg-marked (ch too where `soft` put a half block), their
+grounds from before the shading are in the list as above, and the soft shadow shape is drawn over
+them and over lower shapes. Text under a shadow keeps its dimmer colour. A shadow reaches at most
+two columns sideways and one row down (today's reach); hyq cuts it there. On a default ground the
+graphical shadow shows where the TUI's can't.
+
+**One case through.** A text field with a selection, in a modal, over a panel of ground P, the
+modal's shadow across a button (fill B) on that panel. M and F are the modal's and field's grounds, S
+the selection's. The list: (1) ground P under the panel's border cells, (2) the panel's border,
+(3) ground P under the button, (4) the button's box B, (5) ground P for the shadow's
+and strip's cells not marked by 1 to 4, (6) the modal's shadow, (7) the modal's box M, (8) the
+field's box F.
+
+| cell | marks | what paints it, bottom first |
+|---|---|---|
+| panel, out of reach | none | its ground P, its character |
+| panel's border line in the shadow | bg ch | 1, 2, 6 |
+| plain panel cell in the shadow | bg | 5, 6; its character |
+| button's corner in the shadow | bg | 3, 4 (round), 6; its character |
+| modal's border cell | bg ch | 5, 7 |
+| modal, blank inside | bg | 7 |
+| field, not selected | bg | 7, 8; its character |
+| field, selected | none | 7, 8, then ground S; its character |
 
 **A dimmed backdrop** (`Backdrop::Dim`) fades the composed cells, and the library does the same to
 the colours of every record below that layer, grounds included, with the same function. The window
@@ -178,8 +215,8 @@ The window runs the fade; the app sends one frame and then does nothing.
 "go to this in this time". It is not a message of its own, so that it arrives with the cells and
 cannot be lost with a passed-over frame.
 
-- The window knows a shape again by its **key**, a number the library gives each shape of a widget
-  and keeps across frames (two shapes may have the same kind and place: the hovered row and the
+- The window knows a shape again by its **key**, a number unique in the whole list, which the library
+  hands out to each shape and keeps across frames (two shapes may have the same kind and place: the hovered row and the
   current one), and by its kind. A shape whose rect changed does not fade. A fade starts when a record's colour or
   alpha differs from the one it is going to, and has `fade` > 0; with 0 it is there at once. A
   record sent again unchanged leaves a running fade alone.
@@ -215,7 +252,7 @@ A feature bit `6 SHAPES`, meaningful only with `CELLS`; on when both `Hello`s ha
 - The area: a count (4 bytes), 4 zero bytes, then records. It is written between the two writes of
   the frame's number (P18), and every buffer holds the whole list.
 - Second plane, two new bits (24 and 25 are in use, 26 on are free): **26** a shape stands for this
-  cell's ground, **27** for its character. A terminal without `SHAPES` ignores them (hyq's decoder
+  cell's ground, **27** for its character, only ever with 26. A terminal without `SHAPES` ignores them (hyq's decoder
   reads only the bits it knows, `zemes/screen.rs`). The second plane is read only where the cell's
   bit 31 is set (A.4), so a marked cell has bit 31 too. **Cost in hyq:** such rows leave `bring`'s
   fast path for the character-by-character one, and `look` reads 8 more bytes for each marked cell.
