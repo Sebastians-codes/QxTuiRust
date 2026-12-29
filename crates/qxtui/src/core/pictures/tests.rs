@@ -221,6 +221,7 @@ fn an_app_without_pictures_asks_for_shared_cells_at_most() {
         let mut ui = Ui::new(SCREEN.w, SCREEN.h);
         ui.root(Wall::default());
         ui.allow_shared_cells(allowed);
+        ui.set_clock(crate::anim::Clock::Virtual(Duration::ZERO));
         let terminal = HeadlessTerminal::new(SCREEN).unwrap();
         let handle = terminal.handle();
         ui.connect(terminal).unwrap();

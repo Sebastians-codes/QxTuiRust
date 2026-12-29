@@ -113,6 +113,7 @@ fn nothing_behind_a_quit_is_handed_out() {
 #[test]
 fn a_terminal_taken_over_after_a_frame_gets_the_screen() {
     let (mut ui, mut app) = (Ui::new(20, 4), Typist::default());
+    ui.set_clock(Clock::Virtual(Duration::ZERO));
     ui.root(Label::new("hello"));
     ui.frame(&mut app, &mut Vec::new());
     let (terminal, term) = terminal();
@@ -124,6 +125,7 @@ fn a_terminal_taken_over_after_a_frame_gets_the_screen() {
 #[test]
 fn what_the_last_update_of_a_frame_changes_is_shown_without_a_poll() {
     let (mut ui, mut app) = (Ui::new(20, 4), Typist::default());
+    ui.set_clock(Clock::Virtual(Duration::ZERO));
     ui.live_poll = false;
     let root = ui.root(Container::column());
     ui.add(root, LiveLabel::new(|a: &Typist, out| out.push_str(&a.title)));

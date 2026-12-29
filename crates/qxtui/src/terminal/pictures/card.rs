@@ -28,9 +28,11 @@ pub enum Target<'a> {
 
 /// Buffers on the terminal's card, for the program to take into its own graphics library.
 ///
-/// Take a ring from a [`window`](Self::window) of another card than before on a graphics
-/// device made for the purpose first: some drivers accept a foreign buffer and lose the whole
-/// device at its first use. What can't be taken goes back with [`CardFrame::unusable`].
+/// Where [`window`](Self::window) is another card than the one that draws, or isn't said, take
+/// the first ring in on a graphics device made for the purpose: some drivers accept another
+/// card's buffer and lose the whole device at its first use. A card's own buffers need no such
+/// device, and making one can hold the program up for 0.3 s. What can't be taken goes back with
+/// [`CardFrame::unusable`].
 ///
 /// The terminal finds a finished frame in the layout `GENERAL`, given up to the queue family
 /// `VK_QUEUE_FAMILY_FOREIGN_EXT`.

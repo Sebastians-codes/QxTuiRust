@@ -1,9 +1,11 @@
 //! Frames with an overlay over the wide tree of the whole-app scenes:
 //! parity/oracle/BenchOverlays.cs. Each runs at 200x60, 600x180 and 1920x540.
 //!
-//! The `look-` scenes are `overlay-` scenes in the port's own look. The original has another,
-//! so they have no twin and no hash to agree on: they are read against earlier runs of the
-//! port, with the original's time for its `overlay-` scene beside them.
+//! The `look-` scenes are `overlay-` scenes in the port's own look. They have no C# twin: the
+//! original's dim fills the page solid, so under a modal it paints and writes nothing, while the
+//! port keeps the page in sight, faded. A `look-` scene slower than the original's `overlay-`
+//! scene, whose time `make perf` prints beside it, is therefore no failure; read it against
+//! earlier runs of the port.
 
 use qxtui::Point;
 use qxtui::core::{ContextMenu, Id, MenuItem, OverlaySettings, Toast, ToastKind, Ui};
@@ -117,9 +119,7 @@ pub fn scenes() -> Vec<(String, Build)> {
                 |_: &mut State, _: &mut Ui<State>, _| {}
             })
         });
-        // Its ratio to the original compares two looks: the original's dim hides the page, so
-        // it writes nothing here. The port shows the page behind the modal and redoes each
-        // changed row across the whole width, as changes are tracked by row.
+        // the port redoes each changed row across the whole width, as changes are tracked by row
         look("under", |size| {
             scene_in(size, false, |ui| {
                 ui.open(modal(Backdrop::Dim));
