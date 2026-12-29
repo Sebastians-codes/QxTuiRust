@@ -105,8 +105,8 @@ pub struct Glass {
     anew: bool,
     /// None that came late was missed: the next one that does is told against what is shown.
     follows: bool,
-    /// Buffers go back only from then on.
-    keep: Option<Instant>,
+    /// Buffers go back later: from when on, once a frame has been kept.
+    keep: Option<Option<Instant>>,
     kept: Vec<Lent>,
     pub counts: Counts,
 }
@@ -358,7 +358,12 @@ impl Glass {
         self.anew &= late;
         self.rings.drain(..at);
         free.retain(|lent| lent.0 == generation);
-        if self.keep.is_some() && !late {
+        if let Some(until) = &mut self.keep
+            && !late
+        {
+            // counted from the first frame kept: one asked for before a slow program draws
+            // keeps that frame all the same
+            until.get_or_insert_with(|| Instant::now() + Duration::from_millis(5));
             self.kept = free;
             self.counts.kept += 1;
             return Ok(Vec::new());
@@ -368,12 +373,14 @@ impl Glass {
 
     /// Buffers go back later from here on, for a while.
     pub fn keep(&mut self) {
-        self.keep = Some(Instant::now() + Duration::from_millis(5));
+        // what is held already has no frame to count from
+        self.keep =
+            Some((!self.kept.is_empty()).then(|| Instant::now() + Duration::from_millis(5)));
     }
 
     /// The buffers that go back now.
     pub fn let_go(&mut self) -> Vec<Vec<u8>> {
-        if self.keep.take_if(|until| *until <= Instant::now()).is_none() {
+        if self.keep.take_if(|until| until.is_some_and(|at| at <= Instant::now())).is_none() {
             return Vec::new();
         }
         std::mem::take(&mut self.kept).into_iter().map(freed).collect()
