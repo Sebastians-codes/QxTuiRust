@@ -14,6 +14,8 @@ use crate::widgets::TextField;
 use crate::widgets::{Backdrop, Container, Label, Modal, ModalEvent};
 use crate::{Color, Point, Rect};
 
+mod toast;
+
 #[derive(Default)]
 struct Shell {
     said: Vec<String>,

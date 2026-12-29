@@ -426,10 +426,16 @@ impl<A: App> Ui<A> {
         marked || changed || self.overlays.changed || self.unsent
     }
 
-    /// Waits until all that was sent is on the terminal, at most a second.
+    /// Waits until all that was sent is on the terminal: at most a second, and without a limit
+    /// on a virtual clock, which stands still meanwhile.
     pub fn drain(&self) {
+        let limit = match self.timers.clock {
+            Clock::Real(_) => DRAIN,
+            // a test reads the output next, however late a loaded machine lets the writer be
+            Clock::Virtual(_) => Duration::MAX,
+        };
         if let Some(host) = &self.host {
-            host.presenter.drain(DRAIN);
+            host.presenter.drain(limit);
         }
     }
 

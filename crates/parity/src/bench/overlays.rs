@@ -1,12 +1,14 @@
 //! Frames with an overlay over the wide tree of the whole-app scenes:
 //! parity/oracle/BenchOverlays.cs. Each runs at 200x60, 600x180 and 1920x540.
 //!
-//! The `look-` scenes are `overlay-` scenes in the port's own look. The original has another,
-//! so they have no twin and no hash to agree on: they are read against earlier runs of the
-//! port, with the original's time for its `overlay-` scene beside them.
+//! The `look-` scenes are `overlay-` scenes in the port's own look. They have no C# twin: the
+//! original's dim fills the page solid, so under a modal it paints and writes nothing, while the
+//! port keeps the page in sight, faded. A `look-` scene slower than the original's `overlay-`
+//! scene, whose time `make perf` prints beside it, is therefore no failure; read it against
+//! earlier runs of the port.
 
 use qxtui::Point;
-use qxtui::core::{ContextMenu, Id, MenuItem, OverlaySettings, Ui};
+use qxtui::core::{ContextMenu, Id, MenuItem, OverlaySettings, Toast, ToastKind, Ui};
 use qxtui::terminal::KeyParser;
 use qxtui::widgets::{
     Backdrop, Finder, FinderItem, Modal, Picker, Prompt, Setting, SettingsSection, SettingsView,
@@ -14,6 +16,11 @@ use qxtui::widgets::{
 
 use super::widgets::{State, wide};
 use super::{Build, Scene};
+
+const NOTE: &str =
+    "merge failed: CONFLICT in src/app.cs and two other files, see the log for the rest";
+const KINDS: [ToastKind; 4] =
+    [ToastKind::Info, ToastKind::Success, ToastKind::Warning, ToastKind::Error];
 
 struct Frames<F> {
     app: State,
@@ -112,9 +119,7 @@ pub fn scenes() -> Vec<(String, Build)> {
                 |_: &mut State, _: &mut Ui<State>, _| {}
             })
         });
-        // Its ratio to the original compares two looks: the original's dim hides the page, so
-        // it writes nothing here. The port shows the page behind the modal and redoes each
-        // changed row across the whole width, as changes are tracked by row.
+        // the port redoes each changed row across the whole width, as changes are tracked by row
         look("under", |size| {
             scene_in(size, false, |ui| {
                 ui.open(modal(Backdrop::Dim));
@@ -168,6 +173,21 @@ pub fn scenes() -> Vec<(String, Build)> {
                     while let Some(key) = parser.read_key() {
                         ui.dispatch_key(app, &key);
                     }
+                }
+            })
+        });
+        // a toast at rest over a screen that changes, and each frame one in place of the last
+        add("toast-over", |size| {
+            scene(size, |ui| {
+                ui.toast(NOTE);
+                change_one
+            })
+        });
+        add("toast-new", |size| {
+            scene(size, |_| {
+                |_: &mut State, ui: &mut Ui<State>, frame: usize| {
+                    let text = if frame.is_multiple_of(2) { NOTE } else { "saved" };
+                    ui.toast(Toast { kind: KINDS[frame % 4], ..Toast::from(text) });
                 }
             })
         });

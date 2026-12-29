@@ -103,6 +103,7 @@ impl Rig {
     /// One whose clipboard is the terminal's alone.
     fn bare(probe: Selectable) -> Self {
         let mut ui = Ui::new(40, 10);
+        ui.set_clock(Clock::Virtual(Duration::ZERO));
         let probe = ui.root(probe);
         ui.focus(probe);
         let headless = HeadlessTerminal::new(Size { w: 40, h: 10 }).unwrap();
@@ -190,17 +191,18 @@ fn copying_and_reading_go_to_the_hosts_clipboard() {
     assert_eq!(*rig.copied.borrow(), ["abc"]);
     assert_eq!(rig.ui.read_clipboard().as_deref(), Some("from host"));
     rig.turn(b"");
-    assert_eq!(rig.output(), "", "the host's clipboard is not the terminal's");
+    assert!(!rig.output().contains("\x1b]52"), "the host's clipboard is not the terminal's");
 }
 
 #[test]
 fn without_a_host_a_copy_goes_to_the_terminal_between_frames() {
     let mut rig = Rig::bare(selecting("hi"));
     rig.turn(b"\x03");
-    assert_eq!(rig.output(), "\x1b]52;c;aGk=\x07");
+    // the frame after it shows the toast that says so
+    assert!(rig.output().starts_with("\x1b]52;c;aGk=\x07"));
     assert_eq!(rig.ui.read_clipboard(), None);
     rig.turn(b"");
-    assert_eq!(rig.output(), "");
+    assert!(!rig.output().contains("\x1b]52"));
 
     // and ahead of the cells, for a host that takes frames itself
     let mut ui: Ui<Board> = Ui::new(4, 1);
@@ -273,6 +275,7 @@ fn a_paste_and_the_pointer_reports_around_it_arrive_in_their_order() {
 #[test]
 fn a_mode_asked_for_before_the_terminal_is_there_is_asked_for_then() {
     let mut ui: Ui<Board> = Ui::new(4, 1);
+    ui.set_clock(Clock::Virtual(Duration::ZERO));
     ui.paste_into_inputs(true);
     let headless = HeadlessTerminal::new(Size { w: 4, h: 1 }).unwrap();
     let terminal = headless.handle();

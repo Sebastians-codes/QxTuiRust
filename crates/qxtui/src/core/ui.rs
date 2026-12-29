@@ -37,6 +37,7 @@ mod run;
 mod shapes;
 mod time;
 mod tip;
+mod toast;
 mod told;
 mod work;
 
@@ -47,6 +48,7 @@ pub use menu::{ContextMenu, MenuItem, MenuPicked};
 pub use overlay::{Overlay, OverlayKind, OverlaySettings};
 pub use resize::Resizable;
 use time::{Due, Timer};
+pub use toast::{Toast, ToastKind, ToastPlacement};
 pub use work::Sender;
 
 /// The application: its state, and the one place its messages arrive.
@@ -235,6 +237,7 @@ pub(crate) struct Store<A: App> {
     pub(crate) original_look: bool,
     /// Whether the widgets lay shapes under their cells.
     pub(crate) shaped: bool,
+    toasts: toast::Toasts<A>,
 }
 
 impl<A: App> Store<A> {
@@ -484,6 +487,7 @@ impl<A: App> Ui<A> {
                 overlays_at_top: false,
                 original_look: false,
                 shaped: false,
+                toasts: toast::Toasts::default(),
             },
             layout: Layout::new(),
             node_slots: Vec::new(),
@@ -1278,6 +1282,9 @@ impl<A: App> Ui<A> {
         // clearing costs by the room kept, which a large removal leaves behind
         if !self.buried.is_empty() {
             self.buried.clear();
+            // one removed before its first frame has only now heard it was mounted, and may
+            // have started something
+            self.forget_removed();
         }
     }
 

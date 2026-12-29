@@ -165,7 +165,7 @@ fn port(script: &Script) -> Reply {
             },
             "into" => ui.paste_into_inputs(l.int() != 0),
             "takes" => app.takes = l.int() != 0,
-            "copy" => ui.copy(l.text()),
+            "copy" => ui.copy_silently(l.text()),
             "input" => terminal.as_ref().expect("new comes first").input(l.text().as_bytes()),
             "frame" => {
                 ui.turn(&mut app);

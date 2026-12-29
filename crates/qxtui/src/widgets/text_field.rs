@@ -224,7 +224,7 @@ impl TextField {
             },
             Edit::Paste => self.paste_clipboard(cx),
             Edit::Cut(ref text) => {
-                cx.ui.copy(text);
+                cx.ui.copy_silently(text);
                 self.edited(cx, &edit);
             }
             _ => self.edited(cx, &edit),
@@ -275,7 +275,7 @@ impl TextField {
             CUT => {
                 let edit = self.edit.cut();
                 if let Edit::Cut(text) = &edit {
-                    cx.ui.copy(text);
+                    cx.ui.copy_silently(text);
                 }
                 self.edited(cx, &edit);
             }

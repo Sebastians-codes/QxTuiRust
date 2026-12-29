@@ -745,11 +745,10 @@ impl<A: App> Ui<A> {
         if !matches!(kind, OverlayKind::Suggestions | OverlayKind::Hint) {
             self.reset_hover();
         }
-        // the keyboard was never its own: it is for its input, and may have left that
-        match kind {
-            OverlayKind::Suggestions => Some(None),
-            _ => Some(focus_before),
-        }
+        let toast = self.store.toasts.open.take_if(|open| open.index == slot).is_some();
+        // The keyboard was never its own. A suggestion list is for its input, which may have
+        // lost it; a toast goes seconds after it came, and nobody waits for the keyboard then.
+        if toast || kind == OverlayKind::Suggestions { Some(None) } else { Some(focus_before) }
     }
 
     /// Closes what widgets that are gone had opened, and with `left`, what it and the
@@ -856,10 +855,20 @@ impl<A: App> Ui<A> {
 
     /// Asks every overlay for its box and puts its widgets there. Run before painting.
     pub(super) fn arrange_overlays(&mut self, app: &A) {
-        for at in 0..self.overlays.len() {
+        // a toast last: its place can depend on the boxes of all the others
+        let toast = self.store.toasts.open.and_then(|open| self.overlays.layer_of(open.index));
+        self.store.toasts.below = 0;
+        let others = (0..self.overlays.len()).filter(|&at| Some(at) != toast);
+        for at in others.chain(toast) {
             let slot = self.overlays.root(at);
             self.overlays.layers[at].what = self.overlay_of(slot);
             let (boxed, body) = (self.box_of(app, slot), self.body_of(app, slot));
+            // a menu may hang down to the last row, which would leave a toast no place
+            let menu = self.overlays.layers[at].what.kind == OverlayKind::Suggestions
+                || self.get(self.store.id(slot).cast::<ContextMenu<A>>()).is_some();
+            if let Some(boxed) = boxed.filter(|_| Some(at) != toast && !menu) {
+                self.store.toasts.below = self.store.toasts.below.max(boxed.bottom());
+            }
             let layer = &mut self.overlays.layers[at];
             layer.arranged = true;
             if (layer.boxed, layer.body) != (boxed, body) {

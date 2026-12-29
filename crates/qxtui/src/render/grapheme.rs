@@ -76,6 +76,16 @@ pub fn first(text: &str) -> usize {
     }
 }
 
+/// How many clusters `text` has.
+pub fn count(mut text: &str) -> usize {
+    let mut count = 0;
+    while !text.is_empty() {
+        text = &text[first(text)..];
+        count += 1;
+    }
+    count
+}
+
 // apart from `first`, so that its short way stays short
 #[inline(never)]
 fn by_the_rules(text: &str) -> usize {

@@ -545,7 +545,7 @@ fn the_right_click_menu_cuts_copies_pastes_and_selects_all() {
         desk.click(2, 3, 0);
         (0..downs).for_each(|_| desk.key(KeyEvent::of(Key::Down)));
         desk.key(KeyEvent::of(Key::Enter));
-        assert_eq!(desk.ui.overlay_count(), 0);
+        assert!((0..10).all(|y| !desk.row(y).contains("paste")));
     };
     // nothing selected: cut and copy are passed over, so the menu starts at paste
     pick(&mut desk, 1);
