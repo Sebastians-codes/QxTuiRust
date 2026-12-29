@@ -197,7 +197,7 @@ impl ShapeLook {
         line_width: 4,
         shadow_blur: 10,
         shadow_strength: 230,
-        gradient: 20,
+        gradient: 12,
         glow: 55,
         glow_blur: 6,
         fade: 100,

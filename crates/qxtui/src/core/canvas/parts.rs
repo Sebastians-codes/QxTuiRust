@@ -13,8 +13,9 @@ pub enum Part {
     Surface(Color),
     /// What floats over the page: a box with a line round it, on a shadow.
     Popup(Color),
-    /// The band behind a surface's title, its first row.
-    TitleBar,
+    /// The band behind a surface's title, its first row: on a pop-up's ground, or with
+    /// [`Color::DEFAULT`] on a panel's.
+    TitleBar(Color),
     /// What can be pressed, on this ground.
     Control(Color),
     /// What is typed into, on this ground.
@@ -114,7 +115,7 @@ pub(crate) fn shapes(
     // a theme that leaves panels on the terminal's own ground has them a little off what that
     // looks like, so that they show as panels
     let derived = theme.panel_bg.is_default() && terminal.is_rgb();
-    let panel = if derived { off(terminal, 0.045) } else { theme.panel_bg };
+    let panel = if derived { off(terminal, 0.035) } else { theme.panel_bg };
     let edge =
         look.edge.unwrap_or_else(|| if derived { off(terminal, 0.17) } else { theme.border });
     // what a part on the panel's ground takes its colours from
@@ -145,10 +146,15 @@ pub(crate) fn shapes(
             (boxed.radius, boxed.stands) = (radius, Some(ground));
             push(boxed);
         }
-        Part::TitleBar => {
-            let ground = toward(panel, theme.text, 0.08);
+        Part::TitleBar(popup) => {
+            let on = if popup.is_default() { panel } else { popup };
+            let ground = toward(on, theme.text, 0.08);
             let mut band = filled(Rect::new(area.x, area.y, area.w, 1), theme, ground);
-            (band.radius, band.inset) = (look.panel_radius, [HALF, 0, HALF, 0]);
+            // a panel's card lies half a cell in, a pop-up's box fills its cells
+            (band.radius, band.inset) = match popup.is_default() {
+                true => (look.panel_radius, [HALF, 0, HALF, 0]),
+                false => (look.popup_radius, [0; 4]),
+            };
             band.cut.bottom = true;
             push(band);
         }
@@ -223,7 +229,7 @@ pub(crate) fn shapes(
                 let strip = Rect::new(area.x, area.y, 1, area.h);
                 let mut strip = filled(strip, theme, Color::DEFAULT);
                 (strip.fill, strip.fill_alpha, strip.radius) = (accent, 255, 6);
-                strip.inset = [2, 3, 9, 3];
+                strip.inset = [5, 4, 8, 4];
                 push(strip);
             }
         }

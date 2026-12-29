@@ -182,7 +182,7 @@ fn a_part_is_nothing_without_the_look_and_cut_to_the_widget_with_it() {
     let every = [
         Part::Surface(theme.border),
         Part::Popup(theme.panel_bg),
-        Part::TitleBar,
+        Part::TitleBar(Color::DEFAULT),
         Part::Control(theme.accent),
         Part::Field(Color::DEFAULT),
         Part::Row(Color::DEFAULT),

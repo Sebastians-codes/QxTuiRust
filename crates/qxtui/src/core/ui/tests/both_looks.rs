@@ -1,6 +1,7 @@
 //! One script of keys, the pointer, pastes and resizes, run on two apps, one laying shapes and
 //! one not. The graphical look may change what a terminal shows behind and between the cells,
-//! and nothing else.
+//! and nothing else: but for a focused tree's row, which a rim marks there instead of a solid
+//! bar of the accent.
 
 use std::fmt::Debug;
 
@@ -63,12 +64,12 @@ impl Side {
 
     /// Every cell and its underline, but not that the buffer keeps something about it, which
     /// the shapes' marks alone may be.
-    fn cells(&self) -> Vec<impl PartialEq + use<>> {
+    fn cells(&self) -> Vec<(impl PartialEq + use<>, Color, Color, impl PartialEq + use<>)> {
         let screen = self.ui.screen();
         let cell = |x, y| {
             let c = screen.get(x, y).unwrap();
             let held = (c.ch(), c.pad_low(), c.is_pad(), c.place());
-            (held, c.fg, c.bg, c.style(), screen.underline(x, y))
+            (held, c.fg, c.bg, (c.style(), screen.underline(x, y)))
         };
         (0..screen.height()).flat_map(|y| (0..screen.width()).map(move |x| cell(x, y))).collect()
     }
@@ -105,6 +106,22 @@ impl Side {
         let cells = (0..screen.height()).flat_map(|y| (0..screen.width()).map(move |x| (x, y)));
         let looks = |(x, y)| screen.get(x, y).map(|c| (c.ch(), c.fg.raw(), c.bg.raw()));
         cells.map(looks).collect()
+    }
+
+    /// Whether two looks' cells are the same, one row of the tree's colours aside: the focused
+    /// one is a solid bar in the one and what lies behind the tree in the other.
+    fn same(&self, shaped: &Side) -> bool {
+        let tree = self.ui.rect(self.ids[3]);
+        let width = self.ui.screen().width() as usize;
+        let (plain, shaped) = (self.cells(), shaped.cells());
+        let mut rimmed = None;
+        let like = plain.iter().zip(&shaped).enumerate().all(|(at, (a, b))| {
+            let (x, y) = ((at % width) as i32, (at / width) as i32);
+            let coloured =
+                (a.1, a.2) == (b.1, b.2) || tree.contains(x, y) && *rimmed.get_or_insert(y) == y;
+            a.0 == b.0 && a.3 == b.3 && coloured
+        });
+        like && plain.len() == shaped.len()
     }
 
     fn hits(&mut self) -> Vec<Option<WidgetId>> {
@@ -204,7 +221,7 @@ fn both_looks_show_and_do_the_same() {
             take(&mut plain, &next);
             take(&mut shaped, &next);
             let here = format!("seed {seed}, step {at}: {next:?}");
-            assert!(plain.cells() == shaped.cells(), "cells, {here}");
+            assert!(plain.same(&shaped), "cells, {here}");
             assert_eq!(plain.ui.focused().is_some(), shaped.ui.focused().is_some(), "{here}");
             let order = |side: &Side| side.ids.iter().position(|&id| side.ui.focused() == Some(id));
             assert_eq!(order(&plain), order(&shaped), "focus, {here}");
