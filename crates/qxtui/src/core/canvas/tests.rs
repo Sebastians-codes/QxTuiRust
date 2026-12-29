@@ -248,3 +248,100 @@ fn a_pop_up_on_the_terminals_own_ground_takes_its_hue_and_stands_for_its_cells()
     // the cells are still the theme's own, which the box covers
     assert_eq!(boxed.stands, Some(ground));
 }
+
+/// The box a part is drawn as, the topmost of its shapes.
+fn boxed(part: Part, state: PartState, theme: &Theme, terminal: Color) -> Shape {
+    let mut list = Vec::new();
+    parts::shapes(part, Rect::new(0, 0, 8, 1), state, theme, terminal, |s| list.push(s));
+    *list.iter().rfind(|s| s.kind == Kind::Box).unwrap()
+}
+
+#[test]
+fn every_neutral_of_the_look_has_the_hue_of_the_terminals_own_ground() {
+    let theme = Theme::very_vague();
+    let terminal = Color::rgb(30, 30, 46);
+    let (menu, plain) = (theme.overlay_ground(), PartState::default());
+    let over = PartState { hover: true, ..plain };
+    let parts = [
+        (Part::Surface(theme.border), plain),
+        (Part::Popup(menu), plain),
+        (Part::TitleBar(Color::DEFAULT), plain),
+        (Part::TitleBar(menu), plain),
+        (Part::Control(Color::DEFAULT), plain),
+        (Part::Control(menu), over),
+        (Part::Row(Color::DEFAULT), over),
+        (Part::Row(theme.faint), over),
+        (Part::Row(menu), over),
+    ];
+    for (part, state) in parts {
+        let shape = boxed(part, state, &theme, terminal);
+        for color in [shape.fill, shape.fill_to.unwrap_or(shape.fill)] {
+            assert!(color.luma() > terminal.luma(), "{part:?} {color:?}");
+            assert!(color.r() == color.g() && color.b() - color.r() >= 16, "{part:?} {color:?}");
+        }
+    }
+}
+
+#[test]
+fn a_surface_is_lighter_at_its_top_or_darker_at_its_bottom_where_it_is_light() {
+    let mut theme = Theme::very_vague();
+    for (ground, own_at_top) in [(Color::rgb(30, 30, 46), false), (Color::rgb(240, 238, 230), true)]
+    {
+        theme.panel_bg = ground;
+        let card = boxed(Part::Surface(theme.border), PartState::default(), &theme, ground);
+        let low = card.fill_to.unwrap();
+        assert!(card.fill.luma() > low.luma(), "{card:?}");
+        assert_eq!(if own_at_top { card.fill } else { low }, ground);
+    }
+    theme.panel_bg = Color::rgb(30, 30, 46);
+    theme.shapes.gradient = 0;
+    let card = boxed(Part::Surface(theme.border), PartState::default(), &theme, theme.panel_bg);
+    assert_eq!((card.fill, card.fill_to), (theme.panel_bg, None));
+}
+
+#[test]
+fn a_field_is_sunk_into_what_it_is_on_in_a_dialog_too() {
+    let terminal = Color::rgb(30, 30, 46);
+    let mut own = Theme::very_vague();
+    (own.panel_bg, own.overlay) = (Color::rgb(16, 26, 34), Some(Color::rgb(20, 33, 43)));
+    let mut light = Theme::very_vague();
+    (light.panel_bg, light.overlay) = (Color::rgb(251, 251, 252), None);
+    let plain = PartState::default();
+    for theme in [Theme::very_vague(), own, light] {
+        let page = boxed(Part::Surface(theme.border), plain, &theme, terminal);
+        let dialog = boxed(Part::Popup(theme.overlay_ground()), plain, &theme, terminal);
+        for (ground, on) in [(Color::DEFAULT, page), (theme.overlay_field(), dialog)] {
+            let field = boxed(Part::Field(ground), plain, &theme, terminal);
+            // the end that is the ground itself: the lower one of a dark box
+            let [top, low] = [on.fill, on.fill_to.unwrap()];
+            let own = if low.luma() < 128 { low } else { top };
+            let deep = own.luma() - field.fill.luma();
+            assert!((5..=20).contains(&deep), "{deep} deep: {field:?} on {on:?}");
+            assert_eq!((field.fill_to, field.stands), (None, Some(ground)));
+        }
+    }
+}
+
+#[test]
+fn a_fields_own_colour_is_kept_in_a_dialog() {
+    let mut theme = Theme::very_vague();
+    let (own, terminal) = (Color::rgb(60, 20, 20), Color::rgb(30, 30, 46));
+    theme.field = Some(own);
+    assert_eq!(theme.overlay_field(), own);
+    let field = boxed(Part::Field(own), PartState::default(), &theme, terminal).fill;
+    assert!(field.r() > 2 * field.b() && field.g() == field.b(), "{field:?}");
+}
+
+#[test]
+fn a_hovered_row_takes_the_hue_of_a_themes_own_ground() {
+    let mut theme = Theme::very_vague();
+    let (page, terminal) = (Color::rgb(16, 26, 34), Color::rgb(30, 30, 46));
+    let hover = PartState { hover: true, ..PartState::default() };
+    theme.panel_bg = page;
+    let row = boxed(Part::Row(theme.faint), hover, &theme, terminal);
+    assert_eq!((row.fill, row.stands), (page.lifted(theme.shapes.lift.hover), Some(theme.faint)));
+    // with nothing known of what is under it, the grey is all there is
+    theme.panel_bg = Color::DEFAULT;
+    let row = boxed(Part::Row(theme.faint), hover, &theme, Color::DEFAULT);
+    assert_eq!(row.fill, theme.faint);
+}

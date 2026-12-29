@@ -123,6 +123,24 @@ impl Color {
         if self.is_rgb() { mixed } else { mixed.nearest_palette() }
     }
 
+    /// This colour taken `by` 255ths of the way to a light one of its own hue, or to a dark one
+    /// where it is light: a grey stays grey, and a bluish black doesn't turn grey (RGB only).
+    pub fn lifted(self, by: u8) -> Color {
+        if !self.is_rgb() {
+            return self;
+        }
+        let far = match (self.luma() < 128, self.r().max(self.g()).max(self.b())) {
+            (true, 0) => Color::rgb(255, 255, 255),
+            (true, top) => {
+                let full = |c: u8| (u16::from(c) * 255 / u16::from(top)) as u8;
+                let pure = Color::rgb(full(self.r()), full(self.g()), full(self.b()));
+                pure.mix(Color::rgb(255, 255, 255), 0.35)
+            }
+            (false, _) => self.mix(Color::rgb(0, 0, 0), 0.8),
+        };
+        self.mix(far, f32::from(by) / 255.0)
+    }
+
     /// Perceived brightness, 0..=255 (RGB colours only).
     pub const fn luma(self) -> i32 {
         (299 * self.r() as i32 + 587 * self.g() as i32 + 114 * self.b() as i32) / 1000
@@ -143,6 +161,32 @@ impl std::fmt::Debug for Color {
             write!(f, "#{:06x}", self.0 & 0xFF_FFFF)
         } else {
             write!(f, "palette {}", self.0)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lifted_colour_keeps_its_hue_and_a_light_one_goes_darker() {
+        let bluish = Color::rgb(30, 30, 46);
+        assert_eq!(bluish.lifted(0), bluish);
+        let mut last = bluish;
+        for by in [1, 5, 38, 120] {
+            let up = bluish.lifted(by);
+            assert!(up.luma() > last.luma(), "{by}: {up:?}");
+            assert!(up.r() == up.g() && up.b() - up.r() >= 16, "{by}: {up:?}");
+            last = up;
+        }
+        for grey in [0, 24, 127, 128, 255] {
+            let near = Color::rgb(grey, grey, grey).lifted(20);
+            assert!(near.r() == near.g() && near.g() == near.b(), "{near:?}");
+            assert_eq!(near.r() > grey, grey < 128, "{near:?}");
+        }
+        for unseen in [Color::DEFAULT, Color::palette(7)] {
+            assert_eq!(unseen.lifted(200), unseen);
         }
     }
 }
