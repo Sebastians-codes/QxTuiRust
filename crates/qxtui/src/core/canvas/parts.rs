@@ -44,6 +44,19 @@ pub enum Sign {
     Switch(bool),
 }
 
+impl Sign {
+    /// The sign drawn in place of `mark`, the character the text look has for it.
+    pub fn of(mark: &str) -> Option<Self> {
+        match mark {
+            "▴" => Some(Self::ChevronUp),
+            "▾" => Some(Self::ChevronDown),
+            "‹" | "◂" => Some(Self::ChevronLeft),
+            "›" | "▸" => Some(Self::ChevronRight),
+            _ => None,
+        }
+    }
+}
+
 /// How a part is being used just now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PartState {

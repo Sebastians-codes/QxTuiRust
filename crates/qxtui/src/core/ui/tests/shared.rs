@@ -679,3 +679,37 @@ fn a_pop_up_lies_on_a_shadow_and_a_box_over_the_page_and_leaves_with_them() {
     play.rest().unwrap();
     assert_eq!(play.ui.screen().shapes().len(), 1);
 }
+
+/// A button as an app writes one: a ground of its own over all of it, and no part named.
+struct Plate;
+
+impl Styled for Plate {}
+
+impl Widget<Plain> for Plate {
+    type Event = ();
+
+    fn flags(&self) -> Flags {
+        Flags { focusable: true, clickable: true, ..Flags::default() }
+    }
+
+    fn paint(&mut self, _cx: &View<'_, Plain>, canvas: &mut Canvas<'_>) {
+        let bg = Color::rgb(60, 60, 70);
+        canvas.fill(bg);
+        canvas.text(1, 0, "go", TextStyle { bg, ..TextStyle::default() });
+    }
+}
+
+#[test]
+fn what_is_pressed_and_filled_with_one_ground_is_drawn_as_a_control() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_shapes();
+    let root = play.ui.root(Container::column());
+    let plate = play.ui.add(root, Plate);
+    play.ui.style_mut(plate).unwrap().height = Some(1);
+    play.shares = true;
+    play.rest().unwrap();
+    let screen = play.ui.screen();
+    let body = screen.shapes().iter().find(|s| s.stands == Some(Color::rgb(60, 60, 70)));
+    assert_eq!(body.map(|s| (s.kind, s.area.h)), Some((Kind::Box, 1)), "{:?}", screen.shapes());
+    assert_eq!((screen.mark(0, 0), screen.mark(2, 0)), (GROUND, GROUND));
+}

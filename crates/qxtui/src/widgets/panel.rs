@@ -1,5 +1,6 @@
 //! A titled frame around its children, which may fold away.
 
+use crate::core::canvas::{Part, PartState, Sign};
 use std::any::Any;
 use std::cell::RefCell;
 
@@ -299,9 +300,17 @@ impl<A: App> Widget<A> for Panel {
         let (width, height) = (canvas.width(), canvas.height());
         let chip_bg = if self.chip_hot { theme.title } else { theme.accent };
         let chip = TextStyle { fg: Color::palette(232), bg: chip_bg, bold: true };
+        // the arrows are drawn, where there is a graphical look
+        let arrow = |canvas: &mut Canvas<'_>, x, mark, ink, ground| {
+            if let Some(sign) = Sign::of(mark) {
+                let part = Part::Mark { sign, ink, ground };
+                canvas.part(part, Rect::new(x, 0, 1, 1), PartState::default());
+            }
+        };
         if self.is_folded() {
             if self.frame == PanelFrame::Header {
                 // a quiet rail: the arrow and a faint line along it
+                arrow(canvas, 0, open, chip_bg, Color::DEFAULT);
                 canvas.text(0, 0, open, TextStyle { fg: chip_bg, bg: Color::DEFAULT, bold: true });
                 if self.direction.upright() {
                     canvas.hline(1, 0, width - 1, theme.faint, '─');
@@ -309,6 +318,9 @@ impl<A: App> Widget<A> for Panel {
                     canvas.vline(0, 1, height - 1, theme.faint, '│');
                 }
             } else {
+                let state = PartState { hover: self.chip_hot, ..PartState::default() };
+                canvas.part(Part::Badge(chip_bg), Rect::new(0, 0, 1, 1), state);
+                arrow(canvas, 0, open, chip.fg, chip_bg);
                 canvas.text(0, 0, open, chip);
             }
             return;
@@ -326,6 +338,7 @@ impl<A: App> Widget<A> for Panel {
             }
         };
         if self.frame == PanelFrame::Header {
+            canvas.part(Part::TitleBar, Rect::new(0, 0, width, 1), PartState::default());
             self.header(canvas, title, focused);
         } else {
             let border = if focused { theme.accent } else { theme.get(self.border_role) };
@@ -338,6 +351,8 @@ impl<A: App> Widget<A> for Panel {
             && width > 6
         {
             let bg = if self.lead_hot { theme.title } else { theme.accent };
+            let wide = width::of_text(lead).max(1);
+            canvas.part(Part::Badge(bg), Rect::new(1, 0, wide, 1), PartState::default());
             canvas.text(1, 0, lead, TextStyle { bg, ..chip });
         }
         if self.open_chip() {
@@ -346,8 +361,14 @@ impl<A: App> Widget<A> for Panel {
                 let fg = if self.chip_hot { theme.accent } else { theme.dim };
                 TextStyle { fg, bg: Color::DEFAULT, bold: self.chip_hot }
             } else {
+                canvas.part(
+                    Part::Badge(chip_bg),
+                    Rect::new(self.chip(width), 0, 1, 1),
+                    PartState::default(),
+                );
                 chip
             };
+            arrow(canvas, self.chip(width), fold, style.fg, style.bg);
             canvas.text(self.chip(width), 0, fold, style);
         }
     }

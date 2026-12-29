@@ -1,4 +1,5 @@
 use super::*;
+use crate::render::{CHARACTER, GROUND};
 
 /// Paints on a canvas that fills a buffer of `w` by `h`.
 fn painted(w: i32, h: i32, paint: impl FnOnce(&mut Canvas<'_>)) -> CellBuffer {
@@ -124,4 +125,76 @@ fn without_shapes_there_are_none() {
         assert!(!c.has_shapes());
         c.shape(Shape { area: Rect::new(0, 0, 4, 1), ..Shape::default() });
     });
+}
+
+/// The shapes `paint` lays on a canvas filling `b`, with the marks the finished cells get.
+fn shaped(b: &mut CellBuffer, theme: &Theme, paint: impl FnOnce(&mut Canvas<'_>)) -> Vec<Shape> {
+    let all = Rect::new(0, 0, b.width(), b.height());
+    let mut list = Vec::new();
+    paint(&mut Canvas::new(b, all, all, theme, &mut None).with_shapes(&mut list, None));
+    b.shapes_mut().clone_from(&list);
+    b.mark_all_dirty();
+    b.mark_shapes();
+    list
+}
+
+#[test]
+fn a_drawn_sign_takes_the_place_of_its_character_on_its_own_ground_only() {
+    let theme = Theme::very_vague();
+    let mut b = CellBuffer::new(4, 1);
+    let accent = theme.accent;
+    let list = shaped(&mut b, &theme, |c| {
+        let sign = Sign::ChevronDown;
+        let part = Part::Mark { sign, ink: theme.dim, ground: Color::DEFAULT };
+        c.part(part, Rect::new(0, 0, 1, 1), PartState::default());
+        c.part(part, Rect::new(2, 0, 1, 1), PartState::default());
+        c.text(0, 0, "▾", TextStyle::default());
+        // something else is there now, on a ground of its own
+        c.text(2, 0, "x", TextStyle { bg: accent, ..TextStyle::default() });
+    });
+    assert_eq!(list.iter().filter(|s| s.kind == Kind::Stroke).count(), 4);
+    assert_eq!(b.mark(0, 0), GROUND | CHARACTER);
+    assert_eq!(b.mark(2, 0), 0);
+}
+
+#[test]
+fn a_sign_on_a_ground_no_part_stands_for_has_that_ground_laid_under_it() {
+    let theme = Theme::very_vague();
+    let mut b = CellBuffer::new(2, 1);
+    let ground = theme.accent;
+    let list = shaped(&mut b, &theme, |c| {
+        let part = Part::Mark { sign: Sign::Check(false), ink: theme.dim, ground };
+        c.part(part, c.bounds(), PartState::default());
+    });
+    assert_eq!((list[0].kind, list[0].fill, list[0].area), (Kind::Ground, ground, list[1].area));
+}
+
+#[test]
+fn a_part_is_nothing_without_the_look_and_cut_to_the_widget_with_it() {
+    let theme = Theme::very_vague();
+    let every = [
+        Part::Surface(theme.border),
+        Part::Popup(theme.panel_bg),
+        Part::TitleBar,
+        Part::Control(theme.accent),
+        Part::Field(Color::DEFAULT),
+        Part::Row(Color::DEFAULT),
+        Part::Line(Color::DEFAULT),
+        Part::Grip,
+        Part::Thumb,
+        Part::Mark { sign: Sign::Switch(true), ink: theme.text, ground: Color::DEFAULT },
+        Part::Badge(theme.accent),
+    ];
+    let state = PartState { current: true, focus: true, ..PartState::default() };
+    let around = Rect::new(-2, 0, 12, 3);
+    painted(8, 3, |c| {
+        every.into_iter().for_each(|part| c.part(part, around, state));
+    });
+    for part in every {
+        let mut b = CellBuffer::new(8, 3);
+        let list = shaped(&mut b, &theme, |c| c.part(part, around, state));
+        assert!(!list.is_empty(), "{part:?}");
+        let screen = Rect::new(0, 0, 8, 3);
+        assert!(list.iter().all(|s| s.area.intersect(screen) == s.area), "{part:?} {list:?}");
+    }
 }

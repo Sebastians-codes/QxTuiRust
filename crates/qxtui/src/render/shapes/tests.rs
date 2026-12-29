@@ -54,3 +54,16 @@ fn a_cut_shape_says_which_sides_it_lost_and_keeps_no_inset_there() {
     assert_eq!(cut.gap, (0, 4));
     assert_eq!(shape.clipped(Rect::new(10, 0, 4, 4)), None);
 }
+
+#[test]
+fn a_stroke_carries_its_ends_and_keeps_them_in_place_when_cut() {
+    let area = Rect::new(2, 1, 3, 1);
+    let stroke =
+        Shape { kind: Kind::Stroke, area, ends: [1, 8, 40, 9], line_width: 6, ..Shape::default() };
+    let words = stroke.words();
+    assert_eq!((words[2] & 0xFF, words[2] >> 24), (5, 6));
+    assert_eq!((words[3], words[6]), (0x0008_0001, 0x0009_0028));
+    // a column cut off the left: both ends are sixteen nearer the new corner
+    let cut = stroke.clipped(Rect::new(3, 0, 10, 10)).expect("some of it shows");
+    assert_eq!((cut.area, cut.ends), (Rect::new(3, 1, 2, 1), [-15, 8, 24, 9]));
+}
