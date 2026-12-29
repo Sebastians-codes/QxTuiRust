@@ -137,6 +137,26 @@ fn after_a_frame_nobody_was_told_of_all_is_printed() {
     assert_eq!(b.screen.way(LARGE), Way::Print { anew: true });
 }
 
+/// Nobody has noticed yet that the terminal is gone: the buffer of the frame it did not take
+/// is handed out again, for one that in part looks as the last one taken.
+#[test]
+fn a_buffer_whose_frame_nobody_took_is_written_again_the_next_time() {
+    let mut b = Bench::new();
+    let place = b.place();
+    assert!(b.draw(place));
+    let place = b.place();
+    b.far.fail(Fault::HangUp);
+    b.far.looked();
+    assert!(!b.draw(place), "nobody is there to take it");
+    // the first frame's letter again, with the caret elsewhere
+    let cell = Cell::new(letter(1), Color::DEFAULT, Color::DEFAULT);
+    b.cells.fill_rect(Rect::new(0, 0, LARGE.w, LARGE.h), cell);
+    let caret = Some(Caret::new(9, 9));
+    assert!(b.screen.share(place, &mut b.cells, caret, None, &b.far.presenter).is_none());
+    let ring = b.screen.ring.as_mut().unwrap();
+    assert!(ring.sheet.shows(ring.buffers[place.buffer].numbers_mut(), &b.cells));
+}
+
 #[test]
 fn whoever_hangs_up_at_any_moment_has_a_whole_frame() {
     let mut all = Counts::default();
