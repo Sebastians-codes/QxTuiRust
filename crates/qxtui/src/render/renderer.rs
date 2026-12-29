@@ -5,10 +5,11 @@
 
 use super::buffer::is_wide;
 use super::damage::{DamageRect, coalesce};
+use super::lines::{self, Links, More};
 use super::pool;
 use super::shared::Moved;
 use super::writer::{self, BLOCK, Block, Sink};
-use super::{Caret, CaretShape, Cell, CellBuffer, Style, image, lines, scan, width};
+use super::{Caret, CaretShape, Cell, CellBuffer, Style, image, scan, width};
 use crate::{Color, Rect};
 use std::ops::Range;
 use std::sync::{Mutex, PoisonError};
@@ -66,8 +67,8 @@ enum Held {
 pub struct Renderer {
     /// What the terminal shows, row by row.
     prev: Vec<Cell>,
-    /// The colours of its underlines, as long as they are needed (see [`lines::Lines`]).
-    prev_lines: Vec<Color>,
+    /// What was kept beside them, as long as it is needed (see [`lines::Lines`]).
+    prev_lines: Vec<More>,
     width: i32,
     height: i32,
     damage: Vec<DamageRect>,
@@ -86,7 +87,7 @@ pub struct Renderer {
     block: Box<Block>,
     /// What [`Renderer::hold`] kept.
     held: Vec<Cell>,
-    held_lines: Vec<Color>,
+    held_lines: Vec<More>,
     holds: Held,
 
     /// The terminal's cursor for the next frame, in screen cells; `None` hides it.
@@ -238,7 +239,7 @@ impl Renderer {
             return;
         }
         self.prev.copy_from_slice(content.cells());
-        self.prev_lines.clone_from(&content.lines.colors);
+        self.prev_lines.clone_from(&content.lines.more);
         self.holds = Held::Nothing;
         self.resync = false;
         self.scan_all = true;
@@ -251,7 +252,7 @@ impl Renderer {
         (self.width, self.height) = (back.width(), back.height());
         self.prev.clear();
         self.prev.extend_from_slice(back.cells());
-        self.prev_lines.clone_from(&back.lines.colors);
+        self.prev_lines.clone_from(&back.lines.more);
         self.scan_all = true;
     }
 
@@ -404,7 +405,9 @@ impl Renderer {
         let only_written = full_repaint && skip_unchanged && !scanned_all;
         let frame = Frame {
             cells: back.cells(),
-            lines: &back.lines.colors,
+            lines: &back.lines.more,
+            lined_rows: &back.lines.rows,
+            links: &back.lines.links,
             width,
             relative_rows: self.relative_rows,
             use_rep: self.use_rep,
@@ -546,8 +549,8 @@ impl Renderer {
         changes
     }
 
-    /// Cells whose underlines differ in nothing but their colours are equal: here `prev` forgets
-    /// that it has a colour for those, which makes them differ.
+    /// Cells that differ in nothing but what is kept beside them are equal: here `prev` forgets
+    /// that it has anything for those, which makes them differ.
     fn compare_lines(&mut self, back: &mut CellBuffer, scan_all: bool) {
         let width = self.width as usize;
         for y in 0..back.lines.rows.len() {
@@ -560,7 +563,7 @@ impl Renderer {
                 let new = &back.cells()[at];
                 if new.is_lined() {
                     lined = true;
-                    if self.prev_lines.get(at) != back.lines.colors.get(at) {
+                    if self.prev_lines.get(at) != back.lines.more.get(at) {
                         old.set_lined(false);
                     }
                 }
@@ -569,14 +572,14 @@ impl Renderer {
         }
     }
 
-    /// Copies the colours that a frame has sent, as its cells were.
+    /// Copies what a frame has sent beside its cells, as those were.
     fn remember_lines(&mut self, back: &CellBuffer, scan_all: bool) {
-        let (width, colors) = (self.width as usize, &back.lines.colors);
-        self.prev_lines.resize(colors.len(), Color::DEFAULT);
+        let (width, more) = (self.width as usize, &back.lines.more);
+        self.prev_lines.resize(more.len(), More::default());
         for (y, _) in back.lines.rows.iter().enumerate().filter(|&(_, &lined)| lined) {
             if scan_all || back.row_dirty()[y] {
                 let row = y * width..(y + 1) * width;
-                self.prev_lines[row.clone()].copy_from_slice(&colors[row]);
+                self.prev_lines[row.clone()].copy_from_slice(&more[row]);
             }
         }
     }
@@ -585,10 +588,10 @@ impl Renderer {
     fn shows(&self, back: &CellBuffer) -> bool {
         let mut cells = back.cells().iter().zip(&self.prev).enumerate();
         cells.all(|(at, (new, old))| {
-            // the colour of a cell put here by hand is nobody's
+            // what is kept for a cell put here by hand is nobody's
             let known = back.lines.in_row(at / self.width as usize);
-            let color = |colors| lines::color(colors, new, at);
-            new == old && (!known || color(&back.lines.colors) == color(&self.prev_lines))
+            let more = |all| lines::more(all, new, at);
+            new == old && (!known || more(&back.lines.more) == more(&self.prev_lines))
         })
     }
 
@@ -847,6 +850,8 @@ struct Pen {
     ink: Option<Ink>,
     x: Option<i32>,
     y: Option<i32>,
+    /// The number of the address that is open; 0 between the rows.
+    link: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -871,8 +876,10 @@ impl Ink {
 #[derive(Clone, Copy)]
 struct Frame<'a> {
     cells: &'a [Cell],
-    /// The colours of their underlines.
-    lines: &'a [Color],
+    /// What is kept beside them: where `lined_rows` says so.
+    lines: &'a [More],
+    lined_rows: &'a [bool],
+    links: &'a Links,
     width: i32,
     relative_rows: bool,
     use_rep: bool,
@@ -953,9 +960,12 @@ impl Frame<'_> {
         let mut ink = None;
         let ink = set_ink(out, &mut ink, cell.fg, cell.bg, cell.style());
         if cell.style().has(UNDERLINES) {
-            change_underline(out, ink, lines::color(self.lines, &cell, y * width + x));
+            change_underline(out, ink, lines::more(self.lines, &cell, y * width + x).color);
         }
+        let mut link = 0;
+        self.change_link(out, &mut link, lines::more(self.lines, &cell, y * width + x).link);
         out.push(b' ');
+        self.change_link(out, &mut link, 0);
     }
 
     /// Puts the cursor at (x, y) with the shortest sequence that is certain.
@@ -974,6 +984,37 @@ impl Frame<'_> {
             }
         }
         (pen.x, pen.y) = (Some(x), Some(y));
+    }
+
+    /// The column behind the last cell of the row that begins at `at` and links somewhere;
+    /// 0 for none.
+    fn links_to(self, row: &[Cell], at: usize) -> usize {
+        if !self.lined_rows.get(at / row.len()).is_some_and(|&lined| lined) {
+            return 0;
+        }
+        let linked = |x: usize| lines::more(self.lines, &row[x], at + x).link != 0;
+        (0..row.len()).rev().find(|&x| linked(x)).map_or(0, |x| x + 1)
+    }
+
+    /// Opens the address `number` (OSC 8), or with 0 closes the one that is open. Out of line:
+    /// few rows have any.
+    #[cold]
+    #[inline(never)]
+    fn change_link(self, out: &mut Sink<'_>, open: &mut u32, number: u32) {
+        if number == *open {
+            return;
+        }
+        match self.links.get(number) {
+            Some(link) => {
+                write_link(out, link);
+                *open = number;
+            }
+            None if *open != 0 => {
+                out.text(LINK_END);
+                *open = 0;
+            }
+            None => {}
+        }
     }
 
     /// Writes a rect, and copies it to `prev`, its rows of the last frame: a second pass over a
@@ -1010,14 +1051,17 @@ impl Frame<'_> {
             if x > 0 && row[x as usize].is_pad() {
                 x -= 1;
             }
-            let (content_end, erase_bg) = self.blank_tail(row, right);
+            let (mut content_end, erase_bg) = self.blank_tail(row, right);
+            // a row with links goes cell by cell, and a blank that leads somewhere is content
+            let linked = self.links_to(row, at);
+            content_end = content_end.max((linked as i32).min(right));
             // the column right after the last image cell written in this row
             let mut place_run_end = -1;
             let prev_shown = skip_unchanged.then_some(&*prev);
             let line = Line { row, prev: prev_shown, y, to: right.min(content_end), right };
             while x < right {
                 // a repeat is looked for from each cell, so with REP they go one at a time
-                if !self.use_rep {
+                if !self.use_rep && linked == 0 {
                     x = self.usual_cells(out, pen, line, x);
                     if x >= right {
                         break;
@@ -1039,6 +1083,7 @@ impl Frame<'_> {
                 // the cursor moves only right before something is written
                 if x >= content_end {
                     if !skip_unchanged || scan::equal_run(&row[i..], &prev[i..]) < w - i {
+                        self.change_link(out, &mut pen.link, 0);
                         self.erase(out, pen, x, y, erase_bg);
                     }
                     break;
@@ -1061,7 +1106,11 @@ impl Frame<'_> {
                     self.move_to(out, pen, x, y);
                 }
 
-                let underline = || lines::color(self.lines, &cell, at + i);
+                if linked != 0 {
+                    let link = lines::more(self.lines, &cell, at + i).link;
+                    self.change_link(out, &mut pen.link, link);
+                }
+                let underline = || lines::more(self.lines, &cell, at + i).color;
                 let own = (cell.fg, cell.style());
                 let (fg, style) = pen.ink.map_or(own, |ink| look(&cell, ink, underline));
                 let ink = set_ink(out, &mut pen.ink, fg, cell.bg, style);
@@ -1121,10 +1170,10 @@ impl Frame<'_> {
                     // past the last column the cursor stays on it, or wraps late: unknown
                     pen.x = (next < bw).then_some(next);
                     if self.use_rep && plain(&cell) {
-                        let line = lines::color(self.lines, &cell, at + i);
+                        let more = lines::more(self.lines, &cell, at + i);
                         let k = (i + 1..right as usize)
                             .take_while(|&k| row[k] == cell)
-                            .take_while(|&k| lines::color(self.lines, &cell, at + k) == line)
+                            .take_while(|&k| lines::more(self.lines, &cell, at + k) == more)
                             .count();
                         let digits = k.checked_ilog10().map_or(1, |d| d as usize + 1);
                         if k * ch.len_utf8() > 3 + digits {
@@ -1136,6 +1185,7 @@ impl Frame<'_> {
                 }
                 x += 1 + i32::from(next_is_pad);
                 if next_is_pad
+                    && linked == 0
                     && !self.use_rep
                     && !self.relative_rows
                     && let Pen { ink: Some(ink), x: Some(at), .. } = pen
@@ -1146,6 +1196,9 @@ impl Frame<'_> {
                         pen.x = None;
                     }
                 }
+            }
+            if pen.link != 0 {
+                self.change_link(out, &mut pen.link, 0);
             }
             let sent = rect.x as usize..rect.right() as usize;
             let (new, old) = (&row[sent.clone()], &mut prev[sent]);
@@ -1207,7 +1260,7 @@ impl Frame<'_> {
                     pen.y = Some(y);
                 }
                 let at = y as usize * self.width as usize + x;
-                let underline = || lines::color(self.lines, cell, at);
+                let underline = || lines::more(self.lines, cell, at).color;
                 let (fg, style) = look(cell, ink, underline);
                 change_ink(out, &mut ink, fg, cell.bg, style);
                 let lined = style.has(LINES);
@@ -1567,6 +1620,30 @@ fn change_underline(out: &mut Sink<'_>, ink: &mut Ink, c: Color) {
     }
 }
 
+const LINK_END: &[u8; 7] = b"\x1b]8;;\x1b\\";
+
+/// OSC 8. Its `id` makes cells that are apart, over several rows or painted at different times,
+/// one link to the terminal. The address may hold only printable ASCII there, and a byte of a
+/// character past that could end the code early: all of those go percent-encoded.
+fn write_link(out: &mut Sink<'_>, link: &lines::Link) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    out.text(b"\x1b]8;id=qx");
+    for shift in (0..8).rev() {
+        out.push(HEX[(link.id >> (shift * 4) & 15) as usize]);
+    }
+    out.push(b';');
+    for &byte in link.address.as_bytes() {
+        if (b' '..=b'~').contains(&byte) {
+            out.push(byte);
+        } else {
+            out.push(b'%');
+            out.push(HEX[usize::from(byte >> 4)]);
+            out.push(HEX[usize::from(byte & 15)]);
+        }
+    }
+    out.text(b"\x1b\\");
+}
+
 /// The buffer as ordinary lines of text, to print into the scrollback: no cursor movement,
 /// clears or modes. With `color`, each row is SGR runs as in a frame, reset at its end;
 /// without, no escape at all. Trailing blanks in the default background are left out.
@@ -1574,7 +1651,14 @@ pub fn write_lines(back: &CellBuffer, out: &mut Vec<u8>, color: bool) {
     let mut block = [0; BLOCK];
     let out = &mut Sink::new(out, &mut block);
     for (y, row) in back.cells().chunks_exact(back.width() as usize).enumerate() {
-        let end = row.iter().rposition(|c| !is_empty_tail(c)).map_or(0, |i| i + 1);
+        let at = y * back.width() as usize;
+        let link_at = |x: usize| lines::more(&back.lines.more, &row[x], at + x).link;
+        let mut end = row.iter().rposition(|c| !is_empty_tail(c)).map_or(0, |i| i + 1);
+        // a blank that leads somewhere is content, where that can be said
+        if color && back.lines.in_row(y) {
+            end = end.max((0..row.len()).rev().find(|&x| link_at(x) != 0).map_or(0, |x| x + 1));
+        }
+        let mut open = 0;
         // each line starts on the default pen, so one in default colours has no escape
         let mut held = Ink::PLAIN;
         for (x, cell) in row[..end].iter().enumerate() {
@@ -1586,8 +1670,16 @@ pub fn write_lines(back: &CellBuffer, out: &mut Vec<u8>, color: bool) {
                 cell.set_ch(' ');
             }
             if color {
-                let at = y * back.width() as usize + x;
-                let underline = || lines::color(&back.lines.colors, &cell, at);
+                let link = link_at(x);
+                if link != open {
+                    match back.lines.links.get(link) {
+                        Some(link) => write_link(out, link),
+                        None if open != 0 => out.text(LINK_END),
+                        None => {}
+                    }
+                    open = link;
+                }
+                let underline = || lines::more(&back.lines.more, &cell, at + x).color;
                 let (fg, style) = look(&cell, held, underline);
                 change_ink(out, &mut held, fg, cell.bg, style);
                 if style.has(UNDERLINES) {
@@ -1600,6 +1692,9 @@ pub fn write_lines(back: &CellBuffer, out: &mut Vec<u8>, color: bool) {
                 Some(_) => out.push(b' '),
                 None => writer::char(out, shown(row, x)),
             }
+        }
+        if back.lines.links.get(open).is_some() {
+            out.text(LINK_END);
         }
         if held != Ink::PLAIN {
             out.text(b"\x1b[0m");

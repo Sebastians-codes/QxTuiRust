@@ -1134,8 +1134,8 @@ fn fade(dst: &mut CellBuffer, band: Rect, theme: &Theme, split: &mut Split, most
     let ink = theme.dim;
     // the few rows with underline colours of their own
     for y in band.y..band.bottom() {
-        for line in dst.row_mut(y).1 {
-            *line = line.faded(into, 0.5);
+        for more in dst.row_mut(y).1 {
+            more.color = more.color.faded(into, 0.5);
         }
     }
     let width = usize::try_from(dst.width()).unwrap_or(0).max(1);

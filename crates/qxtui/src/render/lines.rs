@@ -16,7 +16,7 @@ const ROOM: usize = 1 << 20;
 
 /// What one cell has here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct More {
+pub(crate) struct More {
     /// Of the underline; the default for the text's own.
     pub color: Color,
     /// Which of [`Links`] it leads to; 0 for none.
@@ -115,6 +115,11 @@ impl Links {
     #[cfg(test)]
     pub fn set_room(&mut self, room: usize) {
         self.room = room;
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.by_number.len()
     }
 
     /// The number of `address` here; 0 for one that links to nothing: none, one too long, or
