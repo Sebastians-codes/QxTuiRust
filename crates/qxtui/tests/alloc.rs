@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use qxtui::Rect;
-use qxtui::core::{App, Styled, Ui};
+use qxtui::color::Color;
+use qxtui::core::canvas::Canvas;
+use qxtui::core::{App, Styled, Ui, View, Widget};
 use qxtui::geom::Size;
 use qxtui::render::CellBuffer;
 use qxtui::render::status_line::{StatusItem, StatusLine};
@@ -343,6 +345,47 @@ fn a_menu_bar_and_a_tab_strip_are_drawn_without_allocating() {
 
 /// Talks with an app as a terminal does that takes the screen from shared memory
 /// (docs/PICTURE-PROTOCOL.md, annex A), and tells of every frame once its buffer is free again.
+/// Two addresses over its rows, the second new to the row at every other frame.
+struct Linked(usize);
+
+impl Styled for Linked {}
+
+impl Widget<Game> for Linked {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, Game>, canvas: &mut Canvas<'_>) {
+        self.0 += 1;
+        canvas.fill(Color::DEFAULT);
+        for y in 0..canvas.height() {
+            let address = ["https://one.example/a b", "https://two.example"][self.0 % 2];
+            canvas.link(0, y, canvas.width() / 2, "https://one.example/a b");
+            canvas.link(canvas.width() / 2, y, canvas.width(), address);
+        }
+    }
+}
+
+#[test]
+fn whole_frames_with_links_are_drawn_without_allocating() {
+    let (mut ui, mut app) = (Ui::new(80, 24), Game::default());
+    let root = ui.root(Container::column());
+    let linked = ui.add(root, Linked(0));
+    ui.style_mut(linked).unwrap().grow = 1.0;
+    let mut out = Vec::with_capacity(1 << 20);
+    for _ in 0..4 {
+        ui.invalidate_all();
+        ui.frame(&mut app, &mut out);
+    }
+    let painted = allocations(|| {
+        for _ in 0..100 {
+            out.clear();
+            ui.invalidate_all();
+            ui.frame(&mut app, &mut out);
+            assert!(!out.is_empty());
+        }
+    });
+    assert_eq!(painted, 0);
+}
+
 fn take_cells(listener: &OwnedFd, frames: &Sender<()>) {
     let app = rustix::net::accept(listener).unwrap();
     let say = |kind: u32, body: &[u32], attached: &[OwnedFd]| {
@@ -408,6 +451,8 @@ fn frames_in_shared_memory_are_written_and_told_of_without_allocating() {
     let (mut ui, mut app) = (Ui::new(60, 10), Game::default());
     let root = ui.root(Container::column());
     let strip = ui.add(root, TabStrip::new((0..20).map(|i| format!("file{i}.rs"))));
+    let linked = ui.add(root, Linked(0));
+    ui.style_mut(linked).unwrap().grow = 1.0;
     let screen = HeadlessTerminal::new(Size { w: 60, h: 10 }).unwrap();
     let term = screen.handle();
     ui.connect(screen).unwrap();
@@ -420,6 +465,7 @@ fn frames_in_shared_memory_are_written_and_told_of_without_allocating() {
     let end = Instant::now() + Duration::from_secs(10);
     for i in 0..120 {
         ui.get_mut(strip).unwrap().set_selected(i % 20);
+        ui.invalidate(linked);
         // the first ones make what the later ones use
         made *= u64::from(i > 20);
         while frames.try_recv().is_err() {

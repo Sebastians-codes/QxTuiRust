@@ -90,6 +90,8 @@ pub struct Ring {
     pub modifier: u64,
     /// Bytes of one buffer.
     pub size: u64,
+    /// Bytes of the store of texts, which comes with buffers of cells; 0 where it isn't said.
+    pub texts: u64,
 }
 
 /// A message from the terminal.
@@ -201,6 +203,7 @@ pub fn read(m: &[u8], attached: usize) -> Option<Said> {
             offset: u64_at(m, 40),
             modifier: u64_at(m, 48),
             size: u64_at(m, 56),
+            texts: if m.len() < 72 { 0 } else { u64_at(m, 64) },
         }),
         0x8003 => Said::Refused { picture, generation, why: u32_at(m, 16) },
         0x8004 => Said::Gone { picture, generation },
@@ -468,6 +471,7 @@ mod tests {
             offset: 64,
             modifier: 3 << 56 | 9,
             size: 25_664,
+            texts: 0,
         };
         assert_eq!(read(&said(0x8002, 3, &body), 3), Some(Said::Buffers(ring)));
         // descriptors that got lost, or more than there are buffers

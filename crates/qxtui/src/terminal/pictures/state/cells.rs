@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::{Question, State, next};
 use crate::Size;
-use crate::render::shared::Sheet;
+use crate::render::shared::{Sheet, Texts};
 use crate::terminal::pictures::kitty;
 use crate::terminal::pictures::memory::Mapped;
 use crate::terminal::pictures::message::{self, CELL, NEVER, OF_CELLS};
@@ -92,6 +92,10 @@ pub struct Ring {
     pub generation: u32,
     pub sheet: Sheet,
     pub buffers: Vec<Mapped>,
+    /// The store of texts all of them share, and what has been put there; none where the
+    /// terminal's can't be used, and links then lead nowhere.
+    pub store: Option<Mapped>,
+    pub texts: Texts,
 }
 
 /// Where frames go.
@@ -417,6 +421,16 @@ impl State {
         }
     }
 
+    /// The store of texts of these buffers has no room left: others are asked for, with a new
+    /// one. The last frame stays up meanwhile.
+    pub fn cells_full(&mut self, generation: u32) {
+        let cells = &mut self.cells;
+        if cells.ring.take_if(|ring| ring.generation == generation).is_some() {
+            cells.came = None;
+            self.look_at_cells();
+        }
+    }
+
     pub fn cells_gone(&mut self, generation: u32) {
         let cells = &mut self.cells;
         if cells.ring.take_if(|ring| ring.generation == generation).is_some() {
@@ -542,8 +556,8 @@ impl State {
 
 /// The ring that `came` for a screen of `size`; `None` for one that can't be true.
 fn ring(came: &message::Ring, size: Size, attached: &mut Vec<OwnedFd>) -> Option<Ring> {
-    // the last is for texts that no cell has room for: none is ever written here
-    attached.pop()?;
+    // the last is for texts that no cell has room for
+    let store = attached.pop()?;
     let sheet = Sheet::new(size, came.offset, came.stride)?;
     let len = sheet.needed() * 4;
     let good = came.kind == OF_CELLS
@@ -555,5 +569,7 @@ fn ring(came: &message::Ring, size: Size, attached: &mut Vec<OwnedFd>) -> Option
         return None;
     }
     let buffers: Option<_> = attached.drain(..).map(|fd| Mapped::sealed(fd, len).ok()).collect();
-    Some(Ring { generation: came.generation, sheet, buffers: buffers? })
+    let store = usize::try_from(came.texts).ok().and_then(|len| Mapped::sealed(store, len).ok());
+    let texts = Texts::default();
+    Some(Ring { generation: came.generation, sheet, buffers: buffers?, store, texts })
 }
