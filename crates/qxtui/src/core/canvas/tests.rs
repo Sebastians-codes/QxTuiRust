@@ -465,5 +465,13 @@ fn a_switchs_knob_shows_on_its_track_in_every_theme() {
         let knob = if on { turned } else { off };
         let found = contrast(knob.fill, track.fill);
         assert!(found >= 2.0, "{found} on {on}: {knob:?} {track:?}");
+        // and a track that is off shows on a row lit under the pointer
+        let ground = theme.overlay_ground();
+        let part = Part::Mark { sign: Sign::Switch(false), ink: theme.text, ground };
+        let mut list = Vec::new();
+        parts::shapes(part, area, PartState::default(), theme, ground, |s| list.push(s));
+        let row = ground.lifted(theme.shapes.lift.hover);
+        let found = contrast(list[0].fill, row);
+        assert!(found >= 1.08, "{found}: {:?} on {row:?}", list[0].fill);
     }
 }
