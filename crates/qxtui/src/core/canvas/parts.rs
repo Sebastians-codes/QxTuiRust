@@ -598,7 +598,9 @@ fn switch(
         return;
     }
     let look = &theme.shapes;
-    let off = behind.lifted(look.lift.control.saturating_add(look.lift.hover));
+    // clear of the row it is on when that one is lit under the pointer
+    let off =
+        behind.to_rgb().lifted(look.lift.control.saturating_add(look.lift.hover.saturating_mul(2)));
     let knob = |track: Color| if track.to_rgb().luma() < 140 { KNOB } else { DARK_KNOB };
     let fill = if on { theme.accent } else { off };
     let fill = if state.hover { fill.lifted(look.lift.hover) } else { fill };
