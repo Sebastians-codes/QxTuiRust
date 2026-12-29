@@ -821,8 +821,12 @@ of something longer, and which of them is the first one in it:
   long the way may take; the terminal chooses how it slows down.
 - The rectangle holds only what scrolls. A header that stays, a scrollbar or a frame lies outside.
 - What is in the rectangle goes along: cells, and records that lie wholly in it. A record that
-  reaches out of it stands, and so does one with flag 128, which goes from its old place on the
-  screen to its new one.
+  reaches out of it stands.
+- One with flag 128 goes along too if it is new or if the rows took it to its new place: its old
+  one, moved by the difference. So the mark of a row stays on it when the wheel turns. Any other
+  goes from its old place on the screen to its new one: the mark that stays at the lower edge
+  stands still while the list moves up under it. Where the rows are shown at once, so is what went
+  with them.
 - The terminal shows the frame at once, without a glide, where the key is new, the rectangle or the
   screen has another size or place, the flag says so, the offset changed by more rows than the
   rectangle has, or the rows that should have stayed the same mostly didn't.
