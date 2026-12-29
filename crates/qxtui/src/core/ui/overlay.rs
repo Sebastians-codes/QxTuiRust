@@ -330,6 +330,11 @@ impl Overlays {
         self.layers[layer].root
     }
 
+    /// The box a layer had in the last frame.
+    pub(super) fn boxed(&self, layer: usize) -> Option<Rect> {
+        self.layers[layer].boxed
+    }
+
     /// The layer whose root is in `slot`.
     pub(super) fn layer_of(&self, slot: u32) -> Option<usize> {
         self.layers.iter().position(|l| l.root == slot)

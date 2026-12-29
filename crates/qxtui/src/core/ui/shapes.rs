@@ -2,6 +2,7 @@
 //! paint, and a frame gathers them in paint order under its cells.
 
 use super::{App, MOUNTED, Ui};
+use crate::core::canvas::guess::Scratch;
 use crate::core::canvas::{Part, PartState, Under, lay_grounds, parts};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::render::{CellBuffer, Kind, Shape};
@@ -31,15 +32,16 @@ pub(super) struct Gathered {
     pub assumed: bool,
     /// The last key handed out.
     key: u16,
+    scratch: Scratch,
 }
 
 impl Gathered {
     /// Takes a widget's shapes for the time it paints, and answers them with an empty list for
-    /// the new ones.
-    pub fn lend(&mut self, kept: &mut Vec<Shape>) -> (&[Shape], &mut Vec<Shape>) {
+    /// the new ones and the lists for guessing at them.
+    pub fn lend(&mut self, kept: &mut Vec<Shape>) -> (&[Shape], &mut Vec<Shape>, &mut Scratch) {
         std::mem::swap(&mut self.old, kept);
         self.new.clear();
-        (&self.old, &mut self.new)
+        (&self.old, &mut self.new, &mut self.scratch)
     }
 
     /// The disabled look of what was just laid, as `dim` gives it to the cells: coloured
@@ -78,25 +80,33 @@ impl Gathered {
         }
     }
 
-    /// Gives the widget what it has laid. `ground` is what its cells of the terminal's own
-    /// ground were given.
-    pub fn keep(&mut self, kept: &mut Vec<Shape>, ground: Option<Color>) {
-        // a shape is known again by its place among those of its kind of record
-        for grounds in [false, true] {
-            let of = |s: &&Shape| (s.kind == Kind::Ground) == grounds;
-            let mut before = self.old.iter().filter(of).map(|s| s.key);
-            for shape in self.new.iter_mut().filter(|s| (s.kind == Kind::Ground) == grounds) {
-                shape.key = before.next().unwrap_or_else(|| {
-                    self.key = self.key.wrapping_add(1);
-                    self.key
-                });
+    /// Gives the widget what it has laid.
+    pub fn keep(&mut self, kept: &mut Vec<Shape>) {
+        // the window knows a shape again by its key where kind and place are the same, and only
+        // then can it fade
+        let place = |shape: &Shape| (shape.kind, shape.area);
+        let alike = |(new, old): (&Shape, &Shape)| Shape { key: old.key, ..*new } == *old;
+        let same = self.old.len() == self.new.len() && self.new.iter().zip(&self.old).all(alike);
+        self.changed |= !same;
+        let mut next = 0;
+        for shape in &mut self.new {
+            // mostly the list is the last one
+            let (before, after) = self.old.split_at_mut(next);
+            let found = after.iter_mut().chain(before);
+            let mut found = found.enumerate().filter(|(_, old)| old.key != 0);
+            shape.key = 0;
+            if let Some((at, old)) = found.find(|(_, old)| place(old) == place(shape)) {
+                shape.key = std::mem::take(&mut old.key);
+                next = (next + at + 1) % self.old.len();
             }
         }
-        if let Some(ground) = ground {
-            let stood = self.new.iter_mut().filter(|s| s.stands == Some(Color::DEFAULT));
-            stood.for_each(|shape| shape.stands = Some(ground));
+        let mut free = self.old.iter().map(|old| old.key).filter(|key| *key != 0);
+        for shape in self.new.iter_mut().filter(|shape| shape.key == 0) {
+            shape.key = free.next().unwrap_or_else(|| {
+                self.key = self.key.wrapping_add(1).max(1);
+                self.key
+            });
         }
-        self.changed |= self.old != self.new;
         std::mem::swap(&mut self.new, kept);
         self.old.clear();
     }
@@ -204,29 +214,11 @@ fn keep_off(shape: &mut Shape, area: Rect, field: Option<Rect>) {
     }
 }
 
-/// What a widget that can be pressed and filled its rect with one ground of its own is drawn as,
-/// where it named no part itself. `grounds` is how many of `list` were laid for it to lie on.
-pub(super) fn control(
-    cells: &CellBuffer,
-    list: &mut Vec<Shape>,
-    grounds: usize,
-    area: Rect,
-    state: PartState,
-    theme: &Theme,
-    terminal: Color,
-) {
-    let ground_at = |x, y| cells.get(x, y).map_or(Color::DEFAULT, |cell| cell.bg);
-    let own = ground_at(area.x, area.y);
-    let filled = !own.is_default()
-        && (area.y..area.bottom()).all(|y| (area.x..area.right()).all(|x| ground_at(x, y) == own));
-    // one that laid more has said itself what it is
-    if list.len() == grounds && filled {
-        parts::shapes(Part::Control(own), area, state, theme, terminal, |shape| {
-            list.extend(shape.clipped(area));
-        });
-    } else if list.len() == grounds {
-        list.clear();
-    }
+/// The shapes that stand for cells of the terminal's own ground stand for those of `ground`,
+/// which those cells were given.
+pub(super) fn stand_on(list: &mut [Shape], ground: Color) {
+    let stood = list.iter_mut().filter(|s| s.stands == Some(Color::DEFAULT));
+    stood.for_each(|shape| shape.stands = Some(ground));
 }
 
 /// How what is dragged is drawn.
@@ -290,10 +282,20 @@ impl<A: App> Ui<A> {
         self.lay_ground_again();
     }
 
+    /// The ground the theme gives the page, for the bottom of the list: what lies on it needs
+    /// none laid of its own, and the cells round a raised part can let its shadow show.
+    fn page(&self) -> Option<Shape> {
+        let fill = self.store.theme.get(self.store.ground?);
+        let area = Rect::new(0, 0, self.size.w, self.size.h);
+        let kind = Kind::Ground;
+        (!fill.is_default()).then_some(Shape { kind, area, fill, ..Shape::default() })
+    }
+
     /// Starts the list of a screen with overlays with the shapes of the page.
     pub(super) fn begin_over_shapes(&mut self) {
         let mut over = std::mem::take(&mut self.shapes.over);
         over.clear();
+        over.extend(self.page());
         for (at, &index) in self.order.iter().enumerate() {
             let slot = &self.store.slots[index as usize];
             if !self.overlays.holds(at) && slot.flags & MOUNTED != 0 && !slot.rect.is_empty() {
@@ -308,6 +310,7 @@ impl<A: App> Ui<A> {
     pub(super) fn gather_shapes(&mut self) -> bool {
         let changed = std::mem::take(&mut self.shapes.changed);
         let over = self.overlays.composed().is_some();
+        let whole = Rect::new(0, 0, self.size.w, self.size.h);
         // the other buffer's marks are those of when it was last on the screen
         let other = std::mem::replace(&mut self.shapes.was_over, over) != over;
         if over {
@@ -315,7 +318,9 @@ impl<A: App> Ui<A> {
             self.shapes.changed = true;
             self.shapes.list.clone_from(&self.shapes.over);
         } else if changed {
+            let page = self.page();
             self.shapes.list.clear();
+            self.shapes.list.extend(page);
             for &index in &self.order {
                 let slot = &self.store.slots[index as usize];
                 if slot.flags & MOUNTED != 0 && !slot.rect.is_empty() {
@@ -323,12 +328,22 @@ impl<A: App> Ui<A> {
                 }
             }
         }
+        if over || changed {
+            // a page with nothing on it needs none of its ground
+            if let [lone] = self.shapes.list[..]
+                && lone.kind == Kind::Ground
+            {
+                self.shapes.list.clear();
+            }
+            hush(&mut self.shapes.list, whole);
+        }
         if self.shapes.still {
             self.shapes.list.iter_mut().for_each(|shape| shape.fade = 0);
         }
         // grounds are laid as the cells have them
         if let Some((own, shown)) = parts::popup_ground(&self.store.theme, self.shapes.terminal) {
             let grounds = self.shapes.list.iter_mut().filter(|s| s.kind == Kind::Ground);
+            let grounds = grounds.filter(|s| s.page(whole).is_none());
             grounds.filter(|s| s.fill == own).for_each(|s| s.fill = shown);
         }
         let list = &self.shapes.list;
@@ -346,6 +361,25 @@ impl<A: App> Ui<A> {
             screen.mark_shapes();
         }
         changed
+    }
+}
+
+/// Takes the shadow or glow from a part on a ground that only cells have. They cover it all
+/// round, so that it would show in the corners of the part and nowhere else.
+fn hush(list: &mut [Shape], whole: Rect) {
+    let page = list.first().and_then(|first| first.page(whole));
+    for at in 0..list.len() {
+        let cast = list[at];
+        if cast.kind != Kind::Shadow || cast.fill.is_default() || cast.strength == 0 {
+            continue;
+        }
+        let here = |s: &&Shape| s.area.contains(cast.area.x, cast.area.y) && s.covers();
+        let mut under = list[..at].iter().rev().filter(here);
+        let Some(ground) = under.next().filter(|s| s.kind == Kind::Ground) else { continue };
+        // the box it is in, as a panel's, may stand for the cells round it
+        if page != Some(ground.fill) && !under.any(|s| s.stands == Some(ground.fill)) {
+            list[at].strength = 0;
+        }
     }
 }
 

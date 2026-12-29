@@ -221,6 +221,11 @@ impl Cell {
         self.glyph as u8
     }
 
+    /// Whether the character is one of those lines and frames are drawn with.
+    pub(crate) const fn is_box_drawing(&self) -> bool {
+        self.code().wrapping_sub(0x2500) < 0x80
+    }
+
     /// A plain blank: no image, no half of a wide character (its style may still draw a line).
     pub const fn is_blank(&self) -> bool {
         self.glyph & (CHAR | PLACE | PAD) == ' ' as u32

@@ -372,7 +372,7 @@ impl<A: App> Widget<A> for MenuBar<A> {
     type Event = BarEvent;
 
     fn flags(&self) -> Flags {
-        Flags { clickable: true, ..Flags::default() }
+        Flags { clickable: true, as_painted: true, ..Flags::default() }
     }
 
     fn measure(&mut self, _cx: &View<'_, A>, room: Size) -> Size {

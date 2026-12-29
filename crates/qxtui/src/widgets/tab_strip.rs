@@ -315,6 +315,7 @@ impl<A: App> Widget<A> for TabStrip {
             clickable: true,
             // a fast pull out of the strip still starts the drag
             captures_mouse: true,
+            as_painted: true,
             ..Flags::default()
         }
     }

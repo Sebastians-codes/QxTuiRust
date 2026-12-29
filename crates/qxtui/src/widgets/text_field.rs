@@ -449,7 +449,13 @@ impl<A: App> Widget<A> for TextField {
 
     fn flags(&self) -> Flags {
         // the mouse is held so that a drag goes on selecting once it has left the field
-        Flags { focusable: true, clickable: true, captures_mouse: true, ..Flags::default() }
+        Flags {
+            focusable: true,
+            clickable: true,
+            captures_mouse: true,
+            as_painted: true,
+            ..Flags::default()
+        }
     }
 
     fn key(&mut self, cx: &mut Cx<'_, A, TextEvent>, key: &KeyEvent) -> bool {

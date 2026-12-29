@@ -18,7 +18,7 @@ use crate::anim::AnimId;
 use crate::core::canvas::{Canvas, Part, PartState};
 use crate::core::jobs::{self, Cancel};
 use crate::core::theme::{Theme, ThemeRole};
-use crate::core::{App, Cx, Overlay, OverlayKind, Sender, View, Widget};
+use crate::core::{App, Cx, Flags, Overlay, OverlayKind, Sender, View, Widget};
 use crate::render::{Style, TextStyle, grapheme, text, width};
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
 use crate::text::{fuzzy, syntax};
@@ -1199,6 +1199,10 @@ where
     A::Msg: Send,
 {
     type Event = FinderEvent;
+
+    fn flags(&self) -> Flags {
+        Flags { as_painted: true, ..Flags::default() }
+    }
 
     fn overlay(&self) -> Overlay {
         Overlay { kind: OverlayKind::List, takes_paste: true, ..Overlay::default() }

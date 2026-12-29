@@ -6,7 +6,7 @@ use crate::Rect;
 use crate::anim::Eased;
 use crate::core::canvas::{Canvas, Part, PartState};
 use crate::core::theme::{Theme, ThemeRole};
-use crate::core::{App, Cx, Overlay, OverlayKind, View, Widget};
+use crate::core::{App, Cx, Flags, Overlay, OverlayKind, View, Widget};
 use crate::render::{TextStyle, grapheme, text, width};
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
 use crate::widgets::line_edit::{Edit, LineEdit};
@@ -331,6 +331,10 @@ impl Picker {
 
 impl<A: App> Widget<A> for Picker {
     type Event = PickerEvent;
+
+    fn flags(&self) -> Flags {
+        Flags { as_painted: true, ..Flags::default() }
+    }
 
     fn overlay(&self) -> Overlay {
         Overlay {
