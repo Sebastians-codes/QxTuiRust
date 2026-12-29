@@ -232,7 +232,7 @@ pub(crate) fn shapes(
             };
             let mut piece = filled(area, fill);
             piece.fill_alpha = if state.current || state.hover { 255 } else { 0 };
-            (piece.radius, piece.inset) = (u8::MAX, [2, 2, 2, 2]);
+            (piece.radius, piece.inset) = (u8::MAX, [2, 1, 2, 1]);
             (piece.stands, piece.blocks, piece.fade) = (Some(ground), Some(ground), look.fade);
             push(piece);
         }

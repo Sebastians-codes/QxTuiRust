@@ -364,6 +364,10 @@ impl<A: App> SettingsView<A> {
                 let hover = lit == Some(at);
                 let state = PartState { hover, current: chosen, ..PartState::default() };
                 canvas.part(Part::Row(bg), area, state);
+                // all of it at once: what is laid on a later row reads what is behind it
+                if bg != c.ground {
+                    fill(canvas, area, c.text, bg);
+                }
             }
             if bg != c.ground {
                 fill(canvas, row, c.text, bg);
