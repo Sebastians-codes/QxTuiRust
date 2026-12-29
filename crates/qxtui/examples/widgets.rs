@@ -2,8 +2,8 @@
 //!
 //! `cargo run --release -p qxtui --example widgets`
 //!
-//! The digits and letters of [`KEYS`] open what lies over the page, F4 turns to the light theme
-//! and back, F5 turns motion off and on. `-- --plain` keeps the text look.
+//! The digits and letters of [`KEYS`] open what lies over the page, F4 goes on to the next
+//! theme (dark, light, and two of the palette's colours), F5 turns motion off and on. `-- --plain` keeps the text look.
 
 use std::io;
 use std::time::Duration;
@@ -52,7 +52,8 @@ const NAMES: [&str; 12] = [
 ];
 
 struct Gallery {
-    light: bool,
+    /// Which of [`themes`].
+    theme: usize,
     settings: OverlaySettings,
     guide: Option<Id<KeyGuide>>,
 }
@@ -67,9 +68,13 @@ fn paper() -> Theme {
     Theme::new(colors.map(rgb), None)
 }
 
+fn themes() -> [Theme; 4] {
+    [Theme::very_vague(), paper(), Theme::NIGHT, Theme::MONO]
+}
+
 impl Gallery {
     fn apply(&self, ui: &mut Ui<Self>) {
-        let mut theme = if self.light { paper() } else { Theme::very_vague() };
+        let mut theme = themes()[self.theme].clone();
         theme.key_hints = KeyHintStyle::Caps;
         ui.set_theme(theme);
         ui.set_overlay_settings(self.settings);
@@ -156,7 +161,7 @@ impl App for Gallery {
     fn on_key(&mut self, ui: &mut Ui<Self>, key: &KeyEvent) {
         match key.key {
             Key::F4 => {
-                self.light = !self.light;
+                self.theme = (self.theme + 1) % themes().len();
                 self.apply(ui);
             }
             Key::F5 => {
@@ -181,7 +186,7 @@ impl Widget<Gallery> for Help {
     fn paint(&mut self, cx: &View<'_, Gallery>, canvas: &mut Canvas<'_>) {
         let theme = cx.theme();
         let ink = |fg, bold| TextStyle { fg, bold, ..TextStyle::default() };
-        let more = [("F4", "light or dark"), ("F5", "motion off or on"), ("q", "leaves")];
+        let more = [("F4", "the next theme"), ("F5", "motion off or on"), ("q", "leaves")];
         let mut keys = [0; 4];
         for (y, (key, what)) in (0..).zip(KEYS) {
             canvas.text(1, y, key.encode_utf8(&mut keys), ink(theme.accent, true));
@@ -283,7 +288,7 @@ fn build(ui: &mut Ui<Gallery>) -> Gallery {
     ui.set_tooltip(field, "Type a letter to see what is there\nTab completes it");
 
     let settings = OverlaySettings { animate: true, shadows: true, ..OverlaySettings::default() };
-    let app = Gallery { light: false, settings, guide: None };
+    let app = Gallery { theme: 0, settings, guide: None };
     app.apply(ui);
     ui.focus(tree);
     app

@@ -12,8 +12,8 @@ use crate::render::{Style, image, width};
 use crate::terminal::pictures::memory::Mapped;
 use crate::testing::ScreenCell;
 
-/// Bytes a cell has in each plane.
 const SHAPES_ROOM: u32 = 64;
+/// Bytes a cell has in each plane.
 const CELL: usize = 12;
 const MORE: usize = 8;
 /// Runs there is room for in a row.
@@ -41,6 +41,8 @@ pub struct Counts {
     pub kept: usize,
     /// Buffers found in the middle of a write.
     pub torn: usize,
+    /// The number of the last frame.
+    pub last: u64,
 }
 
 impl Counts {
@@ -51,6 +53,7 @@ impl Counts {
         self.moves += more.moves;
         self.same += more.same;
         self.lined += more.lined;
+        self.last = more.last.max(self.last);
         self.copied += more.copied;
         self.printed += more.printed;
         self.kept += more.kept;
@@ -163,6 +166,7 @@ impl Ring {
                 bg: color(bg),
                 style: Style::from_bits((glyph >> 23) as u16),
                 underline: if lined { color(more[0]) } else { Color::DEFAULT },
+                link: 0,
             };
             let as_left = left.is_some_and(|left| ScreenCell { ch: ' ', pad, ..*left } == new);
             if pad != whole || pad && !as_left {
@@ -256,6 +260,7 @@ impl Glass {
             return Err(format!("{what} after {}", self.frame));
         }
         let gap = std::mem::replace(&mut self.frame, number) + 1 != number;
+        self.counts.last = number;
         let buffer = buffer as usize;
         let ring = &self.rings[at];
         let Some(memory) = ring.buffers.get(buffer) else {

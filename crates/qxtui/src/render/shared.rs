@@ -2,8 +2,10 @@
 //! the cells, the runs of them that changed, and where each lies (docs/PICTURE-PROTOCOL.md,
 //! A.3 and A.4). All of it is numbers of four bytes.
 
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
+use std::sync::Arc;
 
 use super::buffer::is_wide;
 use super::{Cell, CellBuffer, Shape, lines, shapes, width};
@@ -46,6 +48,48 @@ impl Moved {
             return y;
         }
         (self.first + (y as i32 - self.first + self.up).rem_euclid(self.rows)) as usize
+    }
+}
+
+/// What stands where in the store of texts (A.4) that the buffers of a ring share: each address
+/// once, after a place 0 that stays empty. The program only ever adds to it.
+#[derive(Default)]
+pub struct Texts {
+    places: HashMap<Arc<str>, u32>,
+    /// Bytes used.
+    used: usize,
+    /// An address did not fit.
+    full: bool,
+    /// Whether all of the first frame's did; `None` before that frame is sent.
+    fitted: Option<bool>,
+}
+
+impl Texts {
+    /// Where `address` lies in `store`, in units of 8 bytes, written there if it is new; 0 when
+    /// there is no room for it.
+    fn place(&mut self, store: &mut [u8], address: &Arc<str>) -> u32 {
+        if let Some(&place) = self.places.get(address) {
+            return place;
+        }
+        let at = self.used.max(8);
+        let end = at + (4 + address.len()).next_multiple_of(8);
+        let place = (at / 8) as u32;
+        let Some(to) = store.get_mut(at..end).filter(|_| place < 1 << 21) else {
+            self.full = true;
+            return 0;
+        };
+        to[..4].copy_from_slice(&(address.len() as u32).to_le_bytes());
+        to[4..4 + address.len()].copy_from_slice(address.as_bytes());
+        self.used = end;
+        self.places.insert(address.clone(), place);
+        place
+    }
+
+    /// A frame went to the terminal. Whether a new store is to be asked for: this one has no
+    /// room left, and a fresh one would take what is on the screen, which the first frame tells.
+    pub fn sent(&mut self) -> bool {
+        let fitted = *self.fitted.get_or_insert(!self.full);
+        fitted && self.full
     }
 }
 
@@ -95,6 +139,16 @@ impl Sheet {
         self.most > 0
     }
 
+    /// How many shapes there is room for.
+    pub fn room(&self) -> usize {
+        self.most
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_room(&mut self, most: usize) {
+        self.most = most;
+    }
+
     /// The list as it lies in `shown`: its count, and the records.
     #[cfg(test)]
     pub fn listed<'a>(&self, shown: &'a [u32]) -> (usize, &'a [u32]) {
@@ -135,7 +189,7 @@ impl Sheet {
     }
 
     /// The second plane: what a cell has no room for. Two numbers each, its underline's colour,
-    /// then its link, of which there is none.
+    /// then where in the store its link's address is.
     fn more(&self, y: usize) -> Range<usize> {
         let at = self.cells + self.height * self.stride + y * self.width * 2;
         at..at + self.width * 2
@@ -146,8 +200,16 @@ impl Sheet {
     }
 
     /// Writes row `y` of `from` as the terminal is to show it: the one place that knows what
-    /// becomes of a [`Cell`].
-    pub fn put_row(&self, from: &CellBuffer, y: usize, to: &mut [u32]) {
+    /// becomes of a [`Cell`]. The addresses its cells link to go into `store`, of which `texts`
+    /// knows what it holds.
+    pub fn put_row(
+        &self,
+        from: &CellBuffer,
+        y: usize,
+        to: &mut [u32],
+        texts: &mut Texts,
+        store: &mut [u8],
+    ) {
         let row = &from.cells()[y * self.width..][..self.width];
         let (shown, _) = to[self.row(y)].as_chunks_mut::<3>();
         let mut simple = true;
@@ -160,13 +222,18 @@ impl Sheet {
         }
         if from.lines.in_row(y) {
             let (more, _) = to[self.more(y)].as_chunks_mut::<2>();
+            // cells next to each other mostly lead to the same place
+            let mut last = (0, 0);
             for (x, to) in more.iter_mut().enumerate() {
-                // a wide character's right half is underlined as its left one is
+                // a wide character's right half is underlined and linked as its left one is
                 let x = x - usize::from(is_right_half(row, x));
-                let at = y * self.width + x;
-                let color = lines::color(&from.lines.colors, &row[x], at);
-                let marks = lines::mark(&from.lines.marks, &row[x], at);
-                *to = [color.raw() as u32, u32::from(marks) << MARKS];
+                let kept = lines::more(&from.lines.more, &row[x], y * self.width + x);
+                if kept.link != last.0 {
+                    let link = from.lines.links.get(kept.link);
+                    let place = link.map_or(0, |link| texts.place(store, &link.address));
+                    last = (kept.link, place);
+                }
+                *to = [kept.color.raw() as u32, last.1 | u32::from(kept.marks) << MARKS];
             }
         }
     }
@@ -258,9 +325,15 @@ impl Sheet {
 
     /// Whether a buffer shows what `from` does: writes all of it again and looks whether that
     /// changed anything, which needs no memory of its own.
-    pub fn shows(&self, buffer: &mut [u32], from: &CellBuffer) -> bool {
+    pub fn shows(
+        &self,
+        buffer: &mut [u32],
+        from: &CellBuffer,
+        texts: &mut Texts,
+        store: &mut [u8],
+    ) -> bool {
         let before = self.hash(buffer);
-        (0..self.height).for_each(|y| self.put_row(from, y, buffer));
+        (0..self.height).for_each(|y| self.put_row(from, y, buffer, texts, store));
         self.hash(buffer) == before
     }
 

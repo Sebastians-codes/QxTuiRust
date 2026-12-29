@@ -1,17 +1,18 @@
 //! One script of keys, the pointer, pastes and resizes, run on two apps, one laying shapes and
 //! one not. The graphical look may change what a terminal shows behind and between the cells,
-//! and nothing else, but for two: the row of a focused tree or of a field's suggestions has a
-//! rim there instead of being a solid bar of the accent, and the selected tab is not underlined,
-//! it has a bar of its own.
+//! and nothing else, but for three: the row of a focused tree or of a field's suggestions has a
+//! rim there instead of being a solid bar of the accent; the selected tab is not underlined, it
+//! has a bar of its own; and the cells a drawn shadow reaches are not shaded.
 
 use std::fmt::Debug;
 
 use super::orders::Rng;
 use super::*;
+use crate::core::canvas::{Part, PartState, Sign};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::core::ui::Clock;
 use crate::core::{ContextMenu, MenuItem, Toast};
-use crate::render::{GROUND, Kind, Shape, Style};
+use crate::render::{CHARACTER, GROUND, Kind, Shape, Style};
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
 use crate::widgets::{
     BarButton, Divider, KeyEntry, KeyGuide, Menu, MenuBar, Modal, Panel, PanelEvent, Picker,
@@ -136,15 +137,23 @@ impl Side {
         cells.map(looks).collect()
     }
 
-    /// Whether two looks' cells are the same but for what the top of this file names.
-    fn same(&self, shaped: &Side) -> bool {
+    /// Whether two looks' cells are the same but for what the top of this file names. Where a
+    /// shadow is drawn, only the characters have to be, but for the half blocks of a cell shadow.
+    fn same(&self, shaped_side: &Side) -> bool {
         let accent = self.ui.theme().accent;
         let [tabs, tree, right] = [0, 3, 5].map(|at| self.ui.rect(self.ids[at]));
         let width = self.ui.screen().width() as usize;
-        let (plain, shaped) = (self.cells(), shaped.cells());
+        let (plain, shaped) = (self.cells(), shaped_side.cells());
         let mut solid = Vec::new();
+        let drawn = |s: &&Shape| s.kind == Kind::Shadow && s.fill.is_default();
+        let shadows: Vec<Rect> =
+            shaped_side.ui.screen().shapes().iter().filter(drawn).map(Shape::spread).collect();
         let like = plain.iter().zip(&shaped).enumerate().all(|(at, (a, b))| {
             let (x, y) = ((at % width) as i32, (at / width) as i32);
+            if shadows.iter().any(|reach| reach.contains(x, y)) {
+                let at = |side: &Side| side.ui.screen().get(x, y).unwrap().ch();
+                return a.0 == b.0 || at(shaped_side) == ' ' && matches!(at(self), '▀' | '▌' | '▘');
+            }
             // the colour of a blank shows in its underline alone
             let lost = a.3.0 != b.3.0 && a.0.0 == ' ';
             let mut coloured = (a.1 == b.1 || lost) && a.2 == b.2;
@@ -285,6 +294,13 @@ fn play(seed: u64) -> [usize; 3] {
         2 => shaped.ui.set_terminal_ground(Color::rgb(20, 20, 30)),
         _ => {}
     }
+    if seed % 5 < 2 {
+        for side in [&mut plain, &mut shaped] {
+            let mut settings = side.ui.overlay_settings();
+            settings.shadows = true;
+            side.ui.set_overlay_settings(settings);
+        }
+    }
     plain.turn();
     shaped.turn();
     let mut pointer = None;
@@ -301,6 +317,7 @@ fn play(seed: u64) -> [usize; 3] {
         let order = |side: &Side| side.ids.iter().position(|&id| side.ui.focused() == Some(id));
         assert_eq!(order(&plain), order(&shaped), "focus, {here}");
         assert_eq!(plain.rects(), shaped.rects(), "rects, {here}");
+        assert_eq!(plain.ui.renderer.caret, shaped.ui.renderer.caret, "caret, {here}");
         assert_eq!(plain.app.0, shaped.app.0, "messages, {here}");
         let of = |side: &mut Side| {
             let ids = side.ids.clone();
@@ -396,4 +413,225 @@ fn a_drawn_shadow_takes_the_cell_shadow_s_place_and_shows_all_round() {
     for shape in shapes.iter().filter(|s| s.kind == Kind::Ground) {
         assert_eq!(shape.fill, ground, "{:?}", shape.area);
     }
+}
+
+/// Grey lit onto the cells would cover the raised row that stands for them.
+#[test]
+fn the_pointer_on_the_focused_row_leaves_its_cells_to_the_shape() {
+    let mut side = Side::new(true);
+    // a layout may take one turn more to come to rest
+    side.turn();
+    side.turn();
+    let tree = side.ui.rect(side.ids[3]);
+    let cell = |side: &Side| {
+        let screen = side.ui.screen();
+        let at = (tree.right() - 2, tree.y);
+        (screen.get(at.0, at.1).unwrap().bg, screen.mark(at.0, at.1) & GROUND)
+    };
+    let before = cell(&side);
+    assert_eq!(before.1, GROUND, "the current row has its shape");
+    take(&mut side, &Step::Mouse(MouseKind::Motion, 3, tree.x + 1, tree.y));
+    assert_eq!(cell(&side), before);
+}
+
+/// A button an app paints itself: a fill of a colour and its word.
+struct Pressed(ThemeRole);
+
+impl Widget<Heard> for Pressed {
+    type Event = ();
+
+    fn flags(&self) -> Flags {
+        Flags { focusable: true, clickable: true, ..Flags::default() }
+    }
+
+    fn paint(&mut self, cx: &View<'_, Heard>, canvas: &mut Canvas<'_>) {
+        let bg = cx.theme().get(self.0);
+        let area = Rect::new(0, 0, cx.rect().w, cx.rect().h);
+        canvas.fill_rect(area, bg);
+        canvas.text(area.w / 2 - 1, 0, "go", TextStyle { bg, ..TextStyle::default() });
+    }
+}
+
+/// A disabled control's cells go flat, and its box with them: a box that still stood for the
+/// colour would leave them to be painted over it.
+#[test]
+fn a_disabled_coloured_control_is_flat_in_its_box_too() {
+    let mut ui = Ui::<Heard>::new(20, 6);
+    ui.shapes.assumed = true;
+    let root = ui.root(Container::column());
+    let button = ui.add(root, Pressed(ThemeRole::Accent));
+    ui.style_mut(button).unwrap().height = Some(1);
+    ui.set_enabled(button, false);
+    let mut side = Side { ui, app: Heard::default(), ids: Vec::new(), out: Vec::new() };
+    side.turn();
+    let at = side.ui.rect(button);
+    let screen = side.ui.screen();
+    let accent = side.ui.theme().get(ThemeRole::Accent);
+    let body = screen.shapes().iter().find(|s| s.kind == Kind::Box && s.stands.is_some());
+    let body = body.expect("a box");
+    assert_eq!(body.stands, Some(screen.get(at.x, at.y).unwrap().bg));
+    assert_ne!(body.fill, accent);
+    assert_eq!(screen.mark(at.x, at.y) & GROUND, GROUND);
+}
+
+/// A check box an app paints itself, ticked.
+struct Ticked;
+
+impl Widget<Heard> for Ticked {
+    type Event = ();
+
+    fn paint(&mut self, cx: &View<'_, Heard>, canvas: &mut Canvas<'_>) {
+        let ink = cx.theme().get(ThemeRole::Accent);
+        let part = Part::Mark { sign: Sign::Check(true), ink, ground: Color::DEFAULT };
+        canvas.part(part, Rect::new(0, 0, 3, 1), PartState::default());
+        canvas.text(1, 0, "x", TextStyle { fg: ink, ..TextStyle::default() });
+    }
+}
+
+#[test]
+fn a_disabled_sign_and_its_box_go_dim() {
+    let mut ui = Ui::<Heard>::new(20, 6);
+    ui.shapes.assumed = true;
+    let root = ui.root(Container::column());
+    let ticked = ui.add(root, Ticked);
+    ui.style_mut(ticked).unwrap().height = Some(1);
+    ui.set_enabled(ticked, false);
+    let mut side = Side { ui, app: Heard::default(), ids: Vec::new(), out: Vec::new() };
+    side.turn();
+    let (dim, accent) =
+        (side.ui.theme().get(ThemeRole::Dim), side.ui.theme().get(ThemeRole::Accent));
+    let shapes = side.ui.screen().shapes();
+    let ticks: Vec<_> = shapes.iter().filter(|s| s.kind == Kind::Stroke).collect();
+    assert_eq!(ticks.len(), 2);
+    assert!(ticks.iter().all(|s| s.line == dim), "{ticks:?}");
+    let boxed = shapes.iter().find(|s| s.kind == Kind::Box).expect("a box");
+    assert_ne!(boxed.fill, accent);
+    assert_ne!(boxed.line, accent);
+}
+
+/// A button with rounded ends, and under it the strips of a picked row and of a current one.
+struct Rounded;
+
+impl Widget<Heard> for Rounded {
+    type Event = ();
+
+    fn paint(&mut self, cx: &View<'_, Heard>, canvas: &mut Canvas<'_>) {
+        let theme = cx.theme();
+        let (cap, accent) = (theme.get(ThemeRole::Faint), theme.get(ThemeRole::Accent));
+        let ink = |fg| TextStyle { fg, ..TextStyle::default() };
+        let part = Part::Button { ground: cap, main: false };
+        canvas.part(part, Rect::new(0, 0, 6, 1), PartState::default());
+        canvas.text(0, 0, "▐", ink(cap));
+        canvas.text(1, 0, " go ", TextStyle { bg: cap, ..TextStyle::default() });
+        canvas.text(5, 0, "▌", ink(cap));
+        let strip = Part::Strip { ink: accent, ground: Color::DEFAULT, through: false };
+        canvas.part(strip, Rect::new(0, 1, 1, 1), PartState::default());
+        canvas.text(0, 1, "▌", ink(accent));
+        let current = PartState { current: true, ..PartState::default() };
+        canvas.part(Part::Row(Color::DEFAULT), Rect::new(0, 2, 6, 1), current);
+        canvas.text(0, 2, "▌", ink(accent));
+    }
+}
+
+/// Half blocks take the ink of what is dimmed. What stands for them has to follow, or they are
+/// painted over the round end and the strip that are drawn there.
+#[test]
+fn half_blocks_stay_with_their_parts_when_dimmed() {
+    for theme in [Theme::very_vague(), Theme::NIGHT] {
+        for disabled in [false, true] {
+            let mut ui = Ui::<Heard>::new(40, 12);
+            ui.shapes.assumed = true;
+            ui.set_theme(theme.clone());
+            let root = ui.root(Container::column());
+            let rounded = ui.add(root, Rounded);
+            ui.style_mut(rounded).unwrap().height = Some(3);
+            let mut side = Side { ui, app: Heard::default(), ids: Vec::new(), out: Vec::new() };
+            side.turn();
+            let at = side.ui.rect(rounded);
+            let blocks = [(0, 0), (5, 0), (0, 1), (0, 2)].map(|(x, y)| (at.x + x, at.y + y));
+            let look = |side: &Side| {
+                let screen = side.ui.screen();
+                blocks.map(|(x, y)| (screen.get(x, y).unwrap().fg, screen.mark(x, y)))
+            };
+            let before = look(&side);
+            assert_eq!(before.map(|(_, mark)| mark), [GROUND | CHARACTER; 4]);
+            if disabled {
+                side.ui.set_enabled(rounded, false);
+            } else {
+                let mut modal = Modal::new("sure?");
+                modal.force_width = Some(10);
+                side.ui.open(modal);
+            }
+            side.turn();
+            let after = look(&side);
+            assert!(before.iter().zip(after).all(|(b, a)| b.0 != a.0), "not dimmed: {after:?}");
+            let marks = after.map(|(_, mark)| mark);
+            assert_eq!(marks, [GROUND | CHARACTER; 4], "painted over, disabled {disabled}");
+        }
+    }
+}
+
+/// A switch turned off.
+struct Switched;
+
+impl Widget<Heard> for Switched {
+    type Event = ();
+
+    fn paint(&mut self, cx: &View<'_, Heard>, canvas: &mut Canvas<'_>) {
+        let ink = cx.theme().get(ThemeRole::Text);
+        let part = Part::Mark { sign: Sign::Switch(false), ink, ground: Color::DEFAULT };
+        canvas.part(part, Rect::new(0, 0, 5, 1), PartState::default());
+    }
+}
+
+/// On a terminal that has said its ground, a theme without one has its edges off that: a
+/// disabled control keeps them, and a rule in the accent does not stay bright.
+#[test]
+fn a_disabled_control_keeps_the_rim_the_terminals_ground_gives_it() {
+    let rim = |enabled: bool, switch: bool| {
+        let mut ui = Ui::<Heard>::new(20, 6);
+        ui.shapes.assumed = true;
+        ui.set_terminal_ground(Color::rgb(20, 20, 30));
+        let root = ui.root(Container::column());
+        let control: WidgetId = if switch {
+            ui.add(root, Switched).into()
+        } else {
+            ui.add(root, Pressed(ThemeRole::Faint)).into()
+        };
+        ui.style_mut(control).unwrap().height = Some(1);
+        ui.set_enabled(control, enabled);
+        let mut side = Side { ui, app: Heard::default(), ids: Vec::new(), out: Vec::new() };
+        side.turn();
+        let shapes = side.ui.screen().shapes();
+        shapes.iter().find(|s| s.kind == Kind::Box).expect("a box").line
+    };
+    assert_eq!(rim(false, false), rim(true, false));
+    assert_eq!(rim(false, true), rim(true, true));
+}
+
+/// A rule an app draws in the accent.
+struct Ruled;
+
+impl Widget<Heard> for Ruled {
+    type Event = ();
+
+    fn paint(&mut self, cx: &View<'_, Heard>, canvas: &mut Canvas<'_>) {
+        let ink = cx.theme().get(ThemeRole::Accent);
+        canvas.part(Part::Line(Color::DEFAULT, ink), Rect::new(0, 0, 4, 1), PartState::default());
+    }
+}
+
+#[test]
+fn a_disabled_rule_in_the_accent_goes_dim() {
+    let mut ui = Ui::<Heard>::new(20, 6);
+    ui.shapes.assumed = true;
+    let root = ui.root(Container::column());
+    let ruled = ui.add(root, Ruled);
+    ui.style_mut(ruled).unwrap().height = Some(1);
+    ui.set_enabled(ruled, false);
+    let mut side = Side { ui, app: Heard::default(), ids: Vec::new(), out: Vec::new() };
+    side.turn();
+    let shapes = side.ui.screen().shapes();
+    let line = shapes.iter().find(|s| s.kind == Kind::Line).expect("a line").line;
+    assert_eq!(line, side.ui.theme().get(ThemeRole::Dim));
 }

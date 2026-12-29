@@ -447,15 +447,21 @@ fn the_half_blocks_of_a_rounded_end_are_stood_for_by_the_part() {
     assert_eq!(b.mark(4, 0), 0);
 }
 
-#[test]
-fn a_switchs_knob_shows_on_its_track_in_every_theme() {
+/// Themes of 24-bit colours and of the palette's, dark ones and a light one.
+fn themes() -> [Theme; 5] {
     let light = Theme {
         panel_bg: Color::rgb(245, 245, 245),
+        overlay: None,
         text: Color::rgb(30, 30, 30),
         accent: Color::rgb(0, 90, 180),
         ..Theme::very_vague()
     };
-    let themes = [Theme::very_vague(), Theme::NIGHT, Theme::NIGHT_RGB, Theme::MONO, light];
+    [Theme::very_vague(), Theme::NIGHT, Theme::NIGHT_RGB, Theme::MONO, light]
+}
+
+#[test]
+fn a_switchs_knob_shows_on_its_track_in_every_theme() {
+    let themes = themes();
     // as far apart as two colours are, by the measure for reading
     let contrast = |a: Color, b: Color| {
         let light = |c: Color| {
@@ -474,6 +480,14 @@ fn a_switchs_knob_shows_on_its_track_in_every_theme() {
         let knob = if on { turned } else { off };
         let found = contrast(knob.fill, track.fill);
         assert!(found >= 2.0, "{found} on {on}: {knob:?} {track:?}");
+        // and a track that is off shows on a row lit under the pointer
+        let ground = theme.overlay_ground();
+        let part = Part::Mark { sign: Sign::Switch(false), ink: theme.text, ground };
+        let mut list = Vec::new();
+        parts::shapes(part, area, PartState::default(), theme, ground, |s| list.push(s));
+        let row = ground.lifted(theme.shapes.lift.hover);
+        let found = contrast(list[0].fill, row);
+        assert!(found >= 1.08, "{found}: {:?} on {row:?}", list[0].fill);
     }
 }
 
@@ -587,6 +601,36 @@ fn a_small_part_needs_the_pages_ground_under_it_only_where_something_else_is() {
 }
 
 #[test]
+fn what_lies_round_a_button_starts_at_its_line() {
+    let theme = Theme::very_vague();
+    let mut b = CellBuffer::new(8, 1);
+    let list = shaped(&mut b, &theme, |c| {
+        let state = PartState { focus: true, ..PartState::default() };
+        let part = Part::Button { ground: Color::DEFAULT, main: false };
+        c.part(part, Rect::new(1, 0, 6, 1), state);
+    });
+    let body = list.iter().find(|s| s.kind == Kind::Box).expect("a body").inset;
+    let round: Vec<_> = list.iter().filter(|s| s.kind == Kind::Shadow).map(|s| s.inset).collect();
+    assert_eq!(round, [body; 2], "its glow and its shadow");
+}
+
+#[test]
+fn a_pop_up_over_the_mark_of_a_current_row_lays_no_ground_on_it() {
+    let theme = Theme::very_vague();
+    let page = Color::rgb(250, 250, 250);
+    let row = Rect::new(0, 0, 4, 1);
+    let mut b = CellBuffer::new(4, 1);
+    let mut list = shaped(&mut b, &theme, |c| {
+        c.fill_rect(row, page);
+        c.part(Part::Row(page), row, PartState { current: true, ..PartState::default() });
+    });
+    assert!(list.iter().any(|s| s.blocks.is_some() && s.stands.is_none()), "no mark");
+    let laid = list.len();
+    lay_grounds(&b, &mut list, None, laid, row, Under::default());
+    assert_eq!(list[laid..], []);
+}
+
+#[test]
 fn quiet_text_is_dim_where_the_raised_ground_has_come_up_to_its_colour() {
     let theme = Theme::very_vague();
     let mut b = CellBuffer::new(4, 1);
@@ -628,4 +672,97 @@ fn the_current_row_of_a_list_is_marked_the_same_in_every_theme_where_shapes_are_
     let marked = RowColors { fg: theme.accent, bg: theme.panel_bg, bar: true };
     assert_eq!(drawn.row_colors(true, theme.text), marked);
     assert_eq!(drawn.row_colors(false, theme.text), theme.row_colors(false, theme.text));
+}
+
+/// How far apart two colours are, in the channel they differ in most.
+fn apart(a: Color, b: Color) -> u8 {
+    let (a, b) = (a.to_rgb(), b.to_rgb());
+    a.r().abs_diff(b.r()).max(a.g().abs_diff(b.g())).max(a.b().abs_diff(b.b()))
+}
+
+#[test]
+fn the_current_row_and_the_one_under_the_pointer_show_in_every_theme() {
+    let (area, rest) = (Rect::new(0, 0, 8, 1), PartState::default());
+    let current = PartState { current: true, ..rest };
+    let hover = PartState { hover: true, ..rest };
+    let boxed = |part, state, theme: &Theme| {
+        let list = laid(part, area, state, theme);
+        *list.iter().find(|s| s.kind == Kind::Box).unwrap()
+    };
+    for (at, theme) in themes().iter().enumerate() {
+        let on = boxed(Part::Popup(theme.overlay_ground()), rest, theme);
+        let page = on.fill_to.unwrap_or(on.fill);
+        for ground in [Color::DEFAULT, theme.panel_bg, theme.overlay_ground()] {
+            for part in [Part::Row(ground), Part::BareRow(ground)] {
+                let row = boxed(part, current, theme);
+                assert_eq!((row.fill_alpha, row.line_alpha), (255, 255), "{at}: {part:?}");
+                assert!(apart(row.fill, page) >= 4, "tint, {at}: {row:?} on {page:?}");
+                assert!(apart(row.line, row.fill) >= 40, "rim, {at}: {row:?}");
+                assert!(apart(row.line, page) >= 40, "rim, {at}: {row:?} on {page:?}");
+                let lit = boxed(part, hover, theme);
+                assert!(apart(lit.fill, page) >= 4, "hover, {at}: {lit:?} on {page:?}");
+                // the cells are known by their own colour, of the palette or not
+                assert_eq!((row.stands, lit.stands), (Some(ground), Some(ground)));
+            }
+        }
+        // a picked row: its cells are lit under the pointer only where their colour can be mixed
+        for (ground, same) in [(Color::rgb(60, 70, 90), true), (Color::palette(60), false)] {
+            assert_eq!(boxed(Part::BareRow(ground), rest, theme).fill, ground);
+            let lit = boxed(Part::BareRow(ground), hover, theme);
+            assert_eq!(apart(lit.fill, ground) < 4, same, "picked, {at}: {lit:?}");
+        }
+    }
+}
+
+#[test]
+fn what_is_raised_off_its_ground_is_so_in_every_theme() {
+    let (area, rest) = (Rect::new(0, 0, 8, 1), PartState::default());
+    let current = PartState { current: true, ..rest };
+    let hover = PartState { hover: true, ..rest };
+    for (at, theme) in themes().iter().enumerate() {
+        let ground = theme.panel_bg;
+        let page = theme.overlay_ground();
+        for (part, state) in [
+            (Part::Tab(ground), current),
+            (Part::Tab(ground), hover),
+            (Part::Bar(ground), rest),
+            (Part::Segment(ground), hover),
+            (Part::Cap { ground: theme.faint, on: ground }, rest),
+            (Part::Button { ground, main: false }, rest),
+            (Part::TitleBar(page), rest),
+        ] {
+            let list = laid(part, area, state, theme);
+            let seen = |s: &&Shape| s.kind == Kind::Box && s.fill_alpha == 255;
+            let most = list.iter().filter(seen).map(|s| apart(s.fill, page)).max();
+            assert!(most >= Some(4), "{at}: {part:?} is flat, {list:?} on {page:?}");
+        }
+        // a field is sunk again by about as much: its line shows it
+        let field = laid(Part::Search(ground), area, rest, theme)[0];
+        assert!(apart(field.line, page) >= 4 && field.line_alpha == 255, "{at}: {field:?}");
+        // under the pointer it changes, as do a button and a switch that is on
+        let switch = Part::Mark { sign: Sign::Switch(true), ink: theme.text, ground };
+        for part in [Part::Search(ground), Part::Button { ground, main: true }, switch] {
+            let fill = |state| {
+                let list = laid(part, area, state, theme);
+                list.iter().find(|s| s.kind == Kind::Box).unwrap().fill
+            };
+            assert!(apart(fill(hover), fill(rest)) > 0, "{at}: {part:?}");
+        }
+    }
+}
+
+#[test]
+fn a_stroke_for_no_ground_says_nothing_of_what_lies_under_it() {
+    let ground = Color::rgb(30, 40, 50);
+    let mut buf = CellBuffer::new(1, 3);
+    for y in 0..3 {
+        buf.write_text(0, y, "│", TextStyle { bg: ground, ..TextStyle::default() });
+    }
+    let area = Rect::new(0, 0, 1, 3);
+    let line = Shape { kind: Kind::Line, area, stands: Some(ground), ..Shape::default() };
+    // a grip's dot, drawn over the line that already says what is there
+    let dot = Shape { kind: Kind::Stroke, area: Rect::new(0, 1, 1, 1), ..Shape::default() };
+    let mut list = vec![line, dot];
+    lay_grounds(&buf, &mut list, None, 0, area, Under::default());
+    assert_eq!(list.len(), 2, "{list:?}");
 }

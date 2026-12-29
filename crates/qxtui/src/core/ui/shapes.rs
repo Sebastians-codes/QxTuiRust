@@ -4,7 +4,7 @@
 use super::{App, MOUNTED, Ui};
 use crate::core::canvas::guess::Scratch;
 use crate::core::canvas::{Part, PartState, Under, lay_grounds, parts};
-use crate::core::theme::Theme;
+use crate::core::theme::{Theme, ThemeRole};
 use crate::render::{CellBuffer, Kind, Shape};
 use crate::{Color, Rect};
 
@@ -42,6 +42,38 @@ impl Gathered {
         std::mem::swap(&mut self.old, kept);
         self.new.clear();
         (&self.old, &mut self.new, &mut self.scratch)
+    }
+
+    /// The disabled look of what was just laid, as `dim` gives it to the cells: coloured
+    /// fills and what stands for them go flat, signs and rims take the dim ink.
+    pub fn dim(&mut self, theme: &Theme) {
+        let (ink, faint) = (theme.get(ThemeRole::Dim), theme.get(ThemeRole::Faint));
+        let (text, fills) = (theme.get(ThemeRole::Text), super::coloured(theme));
+        let edge = parts::edge(theme, self.terminal);
+        for shape in &mut self.new {
+            if shape.stands.is_some_and(|ground| fills.contains(&ground)) {
+                shape.stands = Some(faint);
+                if shape.kind != Kind::Stroke {
+                    (shape.fill, shape.fill_to) = (faint, None);
+                }
+            }
+            if fills.contains(&shape.fill) {
+                (shape.fill, shape.fill_to) = (faint, None);
+            }
+            // a sign's knob is filled with the text's colour
+            if shape.fill == text {
+                (shape.fill, shape.fill_to) = (ink, None);
+            }
+            // a sign or a rim in any other colour than the edges' would stay bright
+            let drawn = shape.kind == Kind::Stroke || shape.line_width > 0;
+            // a rule an app drew in an ink of its own goes flat only where that says something
+            let rule = shape.kind == Kind::Line && !fills.contains(&shape.line);
+            if drawn && !rule && shape.line != edge {
+                shape.line = ink;
+            }
+            // every character has the dim ink, the half blocks too
+            shape.blocks = shape.blocks.map(|_| ink);
+        }
     }
 
     /// Gives the widget what it has laid.
@@ -82,6 +114,7 @@ impl Gathered {
             (shape.fill, shape.line) = (faded(shape.fill), faded(shape.line));
             shape.fill_to = shape.fill_to.map(faded);
             shape.stands = shape.stands.map(faded);
+            shape.blocks = shape.blocks.map(faded);
         }
     }
 

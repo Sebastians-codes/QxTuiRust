@@ -22,6 +22,7 @@ use crate::render::{
 use crate::terminal::{KeyEvent, MouseEvent, restore};
 use crate::{Color, Point, Rect, Size};
 
+mod beat;
 mod clipboard;
 mod drag;
 mod held;
@@ -1798,6 +1799,9 @@ impl<A: App> Ui<A> {
                 };
                 guess::guess(cells, (rect, area), theme, &known, &mut memory, scratch, new);
             }
+            if off {
+                ui.shapes.dim(theme);
+            }
             let slot = &mut ui.store.slots[i];
             slot.memory = memory;
             ui.shapes.keep(&mut slot.shapes);
@@ -1911,11 +1915,16 @@ fn next_bit(bits: &[u64], from: usize) -> Option<usize> {
     Some(word * 64 + current.trailing_zeros() as usize)
 }
 
+/// The colours of fills that say something, which a disabled widget doesn't.
+fn coloured(theme: &Theme) -> [Color; 4] {
+    [ThemeRole::Accent, ThemeRole::Success, ThemeRole::Warning, ThemeRole::Danger]
+        .map(|role| theme.get(role))
+}
+
 /// The disabled look, the same for every widget: what it painted, in the dim colour.
 fn dim(buf: &mut CellBuffer, area: Rect, theme: &Theme) {
     let (ink, faint) = (theme.get(ThemeRole::Dim), theme.get(ThemeRole::Faint));
-    let fills = [ThemeRole::Accent, ThemeRole::Success, ThemeRole::Warning, ThemeRole::Danger]
-        .map(|role| theme.get(role));
+    let fills = coloured(theme);
     let bright = crate::Color::palette(232);
     for y in area.y.max(0)..area.bottom().min(buf.height()) {
         for x in area.x.max(0)..area.right().min(buf.width()) {
