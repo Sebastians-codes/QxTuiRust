@@ -42,28 +42,36 @@ impl Gathered {
         (&self.old, &mut self.new)
     }
 
-    /// Gives the widget what it has laid. `ground` is what its cells of the terminal's own
-    /// ground were given.
     /// The disabled look of what was just laid, as `dim` gives it to the cells: coloured
-    /// fills and what stands for them go flat, signs take the dim ink.
+    /// fills and what stands for them go flat, signs and rims take the dim ink.
     pub fn dim(&mut self, theme: &Theme) {
         let (ink, faint) = (theme.get(ThemeRole::Dim), theme.get(ThemeRole::Faint));
-        let fills = super::coloured(theme);
+        let (text, fills) = (theme.get(ThemeRole::Text), super::coloured(theme));
+        let edge = theme.shapes.edge.unwrap_or(theme.get(ThemeRole::Border));
         for shape in &mut self.new {
-            let flat = if shape.kind == Kind::Stroke { ink } else { faint };
-            let said = shape.stands.is_some_and(|ground| fills.contains(&ground));
-            if said {
+            if shape.stands.is_some_and(|ground| fills.contains(&ground)) {
                 shape.stands = Some(faint);
+                if shape.kind != Kind::Stroke {
+                    (shape.fill, shape.fill_to) = (faint, None);
+                }
             }
-            if (said && shape.kind != Kind::Stroke) || fills.contains(&shape.fill) {
-                (shape.fill, shape.fill_to) = (flat, None);
+            if fills.contains(&shape.fill) {
+                (shape.fill, shape.fill_to) = (faint, None);
             }
-            if fills.contains(&shape.line) {
-                shape.line = flat;
+            // a sign's knob is filled with the text's colour
+            if shape.fill == text {
+                (shape.fill, shape.fill_to) = (ink, None);
+            }
+            // a sign or a rim in any other colour than the edges' would stay bright
+            let drawn = shape.kind == Kind::Stroke || shape.line_width > 0;
+            if drawn && shape.kind != Kind::Line && shape.line != edge {
+                shape.line = ink;
             }
         }
     }
 
+    /// Gives the widget what it has laid. `ground` is what its cells of the terminal's own
+    /// ground were given.
     pub fn keep(&mut self, kept: &mut Vec<Shape>, ground: Option<Color>) {
         // a shape is known again by its place among those of its kind of record
         for grounds in [false, true] {

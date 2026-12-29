@@ -776,6 +776,9 @@ the list with the one before, by key.
 | 32 | 4 | fade in milliseconds (u16), alpha of the fill, alpha of the line |
 | 36 | 4 | 1: the text fades too (u8), zero, key (u16) |
 
+A shadow blurs 32 pixels at most. The terminal MAY leave shadows out once those before them
+cover eight screens, each counted as its box with 2.25 times its blur added on every side.
+
 Flags: 1, 2, 4 and 8 that the left, top, right or bottom side was cut away, where there is no
 corner and no line; 16 a strip in the line's colour down the left side; 32 the fill goes from the
 first colour at the top to the second at the bottom; 64 a line that runs down, not across.
