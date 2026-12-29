@@ -158,9 +158,10 @@ pub(crate) fn grey_on(ground: Color, by: f32) -> Color {
     ground.faded(away, by)
 }
 
-/// `from` taken `by` of the way to `to`, where both are colours that can be mixed.
+/// `from` taken `by` of the way to `to`, in 24 bits also between colours of the palette: a shape
+/// need not have a colour cells could. The terminal's own on either side leaves it as it is.
 fn toward(from: Color, to: Color, by: f32) -> Color {
-    if from.is_rgb() && to.is_rgb() { from.mix(to, by) } else { from }
+    if from.is_default() || to.is_default() { from } else { from.to_rgb().mix(to.to_rgb(), by) }
 }
 
 /// A box of `ground`, or with no fill on the terminal's own.
@@ -174,8 +175,8 @@ fn filled(area: Rect, ground: Color) -> Shape {
 fn shaded(area: Rect, ground: Color, by: u8) -> Shape {
     let other = ground.lifted(by);
     let (fill, fill_to) = match () {
-        () if other == ground => (ground, None),
-        () if ground.luma() < 128 => (other, Some(ground)),
+        () if other.to_rgb() == ground.to_rgb() => (ground, None),
+        () if ground.to_rgb().luma() < 128 => (other, Some(ground)),
         () => (ground, Some(other)),
     };
     Shape { fill, fill_to, ..filled(area, ground) }
@@ -354,6 +355,8 @@ pub(crate) fn shapes(
                 () if plain => base.lifted(lift.hover),
                 // the grey a row on the page's own ground is lit with, of no hue of the page's
                 () if !panel.is_default() && ground == theme.faint => base.lifted(lift.hover),
+                // cells of a palette colour are not lit under the pointer
+                () if state.hover && !ground.is_rgb() => seen(ground).lifted(lift.hover),
                 () => seen(ground),
             };
             let shade = if state.current { look.shadow_strength } else { 0 };
@@ -599,8 +602,7 @@ fn switch(
     }
     let look = &theme.shapes;
     // clear of the row it is on when that one is lit under the pointer
-    let off =
-        behind.to_rgb().lifted(look.lift.control.saturating_add(look.lift.hover.saturating_mul(2)));
+    let off = behind.lifted(look.lift.control.saturating_add(look.lift.hover.saturating_mul(2)));
     let knob = |track: Color| if track.to_rgb().luma() < 140 { KNOB } else { DARK_KNOB };
     let fill = if on { theme.accent } else { off };
     let fill = if state.hover { fill.lifted(look.lift.hover) } else { fill };
