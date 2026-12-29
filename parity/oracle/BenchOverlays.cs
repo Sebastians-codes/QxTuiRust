@@ -72,6 +72,13 @@ internal static class BenchOverlays
                     foreach (byte b in "\x1b[B"u8) s.Term.Input.Enqueue(b);
                 };
             });
+            // a toast at rest over a screen that changes, and each frame one in place of the last
+            Add("toast-over", s =>
+            {
+                s.App.Toast(Note);
+                return frame => s.Texts[s.One] = Words[frame % Words.Length];
+            });
+            Add("toast-new", s => frame => s.App.Toast(frame % 2 == 0 ? Note : "saved", (ToastKind)(frame % 4)));
             // a list of 100,000 lines: at rest, and searched again for each letter
             Add("pick-still", s =>
             {
@@ -115,6 +122,8 @@ internal static class BenchOverlays
         }
         return scenes;
     }
+
+    private const string Note = "merge failed: CONFLICT in src/app.cs and two other files, see the log for the rest";
 
     private static Picker LongList()
     {

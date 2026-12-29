@@ -5,6 +5,7 @@ use std::borrow::Cow;
 
 use super::*;
 use crate::core::clipboard::{System, osc52};
+use crate::render::grapheme;
 
 type Write = Box<dyn FnMut(&str)>;
 type Read = Box<dyn FnMut() -> Option<String>>;
@@ -50,8 +51,25 @@ impl<A: App> Ui<A> {
         }
     }
 
-    /// Puts `text` on the clipboard; an empty one leaves it as it is.
+    /// Puts `text` on the clipboard and says so in a toast; an empty one leaves it as it is.
     pub fn copy(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.copy_silently(text);
+        // characters as a person counts them, or as the original does
+        let copied = match self.store.original_look {
+            true => text.encode_utf16().count(),
+            false => grapheme::count(text),
+        };
+        self.toast(match copied {
+            1 => "copied 1 character".to_owned(),
+            _ => format!("copied {copied} characters"),
+        });
+    }
+
+    /// [`Ui::copy`] without a word, for what shows by itself, as a cut does.
+    pub fn copy_silently(&mut self, text: &str) {
         if text.is_empty() {
             return;
         }

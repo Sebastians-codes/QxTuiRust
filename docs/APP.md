@@ -292,6 +292,11 @@ All ported from `App.cs` as it is, rule for rule, since parity is whole screens:
   message and lets the app open it. Hiding keeps the owner: `show` answers false while the
   owner is off screen, and destroying the owner destroys what it opened.
 - **Tooltips, context menus and toasts** are overlays the `Ui` opens itself.
+- **A toast** (`ui.toast("saved")`, or a `Toast` for its kind, time and frame) is one at a time:
+  a new one takes the place of the one that is up. Like a tooltip it is in front of everything,
+  also of what opens or is raised after it, and takes no key and no press. The pointer's hover and
+  the keyboard stay as they are when it comes and when it goes. `Ui::copy` says in one how much
+  was copied, `Ui::copy_silently` doesn't.
 
 ## Layout and repaint
 

@@ -89,6 +89,15 @@ internal static class Screens
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_entering")]
     private static extern ref Dictionary<Widget, float> Entering(App app);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_hovered")]
+    private static extern ref Widget? Hovered(App app);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_hoverItem")]
+    private static extern ref object? HoverItem(App app);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_tipShownForItem")]
+    private static extern ref bool TipShown(App app);
+
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_resizeSettleAt")]
     private static extern ref TimeSpan? ResizeSettleAt(App app);
 
@@ -104,6 +113,19 @@ internal static class Screens
         {
             if (Broken) throw new InvalidOperationException("broken");
         }
+    }
+
+    /// <summary>Nothing on the screen: runs something in each frame between the timers and the
+    /// painting.</summary>
+    private sealed class BeforePainting : Widget
+    {
+        public BeforePainting(Action act) => Watch(() =>
+        {
+            act();
+            return 0;
+        });
+
+        public override void Render(CellBuffer buffer) { }
     }
 
     /// <summary>Opens a menu where it is clicked, as an app's own widget would.</summary>
@@ -162,6 +184,7 @@ internal static class Screens
         private readonly ManualResetEventSlim _work = new(false);
         private int _attaches;
 
+        [DynamicDependency(DynamicallyAccessedMemberTypes.NonPublicFields, typeof(DesktopNotify))]
         public World(int width, int height)
         {
             var root = new Container();
@@ -169,7 +192,14 @@ internal static class Screens
             _widgets[0] = root;
             _desk = new Desk(width, height, root.Node);
             _desk.Terminal.Said = Say;
-            App.ClipboardWriter = text => _events.Add($"copy {Hex(text)}");
+            App.ClipboardWriter = text =>
+            {
+                _events.Add($"copy {Hex(text)}");
+                BeforeToast();
+            };
+            typeof(DesktopNotify).GetField("TestSink", BindingFlags.Static | BindingFlags.NonPublic)!
+                .SetValue(null, (Action<string, string>)((title, body) => _events.Add($"notice {title} {Hex(body)}")));
+            App.AddWidget(new BeforePainting(HintsInFront));
             // no mouse has moved, so it is nowhere (parity/DIVERGENCES.md)
             SetPointer(App, new Point(-1, -1));
             App.OnMessage<Do>(m =>
@@ -182,6 +212,7 @@ internal static class Screens
             App.KeyPreview = k =>
             {
                 SayOwed();
+                AfterToast();
                 Say($"preview {Control.Told(k)} {Held()}");
                 _inputOn = App.Focused;
                 AfterInput(ListsAlong);
@@ -192,7 +223,11 @@ internal static class Screens
                 Say($"app key {Control.Told(k)}");
                 return true;
             };
-            App.OnKeyRelease = k => Say($"app release {Control.Told(k)} {Held()}");
+            App.OnKeyRelease = k =>
+            {
+                SayOwed();
+                Say($"app release {Control.Told(k)} {Held()}");
+            };
             App.OnPaste = text =>
             {
                 Say($"paste {text}");
@@ -201,9 +236,11 @@ internal static class Screens
             App.MousePreview = m =>
             {
                 SayOwed();
+                AfterToast();
                 Say($"mouse preview {Control.Told(m)}");
                 _inputOn = App.WidgetAt(m.X, m.Y);
                 AfterInput(ListsAlong);
+                App.DragRaisesWindows = !InFront(m.X, m.Y);
                 return Swallowed(m) || m.Button == 1;
             };
             App.CtrlWheel += turn => Say($"ctrl wheel {turn}");
@@ -725,7 +762,11 @@ internal static class Screens
                 {
                     var w = _widgets[l.Int()];
                     string items = l.Text();
-                    w.MenuAt = at => [new MenuItem($"{at.X},{at.Y}", Act: () => Say("picked at")), .. Items(items)];
+                    w.MenuAt = at =>
+                    {
+                        _asked = w;
+                        return [new MenuItem($"{at.X},{at.Y}", Act: () => Say("picked at")), .. Items(items)];
+                    };
                     break;
                 }
                 case "tooltip":
@@ -736,6 +777,29 @@ internal static class Screens
                     break;
                 }
                 case "tipdelay": App.TooltipDelayMs = l.Int(); break;
+                case "toast":
+                {
+                    var kind = (ToastKind)l.Int();
+                    int lasts = l.Int();
+                    BoxStyle[] frames = [BoxStyles.Rounded, BoxStyles.Single, BoxStyles.Double, BoxStyles.Heavy];
+                    var frame = frames[l.Int()];
+                    bool desktop = l.Bool();
+                    string title = l.Text(), text = l.Text();
+                    BeforeToast();
+                    App.Toast(text, kind, lasts, frame, desktop, title.Length == 0 ? null : title);
+                    AfterToast(lasts);
+                    break;
+                }
+                case "toasts":
+                {
+                    App.ToastPlacement = (ToastPlacement)l.Int();
+                    App.DesktopNotifications = l.Bool();
+                    App.DesktopNotifyTitle = l.Text();
+                    // from this cell on, and so many columns and rows less than the screen has
+                    int x = l.Int(), y = l.Int(), w = l.Int(), h = l.Int();
+                    App.ToastArea = screen => new Rect(x, y, screen.W - w, screen.H - h);
+                    break;
+                }
                 case "close":
                 {
                     var w = _widgets[l.Int()];
@@ -869,35 +933,57 @@ internal static class Screens
             App.PushOverlay(prompt);
         }
 
+        private void Resize(int width, int height) => _desk.Terminal.Resize(width, height);
+
+        private (int, int) _size;
+
         // as the port has it: a right click's menu goes with a screen of another size, where
-        // the pointer's cell names no place (parity/DIVERGENCES.md)
-        private void Resize(int width, int height)
+        // the pointer's cell names no place (parity/DIVERGENCES.md). There and back between two
+        // frames is no other size: the port looks once, as its turn begins
+        private void HeedSize()
         {
-            if ((Math.Max(1, width), Math.Max(1, height)) != (_desk.Terminal.Width, _desk.Terminal.Height))
+            var size = (_desk.Terminal.Width, _desk.Terminal.Height);
+            if (size != _size)
                 foreach (var menu in Overlays(App).OfType<ContextMenuPopup>().ToArray())
                     if (menu.RaisesOnInteract && ParentMenu(menu) is null && Sideways(menu) is null)
                         App.PopOverlay(menu);
-            _desk.Terminal.Resize(width, height);
+            _size = size;
         }
 
-        /// <summary>Whether the button held was pressed beside a modal.</summary>
-        private bool _held;
+        // the widget a right click asked last, and which one each such menu is for
+        private Widget? _asked;
+        private readonly Dictionary<ContextMenuPopup, Widget> _menuOf = [];
+
+        // and with the widget it is for
+        private void MenusGoAlong()
+        {
+            if (_asked is { } asked)
+            {
+                _asked = null;
+                _menuOf[Overlays(App).OfType<ContextMenuPopup>().Last()] = asked;
+            }
+            foreach (var (menu, of) in _menuOf.ToArray())
+                if (!OnScreen(of))
+                {
+                    _menuOf.Remove(menu);
+                    App.PopOverlay(menu);
+                }
+        }
+
+        private bool OnScreen(Widget w)
+        {
+            while (w.Parent is { } parent) w = parent;
+            return w == _widgets[0] || Overlays(App).Contains(w);
+        }
 
         // a drag and its release belong to a widget that captured the press, else they go by
         // where they are
         private bool Swallowed(MouseEvent m)
         {
-            if (m.Kind == MouseKind.Press)
-            {
-                _held = false;
-                return (_usedUp = TooEarly(m)) || (_held = Shielded(m));
-            }
+            if (m.Kind == MouseKind.Press) return (_usedUp = TooEarly(m)) || Shielded(m);
             if (m.Kind == MouseKind.Release && _usedUp) return !(_usedUp = false);
             if (m.Kind is MouseKind.Release or MouseKind.Motion)
             {
-                bool held = _held;
-                if (m.Kind == MouseKind.Release) _held = false;
-                if (held) return true;
                 // a release lost ends the drag in both, and the motion that told of it is heard
                 // by nothing beside a modal
                 if (App.Drag is not null)
@@ -924,6 +1010,7 @@ internal static class Screens
         /// <summary>A closed overlay is unseen again when it comes back.</summary>
         public void ForgetClosed()
         {
+            MenusGoAlong();
             _seen.IntersectWith(Overlays(App));
             HandOn();
         }
@@ -1481,12 +1568,6 @@ internal static class Screens
             if (mask.Length > 0) field.Mask = mask[0];
             string hint = l.Text();
             if (hint.Length > 0) field.Placeholder = hint;
-            // the port's copy raises no toast yet: its row copies without one
-            var edit = field.MenuAt!;
-            field.MenuAt = at => [.. edit(at)!.Select(row => row.Label != "copy" ? row : row with
-            {
-                Act = () => { if (field.SelectedText is { } t) App.Copy(t, announce: false); },
-            })];
             string[] words = l.Text().Split('|', StringSplitOptions.RemoveEmptyEntries);
             string mark = l.Text();
             if (words.Length > 0)
@@ -1662,10 +1743,89 @@ internal static class Screens
             });
         }
 
+        private Toast? Up => Overlays(App).OfType<Toast>().LastOrDefault();
+
+        /// <summary>When the toast that is up goes, and where the pointer was as one came.</summary>
+        private TimeSpan _toastEnds;
+        private Toast? _settled;
+        private (Widget? On, object? Item, bool Told)? _hover;
+
+        /// <summary>A toast of the port's comes and goes without a word to anything else: the
+        /// hover stays, and nobody is given the keyboard (parity/DIVERGENCES.md). The original
+        /// forgets the hover at each: it is put aside here meanwhile.</summary>
+        private void BeforeToast()
+        {
+            _hover ??= (Hovered(App), HoverItem(App), TipShown(App));
+            Hovered(App) = null;
+        }
+
+        private void AfterToast() => AfterToast(2500);
+
+        private void AfterToast(int lasts)
+        {
+            if (_hover is { } was)
+            {
+                _hover = null;
+                (Hovered(App), HoverItem(App), TipShown(App)) = was;
+            }
+            if (Up is not { } toast || toast == _settled) return;
+            _settled = toast;
+            FocusBefore(App).Remove(toast);
+            _toastEnds = _desk.Clock.Now + TimeSpan.FromMilliseconds(lasts);
+        }
+
+        // before the toast's own timer does, which would forget the hover
+        private void EndToast()
+        {
+            if (Up is not { } toast || _desk.Clock.Now < _toastEnds) return;
+            BeforeToast();
+            App.PopOverlay(toast);
+            AfterToast();
+        }
+
+        /// <summary>As the port has it: tooltips and toasts stay in front of what opens or is
+        /// raised later (parity/DIVERGENCES.md).</summary>
+        private void HintsInFront()
+        {
+            MenusGoAlong();
+            ListsOverFields();
+            var stack = Overlays(App).ToList();
+            var hints = stack.Where(Hint).ToList();
+            var rest = stack.Except(hints).ToList();
+            // what is dragged lies over the hints that were there before it, and under all of
+            // them while something else lies over it
+            int ghost = stack.FindIndex(Dragged);
+            _overGhost.RemoveWhere(hint => ghost < 0 || stack.IndexOf(hint) < ghost);
+            if (ghost >= 0) _overGhost.UnionWith(hints.Where(h => !_hints.Contains(h) && stack.IndexOf(h) > ghost));
+            _hints = [.. hints];
+            int under = rest.Count - (rest.Count > 0 && Dragged(rest[^1]) ? 1 : 0);
+            List<Widget> want = [.. rest.Take(under), .. hints.Where(h => !_overGhost.Contains(h)),
+                .. rest.Skip(under), .. hints.Where(_overGhost.Contains)];
+            int same = want.Zip(stack).TakeWhile(pair => pair.First == pair.Second).Count();
+            foreach (var widget in want.Skip(same)) App.BringToFront(widget);
+            // where it stands depends on the boxes of the others, which it isn't told of
+            Up?.Invalidate();
+        }
+
+        private static bool Hint(Widget w) => w is TooltipBox or Toast;
+        private static bool Dragged(Widget w) => w.GetType().Name == "DragGhost";
+
+        /// <summary>The hints of the last look, and those that came after what is dragged.</summary>
+        private HashSet<Widget> _hints = [];
+        private readonly HashSet<Widget> _overGhost = [];
+
+        // a drag raises the window it enters, unless that is in front; a hint over it, which the
+        // original's never were, makes it no less so. (A picker asked before its first frame
+        // would take the size it has on no screen, and grow from there)
+        private bool InFront(int x, int y) =>
+            Overlays(App).LastOrDefault(w => !Hint(w) && !Dragged(w)) is { } top
+            && _seen.Contains(top) && top.HitTest(x, y);
+
         /// <summary>The port's window takes the lists and menus opened from it along when it is
         /// raised (parity/DIVERGENCES.md). The original leaves them under it.</summary>
         private void ListsAlong()
         {
+            AfterToast();
             var stack = Overlays(App);
             foreach (var menu in stack.OfType<ContextMenuPopup>())
                 _openedFrom.TryAdd(menu, ParentMenu(menu) ?? (_inputOn is ContextMenuPopup ? null : _inputOn));
@@ -1677,6 +1837,25 @@ internal static class Screens
                 while (around is not null && !stack.Contains(around)) around = around.Parent;
                 if (around is not null && stack.IndexOf(list) < stack.IndexOf(around)) App.BringToFront(list);
             }
+        }
+
+        private HashSet<Widget> _listsUp = [];
+
+        // the port's list comes just over its field, under what was opened over that since
+        // (parity/DIVERGENCES.md); the original's, once made, lies where it was made
+        private void ListsOverFields()
+        {
+            var up = Overlays(App).Where(w => w.GetType().Name == "SuggestionPopup" && !PutAway(w)).ToHashSet();
+            foreach (var list in up.Where(list => !_listsUp.Contains(list)))
+            {
+                var stack = Overlays(App).ToList();
+                Widget? around = FieldOf(list);
+                while (around is not null && !stack.Contains(around)) around = around.Parent;
+                int at = around is null ? 0 : stack.IndexOf(around) + 1;
+                if (stack.IndexOf(list) == at) continue;
+                foreach (var over in stack.Skip(at).Where(w => w != list)) App.BringToFront(over);
+            }
+            _listsUp = up;
         }
 
         [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_parent")]
@@ -1702,6 +1881,9 @@ internal static class Screens
 
         public void Frame(Reply r)
         {
+            HeedSize();
+            if (Up is not null) AfterInput(EndToast);
+            if (App.Drag is { } drag) App.DragRaisesWindows = !InFront(drag.X, drag.Y);
             App.RunFrame();
             _seen.Clear();
             _seen.UnionWith(Overlays(App));

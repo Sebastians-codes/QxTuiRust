@@ -41,11 +41,11 @@ is designed before this starts.
 | The whole screen, driven by a script (`parity/oracle/Screens.cs`) | core/ui | screen | wip: cells, bytes, resize, keys, mouse, paste, timers, messages, jobs, external programs, reattach, held keys |
 | `App.SendGraphics` and what each app does around it (`Kitty.cs`) | terminal/pictures, core/pictures | none: made anew, see docs/PICTURES.md | done without sixel and the graphics card |
 | Core/KeyboardState (`app.Keys`): held keys, and their releases when the terminal is handed on | core/{keyboard,ui} | screen | done; `TerminalFocused`, `TerminalFocusChanged` to come |
-| Core/Clipboard, copying a selection, pastes into the focused input | core/{clipboard,ui} | clipboard | done; the "copied N characters" toast comes with the toasts, pastes into an open picker or finder with those; Windows left out |
+| Core/Clipboard, copying a selection, pastes into the focused input | core/{clipboard,ui} | clipboard | done; Windows left out |
 | Core/{AppHost, CoreScheduler}: several apps on a thread, the work beside them | core/ui/hosted | scheduler | done; a timer cancelled by an earlier one of its pass stays unrun (DIVERGENCES) |
 | Core/FileWatcher | core/watch | (tests) | done on Linux; elsewhere it cannot be made |
-| Core/DesktopNotify | core/{notify,ui/notice} | (tests) | done; a toast's `desktop` flag and the app-wide one come with the toasts |
-| Overlays, tooltips, context menus, resting (`App.cs`, `ContextMenuPopup`), Widgets/Modal | core/ui/{overlay,menu,tip,rest}, widgets/modal | screen | done; the C# tests of toasts, prompt, picker, inline mode, `TreeView` fit and list hints come with those |
+| Core/DesktopNotify | core/{notify,ui/notice} | (tests) | done |
+| Overlays, tooltips, context menus, resting (`App.cs`, `ContextMenuPopup`), Widgets/Modal | core/ui/{overlay,menu,tip,rest}, widgets/modal | screen | done; the C# tests of prompt, picker, inline mode, `TreeView` fit and list hints come with those |
 
 ## 3. Widgets (after 2)
 
@@ -53,7 +53,8 @@ First those xidian and Edi use, then the rest.
 
 | C# | Rust | parity | state |
 |---|---|---|---|
-| Widgets/TextField | widgets/{text_field,line_edit} | screen, lineedit | wip: copy toast |
+| Widgets/Toast, `App.{ToastArea, ToastPlacement, DesktopNotifications}` | core/ui/toast | screen | done; `Toast.Colors`, the old filled look for callers that paint their own, left out |
+| Widgets/TextField | widgets/{text_field,line_edit} | screen, lineedit | done |
 | Widgets/{VScroll, TreeView} | widgets/{vscroll,tree_view} | screen | done |
 | Widgets/Split | widgets/split | screen | done |
 | Widgets/{Panel, Divider} | widgets/{panel,divider} | screen | done |

@@ -285,7 +285,7 @@ impl Picker {
         match self.query.key(key, i32::MAX) {
             Edit::Changed => self.searched(cx),
             Edit::Cut(text) => {
-                cx.ui.copy(&text);
+                cx.ui.copy_silently(&text);
                 self.searched(cx);
             }
             Edit::Moved => cx.ui.repaint(),
