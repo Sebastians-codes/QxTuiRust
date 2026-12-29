@@ -1051,7 +1051,7 @@ impl Frame<'_> {
             if x > 0 && row[x as usize].is_pad() {
                 x -= 1;
             }
-            let (mut content_end, erase_bg) = self.blank_tail(row, right);
+            let (mut content_end, mut erase_bg) = self.blank_tail(row, right);
             // a row with links goes cell by cell, and a blank that leads somewhere is content
             let linked = self.links_to(row, at);
             content_end = content_end.max((linked as i32).min(right));
@@ -1164,7 +1164,7 @@ impl Frame<'_> {
                     x += cell.width().min(1 + i32::from(pad));
                     if end > right {
                         right = end;
-                        content_end = self.blank_tail(row, right).0;
+                        (content_end, erase_bg) = self.blank_tail(row, right);
                         content_end = content_end.max((linked as i32).min(right));
                         (line.to, line.right) = (right.min(content_end), right);
                     }

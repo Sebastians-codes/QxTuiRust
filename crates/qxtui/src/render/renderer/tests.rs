@@ -1731,6 +1731,27 @@ fn a_terminal_that_joins_nothing_shows_the_first_part_and_the_row_does_not_shift
 }
 
 #[test]
+fn a_tinted_row_keeps_its_ground_behind_a_character_that_spills_to_the_edge() {
+    for (bce, apart) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut back = CellBuffer::new(16, 1);
+        let mut r = renderer(16, 1);
+        r.erase_with_background = bce;
+        let mut screen = TerminalScreen::new(16, 1);
+        screen.apart = apart;
+        // the change ends at column 12, and the parts of the family reach to the edge
+        for who in [PEOPLE[0], "👨\u{200D}👩\u{200D}👦"] {
+            fill(&mut back, 0, 0, 16, 1, plain_cell(' ', NONE, TINT));
+            text(&mut back, 10, 0, who, ink(7), TINT);
+            screen.feed(frame(&mut r, &mut back).as_bytes());
+            for x in (0..16).filter(|x| !(10..12).contains(x)) {
+                let cell = screen.get(x, 0);
+                assert_eq!((cell.ch, cell.bg), (' ', TINT), "bce {bce}, apart {apart}, {x}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_change_beside_whole_characters_and_a_scroll_keep_them_whole() {
     let mut back = CellBuffer::new(12, 4);
     let mut r = renderer(12, 4);

@@ -732,11 +732,21 @@ impl Finder {
     }
 
     fn before(&self, at: usize) -> usize {
-        self.query[..at].char_indices().next_back().map_or(0, |(i, _)| i)
+        let mut start = 0;
+        loop {
+            let next = self.after(start);
+            if next >= at || next == start {
+                return start;
+            }
+            start = next;
+        }
     }
 
     fn after(&self, at: usize) -> usize {
-        at + self.query[at..].chars().next().map_or(0, char::len_utf8)
+        match &self.query[at..] {
+            "" => at,
+            rest => at + grapheme::first(rest),
+        }
     }
 
     fn word_start(&self) -> usize {

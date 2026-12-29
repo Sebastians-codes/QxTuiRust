@@ -206,7 +206,9 @@ fn with_the_rest(text: &str, first: char, columns: i32) -> (usize, i32) {
         toned |= matches!(c, '\u{1F3FB}'..='\u{1F3FF}');
         end += c.len_utf8();
     }
-    let wide = pair || joined || (selected || toned) && takes_emoji_presentation(first);
+    let wide = pair
+        || joined
+        || (selected || toned && first >= '\u{2000}') && takes_emoji_presentation(first);
     (end, if wide { 2 } else { columns })
 }
 

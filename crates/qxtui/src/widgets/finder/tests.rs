@@ -193,6 +193,8 @@ impl Rig {
 const UP_CTRL_K: &[u8] = b"\x0b";
 const DOWN: &[u8] = b"\x1b[B";
 const BACKSPACE: &[u8] = b"\x7f";
+const LEFT: &[u8] = b"\x1b[D";
+const RIGHT: &[u8] = b"\x1b[C";
 const ENTER: &[u8] = b"\r";
 const ESC: &[u8] = b"\x1b";
 const CTRL_U: &[u8] = b"\x15";
@@ -318,6 +320,22 @@ fn the_query_takes_whole_characters_and_scrolls_to_the_caret() {
     assert_eq!(rig.finder().query(), "abcdefghij漢字漢字漢字漢字漢");
     rig.send(HOME);
     assert!(rig.shows("abc"));
+}
+
+#[test]
+fn the_query_steps_over_a_character_of_several_code_points_as_one() {
+    let mut rig = Rig::sized(Finder::new("Files"), 30, 12);
+    let family = "👨\u{200D}👩\u{200D}👧";
+    rig.send(format!("a{family}e\u{301}❤\u{FE0F}").as_bytes());
+    rig.send(BACKSPACE);
+    assert_eq!(rig.finder().query(), format!("a{family}e\u{301}"));
+    rig.send(LEFT);
+    rig.send(LEFT);
+    rig.send(b"x");
+    assert_eq!(rig.finder().query(), format!("ax{family}e\u{301}"));
+    rig.send(RIGHT);
+    rig.send(b"y");
+    assert_eq!(rig.finder().query(), format!("ax{family}ye\u{301}"));
 }
 
 #[test]
