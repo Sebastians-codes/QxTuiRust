@@ -18,7 +18,7 @@ pub(crate) use ui::BarAsk;
 pub(crate) use ui::FocusHeld;
 pub use ui::{
     App, AppHost, ContextMenu, Drag, DragData, DropEffect, Ended, HostSender, Id, Lift, MenuItem,
-    MenuPicked, Overlay, OverlayKind, OverlaySettings, Resizable, Sender, TimerId, Ui, ViewId,
-    WidgetId,
+    MenuPicked, Overlay, OverlayKind, OverlaySettings, Resizable, Sender, TimerId, Toast,
+    ToastKind, ToastPlacement, Ui, ViewId, WidgetId,
 };
 pub use widget::{Cx, Flags, Node, Place, Styled, Tree, View, Widget};

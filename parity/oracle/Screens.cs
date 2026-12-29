@@ -89,6 +89,15 @@ internal static class Screens
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_entering")]
     private static extern ref Dictionary<Widget, float> Entering(App app);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_hovered")]
+    private static extern ref Widget? Hovered(App app);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_hoverItem")]
+    private static extern ref object? HoverItem(App app);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_tipShownForItem")]
+    private static extern ref bool TipShown(App app);
+
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_resizeSettleAt")]
     private static extern ref TimeSpan? ResizeSettleAt(App app);
 
@@ -104,6 +113,19 @@ internal static class Screens
         {
             if (Broken) throw new InvalidOperationException("broken");
         }
+    }
+
+    /// <summary>Nothing on the screen: runs something in each frame between the timers and the
+    /// painting.</summary>
+    private sealed class BeforePainting : Widget
+    {
+        public BeforePainting(Action act) => Watch(() =>
+        {
+            act();
+            return 0;
+        });
+
+        public override void Render(CellBuffer buffer) { }
     }
 
     /// <summary>Opens a menu where it is clicked, as an app's own widget would.</summary>
@@ -162,6 +184,7 @@ internal static class Screens
         private readonly ManualResetEventSlim _work = new(false);
         private int _attaches;
 
+        [DynamicDependency(DynamicallyAccessedMemberTypes.NonPublicFields, typeof(DesktopNotify))]
         public World(int width, int height)
         {
             var root = new Container();
@@ -169,7 +192,14 @@ internal static class Screens
             _widgets[0] = root;
             _desk = new Desk(width, height, root.Node);
             _desk.Terminal.Said = Say;
-            App.ClipboardWriter = text => _events.Add($"copy {Hex(text)}");
+            App.ClipboardWriter = text =>
+            {
+                _events.Add($"copy {Hex(text)}");
+                BeforeToast();
+            };
+            typeof(DesktopNotify).GetField("TestSink", BindingFlags.Static | BindingFlags.NonPublic)!
+                .SetValue(null, (Action<string, string>)((title, body) => _events.Add($"notice {title} {Hex(body)}")));
+            App.AddWidget(new BeforePainting(HintsInFront));
             // no mouse has moved, so it is nowhere (parity/DIVERGENCES.md)
             SetPointer(App, new Point(-1, -1));
             App.OnMessage<Do>(m =>
@@ -182,6 +212,7 @@ internal static class Screens
             App.KeyPreview = k =>
             {
                 SayOwed();
+                AfterToast();
                 Say($"preview {Control.Told(k)} {Held()}");
                 _inputOn = App.Focused;
                 AfterInput(ListsAlong);
@@ -201,6 +232,7 @@ internal static class Screens
             App.MousePreview = m =>
             {
                 SayOwed();
+                AfterToast();
                 Say($"mouse preview {Control.Told(m)}");
                 _inputOn = App.WidgetAt(m.X, m.Y);
                 AfterInput(ListsAlong);
@@ -736,6 +768,29 @@ internal static class Screens
                     break;
                 }
                 case "tipdelay": App.TooltipDelayMs = l.Int(); break;
+                case "toast":
+                {
+                    var kind = (ToastKind)l.Int();
+                    int lasts = l.Int();
+                    BoxStyle[] frames = [BoxStyles.Rounded, BoxStyles.Single, BoxStyles.Double, BoxStyles.Heavy];
+                    var frame = frames[l.Int()];
+                    bool desktop = l.Bool();
+                    string title = l.Text(), text = l.Text();
+                    BeforeToast();
+                    App.Toast(text, kind, lasts, frame, desktop, title.Length == 0 ? null : title);
+                    AfterToast(lasts);
+                    break;
+                }
+                case "toasts":
+                {
+                    App.ToastPlacement = (ToastPlacement)l.Int();
+                    App.DesktopNotifications = l.Bool();
+                    App.DesktopNotifyTitle = l.Text();
+                    // from this cell on, and so many columns and rows less than the screen has
+                    int x = l.Int(), y = l.Int(), w = l.Int(), h = l.Int();
+                    App.ToastArea = screen => new Rect(x, y, screen.W - w, screen.H - h);
+                    break;
+                }
                 case "close":
                 {
                     var w = _widgets[l.Int()];
@@ -1481,12 +1536,6 @@ internal static class Screens
             if (mask.Length > 0) field.Mask = mask[0];
             string hint = l.Text();
             if (hint.Length > 0) field.Placeholder = hint;
-            // the port's copy raises no toast yet: its row copies without one
-            var edit = field.MenuAt!;
-            field.MenuAt = at => [.. edit(at)!.Select(row => row.Label != "copy" ? row : row with
-            {
-                Act = () => { if (field.SelectedText is { } t) App.Copy(t, announce: false); },
-            })];
             string[] words = l.Text().Split('|', StringSplitOptions.RemoveEmptyEntries);
             string mark = l.Text();
             if (words.Length > 0)
@@ -1664,10 +1713,63 @@ internal static class Screens
             });
         }
 
+        private Toast? Up => Overlays(App).OfType<Toast>().LastOrDefault();
+
+        /// <summary>When the toast that is up goes, and where the pointer was as one came.</summary>
+        private TimeSpan _toastEnds;
+        private Toast? _settled;
+        private (Widget? On, object? Item, bool Told)? _hover;
+
+        /// <summary>A toast of the port's comes and goes without a word to anything else: the
+        /// hover stays, and nobody is given the keyboard (parity/DIVERGENCES.md). The original
+        /// forgets the hover at each: it is put aside here meanwhile.</summary>
+        private void BeforeToast()
+        {
+            _hover ??= (Hovered(App), HoverItem(App), TipShown(App));
+            Hovered(App) = null;
+        }
+
+        private void AfterToast() => AfterToast(2500);
+
+        private void AfterToast(int lasts)
+        {
+            if (_hover is { } was)
+            {
+                _hover = null;
+                (Hovered(App), HoverItem(App), TipShown(App)) = was;
+            }
+            if (Up is not { } toast || toast == _settled) return;
+            _settled = toast;
+            FocusBefore(App).Remove(toast);
+            _toastEnds = _desk.Clock.Now + TimeSpan.FromMilliseconds(lasts);
+        }
+
+        // before the toast's own timer does, which would forget the hover
+        private void EndToast()
+        {
+            if (Up is not { } toast || _desk.Clock.Now < _toastEnds) return;
+            BeforeToast();
+            App.PopOverlay(toast);
+            AfterToast();
+        }
+
+        /// <summary>As the port has it: tooltips and toasts stay in front of what opens or is
+        /// raised later (parity/DIVERGENCES.md).</summary>
+        private void HintsInFront()
+        {
+            var stack = Overlays(App);
+            foreach (var hint in stack.Where(w => w is TooltipBox or Toast).ToList())
+                if (stack.Skip(stack.IndexOf(hint)).Any(w => w is not (TooltipBox or Toast)))
+                    App.BringToFront(hint);
+            // where it stands depends on the boxes of the others, which it isn't told of
+            Up?.Invalidate();
+        }
+
         /// <summary>The port's window takes the lists and menus opened from it along when it is
         /// raised (parity/DIVERGENCES.md). The original leaves them under it.</summary>
         private void ListsAlong()
         {
+            AfterToast();
             var stack = Overlays(App);
             foreach (var menu in stack.OfType<ContextMenuPopup>())
                 _openedFrom.TryAdd(menu, ParentMenu(menu) ?? (_inputOn is ContextMenuPopup ? null : _inputOn));
@@ -1704,6 +1806,7 @@ internal static class Screens
 
         public void Frame(Reply r)
         {
+            if (Up is not null) AfterInput(EndToast);
             App.RunFrame();
             _seen.Clear();
             _seen.UnionWith(Overlays(App));

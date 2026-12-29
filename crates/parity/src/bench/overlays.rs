@@ -6,7 +6,7 @@
 //! port, with the original's time for its `overlay-` scene beside them.
 
 use qxtui::Point;
-use qxtui::core::{ContextMenu, Id, MenuItem, OverlaySettings, Ui};
+use qxtui::core::{ContextMenu, Id, MenuItem, OverlaySettings, Toast, ToastKind, Ui};
 use qxtui::terminal::KeyParser;
 use qxtui::widgets::{
     Backdrop, Finder, FinderItem, Modal, Picker, Prompt, Setting, SettingsSection, SettingsView,
@@ -14,6 +14,11 @@ use qxtui::widgets::{
 
 use super::widgets::{State, wide};
 use super::{Build, Scene};
+
+const NOTE: &str =
+    "merge failed: CONFLICT in src/app.cs and two other files, see the log for the rest";
+const KINDS: [ToastKind; 4] =
+    [ToastKind::Info, ToastKind::Success, ToastKind::Warning, ToastKind::Error];
 
 struct Frames<F> {
     app: State,
@@ -168,6 +173,21 @@ pub fn scenes() -> Vec<(String, Build)> {
                     while let Some(key) = parser.read_key() {
                         ui.dispatch_key(app, &key);
                     }
+                }
+            })
+        });
+        // a toast at rest over a screen that changes, and each frame one in place of the last
+        add("toast-over", |size| {
+            scene(size, |ui| {
+                ui.toast(NOTE);
+                change_one
+            })
+        });
+        add("toast-new", |size| {
+            scene(size, |_| {
+                |_: &mut State, ui: &mut Ui<State>, frame: usize| {
+                    let text = if frame.is_multiple_of(2) { NOTE } else { "saved" };
+                    ui.toast(Toast { kind: KINDS[frame % 4], ..Toast::from(text) });
                 }
             })
         });

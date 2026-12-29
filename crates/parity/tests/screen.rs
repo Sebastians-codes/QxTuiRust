@@ -20,10 +20,11 @@ use qxtui::core::canvas::Canvas;
 use qxtui::core::theme::{ShadowStyle, Theme, ThemeRole};
 use qxtui::core::{
     App, ContextMenu, Cx, Drag, DropEffect, Flags, Id, MenuItem, Node, OverlaySettings, Resizable,
-    Styled, Ui, View, Widget, WidgetId,
+    Styled, Toast, ToastKind, ToastPlacement, Ui, View, Widget, WidgetId,
 };
-use qxtui::geom::Size;
+use qxtui::geom::{Rect, Size};
 use qxtui::layout::{Direction, Style};
+use qxtui::render::frame::BoxStyle;
 use qxtui::terminal::{
     HeadlessHandle, HeadlessTerminal, Key, KeyEvent, MouseEvent, Terminal, Waker,
 };
@@ -1479,6 +1480,24 @@ fn run(app: &mut Texts, ui: &mut Ui<Texts>, l: &mut Line) {
             ui.set_tooltip(at, l.text());
         }
         "tipdelay" => ui.set_default_tooltip_delay(ms(l)),
+        "toast" => {
+            let kinds = [ToastKind::Info, ToastKind::Success, ToastKind::Warning, ToastKind::Error];
+            let kind = kinds[id(l)];
+            let lasts = ms(l);
+            let frame =
+                [BoxStyle::ROUNDED, BoxStyle::SINGLE, BoxStyle::DOUBLE, BoxStyle::HEAVY][id(l)];
+            let desktop = l.bool();
+            let title = Some(l.text().to_owned()).filter(|title| !title.is_empty());
+            let text = l.text().to_owned();
+            ui.toast(Toast { text, kind, lasts, frame, desktop, desktop_title: title });
+        }
+        "toasts" => {
+            ui.set_toast_placement(PLACEMENTS[id(l)]);
+            ui.set_desktop_toasts(l.bool());
+            ui.set_desktop_title(l.text());
+            let (x, y, w, h) = (l.int(), l.int(), l.int(), l.int());
+            ui.set_toast_area(move |_, screen| Rect::new(x, y, screen.w - w, screen.h - h));
+        }
         "close" => {
             ui.close(widget(app, l));
             // a cancelled prompt says so inside the call
@@ -1607,6 +1626,13 @@ fn unparked(mut bytes: Vec<u8>) -> Vec<u8> {
 }
 
 /// Overlays as the original draws them (parity/DIVERGENCES.md).
+const PLACEMENTS: [ToastPlacement; 4] = [
+    ToastPlacement::BottomCenter,
+    ToastPlacement::BottomRight,
+    ToastPlacement::TopCenter,
+    ToastPlacement::TopRight,
+];
+
 fn plain(ui: &mut Ui<Texts>) {
     ui.set_overlay_settings(OverlaySettings { original_look: true, ..ui.overlay_settings() });
 }
@@ -1637,6 +1663,10 @@ fn port(script: &Script) -> Reply {
                     },
                     move || Some(clipboard.borrow().clone()),
                 );
+                let events = app.events.clone();
+                ui.set_notifier(move |title, body| {
+                    _ = writeln!(events.borrow_mut(), "notice {title} {}", hex(body));
+                });
                 let headless = HeadlessTerminal::new(size).expect("a terminal");
                 terminal = Some(headless.handle());
                 // the other side knows of no such question
@@ -1773,6 +1803,8 @@ struct Gen {
     keyless: bool,
     /// Overlays fold in and out in this script.
     animate: bool,
+    /// Toasts come up among the overlays.
+    toasts: bool,
     /// Timers and jobs made, so that no key is used twice.
     keys: i32,
     jobs: Vec<i32>,
@@ -2208,6 +2240,7 @@ fn generator(seed: u64) -> Gen {
         keys: 0,
         jobs: Vec::new(),
         animate: false,
+        toasts: false,
     }
 }
 
@@ -2715,7 +2748,79 @@ impl Gen {
         Self::said(&bytes)
     }
 
+    /// Toasts: one, several in a row, where they sit, and what happens under one.
+    fn toast_step(&mut self) -> String {
+        const TEXTS: &[&str] = &[
+            "saved",
+            "",
+            "x",
+            "merge failed: CONFLICT in src/app.cs and two other files",
+            "日本語 日本語 日本語 👨\u{200D}👩\u{200D}👧 é",
+            "one\r\ntwo \n\nfour\nfive and six and seven and eight and nine",
+            "a word_that_is_longer_than_any_of_the_smaller_screens_is_wide",
+        ];
+        match self.rng.below(8) {
+            0..=3 => {
+                let mut script = String::new();
+                for _ in 0..if self.rng.one_in(3) { 3 } else { 1 } {
+                    let text = Script::quote(self.rng.pick(TEXTS)).to_string();
+                    let title = if self.rng.one_in(2) { "\"own title\"" } else { "\"\"" };
+                    _ = writeln!(
+                        script,
+                        "toast {} {} {} {} {title} {text}",
+                        self.rng.below(4),
+                        self.rng.pick(&[1, 60, 300, 700, 2500, 2500]),
+                        if self.rng.one_in(2) { 0 } else { self.rng.below(4) },
+                        u8::from(self.rng.one_in(3)),
+                    );
+                    // one closed before its first frame still folds shut in the C#
+                    // (DIVERGENCES, "Closed before it was drawn")
+                    if self.animate || self.rng.one_in(2) {
+                        script.push_str("frame\n");
+                    }
+                }
+                script + "frame"
+            }
+            4 => {
+                let (w, h) = self.size;
+                let area = match self.rng.one_in(2) {
+                    true => [0; 4],
+                    false => [
+                        self.rng.range(-3, w + 3),
+                        self.rng.range(-3, h + 3),
+                        self.rng.range(-3, w + 3),
+                        self.rng.range(-3, h + 3),
+                    ],
+                };
+                format!(
+                    "toasts {} {} {} {} {} {} {}\nframe",
+                    self.rng.below(4),
+                    u8::from(self.rng.one_in(3)),
+                    self.rng.pick(&["qxtui", "app"]),
+                    area[0],
+                    area[1],
+                    area[2],
+                    area[3]
+                )
+            }
+            5 => format!("tick {}\nframe", self.rng.pick(&[59, 60, 299, 700, 2499, 2500])),
+            6 => {
+                // where one sits most of the time
+                let at = (self.size.0 / 2 + 1, self.size.1 - 2);
+                let press = Self::said(&Self::report(at, 0, false));
+                format!("{press}\n{}\nframe", Self::said(&Self::report(at, 0, true)))
+            }
+            _ => {
+                self.size = (self.rng.range(3, 60), self.rng.range(2, 18));
+                format!("resize {} {}\nframe\ntick 200\nframe", self.size.0, self.size.1)
+            }
+        }
+    }
+
     fn overlay_step(&mut self) -> Option<String> {
+        if self.toasts && self.rng.one_in(3) {
+            return Some(self.toast_step());
+        }
         let opened: Vec<usize> = (0..self.made.len())
             .filter(|&i| self.made[i].overlay && self.made[i].parent.is_none())
             .collect();
@@ -2911,10 +3016,20 @@ fn a_field_that_returns_has_its_list_with_it_as_the_csharp_one_does() {
 
 #[test]
 fn modals_menus_and_tooltips_look_and_answer_as_the_csharp_ones_do() {
+    overlays_are_the_same(0x0a3, 1500, false);
+}
+
+#[test]
+fn toasts_over_anything_look_and_leave_everything_else_alone_as_agreed() {
+    overlays_are_the_same(0x0a4, 1500, true);
+}
+
+fn overlays_are_the_same(seed: u64, scripts: usize, toasts: bool) {
     let mut oracle = Oracle::start();
-    let mut g = generator(0x0a3);
+    let mut g = generator(seed);
     g.anywhere = true;
-    for _ in 0..1500 {
+    g.toasts = toasts;
+    for _ in 0..scripts {
         g.made = vec![Made::new(None, 1)];
         (g.keys, g.jobs) = (0, Vec::new());
         g.size = (g.rng.range(10, 60), g.rng.range(4, 18));

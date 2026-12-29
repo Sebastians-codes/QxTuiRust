@@ -218,6 +218,10 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   touches no real clipboard. OSC 52 goes to both alike.
   Test: `the_systems_clipboard_is_for_a_local_terminal_and_the_hosts_word_stands`
   (`crates/qxtui/src/core/ui/tests/host.rs`).
+- **"copied N characters" counts what a person would** (`Core/App.cs`, `Copy`). The C# counts
+  UTF-16 units: a family emoji is eight. The port counts it as one, and counts as the C# does
+  under `original_look`, which the scripts set.
+  Test: `a_copy_says_how_many_characters_a_person_would_count`. Agreed by the overseer.
 
 ## Cells and painting
 
@@ -704,6 +708,16 @@ look byte for byte; each difference is pinned by a test in `core/ui/overlay/test
   opens after a tooltip lies over it. The port's hint is always in front, takes no key and no
   press, and leaves the hover alone. Test:
   `a_hint_stays_in_front_of_what_is_opened_and_raised_after_it`. Agreed by the overseer.
+- **So does a toast** (`Core/App.cs`, `PushOverlay` and `PopOverlay`, a C# bug). It is a hint to
+  the port. In the C# what opens after a toast covers it; its coming and its going drop the hover,
+  and with it a tooltip about to show; and as it goes it gives the keyboard back to whoever had it
+  seconds ago, if nobody has it now. The scripts put the C#'s toasts in front, put the hover aside
+  while one comes or goes, and forget who had the keyboard (`parity/oracle/Screens.cs`,
+  `HintsInFront`, `BeforeToast`, `AfterToast`). Tests (`core/ui/overlay/tests/toast.rs`):
+  `a_toast_stays_in_front_of_what_is_opened_or_raised_after_it`,
+  `a_toast_leaves_the_hover_and_a_resting_pointer_alone`,
+  `a_toast_leaves_the_keyboard_where_it_is_when_it_comes_and_when_it_goes`. Agreed by the
+  overseer.
 
 - **A panel folded before it was laid out opens again** (`Widgets/Panel.cs`, `ApplyCollapse`, a
   C# bug). With no size in its style there is none to remember, and opening leaves the rail's

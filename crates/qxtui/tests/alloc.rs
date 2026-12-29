@@ -169,6 +169,43 @@ fn whole_frames_of_a_tree_a_field_and_a_modal_are_drawn_without_allocating() {
 }
 
 #[test]
+fn whole_frames_under_a_toast_are_drawn_without_allocating() {
+    let (mut ui, mut app) = (Ui::new(80, 24), Game::default());
+    let root = ui.root(Container::column());
+    let name = ui.add(root, TextField::new().placeholder("name"));
+    ui.set_toast_area(|_, screen| Rect::new(10, 0, screen.w - 10, screen.h));
+    ui.toast("saved the notes of the last week, which are too many for a single line of a toast");
+    let mut out = Vec::with_capacity(1 << 20);
+    for _ in 0..3 {
+        ui.invalidate_all();
+        ui.frame(&mut app, &mut out);
+    }
+    assert_eq!(ui.overlay_count(), 1);
+    // one with nothing new, one that paints the page and one that paints all
+    let steady = allocations(|| {
+        for _ in 0..100 {
+            out.clear();
+            ui.frame(&mut app, &mut out);
+        }
+    });
+    let page = allocations(|| {
+        for _ in 0..100 {
+            out.clear();
+            ui.invalidate(name);
+            ui.frame(&mut app, &mut out);
+        }
+    });
+    let painted = allocations(|| {
+        for _ in 0..100 {
+            out.clear();
+            ui.invalidate_all();
+            ui.frame(&mut app, &mut out);
+        }
+    });
+    assert_eq!((steady, page, painted), (0, 0, 0));
+}
+
+#[test]
 fn whole_frames_of_a_long_list_and_a_prompt_are_drawn_without_allocating() {
     let (mut ui, mut app) = (Ui::new(80, 24), Game::default());
     ui.root(Label::new("x"));
