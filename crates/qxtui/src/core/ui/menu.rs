@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::core::canvas::Canvas;
-use crate::core::canvas::{Part, PartState};
+use crate::core::canvas::{Part, PartState, Sign};
 use crate::core::widget::{Cx, View, Widget};
 use crate::render::frame::BoxStyle;
 use crate::render::key_hints::{self, HintColors};
@@ -387,7 +387,7 @@ impl<A: App> Widget<A> for ContextMenu<A> {
     fn paint(&mut self, cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
         let theme = canvas.theme();
         let (text, faint, dim, border, panel) =
-            (theme.text, theme.faint, theme.dim, theme.border, theme.panel_bg);
+            (theme.text, canvas.raised_ink(theme.faint), theme.dim, theme.border, theme.panel_bg);
         let b = self.menu_rect(theme.key_hints, cx.rect());
         for y in b.y..b.bottom() {
             for x in b.x..b.right() {
@@ -399,11 +399,16 @@ impl<A: App> Widget<A> for ContextMenu<A> {
         canvas.frame_clipped(b, &BoxStyle::ROUNDED, None, Some(&self.title), None);
         let rows = (b.h - 2).max(0) as usize;
         let mark = TextStyle { fg: dim, bg: panel, bold: false };
+        let more = |canvas: &mut Canvas<'_>, y, sign, glyph| {
+            let part = Part::Mark { sign, ink: dim, ground: panel };
+            canvas.part(part, Rect::new(b.right() - 3, y, 1, 1), PartState::default());
+            canvas.text(b.right() - 3, y, glyph, mark);
+        };
         if self.scroll > 0 {
-            canvas.text(b.right() - 3, b.y, "▴", mark);
+            more(canvas, b.y, Sign::ChevronUp, "▴");
         }
         if self.scroll + rows < self.items.len() {
-            canvas.text(b.right() - 3, b.bottom() - 1, "▾", mark);
+            more(canvas, b.bottom() - 1, Sign::ChevronDown, "▾");
         }
         let shown = self.items.iter().enumerate().skip(self.scroll).take(rows);
         for (row, (i, item)) in shown.enumerate() {
@@ -422,17 +427,15 @@ impl<A: App> Widget<A> for ContextMenu<A> {
             // the row a submenu opened from stays lit while the submenu is open
             let open = self.child.is_some_and(|(_, at)| at == i);
             let current = self.selectable && (i == self.cursor || open) && item.enabled;
-            let mut colors =
-                cx.theme().row_colors(current, if item.enabled { text } else { faint });
+            let mut colors = canvas.row_colors(current, if item.enabled { text } else { faint });
             // the whole row is the fill, not just its label and its hint
             let fill = current && !colors.bar;
             if fill {
                 colors.fg = canvas.ink_on(colors.bg);
             }
-            if current {
-                let state = PartState { current, focus: true, ..PartState::default() };
-                canvas.part(Part::Row(colors.bg), across, state);
-            }
+            // all of them, so that the current one fades into the next
+            let state = PartState { current, focus: true, ..PartState::default() };
+            canvas.part(Part::Row(colors.bg), across, state);
             if fill {
                 for x in b.x + 1..b.right() - 1 {
                     if let Some(cell) = canvas.cell(x, y) {
@@ -449,6 +452,10 @@ impl<A: App> Widget<A> for ContextMenu<A> {
             let quiet = if fill { colors.fg } else { dim };
             if item.submenu.is_some() {
                 let arrow = TextStyle { fg: quiet, bg: colors.bg, bold: false };
+                let sign = Sign::ChevronRight;
+                let part = Part::Mark { sign, ink: quiet, ground: colors.bg };
+                let at = Rect::new(b.right() - 3, y, 1, 1);
+                canvas.part(part, at, PartState::default());
                 canvas.text(b.right() - 3, y, "›", arrow);
                 continue;
             }

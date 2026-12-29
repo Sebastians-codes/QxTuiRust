@@ -2,7 +2,7 @@
 
 use std::any::Any;
 
-use crate::core::canvas::Canvas;
+use crate::core::canvas::{Canvas, Part, PartState, Sign};
 use crate::core::theme::ThemeRole;
 use crate::core::{
     App, Cx, Drag, DragData, DropEffect, Flags, Lift, Styled, View, Widget, WidgetId,
@@ -36,7 +36,7 @@ type Over = Box<dyn Fn(&dyn Any, &Drag, usize) -> DropEffect>;
 type Take = Box<dyn Fn(&mut dyn Any, &Drag, usize, DropEffect)>;
 
 /// What is at a column.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Spot {
     Tab { index: usize, close: bool },
     Add,
@@ -82,6 +82,8 @@ pub struct TabStrip {
     take: Option<Take>,
     /// The tab under the pointer, and whether the pointer is on its close mark.
     hover: Option<(usize, bool)>,
+    /// The arrow or the "+" under the pointer, which only the graphical look shows.
+    hover_sign: Option<Spot>,
     /// The tab pressed and where, until the pointer moves (a drag) or lets go.
     armed: Option<(usize, i32)>,
     /// Where a dragged tab would land.
@@ -104,6 +106,7 @@ impl TabStrip {
             accepts: None,
             take: None,
             hover: None,
+            hover_sign: None,
             armed: None,
             drop_slot: None,
         }
@@ -332,14 +335,21 @@ impl<A: App> Widget<A> for TabStrip {
     fn paint(&mut self, cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
         let theme = canvas.theme();
         let strip = theme.get(ThemeRole::Faint);
+        canvas.part(Part::Bar(strip), canvas.bounds(), PartState::default());
         canvas.fill(strip);
         let (columns, rows) = (canvas.width(), canvas.height());
         if columns <= 0 || rows <= 0 {
             return;
         }
         if !cx.hovered() {
-            self.hover = None;
+            (self.hover, self.hover_sign) = (None, None);
         }
+        // a sign in the middle of its cells, on a round spot while the pointer is there
+        let sign = |canvas: &mut Canvas<'_>, sign, at, ink, ground, hover| {
+            let state = PartState { hover, ..PartState::default() };
+            canvas.part(Part::Disc { ink, ground }, at, state);
+            canvas.part(Part::Mark { sign, ink, ground }, at, state);
+        };
         let style = |fg, bg, bold| TextStyle { fg, bg, bold };
         let dim = theme.get(ThemeRole::Dim);
         let title_fg = theme.get(ThemeRole::Title);
@@ -348,6 +358,8 @@ impl<A: App> Widget<A> for TabStrip {
             // here and not at a change: the titles may have become fewer since
             self.first = self.first.min(self.last_first());
             let fg = if self.first > 0 { title_fg } else { dim };
+            let hot = self.hover_sign == Some(Spot::Back);
+            sign(canvas, Sign::ChevronLeft, Rect::new(0, 0, 2, 1), fg, strip, hot);
             canvas.text(0, 0, "‹ ", style(fg, strip, false));
         }
         let mut next = if area.overflow { self.first } else { 0 };
@@ -363,6 +375,13 @@ impl<A: App> Widget<A> for TabStrip {
                 _ if hot.is_some() => title_fg,
                 _ => dim,
             };
+            let state = PartState {
+                hover: hot.is_some(),
+                current: on,
+                focus: cx.focused(),
+                ..PartState::default()
+            };
+            canvas.part(Part::Tab(bg), Rect::new(x, 0, w, 1), state);
             let text = style(fg, bg, on);
             let mut at = x + canvas.text(x, 0, " ", text);
             at += canvas.text(at, 0, &self.titles[index], text);
@@ -374,11 +393,13 @@ impl<A: App> Widget<A> for TabStrip {
                 } else if on || hot.is_some() {
                     dim
                 } else {
-                    theme.get(ThemeRole::Faint)
+                    canvas.raised_ink(theme.get(ThemeRole::Faint))
                 };
+                sign(canvas, Sign::Close, Rect::new(x + w - 2, 0, 2, 1), fg, bg, close_hot);
                 canvas.text(x + w - 2, 0, "× ", style(fg, bg, close_hot));
             }
-            if on {
+            // the graphical look has a bar of its own under it
+            if on && !canvas.has_shapes() {
                 canvas.style(x, 0, w, Style::UNDERLINE);
             }
         }
@@ -387,16 +408,27 @@ impl<A: App> Widget<A> for TabStrip {
             && let Some(x) = self.slot_x(slot)
         {
             let bar = if x == area.x { x } else { x - 1 };
-            if let Some(cell) = canvas.cell(bar.clamp(0, columns - 1), 0) {
+            let bar = bar.clamp(0, columns - 1);
+            let ink = theme.get(ThemeRole::Accent);
+            if let Some(ground) = canvas.cell(bar, 0).map(|cell| cell.bg) {
+                let part = Part::Strip { ink, ground, through: false };
+                canvas.part(part, Rect::new(bar, 0, 1, 1), PartState::default());
+            }
+            if let Some(cell) = canvas.cell(bar, 0) {
                 cell.set_ch('▎');
                 cell.fg = theme.get(ThemeRole::Accent);
             }
         }
         if area.overflow {
             let fg = if next < self.titles.len() { title_fg } else { dim };
-            canvas.text(area.x.saturating_add(area.w), 0, " ›", style(fg, strip, false));
+            let at = area.x.saturating_add(area.w);
+            let hot = self.hover_sign == Some(Spot::Forth);
+            sign(canvas, Sign::ChevronRight, Rect::new(at, 0, 2, 1), fg, strip, hot);
+            canvas.text(at, 0, " ›", style(fg, strip, false));
         }
         if self.addable {
+            let hot = self.hover_sign == Some(Spot::Add);
+            sign(canvas, Sign::Plus, Rect::new(columns - 3, 0, 3, 1), dim, strip, hot);
             canvas.text(columns - 3, 0, " + ", style(dim, strip, false));
         }
     }
@@ -449,12 +481,13 @@ impl<A: App> Widget<A> for TabStrip {
                 true
             }
             MouseKind::Motion => {
-                let hover = match self.at(x) {
-                    Spot::Tab { index, close } => Some((index, close)),
-                    _ => None,
+                let (hover, sign) = match self.at(x) {
+                    Spot::Tab { index, close } => (Some((index, close)), None),
+                    Spot::Empty => (None, None),
+                    sign => (None, Some(sign)),
                 };
-                if hover != self.hover {
-                    self.hover = hover;
+                if (hover, sign) != (self.hover, self.hover_sign) {
+                    (self.hover, self.hover_sign) = (hover, sign);
                     cx.ui.repaint();
                 }
                 false

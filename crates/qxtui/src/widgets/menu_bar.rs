@@ -2,7 +2,7 @@
 
 use std::any::Any;
 
-use crate::core::canvas::Canvas;
+use crate::core::canvas::{Canvas, Part, PartState, Sign};
 use crate::core::theme::ThemeRole;
 use crate::core::{
     App, BarAsk, ContextMenu, Cx, Flags, Id, MenuItem, Styled, Ui, View, Widget, WidgetId,
@@ -352,7 +352,14 @@ impl<A: App> MenuBar<A> {
                 (Some(off), Some(false)) => off,
                 _ => &button.icon,
             };
-            canvas.fill_rect(Rect::new(x, 0, BUTTON, 1), bg);
+            let at = Rect::new(x, 0, BUTTON, 1);
+            let state = PartState { hover: hot, disabled: !button.enabled, ..PartState::default() };
+            canvas.part(Part::Button { ground: bg, main: false }, at, state);
+            if let Some(sign) = Sign::of(icon) {
+                let part = Part::Mark { sign, ink: fg, ground: bg };
+                canvas.part(part, Rect::new(x + 1, 0, 1, 1), state);
+            }
+            canvas.fill_rect(at, bg);
             canvas.text(x + 1, 0, icon, TextStyle { fg, bg, bold: false });
             x += BUTTON;
         }
@@ -406,6 +413,7 @@ impl<A: App> Widget<A> for MenuBar<A> {
         let width = cx.rect().w;
         let bar = faint;
         let hover = Self::shade(canvas, bar, 0.12, ThemeRole::PanelBg);
+        canvas.part(Part::Bar(bar), canvas.bounds(), PartState::default());
         canvas.fill_rect(Rect::new(0, 0, width, cx.rect().h), bar);
         for (i, menu) in self.menus.iter().enumerate() {
             let (open, hot) = (self.open == Some(i), self.hover == Some(i));
@@ -423,6 +431,8 @@ impl<A: App> Widget<A> for MenuBar<A> {
             };
             let look = TextStyle { fg, bg, bold: open || menu.tag };
             let x = self.title_x(i);
+            let state = PartState { current: open || menu.tag, hover: hot, ..PartState::default() };
+            canvas.part(Part::Segment(bg), Rect::new(x, 0, Self::title_width(menu), 1), state);
             canvas.text(x, 0, " ", look);
             canvas.text(x.saturating_add(1), 0, &menu.title, look);
             canvas.text(x.saturating_add(Self::title_width(menu) - 1), 0, " ", look);
@@ -448,17 +458,25 @@ impl<A: App> Widget<A> for MenuBar<A> {
         } else {
             Self::shade(canvas, bar, 0.07, ThemeRole::Field)
         };
+        let state = PartState { hover: self.hover_search, ..PartState::default() };
+        canvas.part(Part::Search(bg), Rect::new(x, 0, w, 1), state);
         canvas.fill_rect(Rect::new(x, 0, w, 1), bg);
+        let glass = |canvas: &mut Canvas<'_>, x, ink| {
+            let part = Part::Mark { sign: Sign::Search, ink, ground: bg };
+            canvas.part(part, Rect::new(x, 0, 1, 1), PartState::default());
+        };
         let look = |fg| TextStyle { fg, bg, bold: false };
         if w < 10 {
             // too narrow for words: just the finder's icon
             let fg = if self.hover_search { title_fg } else { dim };
+            glass(canvas, x + (w - 1) / 2, fg);
             canvas.text(x + (w - 1) / 2, 0, "⌕", look(fg));
             return;
         }
         // " ⌕ " before the label, a space after
         let (head, tail) = ellipsized(label, w - 4);
         let at = x + (w - width::of_text(head) - width::of_text(tail) - 2) / 2;
+        glass(canvas, at, dim);
         canvas.text(at, 0, "⌕ ", look(dim));
         let fg = if self.hover_search { title_fg } else { text };
         let written = canvas.text(at + 2, 0, head, look(fg));

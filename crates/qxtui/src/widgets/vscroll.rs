@@ -4,10 +4,10 @@
 //! A press on the thumb holds it where it landed, one on the track beside it jumps there, and a
 //! drag moves the view one for one, by the pixel where the terminal says pixels.
 
-use crate::Color;
-use crate::core::canvas::Canvas;
+use crate::core::canvas::{Canvas, Part, PartState};
 use crate::core::theme::ScrollbarStyle;
 use crate::render::TextStyle;
+use crate::{Color, Rect};
 
 /// The rows a scrolling view and its content come to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +95,17 @@ impl Track {
     }
 }
 
+/// The scrollbar of the graphical look on a track `height` rows high, for a view that does not
+/// show everything. Its thumb is a row high at least.
+pub(crate) fn smooth(height: i32, view: Scroll, ground: Color, thumb: Color) -> Part {
+    let Scroll { offset, visible, total } = view;
+    let track = i64::from(height) * 16;
+    let long = (i64::from(visible) * track / i64::from(total.max(1))).clamp(16, track.max(16));
+    let room = i64::from(total.saturating_sub(visible)).max(1);
+    let from = (i64::from(offset) * (track - long) / room).clamp(0, (track - long).max(0));
+    Part::Scrollbar { ground, thumb, from: to_i32(from), to: to_i32(from + long) }
+}
+
 /// The braille cell with the quarter rows `from` to `to` set, both sides.
 pub(crate) fn braille_band(from: i32, to: i32) -> char {
     const ROWS: [u32; 4] = [0x09, 0x12, 0x24, 0xc0];
@@ -113,7 +124,9 @@ fn put(canvas: &mut Canvas<'_>, x: i32, y: i32, glyph: char, fg: Color, bg: Colo
 }
 
 /// Draws the scrollbar at column `x` as `style` has it: the thumb in `thumb`, the rest of the
-/// track in `track`. Nothing when everything fits.
+/// track in `track`. Nothing when everything fits. `state` is the pointer's on the bar, which
+/// only the graphical look shows.
+#[allow(clippy::too_many_arguments)]
 pub fn draw(
     canvas: &mut Canvas<'_>,
     x: i32,
@@ -122,6 +135,7 @@ pub fn draw(
     thumb: Color,
     track: Color,
     style: ScrollbarStyle,
+    state: PartState,
 ) {
     let Scroll { offset, visible, total } = view;
     if total <= visible || bar.height <= 0 || visible <= 0 {
@@ -130,6 +144,15 @@ pub fn draw(
     // rows off the canvas cost nothing, however long the track
     let bottom = bar.top.saturating_add(bar.height);
     let shown = bar.top.max(0)..bottom.min(canvas.height());
+    let (ground, thumb_ground) = match style {
+        ScrollbarStyle::Braille => (Color::DEFAULT, Color::DEFAULT),
+        ScrollbarStyle::Solid => (track, thumb),
+    };
+    canvas.part(
+        smooth(bar.height, view, ground, thumb_ground),
+        Rect::new(x, bar.top, 1, bar.height),
+        state,
+    );
     match style {
         ScrollbarStyle::Braille => {
             for y in shown.clone() {

@@ -124,21 +124,23 @@ impl Color {
     }
 
     /// This colour taken `by` 255ths of the way to a light one of its own hue, or to a dark one
-    /// where it is light: a grey stays grey, and a bluish black doesn't turn grey (RGB only).
+    /// where it is light: a grey stays grey, and a bluish black doesn't turn grey. A palette
+    /// colour gives the 24-bit one that many steps off it, the default stays what it is.
     pub fn lifted(self, by: u8) -> Color {
-        if !self.is_rgb() {
+        if self.is_default() || by == 0 {
             return self;
         }
-        let far = match (self.luma() < 128, self.r().max(self.g()).max(self.b())) {
+        let from = self.to_rgb();
+        let far = match (from.luma() < 128, from.r().max(from.g()).max(from.b())) {
             (true, 0) => Color::rgb(255, 255, 255),
             (true, top) => {
                 let full = |c: u8| (u16::from(c) * 255 / u16::from(top)) as u8;
-                let pure = Color::rgb(full(self.r()), full(self.g()), full(self.b()));
+                let pure = Color::rgb(full(from.r()), full(from.g()), full(from.b()));
                 pure.mix(Color::rgb(255, 255, 255), 0.35)
             }
-            (false, _) => self.mix(Color::rgb(0, 0, 0), 0.8),
+            (false, _) => from.mix(Color::rgb(0, 0, 0), 0.8),
         };
-        self.mix(far, f32::from(by) / 255.0)
+        from.mix(far, f32::from(by) / 255.0)
     }
 
     /// Perceived brightness, 0..=255 (RGB colours only).
@@ -185,8 +187,12 @@ mod tests {
             assert!(near.r() == near.g() && near.g() == near.b(), "{near:?}");
             assert_eq!(near.r() > grey, grey < 128, "{near:?}");
         }
-        for unseen in [Color::DEFAULT, Color::palette(7)] {
-            assert_eq!(unseen.lifted(200), unseen);
+        assert_eq!(Color::DEFAULT.lifted(200), Color::DEFAULT);
+        for index in [0, 7, 16, 233, 255] {
+            let entry = Color::palette(index);
+            assert_eq!(entry.lifted(0), entry);
+            assert_eq!(entry.lifted(20), entry.to_rgb().lifted(20));
+            assert_ne!(entry.lifted(20), entry.to_rgb());
         }
     }
 }

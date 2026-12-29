@@ -170,6 +170,18 @@ pub fn columns(hint: &str, style: KeyHintStyle) -> i32 {
     }
 }
 
+/// Hands `each` the columns of every cap, as [`draw`] places them: the first, from the
+/// shortcut's own, and how many.
+pub fn places(hint: &str, mut each: impl FnMut(i32, i32)) {
+    let mut taken = 0_i32;
+    caps(hint, &mut String::new(), |i, cap| {
+        let columns = width::of_text(cap);
+        taken = taken.saturating_add(i32::from(i > 0));
+        each(taken, columns);
+        taken = taken.saturating_add(columns);
+    });
+}
+
 /// Draws the shortcut from column `x`, as written or as a cap a step (Ctrl+K, then P); answers
 /// its width.
 pub fn draw(
@@ -244,6 +256,22 @@ mod tests {
         assert_eq!(columns("Ctrl+P", KeyHintStyle::Text), 6);
         assert_eq!(columns("ctrl+p", KeyHintStyle::Caps), 8);
         assert_eq!(columns("ctrl+k ctrl+p", KeyHintStyle::Caps), 8 + 1 + 8);
+    }
+
+    #[test]
+    fn caps_are_placed_where_they_are_drawn() {
+        let cap = Color::rgb(1, 2, 3);
+        let colors = HintColors { cap_bg: cap, ..HintColors::default() };
+        for hint in ["ctrl+p", "ctrl+k ctrl+left", "g G", "space c l", "日 x", ""] {
+            let mut buf = CellBuffer::new(40, 1);
+            draw(&mut buf, Rect::new(0, 0, 40, 1), 0, 0, hint, KeyHintStyle::Caps, colors);
+            let mut placed = [false; 40];
+            places(hint, |from, columns| {
+                (from..from + columns).for_each(|x| placed[x as usize] = true);
+            });
+            let drawn: Vec<bool> = buf.cells().iter().map(|cell| cell.bg == cap).collect();
+            assert_eq!(drawn, placed, "{hint}");
+        }
     }
 
     #[test]

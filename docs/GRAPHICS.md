@@ -25,21 +25,31 @@ Pictures: `gui-work.png` and `gui-popups.png` (today, the softer look, the chose
 
 Whole cells, one layout, the same keys, mouse and text. A shape changes how cells look, never where
 a widget is, what hits it, or what can be selected. No pixel coordinates, no text sizes, no motion
-between cells. One colour of text may differ: on a solid fill too dark for the text look's black it
-is white where shapes are drawn (`Canvas::ink_on`). This is decided. Hover counts at once in both looks; only its fading out (§5.1) is
+between cells. Some colours and marks of cells may differ, where a shape says the same thing better:
+
+- On a solid fill too dark for the text look's black, text is white (`Canvas::ink_on`).
+- The current row of a list is the accent's text on a raised row in every theme, also in one whose
+  text look fills it with the accent (`Canvas::row_colors`): one look for the current row
+  everywhere.
+- A tree's rows: the focused one is marked by its rim, the one a drag would drop on by a rim too,
+  and picked ones by a faint ground.
+- Quiet text on a pop-up keeps its colour unless it would stand out less on the raised ground than
+  on the text look's; then it is the theme's dim (`Canvas::raised_ink`).
+- The selected tab has no underline of cells: the tab's own accent line stands there.
+
+This is decided. Hover counts at once in both looks; only its fading out (§5.1) is
 the graphical look's own.
 
 **The test** (`both_looks`, in qxtui, headless): one script of keys, mouse, pastes and resizes is
 run on two apps, shapes off and on. After every step: the cell buffers are equal once bits 26 and
 27 of the second plane (§6) are masked off (and a cell's bit 31 with them where nothing else is
-left in that plane), but for two exceptions. The colours of one row of a focused tree: a solid bar
-in the text look, it is marked by a rim in the graphical one, so its cells are painted as what lies
-behind the tree. And the cells a drawn pop-up shadow reaches, which the text look shades (§5):
-there only the characters are equal, a half block of the cell shadow aside. Some of the scripts run
-with cell shadows on. After every step, too: cursor and focused widget are equal; every widget has
-the same rect; a hit at every cell finds the same widget; the same messages came out. It runs over
-the demo and over one screen with every widget, as `every_way` does for pictures. Parity with C#
-is untouched: shapes are off there.
+left in that plane), what the list above allows aside: there the characters are equal and only the
+colours or the underline named may differ. The same goes for the cells a drawn pop-up shadow
+reaches, which the text look shades (§5), a half block of the cell shadow aside; some of the
+scripts run with cell shadows on. After every step, too: cursor and focused widget are equal; every
+widget has the same rect; a hit at every cell finds the same widget; the same messages came out. It
+runs over the demo and over one screen with every widget, as `every_way` does for pictures. Parity
+with C# is untouched: shapes are off there.
 
 ## 1. Who makes the pixels: the window, from a list of shapes
 
@@ -90,10 +100,11 @@ A widget draws nothing of the graphical look itself. It names a **part**, where 
 (`canvas.part(part, rect, state)`), and paints its cells as now; where shapes are off the call does
 nothing. How a part becomes shapes, cell marks and fades, with the theme's `ShapeLook`, is decided in
 one module (`core/canvas/parts.rs`), so an app's own widgets get the look by the same call. The
-parts: surface, pop-up, title bar, control, field, row, line, grip, thumb, sign (chevrons, check,
-radio, switch), badge. `canvas.shape` stays for a shape of an app's own. The cells themselves stay
+parts: surface, pop-up, title bar, button, control, field, search, row, line, grip, scrollbar,
+sign (chevrons, check, radio, switch, close, plus, search), badge, count, chip, cap (a key), bar,
+tab, strip, disc, spin. `canvas.shape` stays for a shape of an app's own. The cells themselves stay
 exactly what the TUI would show, characters and colours included, but for a pop-up's shadow and
-the white text on dark fills (§0).
+what §0 lists.
 
 The shapes are plain: box, shadow, line, ground and **stroke** (two ends, a width, round ends). A
 tick or a chevron is two strokes, a grip's dot one. The terminal knows shapes only, no widgets.
@@ -137,18 +148,21 @@ What each widget and drawn element names. "Now" is what this step draws; "rest" 
 | tree rows | row | bg | current raised, hover fills and fades out | now |
 | tree chevrons | sign | bg, ch | | now |
 | an app's clickable, focusable widget with one ground | control | bg | hover, focus | now |
-| tree's marked-row bar and detail pill | row's strip, badge | bg, ch | | rest |
-| scrollbar | thumb in a track | bg, ch | hover | rest |
-| menu bar titles and icons | row, control, sign | bg, ch | hover, open | rest |
-| tab strip | control (current tab), line, sign (×) | bg, ch | current, hover | rest |
-| modal and its chips, prompt | control, badge (the pop-up is there already) | bg | focus, pressed | rest |
-| picker, finder, suggestion list | field, row, line | bg | current, hover | rest |
-| settings | row, field, control, sign (check, radio, switch, chevrons) | bg, ch | current, disabled | rest |
-| key guide, key caps | badge | bg | | rest |
-| toast, hint, tooltip | pop-up, row's strip in the role's colour | bg, ch | | rest |
-| drag hint, drop mark, scroll hints, focus marks | row, sign | bg, ch | | rest |
+| tree's marked-row bar, detail and drop row | strip, count, row | bg, ch | current, picked, dropped on | now |
+| scrollbar, everywhere | scrollbar: a round thumb in a round track, to a sixteenth of a row | bg, ch | hover | now |
+| menu bar titles, badge and icons | bar, button, disc, sign, search | bg, ch | hover, open | now |
+| tab strip | bar, tab (the current one raised, the accent under it), sign (×, +), disc behind them | bg, ch | current, hover | now |
+| modal's chips and close, Settings' buttons | button, the main one filled with the accent; row (close) | bg | main, hover, pressed, focus, disabled; Settings acts on the press itself, so its buttons are never held | now |
+| prompt | field (the pop-up is there already) | bg | focus | now |
+| picker, finder, suggestion list | field, row, line, spin | bg | current, hover | now |
+| settings | row (a setting is a card), field (search, lists), trough and segment (choice, stepper), thumb, sign (switch, chevrons), line | bg, ch | current, hover, disabled | now |
+| key guide, key caps in menus | cap | bg | | now |
+| toast, hint, tooltip | pop-up; a toast's strip and a disc behind its sign in the role's colour | bg, ch | | now |
+| what is dragged | pop-up with its strip, chips for the count and what a drop would do | bg, ch | folds away | now |
+| scroll hints | sign | bg, ch | | now |
 | selection, caret | none: hyq paints them over the shapes | - | | |
-| spinner, label, braille graphs, pictures, plain text | none: text only | - | | |
+| spinner | spin: a ring of dots, drawn anew at each of its steps | bg, ch | turns; still with motion off | now |
+| label, braille graphs, pictures, plain text | none: text only | - | | |
 
 A menu bar's icons are characters the app gives. `‹ › ▴ ▾ + ⌕` can be drawn from strokes and a
 box; every other one (`▣ ◫ ⚙ ♪` and whatever else) stays its character.
@@ -185,7 +199,8 @@ the box and a row above and below (hyq cuts it there), are bg-marked and have th
 list as above, and the shadow is drawn over them and over lower shapes. Text under it keeps its
 colour. On a default ground the graphical shadow shows where the TUI's can't. A pop-up casts it
 also where the theme has cell shadows off; a theme takes it away with a `shadow_strength` of 0,
-and then the cells are shaded as in the TUI.
+and then the cells are shaded as in the TUI. The list under a field casts none on the field: there the
+shadow is that of a smaller box, whose blur ends before it.
 
 **One case through.** A text field with a selection, in a modal, over a panel of ground P, the
 modal's shadow across a button (fill B) on that panel. M and F are the modal's and field's grounds, S
@@ -249,6 +264,7 @@ met), and hyq's time for a one-cell change still about 0.9 ms (PICTURES.md §7).
 
 Entering shows the hover look at once. Leaving fades it over about 100 ms (`ShapeLook`, 0: none).
 The window runs the fade; the app sends one frame and then does nothing.
+An app that turns animation off (`OverlaySettings::animate`) sends `fade` 0.
 
 **The message** is that frame's record for the shape: its new colour and `fade` in milliseconds,
 "go to this in this time". It is not a message of its own, so that it arrives with the cells and

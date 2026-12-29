@@ -1,7 +1,8 @@
 //! One script of keys, the pointer, pastes and resizes, run on two apps, one laying shapes and
 //! one not. The graphical look may change what a terminal shows behind and between the cells,
-//! and nothing else: but for a focused tree's row, which a rim marks there instead of a solid
-//! bar of the accent; and for the cells a drawn shadow reaches, which the other look shades.
+//! and nothing else, but for three: the row of a focused tree or of a field's suggestions has a
+//! rim there instead of being a solid bar of the accent; the selected tab is not underlined, it
+//! has a bar of its own; and the cells a drawn shadow reaches are not shaded.
 
 use std::fmt::Debug;
 
@@ -9,10 +10,14 @@ use super::orders::Rng;
 use super::*;
 use crate::core::canvas::{Part, PartState, Sign};
 use crate::core::theme::{Theme, ThemeRole};
-use crate::core::{ContextMenu, MenuItem};
-use crate::render::{GROUND, Kind, Shape};
+use crate::core::ui::Clock;
+use crate::core::{ContextMenu, MenuItem, Toast};
+use crate::render::{CHARACTER, GROUND, Kind, Shape, Style};
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
-use crate::widgets::{Modal, Panel, PanelEvent, Split, TabStrip, TextField, TreeItem, TreeView};
+use crate::widgets::{
+    BarButton, Divider, KeyEntry, KeyGuide, Menu, MenuBar, Modal, Panel, PanelEvent, Picker,
+    Prompt, Spinner, Split, TabStrip, TextField, TreeItem, TreeView,
+};
 use crate::{Color, Point, Rect, Size};
 
 #[derive(Default)]
@@ -30,6 +35,9 @@ fn say<E: Debug>(event: E) -> Option<String> {
     Some(format!("{event:?}"))
 }
 
+/// A cell's character and what else it holds in its place.
+type Held = (char, u16, bool, Option<(u32, u32)>);
+
 struct Side {
     ui: Ui<Heard>,
     app: Heard,
@@ -41,20 +49,39 @@ impl Side {
     fn new(shaped: bool) -> Self {
         let mut ui = Ui::<Heard>::new(60, 18);
         ui.shapes.assumed = shaped;
+        // a spinner stands still and a toast stays
+        ui.set_clock(Clock::Virtual(Duration::ZERO));
         let root = ui.root(Container::column());
-        let tabs = ui.add(root, TabStrip::new(["one", "two", "three"]));
+        let row = |name: &str| MenuItem {
+            hint: Some("ctrl+k".into()),
+            ..MenuItem::new(name, name.to_string())
+        };
+        let sub = move || vec![row("new"), MenuItem::sub("more", vec![row("deep")]), row("old")];
+        let mut bar = MenuBar::new(["file", "edit"].map(|t| Menu::new(t, move |_: &Heard| sub())));
+        bar.search = Some("find".to_string());
+        bar.trailing = vec![BarButton::new("◧"), BarButton::new("›")];
+        let bar = ui.add(root, bar);
+        let mut tabs = TabStrip::new(["one", "two", "three", "a longer one", "and one more"]);
+        (tabs.closable, tabs.addable, tabs.movable, tabs.focusable) = (true, true, true, true);
+        let tabs = ui.add(root, tabs);
         let split = ui.add(root, Split::new(0.4).grow(1.0));
         let panel = ui.add(split, Panel::collapsible(Panel::new("notes")));
         let leaf = |name: &str| TreeItem::new(name.to_string(), name);
         let tree = leaf("root").child(leaf("a").child(leaf("x"))).child(leaf("b")).child(leaf("c"));
         let tree = ui.add(panel, TreeView::new(tree).without_root().grow(1.0));
         let right = ui.add(split, Container::column());
-        let field = ui.add(right, TextField::new());
+        let words = |_: &Heard, text: &str| {
+            let all = ["aa", "ab", "aé", "ba"].iter();
+            all.filter(|w| !text.is_empty() && w.contains(text)).map(|&w| w.into()).collect()
+        };
+        let field = ui.add(right, TextField::new().suggest(words));
+        ui.add(right, Divider::new(20));
+        ui.add(right, Spinner::new(12));
         let label = ui.add(right, Label::new("some plain text"));
         ui.on(panel, say::<PanelEvent>);
         ui.focus(tree);
         let ids = vec![tabs.into(), split.into(), panel.into(), tree.into(), field.into()];
-        let ids = [ids, vec![right.into(), label.into()]].concat();
+        let ids = [ids, vec![right.into(), label.into(), bar.into()]].concat();
         Self { ui, app: Heard::default(), ids, out: Vec::new() }
     }
 
@@ -66,7 +93,7 @@ impl Side {
 
     /// Every cell and its underline, but not that the buffer keeps something about it, which
     /// the shapes' marks alone may be.
-    fn cells(&self) -> Vec<(impl PartialEq + use<>, Color, Color, impl PartialEq + use<>)> {
+    fn cells(&self) -> Vec<(Held, Color, Color, (Style, Color))> {
         let screen = self.ui.screen();
         let cell = |x, y| {
             let c = screen.get(x, y).unwrap();
@@ -110,14 +137,14 @@ impl Side {
         cells.map(looks).collect()
     }
 
-    /// Whether two looks' cells are the same, one row of the tree's colours aside: the focused
-    /// one is a solid bar in the one and what lies behind the tree in the other. Where a shadow
-    /// is drawn, only the characters have to be, but for the half blocks of a cell shadow.
+    /// Whether two looks' cells are the same but for what the top of this file names. Where a
+    /// shadow is drawn, only the characters have to be, but for the half blocks of a cell shadow.
     fn same(&self, shaped_side: &Side) -> bool {
-        let tree = self.ui.rect(self.ids[3]);
+        let accent = self.ui.theme().accent;
+        let [tabs, tree, right] = [0, 3, 5].map(|at| self.ui.rect(self.ids[at]));
         let width = self.ui.screen().width() as usize;
         let (plain, shaped) = (self.cells(), shaped_side.cells());
-        let mut rimmed = None;
+        let mut solid = Vec::new();
         let drawn = |s: &&Shape| s.kind == Kind::Shadow && s.fill.is_default();
         let shadows: Vec<Rect> =
             shaped_side.ui.screen().shapes().iter().filter(drawn).map(Shape::spread).collect();
@@ -127,9 +154,26 @@ impl Side {
                 let at = |side: &Side| side.ui.screen().get(x, y).unwrap().ch();
                 return a.0 == b.0 || at(shaped_side) == ' ' && matches!(at(self), '▀' | '▌' | '▘');
             }
-            let coloured =
-                (a.1, a.2) == (b.1, b.2) || tree.contains(x, y) && *rimmed.get_or_insert(y) == y;
-            a.0 == b.0 && a.3 == b.3 && coloured
+            // the colour of a blank shows in its underline alone
+            let lost = a.3.0 != b.3.0 && a.0.0 == ' ';
+            let mut coloured = (a.1 == b.1 || lost) && a.2 == b.2;
+            // below a pop-up the bar is dimmed, and is known by its place
+            let bar = a.2 == accent || tree.contains(x, y) || right.contains(x, y);
+            if !coloured && bar && !a.2.is_default() {
+                if !solid.contains(&y) {
+                    solid.push(y);
+                }
+                coloured = solid.len() <= 2;
+            }
+            let lined = |style: Style| match tabs.contains(x, y) {
+                true => style.bits() & !Style::UNDERLINE.bits(),
+                false => style.bits(),
+            };
+            let like = a.0 == b.0 && (lined(a.3.0), a.3.1) == (b.3.0.bits(), b.3.1) && coloured;
+            if !like {
+                eprintln!("({x}, {y}): {a:?}, with shapes {b:?}, accent rows {solid:?}");
+            }
+            like
         });
         like && plain.len() == shaped.len()
     }
@@ -154,13 +198,17 @@ enum Step {
     Resize(i32, i32),
     Menu(i32, i32),
     Modal,
+    Picker,
+    Prompt,
+    Guide,
+    Toast,
 }
 
 fn step(rng: &mut Rng, size: Size) -> Step {
     let keys = [Key::Up, Key::Down, Key::Left, Key::Right, Key::Enter, Key::Escape, Key::Tab];
     let mut at = |most: i32| rng.below(most as u64 + 2) as i32 - 1;
     let (x, y) = (at(size.w), at(size.h));
-    match rng.below(20) {
+    match rng.below(24) {
         0..=4 => Step::Key(KeyEvent::of(keys[rng.below(keys.len() as u64) as usize])),
         5 => {
             let mut key = KeyEvent::of(Key::Char);
@@ -175,6 +223,10 @@ fn step(rng: &mut Rng, size: Size) -> Step {
         16 => Step::Resize(rng.below(70) as i32 + 1, rng.below(22) as i32 + 1),
         17 => Step::Menu(x, y),
         18 => Step::Modal,
+        19 => Step::Picker,
+        20 => Step::Prompt,
+        21 => Step::Guide,
+        22 => Step::Toast,
         _ => Step::Mouse(MouseKind::Press, 2, x, y),
     }
 }
@@ -199,84 +251,119 @@ fn take(side: &mut Side, step: &Step) {
         Step::Modal => {
             ui.open(Modal::new("sure?"));
         }
+        Step::Picker => {
+            let names = (0..30).map(|n| format!("name {n}")).collect();
+            let found = |_: &str, all: &[String], shown: &mut Vec<u32>| {
+                shown.extend(0..all.len() as u32);
+            };
+            ui.open(Picker::new("pick", names).search(found));
+        }
+        Step::Prompt => {
+            ui.open(Prompt::new("name", "a name"));
+        }
+        Step::Guide => {
+            let entry = |key: &str| KeyEntry {
+                key: key.to_string(),
+                label: format!("does {key}"),
+                group: false,
+            };
+            ui.open(KeyGuide::new("space", ["a", "ctrl+b", "c"].map(entry).to_vec()));
+        }
+        Step::Toast => ui.toast(Toast { text: "it is done".to_string(), ..Toast::default() }),
     }
     side.turn();
 }
 
+/// One script; answers how many shapes there were, how many messages, and how often what was
+/// kept was compared with a fresh paint.
+fn play(seed: u64) -> [usize; 3] {
+    let (mut shapes, mut compared) = (0, 0);
+    let mut rng = Rng(seed);
+    let (mut plain, mut shaped) = (Side::new(false), Side::new(true));
+    // a third of them with a theme that paints its ground, a third on a terminal that has
+    // said what its own looks like
+    match seed % 3 {
+        1 => {
+            for side in [&mut plain, &mut shaped] {
+                let mut theme = Theme::very_vague();
+                theme.panel_bg = Color::rgb(30, 40, 50);
+                side.ui.set_theme(theme);
+                side.ui.set_ground(Some(ThemeRole::PanelBg));
+            }
+        }
+        2 => shaped.ui.set_terminal_ground(Color::rgb(20, 20, 30)),
+        _ => {}
+    }
+    if seed % 5 < 2 {
+        for side in [&mut plain, &mut shaped] {
+            let mut settings = side.ui.overlay_settings();
+            settings.shadows = true;
+            side.ui.set_overlay_settings(settings);
+        }
+    }
+    plain.turn();
+    shaped.turn();
+    let mut pointer = None;
+    for at in 0..60 {
+        let next = step(&mut rng, Size::new(plain.ui.screen().width(), plain.ui.screen().height()));
+        if let Step::Mouse(_, _, x, y) = next {
+            pointer = Some((x, y));
+        }
+        take(&mut plain, &next);
+        take(&mut shaped, &next);
+        let here = format!("seed {seed}, step {at}: {next:?}");
+        assert!(plain.same(&shaped), "cells, {here}");
+        assert_eq!(plain.ui.focused().is_some(), shaped.ui.focused().is_some(), "{here}");
+        let order = |side: &Side| side.ids.iter().position(|&id| side.ui.focused() == Some(id));
+        assert_eq!(order(&plain), order(&shaped), "focus, {here}");
+        assert_eq!(plain.rects(), shaped.rects(), "rects, {here}");
+        assert_eq!(plain.ui.renderer.caret, shaped.ui.renderer.caret, "caret, {here}");
+        assert_eq!(plain.app.0, shaped.app.0, "messages, {here}");
+        let of = |side: &mut Side| {
+            let ids = side.ids.clone();
+            side.hits()
+                .into_iter()
+                .map(|hit| hit.map(|h| ids.iter().position(|&i| i == h)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of(&mut plain), of(&mut shaped), "hits, {here}");
+        assert!(plain.ui.screen().shapes().is_empty(), "{here}");
+        shapes += shaped.ui.screen().shapes().len();
+        // not at every step, so that what a partial repaint leaves behind has time to show
+        if rng.one_in(4) {
+            // a button let go where the pointer was never seen to move leaves a widget with
+            // the light where it was; the turn is also one more for a layout to come to rest
+            let (x, y) = pointer.unwrap_or((-1, -1));
+            let seen_there = Step::Mouse(MouseKind::Motion, 3, x, y);
+            take(&mut plain, &seen_there);
+            take(&mut shaped, &seen_there);
+            let kept = shaped.laid();
+            // the text look too may keep what a fresh paint would not: nothing to
+            // compare with then
+            let was = plain.text();
+            plain.ui.invalidate_all();
+            plain.turn();
+            shaped.paint_afresh();
+            if was == plain.text() {
+                let fresh = shaped.laid();
+                let odd = kept.0.iter().zip(&fresh.0).find(|(a, b)| a != b);
+                assert!(kept.0 == fresh.0, "list, {here}: {odd:x?}");
+                assert!(kept.1 == fresh.1, "marks, {here}");
+                compared += 1;
+            }
+        }
+    }
+    [shapes, shaped.app.0.len(), compared]
+}
+
 #[test]
 fn both_looks_show_and_do_the_same() {
-    let (mut shapes, mut seen, mut compared) = (0, 0, 0);
+    let mut all = [0; 3];
     for seed in 0..150 {
-        let mut rng = Rng(seed);
-        let (mut plain, mut shaped) = (Side::new(false), Side::new(true));
-        // a third of them with a theme that paints its ground, a third on a terminal that has
-        // said what its own looks like
-        match seed % 3 {
-            1 => {
-                for side in [&mut plain, &mut shaped] {
-                    let mut theme = Theme::very_vague();
-                    theme.panel_bg = Color::rgb(30, 40, 50);
-                    side.ui.set_theme(theme);
-                    side.ui.set_ground(Some(ThemeRole::PanelBg));
-                }
-            }
-            2 => shaped.ui.set_terminal_ground(Color::rgb(20, 20, 30)),
-            _ => {}
-        }
-        if seed % 5 < 2 {
-            for side in [&mut plain, &mut shaped] {
-                let mut settings = side.ui.overlay_settings();
-                settings.shadows = true;
-                side.ui.set_overlay_settings(settings);
-            }
-        }
-        plain.turn();
-        shaped.turn();
-        for at in 0..60 {
-            let next =
-                step(&mut rng, Size::new(plain.ui.screen().width(), plain.ui.screen().height()));
-            take(&mut plain, &next);
-            take(&mut shaped, &next);
-            let here = format!("seed {seed}, step {at}: {next:?}");
-            assert!(plain.same(&shaped), "cells, {here}");
-            assert_eq!(plain.ui.focused().is_some(), shaped.ui.focused().is_some(), "{here}");
-            let order = |side: &Side| side.ids.iter().position(|&id| side.ui.focused() == Some(id));
-            assert_eq!(order(&plain), order(&shaped), "focus, {here}");
-            assert_eq!(plain.rects(), shaped.rects(), "rects, {here}");
-            assert_eq!(plain.ui.renderer.caret, shaped.ui.renderer.caret, "caret, {here}");
-            assert_eq!(plain.app.0, shaped.app.0, "messages, {here}");
-            let of = |side: &mut Side| {
-                let ids = side.ids.clone();
-                side.hits()
-                    .into_iter()
-                    .map(|hit| hit.map(|h| ids.iter().position(|&i| i == h)))
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(of(&mut plain), of(&mut shaped), "hits, {here}");
-            assert!(plain.ui.screen().shapes().is_empty(), "{here}");
-            shapes += shaped.ui.screen().shapes().len();
-            // not at every step, so that what a partial repaint leaves behind has time to show
-            if rng.one_in(4) {
-                // a layout may take one turn more to come to rest
-                plain.turn();
-                shaped.turn();
-                let kept = shaped.laid();
-                // the text look too may keep what a fresh paint would not: nothing to
-                // compare with then
-                let was = plain.text();
-                plain.ui.invalidate_all();
-                plain.turn();
-                shaped.paint_afresh();
-                if was == plain.text() {
-                    let fresh = shaped.laid();
-                    assert_eq!(kept.0, fresh.0, "list, {here}");
-                    assert!(kept.1 == fresh.1, "marks, {here}");
-                    compared += 1;
-                }
-            }
-        }
-        seen += shaped.app.0.len();
+        let counts = play(seed);
+        all = std::array::from_fn(|at| all[at] + counts[at]);
     }
+    let [shapes, seen, compared] = all;
     // the script reaches what it is there to reach
     assert!(
         shapes > 50_000 && seen > 20 && compared > 500,
@@ -422,24 +509,101 @@ fn a_disabled_sign_and_its_box_go_dim() {
     assert_ne!(boxed.line, accent);
 }
 
+/// A button with rounded ends, and under it the strips of a picked row and of a current one.
+struct Rounded;
+
+impl Widget<Heard> for Rounded {
+    type Event = ();
+
+    fn paint(&mut self, cx: &View<'_, Heard>, canvas: &mut Canvas<'_>) {
+        let theme = cx.theme();
+        let (cap, accent) = (theme.get(ThemeRole::Faint), theme.get(ThemeRole::Accent));
+        let ink = |fg| TextStyle { fg, ..TextStyle::default() };
+        let part = Part::Button { ground: cap, main: false };
+        canvas.part(part, Rect::new(0, 0, 6, 1), PartState::default());
+        canvas.text(0, 0, "▐", ink(cap));
+        canvas.text(1, 0, " go ", TextStyle { bg: cap, ..TextStyle::default() });
+        canvas.text(5, 0, "▌", ink(cap));
+        let strip = Part::Strip { ink: accent, ground: Color::DEFAULT, through: false };
+        canvas.part(strip, Rect::new(0, 1, 1, 1), PartState::default());
+        canvas.text(0, 1, "▌", ink(accent));
+        let current = PartState { current: true, ..PartState::default() };
+        canvas.part(Part::Row(Color::DEFAULT), Rect::new(0, 2, 6, 1), current);
+        canvas.text(0, 2, "▌", ink(accent));
+    }
+}
+
+/// Half blocks take the ink of what is dimmed. What stands for them has to follow, or they are
+/// painted over the round end and the strip that are drawn there.
+#[test]
+fn half_blocks_stay_with_their_parts_when_dimmed() {
+    for theme in [Theme::very_vague(), Theme::NIGHT] {
+        for disabled in [false, true] {
+            let mut ui = Ui::<Heard>::new(40, 12);
+            ui.shapes.assumed = true;
+            ui.set_theme(theme.clone());
+            let root = ui.root(Container::column());
+            let rounded = ui.add(root, Rounded);
+            ui.style_mut(rounded).unwrap().height = Some(3);
+            let mut side = Side { ui, app: Heard::default(), ids: Vec::new(), out: Vec::new() };
+            side.turn();
+            let at = side.ui.rect(rounded);
+            let blocks = [(0, 0), (5, 0), (0, 1), (0, 2)].map(|(x, y)| (at.x + x, at.y + y));
+            let look = |side: &Side| {
+                let screen = side.ui.screen();
+                blocks.map(|(x, y)| (screen.get(x, y).unwrap().fg, screen.mark(x, y)))
+            };
+            let before = look(&side);
+            assert_eq!(before.map(|(_, mark)| mark), [GROUND | CHARACTER; 4]);
+            if disabled {
+                side.ui.set_enabled(rounded, false);
+            } else {
+                let mut modal = Modal::new("sure?");
+                modal.force_width = Some(10);
+                side.ui.open(modal);
+            }
+            side.turn();
+            let after = look(&side);
+            assert!(before.iter().zip(after).all(|(b, a)| b.0 != a.0), "not dimmed: {after:?}");
+            let marks = after.map(|(_, mark)| mark);
+            assert_eq!(marks, [GROUND | CHARACTER; 4], "painted over, disabled {disabled}");
+        }
+    }
+}
+
+/// A switch turned off.
+struct Switched;
+
+impl Widget<Heard> for Switched {
+    type Event = ();
+
+    fn paint(&mut self, cx: &View<'_, Heard>, canvas: &mut Canvas<'_>) {
+        let ink = cx.theme().get(ThemeRole::Text);
+        let part = Part::Mark { sign: Sign::Switch(false), ink, ground: Color::DEFAULT };
+        canvas.part(part, Rect::new(0, 0, 5, 1), PartState::default());
+    }
+}
+
 /// On a terminal that has said its ground, a theme without one has its edges off that: a
 /// disabled control keeps them, and a rule in the accent does not stay bright.
 #[test]
 fn a_disabled_control_keeps_the_rim_the_terminals_ground_gives_it() {
-    let rim = |enabled: bool| {
+    let rim = |enabled: bool, switch: bool| {
         let mut ui = Ui::<Heard>::new(20, 6);
         ui.shapes.assumed = true;
         ui.set_terminal_ground(Color::rgb(20, 20, 30));
         let root = ui.root(Container::column());
-        let pressed = ui.add(root, Pressed);
-        ui.style_mut(pressed).unwrap().height = Some(1);
-        ui.set_enabled(pressed, enabled);
+        let control: WidgetId =
+            if switch { ui.add(root, Switched).into() } else { ui.add(root, Pressed).into() };
+        ui.style_mut(control).unwrap().height = Some(1);
+        ui.set_enabled(control, enabled);
         let mut side = Side { ui, app: Heard::default(), ids: Vec::new(), out: Vec::new() };
         side.turn();
         let shapes = side.ui.screen().shapes();
         shapes.iter().find(|s| s.kind == Kind::Box).expect("a box").line
     };
-    assert_eq!(rim(false), rim(true));
+    assert_eq!(rim(false, false), rim(true, false));
+    assert_eq!(rim(false, true), rim(true, true));
 }
 
 /// A rule an app draws in the accent.

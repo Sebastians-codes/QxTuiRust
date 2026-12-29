@@ -17,7 +17,7 @@ use crate::terminal::pictures::tests::far::{Cards, Far, Fault, Manner, Zemes};
 use crate::terminal::pictures::tests::glass::Counts;
 use crate::terminal::{HeadlessHandle, HeadlessTerminal};
 use crate::testing::ScreenCell;
-use crate::widgets::{TreeItem, TreeView};
+use crate::widgets::{Modal, Setting, SettingsSection, SettingsView, TreeItem, TreeView};
 use crate::{Color, Point};
 
 mod steps;
@@ -665,8 +665,9 @@ fn a_pop_up_lies_on_a_shadow_and_a_box_over_the_page_and_leaves_with_them() {
     let screen = play.ui.overlays.shown().expect("composed");
     let kinds: Vec<Kind> = screen.shapes().iter().map(|shape| shape.kind).collect();
     // the button under it, the menu with its shadow, though the cells have none, and the
-    // menu's current row: raised, with its strip
-    let menu_shapes = [Kind::Shadow, Kind::Box, Kind::Shadow, Kind::Box, Kind::Box];
+    // menu's rows, the current one raised with its strip and the other there to fade in
+    let row = [Kind::Shadow, Kind::Box, Kind::Box];
+    let menu_shapes = [&[Kind::Shadow, Kind::Box], &row[..], &row].concat();
     assert_eq!(kinds[0], Kind::Box, "{:?}", screen.shapes());
     assert_eq!(kinds[1..], menu_shapes, "{:?}", screen.shapes());
     let [_, shadow, boxed, ..] = screen.shapes() else { unreachable!() };
@@ -724,9 +725,11 @@ fn the_row_the_pointer_leaves_stays_in_the_shapes_to_fade_out() {
     let tree = TreeItem::new("r", "r").child(TreeItem::new("a", "a"));
     let tree = play.ui.add(root, TreeView::new(tree.child(TreeItem::new("b", "b"))).without_root());
     play.ui.style_mut(tree).unwrap().height = Some(4);
+    let settings = play.ui.overlay_settings();
+    play.ui.set_overlay_settings(OverlaySettings { animate: true, ..settings });
     play.shares = true;
     play.rest().unwrap();
-    let mut over = |y| {
+    let over = |play: &mut Play, y| {
         let event = MouseEvent {
             x: 2,
             y,
@@ -745,7 +748,103 @@ fn the_row_the_pointer_leaves_stays_in_the_shapes_to_fade_out() {
         let row = play.ui.screen().shapes().iter().find(|s| (s.area.y, s.kind) == (1, Kind::Box));
         row.map(|s| (s.fill_alpha, s.fade > 0))
     };
-    assert_eq!(over(1), Some((255, true)));
-    assert_eq!(over(0), Some((0, true)));
-    assert_eq!(over(3), None, "only the row left last stays");
+    assert_eq!(over(&mut play, 1), Some((255, true)));
+    assert_eq!(over(&mut play, 0), Some((0, true)));
+    assert_eq!(over(&mut play, 3), None, "only the row left last stays");
+    // an app with its animations off has the same shapes, and nothing fades
+    play.ui.set_overlay_settings(settings);
+    assert_eq!(over(&mut play, 1), Some((255, false)));
+    assert_eq!(over(&mut play, 0), Some((0, false)));
+    assert!(play.ui.screen().shapes().iter().all(|shape| shape.fade == 0));
+}
+
+/// The cell `text` starts at on the screen.
+fn found(play: &Play, text: &str) -> (i32, i32) {
+    let screen = play.ui.screen();
+    let row =
+        |y| (0..SCREEN.w).map(|x| screen.get(x, y).map_or(' ', |c| c.ch())).collect::<String>();
+    (0..SCREEN.h)
+        .find_map(|y| row(y).find(text).map(|at| (row(y)[..at].chars().count() as i32, y)))
+        .unwrap()
+}
+
+/// The pointer at a cell of the screen, the button down or up there.
+fn point(play: &mut Play, x: i32, y: i32, kind: MouseKind, button: i32) {
+    let event =
+        MouseEvent { x, y, button, kind, px: -1, py: -1, shift: false, ctrl: false, alt: false };
+    play.ui.dispatch_mouse(&mut Plain, &event);
+    play.turn().unwrap();
+    // a click keeps the app's clock running
+    if kind == MouseKind::Motion {
+        play.rest().unwrap();
+    }
+}
+
+#[test]
+fn a_hovered_settings_row_keeps_the_hue_of_the_terminals_own_ground() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_shapes();
+    play.ui.root(Container::column());
+    let items = ["One", "Two"].map(|t| Setting::toggle(t, |_: &Plain| true, |_| 0)).into();
+    play.ui.open(SettingsView::new("Settings", vec![SettingsSection::new("All", items)]));
+    play.shares = true;
+    play.rest().unwrap();
+    play.handle.input(b"\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\");
+    play.turn().unwrap();
+    play.rest().unwrap();
+    let (x, two) = found(&play, "Two");
+    let card = |play: &Play| {
+        let shapes = play.ui.screen().shapes();
+        let on = |s: &&Shape| s.kind == Kind::Box && s.area.contains(x, two) && s.fill_alpha > 0;
+        shapes.iter().rfind(on).unwrap().fill
+    };
+    let rest = card(&play);
+    point(&mut play, x, two, MouseKind::Motion, 3);
+    let over = card(&play);
+    assert_ne!(over, rest, "the pointer lights the row");
+    assert!(over.b() - over.r() >= 10 && over.r() == over.g(), "{over:?}");
+}
+
+#[test]
+fn a_dialog_button_looks_pressed_while_it_is_held() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_shapes();
+    play.ui.root(Container::column());
+    play.ui.open(Modal::new("Ask").chip("ok").chip("cancel"));
+    play.shares = true;
+    play.rest().unwrap();
+    let (x, y) = found(&play, "cancel");
+    let button = |play: &Play| {
+        let shapes = play.ui.screen().shapes();
+        let on = |s: &&Shape| s.kind == Kind::Box && s.area.contains(x, y) && s.fill_alpha > 0;
+        shapes.iter().rfind(on).unwrap().fill
+    };
+    point(&mut play, x, y, MouseKind::Motion, 3);
+    let over = button(&play);
+    point(&mut play, x, y, MouseKind::Press, 0);
+    let held = button(&play);
+    assert!(held.luma() < over.luma(), "{held:?} {over:?}");
+    point(&mut play, x, y, MouseKind::Release, 0);
+    assert_eq!(button(&play), over);
+}
+
+#[test]
+fn a_repaint_lays_no_ground_over_the_widgets_own_shapes() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_shapes();
+    play.ui.root(Container::column());
+    let items = ["One", "Two"].map(|t| Setting::toggle(t, |_: &Plain| true, |_| 0)).into();
+    play.ui.open(SettingsView::new("Settings", vec![SettingsSection::new("All", items)]));
+    play.shares = true;
+    play.rest().unwrap();
+    // painted again, the cells still hold the switch's colour where its track is laid
+    play.handle.input(b"\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\");
+    play.turn().unwrap();
+    play.rest().unwrap();
+    let (x, y) = found(&play, "●");
+    point(&mut play, x, y, MouseKind::Motion, 3);
+    let shapes = play.ui.screen().shapes();
+    let here: Vec<&Shape> = shapes.iter().filter(|s| s.area.contains(x, y)).collect();
+    let track = here.iter().position(|s| s.area.w == 5 && s.area.h == 1).unwrap();
+    assert_ne!(here[track - 1].kind, Kind::Ground, "{here:?}");
 }

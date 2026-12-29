@@ -1708,21 +1708,24 @@ impl<A: App> Ui<A> {
             let ground = ui.store.ground.filter(|_| layer.is_none());
             let theme_ground = ground.map_or(Color::DEFAULT, |role| ui.store.theme.get(role));
             let mut hint = None;
-            let terminal = ui.shapes.terminal;
+            let popup = match layer {
+                Some(_) => ui.store.theme.overlay_ground(),
+                None => Color::DEFAULT,
+            };
+            let under = Under { terminal: ui.shapes.terminal, theme: theme_ground, popup };
             let (old, new) = ui.shapes.lend(&mut ui.store.slots[i].shapes);
             // one that is pressed and takes the keyboard may be a control by its looks alone
             let mut control = None;
             if ui.store.shaped {
                 let flags = widget.flags();
                 if flags.clickable && flags.focusable {
-                    lay_grounds(cells, new, known.then_some(old), 0, area, theme_ground);
+                    lay_grounds(cells, new, known.then_some(old), 0, area, under);
                     control = Some(new.len());
                 }
             }
             let mut canvas = Canvas::new(cells, rect, clip, &ui.store.theme, &mut hint)
                 .with_pictures(ui.gallery.brush());
             if ui.store.shaped {
-                let under = Under { terminal, theme: theme_ground };
                 canvas = canvas.with_shapes(new, known.then_some(old), under);
             }
             let view =
@@ -1735,7 +1738,7 @@ impl<A: App> Ui<A> {
             if let Some(grounds) = control {
                 let (hover, focus) = (view.hovered(), view.focused());
                 let state = PartState { hover, focus, ..PartState::default() };
-                shapes::control(cells, new, grounds, area, state, &ui.store.theme, terminal);
+                shapes::control(cells, new, grounds, area, state, &ui.store.theme, under.terminal);
             }
             let ground = ground.map(|role| ui.store.theme.get(role));
             if let Some(ground) = ground {

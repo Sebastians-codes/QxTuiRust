@@ -2,7 +2,7 @@
 
 use std::cell::Cell as Kept;
 
-use crate::core::canvas::Canvas;
+use crate::core::canvas::{Canvas, Part, PartState};
 use crate::core::{App, Cx, Flags, Overlay, OverlayKind, View, Widget};
 use crate::render::TextStyle;
 use crate::render::text::ellipsize;
@@ -75,6 +75,8 @@ pub struct Modal<A: App> {
     hover_chip: Option<usize>,
     hover_close: bool,
     pressed_chip: Option<usize>,
+    /// The button that pressed it is down still.
+    held: bool,
     pressed_close: bool,
     /// While dragged by the title: where in the box it is held.
     grab: Option<Point>,
@@ -102,6 +104,7 @@ impl<A: App> Modal<A> {
             hover_chip: None,
             hover_close: false,
             pressed_chip: None,
+            held: false,
             pressed_close: false,
             grab: None,
         }
@@ -337,7 +340,11 @@ impl<A: App> Widget<A> for Modal<A> {
         let original = cx.original_look();
         let hover_chip = self.hover_chip.filter(|_| original || cx.hovered());
         // a backdrop of none hears nothing of a pointer that has left the box
-        let close = if original || (self.hover_close && cx.hovered()) {
+        let lit = original || (self.hover_close && cx.hovered());
+        let under = if lit { danger } else { Color::DEFAULT };
+        let state = PartState { hover: lit, ..PartState::default() };
+        canvas.part(Part::Row(under), Rect::new(b.right() - 4, b.y, 3, 1), state);
+        let close = if lit {
             TextStyle { fg: canvas.ink_on(danger), bg: danger, bold: true }
         } else {
             TextStyle { fg: dim, ..TextStyle::default() }
@@ -362,6 +369,11 @@ impl<A: App> Widget<A> for Modal<A> {
                 _ if filled => (ink, accent),
                 _ => (text, faint),
             };
+            let over = hover_chip == Some(i);
+            let pressed = self.held && over && self.pressed_chip == Some(i);
+            let state = PartState { hover: over, pressed, ..PartState::default() };
+            canvas.part(Part::Button { ground: bg, main: i == main }, r, state);
+            let fg = canvas.button_ink(i == main, fg);
             let mut digits = [0; 20];
             let digit = TextStyle { fg: dim, ..TextStyle::default() };
             canvas.text(r.x - 2, r.y, number(i + 1, &mut digits), digit);
@@ -424,10 +436,18 @@ impl<A: App> Widget<A> for Modal<A> {
         if event.kind == MouseKind::Press {
             self.pressed_close = on_close;
             self.pressed_chip = self.chip_at(b, x, y, original);
+            self.held = self.pressed_chip.is_some();
+            if self.held {
+                cx.ui.repaint();
+            }
             if y == b.y && x >= b.x && x < b.right() && !on_close {
                 self.grab = Some(Point::new(x - b.x, y - b.y));
                 return true;
             }
+        }
+        if event.kind == MouseKind::Release && self.held {
+            self.held = false;
+            cx.ui.repaint();
         }
         if let Some(grab) = self.grab {
             match event.kind {

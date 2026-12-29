@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use crate::core::canvas::Canvas;
+use crate::core::canvas::{Canvas, Part, PartState};
 use crate::core::theme::ThemeRole;
 use crate::core::{App, Overlay, Styled, View, Widget};
 use crate::render::frame::BoxStyle;
@@ -128,6 +128,11 @@ impl<A: App> Widget<A> for KeyGuide {
         let (accent, dim, border) = (theme.accent, theme.dim, theme.border);
         let (title, group) = (theme.title, theme.named("KeyGuideGroup", ThemeRole::Title));
         let area = at.area;
+        // before the cells are filled: the box under the band is the overlay's own
+        if !self.title.is_empty() {
+            let band = Part::TitleBar(theme.overlay_ground());
+            canvas.part(band, area, PartState::default());
+        }
         for y in area.y..area.bottom() {
             for x in area.x..area.right() {
                 if let Some(cell) = canvas.cell(x, y) {
@@ -144,13 +149,24 @@ impl<A: App> Widget<A> for KeyGuide {
         canvas.frame_clipped(area, &BoxStyle::ROUNDED, Some(border), framed, Some(title));
         // nothing past the border and its margin
         let inside = Rect::new(area.x + 2, area.y + 1, area.w - 4, area.h - 2);
-        let mut canvas = canvas.clipped(inside);
         let shown = self.entries.len().min(at.columns * at.rows);
         let cut = shown < self.entries.len();
-        for (i, entry) in self.entries.iter().take(shown).enumerate() {
+        let place = |i: usize| {
             let (column, row) = ((i / at.rows) as i32, (i % at.rows) as i32);
             let x = area.x.saturating_add(2).saturating_add(column.saturating_mul(at.column));
-            let y = area.y + 1 + row;
+            (x, area.y + 1 + row)
+        };
+        for (i, entry) in self.entries.iter().take(shown - usize::from(cut)).enumerate() {
+            let ((x, y), wide) = (place(i), width::of_text(&entry.key));
+            // a blank at either side, the first of them in the margin
+            let cap = Rect::new(x.saturating_add(at.key - wide - 1), y, wide + 2, 1);
+            if wide > 0 && cap.right() <= inside.right() {
+                canvas.part(Part::Cap { ground: panel, on: panel }, cap, PartState::default());
+            }
+        }
+        let mut canvas = canvas.clipped(inside);
+        for (i, entry) in self.entries.iter().take(shown).enumerate() {
+            let (x, y) = place(i);
             let mut put = |x, line: &str, style| canvas.text(x, y, line, style);
             if cut && i == shown - 1 {
                 self.scratch.clear();

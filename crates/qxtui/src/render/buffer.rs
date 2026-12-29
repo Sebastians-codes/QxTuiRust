@@ -438,7 +438,7 @@ impl CellBuffer {
             Kind::Shadow => return,
             _ => {}
         }
-        let Some(stands) = shape.stands else { return };
+        let Some(stands) = shape.stands.or(shape.blocks) else { return };
         let area = shape.area;
         let row = y as i32;
         if row < area.y || row >= area.bottom() {
@@ -464,6 +464,11 @@ impl CellBuffer {
                 () if shape.kind == Kind::Stroke && cell.bg == stands => GROUND | CHARACTER,
                 () if (drawn || shape.every) && cell.bg == stands => GROUND | CHARACTER,
                 () if drawn => GROUND | CHARACTER,
+                () if matches!(cell.ch(), '▐' | '▌') && shape.blocks == Some(cell.fg) => {
+                    GROUND | CHARACTER
+                }
+                // a mark stands for its half blocks alone: other cells are what is under it's
+                () if shape.stands.is_none() => continue,
                 () if cell.bg == stands => GROUND,
                 () => 0,
             };

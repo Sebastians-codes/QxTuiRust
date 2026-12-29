@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 
 use super::*;
-use crate::core::canvas::Canvas;
+use crate::core::canvas::{Canvas, Part, PartState};
 use crate::render::frame::BoxStyle;
 use crate::render::text::ellipsize;
 use crate::render::width;
@@ -275,6 +275,12 @@ impl<A: App> Widget<A> for ToastBox {
             }
         }
         canvas.frame_clipped(b, &self.toast.frame, Some(edge), None, None);
+        // the kind's colour, which the frame has where no shapes are drawn
+        let strip = Part::Strip { ink: edge, ground: panel, through: false };
+        canvas.part(strip, Rect::new(b.x, b.y, 1, b.h), PartState::default());
+        let spot = PartState { current: true, ..PartState::default() };
+        let disc = Part::Disc { ink: edge, ground: panel };
+        canvas.part(disc, Rect::new(b.x + 1, b.y + 1, 3, 1), spot);
         let mut utf8 = [0; 4];
         let icon = self.toast.kind.icon().encode_utf8(&mut utf8);
         canvas.text(b.x + 2, b.y + 1, icon, TextStyle { fg: edge, bg: panel, bold: true });
