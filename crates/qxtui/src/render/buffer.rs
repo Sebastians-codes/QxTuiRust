@@ -380,41 +380,30 @@ impl CellBuffer {
                 }
             }
             for n in 0..self.shapes.len() {
-                self.mark_row_of(n, y);
+                let shape = self.shapes[n];
+                self.mark_row_of(&shape, y);
             }
         }
     }
 
-    /// A shadow lies over what is beside and below its box: the cells there let it show.
-    /// It is the shape `n` of the list.
-    fn mark_shadowed(&mut self, n: usize, y: usize) {
-        let (area, row) = (self.shapes[n].area, y as i32);
-        for x in area.x.max(0)..(area.right() + 2).min(self.width) {
-            if !self.shapes[n].shades(x, row) {
-                continue;
-            }
+    /// A drawn shadow spreads round its box: the cells it reaches let it show. A box laid
+    /// over it decides for its own cells afterwards.
+    fn mark_shadowed(&mut self, shape: &Shape, y: usize) {
+        let reach = shape.spread();
+        if (y as i32) < reach.y || y as i32 >= reach.bottom() {
+            return;
+        }
+        for x in reach.x.max(0)..reach.right().min(self.width) {
             let at = y * self.width as usize + x as usize;
-            // the half blocks of a soft cell shadow are what the shape stands for
-            let block = matches!(self.cells[at].ch(), '▀' | '▌' | '▘');
-            let kept = lines::mark(&self.lines.marks, &self.cells[at], at) & CHARACTER != 0;
-            let marks = if block || kept || self.drawn_below(n, x, row) { CHARACTER } else { 0 };
-            self.put_mark(y, at, GROUND | marks);
+            let kept = lines::mark(&self.lines.marks, &self.cells[at], at) & CHARACTER;
+            self.put_mark(y, at, GROUND | kept);
         }
     }
 
-    /// Whether what lies below shape `n` at (x, y) is drawn in place of every character: a hard
-    /// cell shadow has changed the ground there, which would tell.
-    fn drawn_below(&self, n: usize, x: i32, y: i32) -> bool {
-        let below = self.shapes[..n].iter().rev();
-        let mut below = below.filter(|s| s.stands.is_some() && s.area.contains(x, y));
-        below.next().is_some_and(|s| s.every || s.kind == Kind::Stroke)
-    }
-
-    fn mark_row_of(&mut self, n: usize, y: usize) {
-        let shape = &self.shapes[n].clone();
+    fn mark_row_of(&mut self, shape: &Shape, y: usize) {
         match shape.kind {
             // a glow has a colour of its own and lies under the cells; a drop shadow has none
-            Kind::Shadow if shape.fill.is_default() => return self.mark_shadowed(n, y),
+            Kind::Shadow if shape.fill.is_default() => return self.mark_shadowed(shape, y),
             Kind::Shadow => return,
             _ => {}
         }

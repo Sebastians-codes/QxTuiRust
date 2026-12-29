@@ -107,8 +107,10 @@ whose ground is the one it stands for (a selection inside has another ground and
 the box characters its line or border runs through (bg and ch), and a stroke the character it
 takes the place of. A box can also say that it stands for **every** character on its ground, for
 what is drawn there by shapes whatever it is made of; that says only what is not sent, so it is no
-part of the record. A drop shadow without a colour, a pop-up's, marks the cells beside and below
-its box; other shadows mark none.
+part of the record. A drop shadow without a colour, a pop-up's, spreads on all sides: it marks
+the cells two columns to each side of its box and a row above and below, and grounds are laid for
+them. Where it is drawn, the cells are not darkened for the shadow at all, as hyq would show that
+in steps over the soft one; text under it keeps its colour. Other shadows mark none.
 
 **What lies behind** is in the list too. Before a shape takes cells, the library looks at each: one
 not yet bg-marked and not default has its ground sent as a **ground record** (a flat rect, one for a

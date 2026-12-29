@@ -115,9 +115,8 @@ impl Gathered {
         let screen = Rect::new(0, 0, cells.width(), cells.height());
         let whole = area.w >= screen.w && area.h >= screen.h;
         let shadow = shadow && !whole && theme.shapes.shadow_strength > 0;
-        // two columns to the side and one row down: the cell shadow's reach
-        let reach = Rect::new(area.x, area.y, area.w + 2 * i32::from(shadow), area.h);
-        let reach = Rect::new(reach.x, reach.y, reach.w, reach.h + i32::from(shadow));
+        let spread = Shape { area, ..Shape::default() }.spread();
+        let reach = if shadow { spread } else { area };
         let from = self.over.len();
         lay_grounds(cells, &mut self.over, None, from, reach.intersect(screen), Under::default());
         parts::shapes(part, area, PartState::default(), theme, terminal, |mut shape| {
@@ -301,8 +300,8 @@ fn mark_changed(screen: &mut CellBuffer, list: &[Shape]) {
         let (was, is) = (screen.shapes().get(at).copied(), list.get(at).copied());
         if was != is {
             for shape in [was, is].into_iter().flatten() {
-                // a shadow reaches a row further
-                (shape.area.y..=shape.area.bottom()).for_each(|y| screen.mark_row(y));
+                let reach = shape.spread();
+                (reach.y..reach.bottom()).for_each(|y| screen.mark_row(y));
             }
         }
     }
