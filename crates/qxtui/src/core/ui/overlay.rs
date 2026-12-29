@@ -518,14 +518,14 @@ impl<A: App> Ui<A> {
     /// refuse.
     pub(super) fn raise(&mut self, id: WidgetId, pressed: bool) {
         let Some(layer) = self.layer_holding(id) else { return };
-        let top = layer + 1 == self.overlays.len();
+        let kind = self.overlay_of(self.overlays.root(layer)).kind;
+        let top = (layer + 1..self.overlays.front_of(kind)).all(|at| self.opened_from(at, layer));
         // a drag's ghost counts as one more: what is raised past it stays in front, but a
         // press puts it back on top
         let over_drag = (!pressed && self.dragging).then_some(self.drag_serial);
         if top && (over_drag.is_none() || self.overlays.layers[layer].over_drag == over_drag) {
             return;
         }
-        let kind = self.overlay_of(self.overlays.root(layer)).kind;
         if pressed && !matches!(kind, OverlayKind::Window | OverlayKind::Modal) {
             return;
         }
@@ -534,12 +534,37 @@ impl<A: App> Ui<A> {
                 layer.over_drag = None;
             }
         }
-        let mut raised = self.overlays.layers.remove(layer);
-        raised.over_drag = over_drag.or(raised.over_drag.filter(|_| !pressed));
-        let at = self.overlays.front_of(raised.what.kind);
-        self.overlays.layers.insert(at, raised);
+        // its lists stay over it: one left behind would be open where nobody sees it
+        let lists: Vec<usize> =
+            (layer + 1..self.overlays.len()).filter(|&at| self.opened_from(at, layer)).collect();
+        let mut moved: Vec<Layer> =
+            lists.iter().rev().map(|&at| self.overlays.layers.remove(at)).collect();
+        moved.push(self.overlays.layers.remove(layer));
+        moved.reverse();
+        let over_drag = over_drag.or(moved[0].over_drag.filter(|_| !pressed));
+        for layer in &mut moved {
+            layer.over_drag = over_drag;
+        }
+        let at = self.overlays.front_of(moved[0].what.kind);
+        self.overlays.layers.splice(at..at, moved);
         self.tree_changed = true;
         self.overlays.changed = true;
+    }
+
+    /// Whether the layer `at` is a list opened from `base`, or from such a list.
+    fn opened_from(&self, mut at: usize, base: usize) -> bool {
+        loop {
+            let layer = &self.overlays.layers[at];
+            if !matches!(layer.what.kind, OverlayKind::List | OverlayKind::Suggestions) {
+                return false;
+            }
+            match layer.owner.and_then(|owner| self.layer_holding(owner)) {
+                Some(from) if from == base => return true,
+                // only downwards, so this ends
+                Some(from) if from < at => at = from,
+                _ => return false,
+            }
+        }
     }
 
     /// The layer the widget is in; `None` in the base.

@@ -156,6 +156,9 @@ internal static class Screens
         private readonly Dictionary<int, string> _labels = [];
         private readonly Dictionary<TreeNode, string> _details = [];
         private readonly HashSet<Widget> _hidden = [];
+        // the original's menus do not say what opened them: the widget the input that did was on
+        private readonly Dictionary<ContextMenuPopup, Widget?> _openedFrom = [];
+        private Widget? _inputOn;
         private readonly ManualResetEventSlim _work = new(false);
         private int _attaches;
 
@@ -180,6 +183,8 @@ internal static class Screens
             {
                 SayOwed();
                 Say($"preview {Control.Told(k)} {Held()}");
+                _inputOn = App.Focused;
+                AfterInput(ListsAlong);
                 return k.Char == 'q' || FocusedFirst(k);
             };
             App.OnKey = k =>
@@ -197,6 +202,8 @@ internal static class Screens
             {
                 SayOwed();
                 Say($"mouse preview {Control.Told(m)}");
+                _inputOn = App.WidgetAt(m.X, m.Y);
+                AfterInput(ListsAlong);
                 return Swallowed(m) || m.Button == 1;
             };
             App.CtrlWheel += turn => Say($"ctrl wheel {turn}");
@@ -685,13 +692,15 @@ internal static class Screens
                     string title = l.Text();
                     int most = l.Int();
                     bool centered = l.Bool(), selectable = l.Bool();
-                    App.PushOverlay(new ContextMenuPopup(Items(l.Text()), x, y, title)
+                    var pushed = new ContextMenuPopup(Items(l.Text()), x, y, title)
                     {
                         MaxRows = most < 0 ? null : most,
                         Centered = centered,
                         Selectable = selectable,
                         RaisesOnInteract = false,
-                    });
+                    };
+                    App.PushOverlay(pushed);
+                    _openedFrom[pushed] = null;
                     break;
                 }
                 case "guide":
@@ -752,7 +761,7 @@ internal static class Screens
                     if (_hidden.Remove(w)) App.PushOverlay(w);
                     break;
                 }
-                case "front": App.BringToFront(_widgets[l.Int()]); break;
+                case "front": App.BringToFront(_widgets[l.Int()]); ListsAlong(); break;
                 case "overlays":
                     App.AnimateOverlays = l.Bool();
                     App.OverlayShadows = l.Bool();
@@ -1643,13 +1652,46 @@ internal static class Screens
         /// <summary>What ran on a suggestion list when it was last put away.</summary>
         private readonly HashSet<object> _gone = [];
 
-        // the port's suggestion list closes when it has nothing to show, and its flash with it
+        /// <summary>Runs <paramref name="act"/> once this frame has routed its input and before it
+        /// is painted: the original's timers are read there.</summary>
+        private void AfterInput(Action act)
+        {
+            IAnimationHandle? run = null;
+            run = App.Scheduler.Animate(0, 1, new Transition(TimeSpan.Zero), _ =>
+            {
+                act();
+                run!.Dispose();
+            });
+        }
+
+        /// <summary>The port's window takes the lists and menus opened from it along when it is
+        /// raised (parity/DIVERGENCES.md). The original leaves them under it.</summary>
+        private void ListsAlong()
+        {
+            var stack = Overlays(App);
+            foreach (var menu in stack.OfType<ContextMenuPopup>())
+                _openedFrom.TryAdd(menu, ParentMenu(menu) ?? (_inputOn is ContextMenuPopup ? null : _inputOn));
+            _inputOn = null;
+            foreach (var list in stack.ToList())
+            {
+                var around = list is ContextMenuPopup menu ? _openedFrom[menu]
+                    : list.GetType().Name == "SuggestionPopup" ? FieldOf(list) : null;
+                while (around is not null && !stack.Contains(around)) around = around.Parent;
+                if (around is not null && stack.IndexOf(list) < stack.IndexOf(around)) App.BringToFront(list);
+            }
+        }
+
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_parent")]
+        private static extern ref ContextMenuPopup? ParentMenu(ContextMenuPopup menu);
+
         [DynamicDependency(DynamicallyAccessedMemberTypes.NonPublicFields, "QxTui.Widgets.SuggestionPopup", "QxTui")]
+        private static TextField FieldOf(Widget list) => (TextField)list.GetType()
+            .GetField("_field", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(list)!;
+
+        // the port's suggestion list closes when it has nothing to show, and its flash with it
         private static bool PutAway(Widget widget)
         {
-            if (widget.GetType().Name != "SuggestionPopup") return false;
-            var field = widget.GetType().GetField("_field", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            return !((TextField)field.GetValue(widget)!).SuggestionsVisible;
+            return widget.GetType().Name == "SuggestionPopup" && !FieldOf(widget).SuggestionsVisible;
         }
 
         private bool Destroyed(Widget widget)

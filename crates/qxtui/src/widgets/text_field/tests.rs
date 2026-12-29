@@ -8,7 +8,7 @@ use crate::core::theme::ThemeRole;
 use crate::core::{App, ContextMenu, Id, MenuItem, OverlaySettings, Styled, Ui, View, Widget};
 use crate::terminal::keys::{Key, KeyEvent};
 use crate::terminal::{MouseEvent, MouseKind};
-use crate::widgets::{Canvas, Container, Suggestion};
+use crate::widgets::{Backdrop, Canvas, Container, Modal, Suggestion};
 use crate::{Color, Point};
 
 #[derive(Default)]
@@ -787,4 +787,72 @@ fn a_list_that_comes_with_the_keyboard_lies_under_what_was_opened_over_its_field
     desk.frame();
     assert_eq!(desk.ui.overlay_count(), 2);
     assert_eq!([desk.row(1), desk.row(2), desk.row(3)], menu);
+}
+
+impl Desk {
+    /// A field with one thing to offer, typed into, in a window over an empty screen.
+    fn in_a_window(backdrop: Backdrop) -> (Self, Id<Modal<Mine>>) {
+        let mut ui: Ui<Mine> = Ui::new(40, 12);
+        ui.set_clock(Clock::Virtual(Duration::ZERO));
+        ui.root(Container::column());
+        let mut window = Modal::new("window").backdrop(backdrop).line("above");
+        window.body_rows = 1;
+        window.force_height = Some(9);
+        window.offset.y = -1;
+        let window = ui.open(window);
+        let offer = |_: &Mine, _: &str| vec![Suggestion::from("apple")];
+        let field = ui.add(window, TextField::new().suggest(offer));
+        ui.on(field, Some);
+        ui.focus(field);
+        let mut desk = Self { app: Mine::default(), ui, field };
+        desk.frame();
+        desk.types("a");
+        (desk, window)
+    }
+
+    /// Where `text` is first on the screen.
+    fn find(&self, text: &str) -> Option<(i32, i32)> {
+        (0..self.ui.screen().height()).find_map(|y| {
+            let row = self.row(y);
+            row.find(text).map(|at| (row[..at].chars().count() as i32, y))
+        })
+    }
+}
+
+#[test]
+fn a_press_in_a_window_leaves_its_own_list_over_it() {
+    for backdrop in [Backdrop::None, Backdrop::Dim] {
+        for on_the_field in [true, false] {
+            let (mut desk, _) = Desk::in_a_window(backdrop);
+            let shown = desk.find("apple").unwrap();
+            let (x, y) = if on_the_field {
+                let field = desk.ui.rect(desk.field);
+                (field.x + 3, field.y)
+            } else {
+                desk.find("window").unwrap()
+            };
+
+            desk.click(0, x, y);
+
+            assert_eq!(desk.find("apple"), Some(shown), "{backdrop:?} {on_the_field}");
+            desk.key(KeyEvent::of(Key::Down));
+            desk.key(KeyEvent::of(Key::Enter));
+            assert_eq!(desk.submitted(), ["apple"]);
+        }
+    }
+}
+
+#[test]
+fn a_window_brought_to_the_front_takes_its_list_and_menu_along() {
+    let (mut desk, window) = Desk::in_a_window(Backdrop::None);
+    desk.ui.bring_to_front(window);
+    desk.frame();
+    assert!(desk.find("apple").is_some());
+
+    let field = desk.ui.rect(desk.field);
+    desk.click(2, field.x, field.y);
+    let menu = desk.find("select all").unwrap();
+    desk.ui.bring_to_front(window);
+    desk.frame();
+    assert_eq!(desk.find("select all"), Some(menu));
 }
