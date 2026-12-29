@@ -84,6 +84,10 @@ without it, so parity stands unchanged.
   to nothing. No widget sets one by itself. As with an underline's colour, the address goes with
   the cell and not with what is written there: text written over a linked cell keeps the link, until
   a fill takes it away or an empty address does.
+- Drawings: `Canvas::drawing` shows lines, discs and rings at any angle and size, for graphs,
+  charts and the like: at the screen's pixels where the terminal has `DRAW`, else in braille
+  (docs/GRAPHICS.md 5.2). With none on the screen no list is kept, and a buffer of cells is as
+  without them.
 
 ## Left out for now
 

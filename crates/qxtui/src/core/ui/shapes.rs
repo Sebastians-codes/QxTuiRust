@@ -5,8 +5,9 @@ use super::{App, MOUNTED, Ui};
 use crate::core::canvas::guess::Scratch;
 use crate::core::canvas::{Part, PartState, Under, lay_grounds, parts};
 use crate::core::theme::{Theme, ThemeRole};
+use crate::render::drawing::{BRAILLE_ROW, Drawings, Units};
 use crate::render::{CellBuffer, Kind, Shape};
-use crate::{Color, Rect};
+use crate::{Color, Rect, Size};
 
 #[derive(Default)]
 pub(super) struct Gathered {
@@ -25,11 +26,16 @@ pub(super) struct Gathered {
     pub refused: bool,
     /// The app has animations off: whatever changes is there at once.
     pub still: bool,
+    /// The lists of the drawings among all of these.
+    pub drawings: Drawings,
     /// What the terminal's own ground looks like, once it has said.
     pub terminal: Color,
     /// A test's word that shapes are drawn, where there is no terminal to say it.
     #[cfg(test)]
     pub assumed: bool,
+    /// The same of drawings, with how many units a row is high.
+    #[cfg(test)]
+    pub assumed_sharp: Option<f32>,
     /// The last key handed out.
     key: u16,
     scratch: Scratch,
@@ -37,11 +43,14 @@ pub(super) struct Gathered {
 
 impl Gathered {
     /// Takes a widget's shapes for the time it paints, and answers them with an empty list for
-    /// the new ones and the lists for guessing at them.
-    pub fn lend(&mut self, kept: &mut Vec<Shape>) -> (&[Shape], &mut Vec<Shape>, &mut Scratch) {
+    /// the new ones, the lists of drawings and those for guessing at shapes.
+    pub fn lend(
+        &mut self,
+        kept: &mut Vec<Shape>,
+    ) -> (&[Shape], &mut Vec<Shape>, &mut Drawings, &mut Scratch) {
         std::mem::swap(&mut self.old, kept);
         self.new.clear();
-        (&self.old, &mut self.new, &mut self.scratch)
+        (&self.old, &mut self.new, &mut self.drawings, &mut self.scratch)
     }
 
     /// The disabled look of what was just laid, as `dim` gives it to the cells: coloured
@@ -57,9 +66,14 @@ impl Gathered {
             }
             if shape.stands.is_some_and(|ground| fills.contains(&ground)) {
                 shape.stands = Some(faint);
-                if shape.kind != Kind::Stroke {
+                if !matches!(shape.kind, Kind::Stroke | Kind::Drawing) {
                     (shape.fill, shape.fill_to) = (faint, None);
                 }
+            }
+            if shape.kind == Kind::Drawing {
+                // as every dot it would be made of
+                shape.tint(ink, 1.0);
+                continue;
             }
             if fills.contains(&shape.fill) {
                 (shape.fill, shape.fill_to) = (faint, None);
@@ -115,7 +129,12 @@ impl Gathered {
     pub fn fade(&mut self, into: Color) {
         let faded = |color: Color| color.faded(into, 0.5);
         for shape in &mut self.over {
-            (shape.fill, shape.line) = (faded(shape.fill), faded(shape.line));
+            if shape.kind == Kind::Drawing {
+                shape.tint(into, 0.5);
+            } else {
+                shape.fill = faded(shape.fill);
+            }
+            shape.line = faded(shape.line);
             shape.fill_to = shape.fill_to.map(faded);
             shape.stands = shape.stands.map(faded);
             shape.blocks = shape.blocks.map(faded);
@@ -251,7 +270,36 @@ impl<A: App> Ui<A> {
         let drawn = self.host.as_ref().is_some_and(|host| host.draws_shapes());
         #[cfg(test)]
         let drawn = drawn || self.shapes.assumed;
-        self.set_shapes(drawn && !self.shapes.refused);
+        let drawn = drawn && !self.shapes.refused;
+        self.set_shapes(drawn);
+        let sharp = self.host.as_ref().is_some_and(|host| host.draws_drawings());
+        let sharp = sharp.then(|| match self.cell_pixels() {
+            Size { w: 0, .. } => BRAILLE_ROW,
+            cell => cell.h as f32 * 2.0 / cell.w as f32,
+        });
+        #[cfg(test)]
+        let sharp = sharp.or(self.shapes.assumed_sharp);
+        self.set_sharp(sharp.filter(|_| drawn));
+    }
+
+    /// How large a cell is in the units of a [`Canvas::drawing`](crate::core::Canvas::drawing).
+    pub fn units(&self) -> Units {
+        Units { row: self.store.sharp.unwrap_or(BRAILLE_ROW) }
+    }
+
+    /// How many units a cell is high where the terminal draws drawings itself; `None` where
+    /// they are made of braille.
+    fn set_sharp(&mut self, row: Option<f32>) {
+        if self.store.sharp == row {
+            return;
+        }
+        let kind = self.store.sharp.is_some() != row.is_some();
+        self.store.sharp = row;
+        if kind {
+            self.lay_ground_again();
+        } else {
+            self.invalidate_all();
+        }
     }
 
     /// What the terminal's own ground looks like, which shapes take their colours from where
@@ -261,6 +309,9 @@ impl<A: App> Ui<A> {
             self.shapes.terminal = ground;
             if self.store.shaped {
                 self.lay_ground_again();
+            } else {
+                // faint marks of a drawing in braille are mixed with it
+                self.invalidate_all();
             }
         }
     }
@@ -336,6 +387,12 @@ impl<A: App> Ui<A> {
                 self.shapes.list.clear();
             }
             hush(&mut self.shapes.list, whole);
+            if !self.shapes.drawings.is_empty() {
+                let Self { shapes, store, .. } = self;
+                // a widget that is not shown may be again before it paints
+                let kept = store.slots.iter().flat_map(|slot| &slot.shapes);
+                shapes.drawings.sweep(shapes.list.iter().chain(kept));
+            }
         }
         if self.shapes.still {
             self.shapes.list.iter_mut().for_each(|shape| shape.fade = 0);

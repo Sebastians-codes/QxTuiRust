@@ -15,6 +15,7 @@ use qxtui::core::canvas::Canvas;
 use qxtui::core::{App, Styled, Ui, View, Widget};
 use qxtui::geom::Size;
 use qxtui::render::CellBuffer;
+use qxtui::render::drawing::{Camera, Mark, Marks, Measure, Points};
 use qxtui::render::status_line::{StatusItem, StatusLine};
 use qxtui::terminal::{HeadlessTerminal, KeyEvent, Terminal, Waker};
 use qxtui::text::syntax::{SyntaxLines, for_name};
@@ -384,9 +385,62 @@ fn whole_frames_with_links_are_drawn_without_allocating() {
     assert_eq!(painted, 0);
 }
 
+/// A web of lines and dots that moves and is looked at from elsewhere in every frame.
+struct Web(Points, Marks, u32);
+
+impl Web {
+    fn new() -> Self {
+        let mut web = Self(Points::new(), Marks::new(), 0);
+        web.0.edit().extend((0..400_u16).map(|n| [f32::from(n % 20), f32::from(n / 20)]));
+        let (width, ink) = (Measure::zoomed(0.2, 0.5, 2.0), Color::rgb(90, 100, 110));
+        web.1.edit().extend((0..900_u16).map(|n| Mark::line(n % 400, n * 7 % 400, width, ink)));
+        web.1.edit().extend((0..400).map(|n| Mark::disc(n, Measure::fixed(0.5), ink)));
+        web
+    }
+}
+
+impl Styled for Web {}
+
+impl Widget<Game> for Web {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, Game>, canvas: &mut Canvas<'_>) {
+        self.2 += 1;
+        self.0.edit()[(self.2 % 400) as usize][0] += 0.5;
+        self.1.edit()[0].alpha = self.2 as u8;
+        let zoom = 1.0 + (self.2 % 30) as f32 / 10.0;
+        let ground = Color::rgb(10, 12, 14);
+        canvas.fill(ground);
+        let camera = Camera { x: 2.0, y: 3.0, zoom };
+        canvas.drawing(canvas.bounds(), (&self.0, &self.1), camera, ground);
+    }
+}
+
+#[test]
+fn whole_frames_of_a_drawing_in_braille_are_drawn_without_allocating() {
+    let (mut ui, mut app) = (Ui::new(80, 24), Game::default());
+    let root = ui.root(Container::column());
+    let web = ui.add(root, Web::new());
+    ui.style_mut(web).unwrap().grow = 1.0;
+    let mut out = Vec::with_capacity(1 << 20);
+    let mut turn = || {
+        out.clear();
+        ui.invalidate_all();
+        ui.frame(&mut app, &mut out);
+        assert!(!out.is_empty());
+    };
+    // once at every zoom, for the frame of most bytes
+    (0..60).for_each(|_| turn());
+    assert_eq!(allocations(|| (0..100).for_each(|_| turn())), 0);
+}
+
+/// The least a terminal gives a buffer for its drawings, in bytes.
+const DRAWN: u32 = 1_573_120;
+
 /// Talks with an app as a terminal does that takes the screen from shared memory
-/// (docs/PICTURE-PROTOCOL.md, annex A), and tells of every frame once its buffer is free again.
-fn take_cells(listener: &OwnedFd, frames: &Sender<()>) {
+/// (docs/PICTURE-PROTOCOL.md, annex A), and with it shapes and drawings if it `draws`. Tells of
+/// every frame once its buffer is free again: how many marks its first drawing has.
+fn take_cells(listener: &OwnedFd, frames: &Sender<u32>, draws: bool) {
     let app = rustix::net::accept(listener).unwrap();
     let say = |kind: u32, body: &[u32], attached: &[OwnedFd]| {
         let head = [8 + body.len() as u32 * 4, kind | (attached.len() as u32) << 16];
@@ -401,6 +455,7 @@ fn take_cells(listener: &OwnedFd, frames: &Sender<()>) {
         let _ = sent;
     };
     let mut read = [0; 4096];
+    let (mut buffers, mut drawings) = (Vec::new(), 0);
     loop {
         let into = &mut [IoSliceMut::new(&mut read)];
         let mut none = RecvAncillaryBuffer::default();
@@ -413,11 +468,14 @@ fn take_cells(listener: &OwnedFd, frames: &Sender<()>) {
         match words.collect::<Vec<_>>()[..] {
             [] => return,
             [_, 0x0001, ..] => {
-                say(0x8001, &[1, 4 | 16, 1 << 28, 0, 4096, 4096, 64, 0, 0, 0, 0, 0], &[])
+                let features = 4 | 16 | if draws { 64 | 128 } else { 0 };
+                say(0x8001, &[1, features, 1 << 28, 0, 4096, 4096, 64, 0, 0, 0, 0, 0], &[])
             }
             [_, 0x0005, generation, w, h, ..] => {
                 let (offset, stride) = (16, w * 12);
-                let len = offset + stride * h + w * h * 8 + h * 32;
+                let shapes = (offset + stride * h + w * h * 8 + h * 32).next_multiple_of(8);
+                drawings = shapes + 8 + 256 * 40;
+                let len = if draws { drawings + DRAWN } else { shapes };
                 let memory = |len: u32| {
                     let flags = MemfdFlags::ALLOW_SEALING | MemfdFlags::CLOEXEC;
                     let fd = rustix::fs::memfd_create("qxtui-test", flags).unwrap();
@@ -425,13 +483,20 @@ fn take_cells(listener: &OwnedFd, frames: &Sender<()>) {
                     rustix::fs::fcntl_add_seals(&fd, SealFlags::SHRINK | SealFlags::GROW).unwrap();
                     fd
                 };
-                let made = [memory(len), memory(len), memory(4096)];
+                buffers = vec![memory(len), memory(len), memory(4096)];
                 let body = [0, generation, 2, 4, w, h, 1, stride, offset, 0, 0, 0, len, 0, 4096, 0];
-                say(0x8002, &body, &made);
+                let more = [shapes, 0, 256, 0, drawings, 0, DRAWN, 0];
+                let body = [&body[..], if draws { &more } else { &[] }].concat();
+                say(0x8002, &body, &buffers);
             }
             [_, 0x0006, generation, buffer, low, high, ..] => {
+                let mut count = [0; 4];
+                if draws {
+                    let at = u64::from(drawings) + 16;
+                    rustix::io::pread(&buffers[buffer as usize], &mut count, at).unwrap();
+                }
                 say(0x8005, &[0, generation, buffer, 0, low, high], &[]);
-                let _ = frames.send(());
+                let _ = frames.send(u32::from_le_bytes(count));
             }
             _ => {}
         }
@@ -440,19 +505,34 @@ fn take_cells(listener: &OwnedFd, frames: &Sender<()>) {
 
 #[test]
 fn frames_in_shared_memory_are_written_and_told_of_without_allocating() {
-    let path = std::env::temp_dir().join(format!("qxtui-alloc-{}", std::process::id()));
+    assert_eq!(allocated_for_shared_frames(false), 0);
+}
+
+#[test]
+fn drawings_go_into_shared_memory_without_allocating() {
+    assert_eq!(allocated_for_shared_frames(true), 0);
+}
+
+/// How often a hundred frames allocated that went to [`take_cells`], once all is made.
+fn allocated_for_shared_frames(draws: bool) -> u64 {
+    let name = format!("qxtui-alloc-{}-{draws}", std::process::id());
+    let path = std::env::temp_dir().join(name);
     let _ = std::fs::remove_file(&path);
     let listener = rustix::net::socket(AddressFamily::UNIX, SocketType::SEQPACKET, None).unwrap();
     rustix::net::bind(&listener, &SocketAddrUnix::new(&path).unwrap()).unwrap();
     rustix::net::listen(&listener, 1).unwrap();
     let (frame, frames) = channel();
-    let terminal = std::thread::spawn(move || take_cells(&listener, &frame));
+    let terminal = std::thread::spawn(move || take_cells(&listener, &frame, draws));
 
     let (mut ui, mut app) = (Ui::new(60, 10), Game::default());
     let root = ui.root(Container::column());
     let strip = ui.add(root, TabStrip::new((0..20).map(|i| format!("file{i}.rs"))));
     let linked = ui.add(root, Linked(0));
     ui.style_mut(linked).unwrap().grow = 1.0;
+    let web = draws.then(|| ui.add(root, Web::new()));
+    if let Some(web) = web {
+        ui.style_mut(web).unwrap().grow = 1.0;
+    }
     let screen = HeadlessTerminal::new(Size { w: 60, h: 10 }).unwrap();
     let term = screen.handle();
     ui.connect(screen).unwrap();
@@ -466,18 +546,23 @@ fn frames_in_shared_memory_are_written_and_told_of_without_allocating() {
     for i in 0..120 {
         ui.get_mut(strip).unwrap().set_selected(i % 20);
         ui.invalidate(linked);
+        web.into_iter().for_each(|web| ui.invalidate(web));
         // the first ones make what the later ones use
         made *= u64::from(i > 20);
-        while frames.try_recv().is_err() {
+        let marks = loop {
             assert!(Instant::now() < end, "frame {i} never came");
+            if let Ok(marks) = frames.try_recv() {
+                break marks;
+            }
             made += allocations(|| ui.turn(&mut app));
             std::thread::sleep(Duration::from_micros(100));
-        }
+        };
+        assert!(i <= 20 || marks == if draws { 1300 } else { 0 }, "frame {i} has {marks} marks");
     }
     drop(ui);
     terminal.join().unwrap();
     let _ = std::fs::remove_file(&path);
-    assert_eq!(made, 0);
+    made
 }
 
 #[test]

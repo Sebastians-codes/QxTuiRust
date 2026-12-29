@@ -1,11 +1,13 @@
 //! One script of keys, the pointer, pastes and resizes, run on two apps, one laying shapes and
 //! one not. The graphical look may change what a terminal shows behind and between the cells,
-//! and nothing else, but for three: the row of a focused tree or of a field's suggestions has a
+//! and nothing else, but for four: the row of a focused tree or of a field's suggestions has a
 //! rim there instead of being a solid bar of the accent; the selected tab is not underlined, it
-//! has a bar of its own; and the cells a drawn shadow reaches are not shaded.
+//! has a bar of its own; the cells a drawn shadow reaches are not shaded; and a drawing's braille
+//! is blank where the terminal draws it.
 
 use std::fmt::Debug;
 
+use super::drawings::Web;
 use super::orders::Rng;
 use super::*;
 use crate::core::canvas::{Part, PartState, Sign};
@@ -49,6 +51,8 @@ impl Side {
     fn new(shaped: bool) -> Self {
         let mut ui = Ui::<Heard>::new(60, 18);
         ui.shapes.assumed = shaped;
+        // as high as in braille, so that the pointer is at the same place in both
+        ui.shapes.assumed_sharp = shaped.then(|| ui.units().row);
         // a spinner stands still and a toast stays
         ui.set_clock(Clock::Virtual(Duration::ZERO));
         let root = ui.root(Container::column());
@@ -78,10 +82,12 @@ impl Side {
         ui.add(right, Divider::new(20));
         ui.add(right, Spinner::new(12));
         let label = ui.add(right, Label::new("some plain text"));
+        let web = ui.add(right, Web::new().grow(1.0));
+        ui.on(web, say::<[f32; 2]>);
         ui.on(panel, say::<PanelEvent>);
         ui.focus(tree);
         let ids = vec![tabs.into(), split.into(), panel.into(), tree.into(), field.into()];
-        let ids = [ids, vec![right.into(), label.into(), bar.into()]].concat();
+        let ids = [ids, vec![right.into(), label.into(), bar.into(), web.into()]].concat();
         Self { ui, app: Heard::default(), ids, out: Vec::new() }
     }
 
@@ -141,7 +147,7 @@ impl Side {
     /// shadow is drawn, only the characters have to be, but for the half blocks of a cell shadow.
     fn same(&self, shaped_side: &Side) -> bool {
         let accent = self.ui.theme().accent;
-        let [tabs, tree, right] = [0, 3, 5].map(|at| self.ui.rect(self.ids[at]));
+        let [tabs, tree, right, web] = [0, 3, 5, 8].map(|at| self.ui.rect(self.ids[at]));
         let width = self.ui.screen().width() as usize;
         let (plain, shaped) = (self.cells(), shaped_side.cells());
         let mut solid = Vec::new();
@@ -150,6 +156,10 @@ impl Side {
             shaped_side.ui.screen().shapes().iter().filter(drawn).map(Shape::spread).collect();
         let like = plain.iter().zip(&shaped).enumerate().all(|(at, (a, b))| {
             let (x, y) = ((at % width) as i32, (at / width) as i32);
+            let dots = ('\u{2800}'..='\u{28FF}').contains(&a.0.0) && web.contains(x, y);
+            if dots && b.0.0 == ' ' {
+                return a.2 == b.2 || shadows.iter().any(|reach| reach.contains(x, y));
+            }
             if shadows.iter().any(|reach| reach.contains(x, y)) {
                 let at = |side: &Side| side.ui.screen().get(x, y).unwrap().ch();
                 return a.0 == b.0 || at(shaped_side) == ' ' && matches!(at(self), '▀' | '▌' | '▘');
@@ -274,10 +284,11 @@ fn take(side: &mut Side, step: &Step) {
     side.turn();
 }
 
-/// One script; answers how many shapes there were, how many messages, and how often what was
-/// kept was compared with a fresh paint.
-fn play(seed: u64) -> [usize; 3] {
-    let (mut shapes, mut compared) = (0, 0);
+/// One script; answers how many shapes there were and how many of them drawings, how many
+/// messages and how many of them a drawing's, and how often what was kept was compared with a
+/// fresh paint.
+fn play(seed: u64) -> [usize; 5] {
+    let (mut shapes, mut drawn, mut compared) = (0, 0, 0);
     let mut rng = Rng(seed);
     let (mut plain, mut shaped) = (Side::new(false), Side::new(true));
     // a third of them with a theme that paints its ground, a third on a terminal that has
@@ -328,7 +339,9 @@ fn play(seed: u64) -> [usize; 3] {
         };
         assert_eq!(of(&mut plain), of(&mut shaped), "hits, {here}");
         assert!(plain.ui.screen().shapes().is_empty(), "{here}");
-        shapes += shaped.ui.screen().shapes().len();
+        let list = shaped.ui.screen().shapes();
+        shapes += list.len();
+        drawn += list.iter().filter(|s| s.kind == Kind::Drawing).count();
         // not at every step, so that what a partial repaint leaves behind has time to show
         if rng.one_in(4) {
             // a button let go where the pointer was never seen to move leaves a widget with
@@ -353,21 +366,24 @@ fn play(seed: u64) -> [usize; 3] {
             }
         }
     }
-    [shapes, shaped.app.0.len(), compared]
+    let seen = &shaped.app.0;
+    let pointed = seen.iter().filter(|message| message.starts_with('[')).count();
+    [shapes, drawn, seen.len(), pointed, compared]
 }
 
 #[test]
 fn both_looks_show_and_do_the_same() {
-    let mut all = [0; 3];
+    let mut all = [0; 5];
     for seed in 0..150 {
         let counts = play(seed);
         all = std::array::from_fn(|at| all[at] + counts[at]);
     }
-    let [shapes, seen, compared] = all;
+    let [shapes, drawn, seen, pointed, compared] = all;
     // the script reaches what it is there to reach
     assert!(
-        shapes > 50_000 && seen > 20 && compared > 500,
-        "{shapes} shapes, {seen} messages, {compared} compared"
+        shapes > 50_000 && drawn > 5_000 && seen - pointed > 20 && pointed > 100 && compared > 500,
+        "{shapes} shapes, {drawn} drawings, {seen} messages, {pointed} of a drawing, \
+         {compared} compared"
     );
 }
 

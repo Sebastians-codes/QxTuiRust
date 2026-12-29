@@ -12,7 +12,7 @@ fn painted(shaped: bool, paint: impl Fn(&mut Canvas<'_>)) -> (CellBuffer, Vec<Sh
     let theme = Theme::NIGHT;
     let mut canvas = Canvas::new(&mut b, all, all, &theme, &mut hint);
     if shaped {
-        canvas = canvas.with_shapes(&mut list, None, Under::default());
+        canvas = canvas.with_shapes(&mut list, None, Under::default(), None);
     }
     paint(&mut canvas);
     b.shapes_mut().clone_from(&list);
