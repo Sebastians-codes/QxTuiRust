@@ -82,7 +82,8 @@ impl Widget<Quiet> for Press {
     }
 }
 
-/// Rows that light up under the pointer. That a click means a row, it does not say.
+/// Rows that light up under the pointer, some with a count. That a click means a row, it does
+/// not say.
 struct Rows;
 
 impl Styled for Rows {}
@@ -106,6 +107,10 @@ impl Widget<Quiet> for Rows {
                 TextStyle { bg, ..TextStyle::default() },
             );
             canvas.text(2, y, "entry", TextStyle { bg, ..TextStyle::default() });
+            if y % 2 == 1 {
+                let at = canvas.size().w - 5;
+                canvas.text(at, y, " 3 ", TextStyle { bg: RAISED, ..TextStyle::default() });
+            }
         }
     }
 

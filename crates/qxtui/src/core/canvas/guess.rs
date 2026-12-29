@@ -22,6 +22,8 @@ const MOST_RUNS: usize = 64;
 const MOST_FOUND: usize = 64;
 /// Grounds in one row of a list, with what is on it.
 const MOST_ON_ROW: usize = 9;
+/// Cells of the longest count or state at the end of a list's row.
+const MOST_ON_COUNT: i32 = 24;
 /// How far apart the parts of a grey may be: many have a little blue in them.
 const GREY: u8 = 24;
 /// Rows of the highest button, field or list row.
@@ -77,7 +79,9 @@ impl Memory {
     /// Whether the pointer goes from one of the controls that were found to another, or on or off
     /// one, as it goes from one cell to the other. They are counted from the widget's top left.
     pub(crate) fn parts(&self, from: Point, to: Point) -> bool {
-        let is_control = |place: &&Place| place.kind == Placed::Control || place.kind.shows();
+        let is_control = |place: &&Place| {
+            matches!(place.kind, Placed::Control | Placed::Switch(_) | Placed::Choice)
+        };
         from != to
             && self.places.iter().filter(is_control).any(|place| {
                 let Rect { x, y, w, h } = place.area;
@@ -118,12 +122,14 @@ enum Placed {
     Switch(bool),
     /// A choice between a few side by side, on the ground of those not chosen.
     Choice,
+    /// A badge at the end of a list's row, with others right above and below it.
+    Count,
 }
 
 impl Placed {
     /// Whether it shows in the cells at every paint, so that there is nothing to remember.
     fn shows(self) -> bool {
-        matches!(self, Placed::Switch(_) | Placed::Choice)
+        matches!(self, Placed::Switch(_) | Placed::Choice | Placed::Count)
     }
 }
 
@@ -991,7 +997,9 @@ impl Guess<'_> {
         let Block { area, ground } = *block;
         let (left, right) = (area.x - room.x, room.right() - area.right());
         let wide = area.w >= 4 && area.w * 2 >= room.w && (0..=1).contains(&left) && right <= 3;
-        if self.is_plain(ground) || !wide || area.h > TALL {
+        let own = !self.is_plain(ground)
+            && self.known.behind.is_none_or(|behind| !self.sheet.alike(behind, ground));
+        if !own || !wide || area.h > TALL {
             return None;
         }
         let beside = [area.y - 1, area.bottom()].map(|y| {
@@ -1099,6 +1107,10 @@ impl Guess<'_> {
         if places.len() > MOST_FOUND {
             places.clear();
         }
+        if self.known.flags.clickable {
+            self.counts((runs, rows), (bands, frames), before, places);
+        }
+        self.agree((runs, rows), bands, places);
         self.compare(places);
         for &place in places.iter() {
             match place.kind {
@@ -1156,6 +1168,108 @@ impl Guess<'_> {
             })
     }
 
+    /// What ends the rows of a list on a ground of its own. Where all rows have one, they are
+    /// one block of colour to look at: that a click tells the rows apart makes them many.
+    fn counts(
+        &self,
+        (runs, rows): (&[Run], &[usize]),
+        (bands, frames): (&[Band], &[Frame]),
+        before: &[Place],
+        places: &mut Vec<Place>,
+    ) {
+        let top = self.sheet.shown.y;
+        // one that goes on above or below in what is none is a column, or a selection
+        let ends = |places: &[Place], Place { area, ground, .. }: Place, y: i32| {
+            let row = usize::try_from(y - top).ok().and_then(|at| rows.get(at..at + 2));
+            row.is_none_or(|row| {
+                let touches =
+                    |run: &&Run| run.ground == ground && run.x < area.right() && run.end > area.x;
+                runs[row[0]..row[1]].iter().filter(touches).all(|run| {
+                    let other = Rect::new(run.x, y, run.end - run.x, 1);
+                    places.iter().any(|place| place.area == other)
+                        || bands.iter().any(|band| band.area == other)
+                })
+            })
+        };
+        let first = places.len();
+        for (y, row) in (top..).zip(rows.windows(2)) {
+            for run in &runs[row[0]..row[1]] {
+                let area = Rect::new(run.x, y, run.end - run.x, 1);
+                if !(3..=MOST_ON_COUNT).contains(&area.w) || self.is_plain(run.ground) {
+                    continue;
+                }
+                let count = self.count(area, run.ground, before, frames);
+                let free = |place: &Place| {
+                    ends(places, *place, y - 1)
+                        && places.iter().all(|p| p.area.intersect(area).is_empty())
+                        && self.free(area)
+                };
+                if let Some(place) = count.filter(free) {
+                    places.push(place);
+                }
+            }
+        }
+        for at in (first..places.len()).rev() {
+            if !ends(places, places[at], places[at].area.y + 1) {
+                places.remove(at);
+            }
+        }
+    }
+
+    /// What looks the same is the same: of the grounds in one column all are badges, or none.
+    fn agree(&self, (runs, rows): (&[Run], &[usize]), bands: &[Band], places: &mut Vec<Place>) {
+        let badge = |place: &Place| matches!(place.kind, Placed::Badge | Placed::Count);
+        let mut found = 0;
+        while self.sheet.size.h > 1 && found != places.len() && places.iter().any(badge) {
+            found = places.len();
+            for (y, row) in (self.sheet.shown.y..).zip(rows.windows(2)) {
+                for run in &runs[row[0]..row[1]] {
+                    let area = Rect::new(run.x, y, run.end - run.x, 1);
+                    if !(3..=MOST_ON_COUNT).contains(&area.w) || self.is_plain(run.ground) {
+                        continue;
+                    }
+                    let inside = |other: Rect| other.intersect(area) == area;
+                    if places.iter().any(|place| inside(place.area))
+                        || bands.iter().any(|band| inside(band.area))
+                    {
+                        continue;
+                    }
+                    places.retain(|place| {
+                        let Rect { x, .. } = place.area;
+                        let column = x == run.x || place.area.right() == run.end;
+                        !(badge(place) && place.ground == run.ground && column)
+                    });
+                }
+            }
+        }
+    }
+
+    /// A short text in the middle of its ground, behind the words of a row that is clicked as
+    /// one, with nothing more behind it.
+    fn count(
+        &self,
+        area: Rect,
+        ground: Color,
+        before: &[Place],
+        frames: &[Frame],
+    ) -> Option<Place> {
+        let label = self.label(area)?;
+        if label.left != label.right || !label.tight() || label.left == 0 {
+            return None;
+        }
+        let room = self.room(area, frames);
+        let row = Rect::new(room.x, area.y, room.w, 1);
+        if !self.labelled(area, room) || !self.is_element(row, room) {
+            return None;
+        }
+        let behind = self.sides(area, ground, room, true)?;
+        let last = (area.right()..room.right())
+            .all(|x| self.sheet.blank(x, area.y) || self.sheet.unlike(x, area.y, behind));
+        let place = Place::new(Placed::Count, area, ground, behind);
+        let known = |old: &Place| old.kind == Placed::Count && old.area == area;
+        (last && (!self.selects() || before.iter().any(known))).then_some(place)
+    }
+
     /// Whether there are words to the left of `area`, as beside a field of a form. A line's
     /// number is none.
     fn labelled(&self, area: Rect, room: Rect) -> bool {
@@ -1200,7 +1314,7 @@ impl Guess<'_> {
                 }
                 Placed::Control => whole || self.ringed(area),
                 Placed::Switch(_) => whole,
-                Placed::Badge | Placed::Choice => false,
+                Placed::Badge | Placed::Count | Placed::Choice => false,
             };
         let mut state = self.state(around, focus);
         if whole {
@@ -1216,7 +1330,7 @@ impl Guess<'_> {
             Placed::Switch(on) => {
                 Part::Mark { sign: Sign::Switch(on), ink: self.theme.text, ground }
             }
-            Placed::Badge | Placed::Choice => Part::Badge(ground),
+            Placed::Badge | Placed::Count | Placed::Choice => Part::Badge(ground),
         };
         self.lay_as(part, around, behind, state, |shape| {
             if around != area && shape.stands == Some(ground) {
@@ -1492,7 +1606,7 @@ impl Guess<'_> {
         });
         let mut others = 0;
         let alone = around.all(|(x, y)| {
-            let plain = self.sheet.ground(x, y).is_none_or(|g| g == behind);
+            let plain = !self.sheet.unlike(x, y, behind);
             others += i32::from(!plain);
             !plain || self.sheet.blank(x, y) || self.is_ring(x, y) || self.is_cap(x, y)
         });

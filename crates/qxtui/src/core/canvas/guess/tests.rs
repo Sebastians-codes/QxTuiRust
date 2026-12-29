@@ -515,6 +515,68 @@ fn a_short_padded_ground_beside_text_is_a_badge() {
     });
 }
 
+/// A list of names, each with `counts` behind it that end at column 22.
+fn counted(c: &mut Canvas<'_>, counts: &[&str], ground: Color) {
+    for (y, count) in (0..).zip(counts) {
+        c.text(1, y, "name.rs", on(PAGE));
+        c.text(22 - count.len() as i32, y, count, on(ground));
+    }
+}
+
+#[test]
+fn counts_right_below_one_another_are_badges_where_a_click_tells_the_rows_apart() {
+    let mut look = Look::pressable(24, 4);
+    look.element = |at| at.y as u64;
+    let badge = |x, y, w| (Part::Badge(OTHER), Rect::new(x, y, w, 1), REST);
+    let all = [badge(19, 0, 3), badge(18, 1, 4), badge(18, 2, 4), badge(19, 3, 3)];
+    look.shows(&all, |c| counted(c, &[" 2 ", " 14 ", " 31 ", " 7 "], OTHER));
+    // the current row may have their ground
+    let row = Part::Row(OTHER);
+    let current = PartState { current: true, ..REST };
+    look.shows(&[(row, Rect::new(0, 1, 24, 1), current), all[0], all[2], all[3]], |c| {
+        counted(c, &[" 2 ", "", " 31 ", " 7 "], OTHER);
+        c.text(0, 1, &format!("{:24}", "▌name.rs"), on(OTHER));
+        c.text(0, 1, "▌", ink(c.theme().accent, OTHER));
+    });
+    // at a selection they stay what they were, and none is found
+    look.selects = true;
+    look.shows(&[all[0], all[2], all[3]], |c| counted(c, &[" 2 ", "", " 31 ", " 7 "], OTHER));
+    look.stays(|c| counted(c, &[" 777 ", "", "", ""], OTHER));
+}
+
+#[test]
+fn a_column_on_one_ground_has_no_badges() {
+    let rows = || {
+        let mut look = Look::pressable(24, 4);
+        look.element = |at| at.y as u64;
+        look
+    };
+    // numbers to the right of their column, one row of them like a badge
+    rows().stays(|c| counted(c, &["   2 ", "  14 ", " 310 ", "   7 "], OTHER));
+    rows().stays(|c| counted(c, &[" 310 ", "  14 ", " 310 ", " 310 "], OTHER));
+    // numbers between two texts
+    rows().stays(|c| {
+        counted(c, &[" 11 ", " 12 ", " 13 ", " 14 "], OTHER);
+        c.text(23, 2, "x", on(PAGE));
+    });
+}
+
+#[test]
+fn of_the_counts_in_a_column_all_are_badges_or_none() {
+    // where nothing says that these are rows, two that touch are none, and so is the one alone
+    Look::pressable(24, 4).stays(|c| counted(c, &[" 2 ", " 14 ", "", " 7 "], OTHER));
+    Look::new(24, 4).stays(|c| counted(c, &[" 7 ", "", " 14 ", " 2 "], OTHER));
+    // each alone, they are
+    let badge = |x, y, w| (Part::Badge(OTHER), Rect::new(x, y, w, 1), REST);
+    Look::new(24, 4).shows(&[badge(19, 0, 3), badge(18, 2, 4)], |c| {
+        counted(c, &[" 7 ", "", " 14 ", ""], OTHER);
+    });
+    // one that is no badge by its room makes the others none
+    let mut look = Look::pressable(24, 4);
+    look.element = |at| at.y as u64;
+    look.stays(|c| counted(c, &[" 310 ", "", "   7 ", ""], OTHER));
+}
+
 #[test]
 fn grounds_in_running_text_are_no_badges() {
     // a search's hits, inline code with blanks in it, a word picked out
