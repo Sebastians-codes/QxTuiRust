@@ -3,7 +3,7 @@
 
 use std::fmt::Write;
 
-use parity::{Line, Oracle, Reply, Rng, Script, dump};
+use parity::{Line, Oracle, Reply, Rng, Script, agreeing, dump};
 use qxtui::core::markdown::paint;
 use qxtui::core::theme::file::built_in;
 use qxtui::render::CellBuffer;
@@ -429,7 +429,7 @@ fn texts_are_laid_out_as_in_csharp() {
     let mut script = Script::new("markdown");
     for _ in 0..5_000 {
         let width = *rng.pick(&[0, 4, 5, 8, 12, 20, 33, 80]);
-        let text = fitting(document(&mut rng), width);
+        let text = fitting(agreeing(&document(&mut rng)), width);
         script.push(format!("md {width} {}", Script::quote(&text)));
         for _ in 0..3 {
             script.push(format!("link {} {}", rng.below(8), rng.below(20)));
@@ -444,7 +444,7 @@ fn layouts_are_painted_as_in_csharp() {
     let mut script = Script::new("markdown");
     for _ in 0..1_500 {
         let width = rng.range(4, 24);
-        let text = fitting(document(&mut rng), width);
+        let text = fitting(agreeing(&document(&mut rng)), width);
         script.push(format!("md {width} {}", Script::quote(&text)));
         for _ in 0..2 {
             let (w, h) = (rng.range(1, 30), rng.range(1, 10));

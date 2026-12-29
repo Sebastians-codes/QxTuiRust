@@ -1,4 +1,4 @@
-use parity::{Line, Oracle, Reply, Rng, Script, assert_same, dump};
+use parity::{Line, Oracle, Reply, Rng, Script, agreeing, assert_same, dump};
 use qxtui::core::canvas::Canvas;
 use qxtui::core::theme::{Theme, ThemeRole};
 use qxtui::render::frame::BoxStyle;
@@ -173,7 +173,8 @@ impl Gen {
 
     fn text(&mut self, most: i32) -> String {
         let chars = if self.wide { WIDE } else { NARROW };
-        (0..self.rng.below(most)).map(|_| *self.rng.pick(chars)).collect()
+        let text: String = (0..self.rng.below(most)).map(|_| *self.rng.pick(chars)).collect();
+        agreeing(&text)
     }
 
     fn area(&mut self) -> Rect {

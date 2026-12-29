@@ -1,4 +1,4 @@
-use parity::{Line, Oracle, Reply, Rng, Script, assert_same, dump};
+use parity::{Line, Oracle, Reply, Rng, Script, agreeing, assert_same, dump};
 use qxtui::render::{Cell, CellBuffer, Style, TextStyle, width};
 use qxtui::{Color, Rect};
 
@@ -283,13 +283,14 @@ impl Gen {
 
     fn text(&mut self) -> String {
         let long = if self.rng.one_in(10) { 30 } else { 9 };
-        (0..self.rng.below(long))
+        let text: String = (0..self.rng.below(long))
             .map(|_| match self.rng.below(12) {
                 0 => *self.rng.pick(MARKS),
                 1 => *self.rng.pick(CONTROLS),
                 _ => *self.rng.pick(CHARS),
             })
-            .collect()
+            .collect();
+        agreeing(&text)
     }
 
     /// Whether a text write inside `clip` gets as far as painting row `y`.

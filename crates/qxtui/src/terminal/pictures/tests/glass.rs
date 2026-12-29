@@ -216,6 +216,7 @@ impl Ring {
             let whole = left.is_some_and(|left| !left.pad && width::of(left.ch) == 2);
             let new = ScreenCell {
                 ch,
+                cluster: None,
                 pad,
                 fg: color(fg),
                 bg: color(bg),
@@ -223,7 +224,8 @@ impl Ring {
                 underline: if lined { color(more[0]) } else { Color::DEFAULT },
                 link: 0,
             };
-            let as_left = left.is_some_and(|left| ScreenCell { ch: ' ', pad, ..*left } == new);
+            let as_left =
+                left.is_some_and(|left| ScreenCell { ch: ' ', cluster: None, pad, ..*left } == new);
             if pad != whole || pad && !as_left {
                 return Err(format!("half a character at {place:?}: {new:?} after {left:?}"));
             }

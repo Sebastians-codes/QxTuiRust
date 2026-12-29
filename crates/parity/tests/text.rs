@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use parity::{Line, Oracle, Reply, Rng, Script, assert_same};
+use parity::{Line, Oracle, Reply, Rng, Script, agreeing, assert_same};
 use qxtui::render::{CellBuffer, TextStyle, grapheme, text, width, wrap};
 
 /// The clusters of `text`, as their lengths in code points.
@@ -158,7 +158,8 @@ const CHARS: &[char] = &[
 
 fn sample(rng: &mut Rng) -> String {
     let long = if rng.one_in(10) { 60 } else { 14 };
-    (0..rng.below(long)).map(|_| *rng.pick(CHARS)).collect()
+    let text: String = (0..rng.below(long)).map(|_| *rng.pick(CHARS)).collect();
+    agreeing(&text)
 }
 
 #[test]

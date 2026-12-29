@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use parity::{Line, Oracle, Reply, Rng, Script, assert_same};
+use parity::{Line, Oracle, Reply, Rng, Script, agreeing, assert_same};
 use qxtui::render::width;
 
 fn port(script: &Script) -> Reply {
@@ -76,7 +76,7 @@ fn every_character_and_many_texts_are_as_wide_as_in_csharp() {
                 _ => *rng.pick(SPECIAL),
             })
             .collect();
-        script.push(format!("text {}", Script::quote(&text)));
+        script.push(format!("text {}", Script::quote(&agreeing(&text))));
     }
     assert_same(&mut Oracle::start(), &script, port);
 }

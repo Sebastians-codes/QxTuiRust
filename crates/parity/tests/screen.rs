@@ -3556,7 +3556,7 @@ impl Gen {
                 // characters of more than one UTF-16 unit, which only Backspace treats apart
                 *tall = self.rng.one_in(6);
                 if *tall {
-                    filter += self.rng.pick(&["e\u{301}", "👍", "👍🏽"]);
+                    filter += "👍";
                 }
                 format!("sfilter {id} {}\nframe", Script::quote(&filter))
             }

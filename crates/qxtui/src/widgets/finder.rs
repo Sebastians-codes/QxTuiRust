@@ -291,16 +291,27 @@ type Found = (std::cmp::Reverse<i32>, u32, u32);
 /// on a desktop processor of 2023.
 static RANKING: Mutex<Split> = Mutex::new(Split::new(60_000));
 
+/// The characters of `text` as cells hold them, each with the byte it starts at.
+fn units(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let rest = text.get(at..).filter(|rest| !rest.is_empty())?;
+        let from = at;
+        at += width::unit(rest).0;
+        Some((from, &text[from..at]))
+    })
+}
+
 /// What a character counts for in a row or the query: its columns, or as the original has it,
 /// its UTF-16 units.
-fn measure(c: char, original: bool) -> i32 {
-    if original { c.len_utf16() as i32 } else { width::of_text(c.encode_utf8(&mut [0; 4])) }
+fn measure(unit: &str, original: bool) -> i32 {
+    if original { unit.encode_utf16().count() as i32 } else { width::of_text(unit) }
 }
 
 /// How far into `text` the byte `at` is, in what [`measure`] counts.
 fn position(text: &str, at: usize, original: bool) -> i32 {
-    let before = text.char_indices().take_while(|&(i, _)| i < at);
-    before.map(|(_, c)| measure(c, original)).sum()
+    let before = units(text).take_while(|&(i, _)| i < at);
+    before.map(|(_, unit)| measure(unit, original)).sum()
 }
 
 /// `line` in `columns`, ending in "…" when cut, without allocating.
@@ -834,19 +845,20 @@ impl Finder {
         let caret = position(&self.query, self.caret, original);
         let from = (caret - room + 1).max(0);
         let (mut first, mut at) = (0, 0);
-        while at < from
-            && let Some(c) = self.query[first..].chars().next()
-        {
-            at += measure(c, original);
-            first += c.len_utf8();
+        for (_, unit) in units(&self.query) {
+            if at >= from {
+                break;
+            }
+            at += measure(unit, original);
+            first += unit.len();
         }
         let (mut end, mut used) = (first, 0);
-        for c in self.query[first..].chars() {
-            used += measure(c, original);
+        for (_, unit) in units(&self.query[first..]) {
+            used += measure(unit, original);
             if used > room {
                 break;
             }
-            end += c.len_utf8();
+            end += unit.len();
         }
         let x = x + prompt;
         canvas.text(x, y, &self.query[first..end], TextStyle { fg: text, bg, bold: false });
@@ -1147,9 +1159,9 @@ fn write_row(
     let (mut column, end) = (x, x + room - i32::from(cut_end));
     let dim = TextStyle { fg: look.dim, bg: look.bg, bold: false };
     let (mut next_at, mut skip_to) = (0, 0);
-    for (byte, c) in s.char_indices() {
+    for (byte, unit) in units(s) {
         let here = next_at;
-        next_at += measure(c, original);
+        next_at += measure(unit, original);
         if column >= end {
             break;
         }
@@ -1166,10 +1178,11 @@ fn write_row(
             skip_to = elide_to;
             continue;
         }
+        let after = byte + unit.len();
         let hit = if matched {
-            hits.binary_search(&byte).is_ok()
+            hits.get(hits.partition_point(|&hit| hit < byte)).is_some_and(|&hit| hit < after)
         } else {
-            item.marks.iter().any(|mark| mark.contains(&byte))
+            item.marks.iter().any(|mark| mark.start < after && byte < mark.end)
         };
         let fg = if hit {
             look.hit
@@ -1179,7 +1192,7 @@ fn write_row(
             look.fg
         };
         let style = TextStyle { fg, bg: look.bg, bold: hit };
-        column += canvas.text(column, y, c.encode_utf8(&mut [0; 4]), style);
+        column += canvas.text(column, y, unit, style);
         if hit
             && look.current
             && let Some(cell) = canvas.cell(column - 1, y)

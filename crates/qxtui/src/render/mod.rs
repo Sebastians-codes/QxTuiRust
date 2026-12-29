@@ -7,6 +7,7 @@ pub mod buffer;
 mod caret;
 pub mod cell;
 pub(crate) mod chars;
+pub(crate) mod cluster;
 pub mod damage;
 pub mod drawing;
 pub mod frame;

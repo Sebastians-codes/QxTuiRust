@@ -92,6 +92,29 @@ fn backspace_removes_a_whole_character_even_an_emoji_or_a_flag() {
 }
 
 #[test]
+fn a_character_of_several_code_points_is_one_step_and_one_backspace() {
+    let parts = ["❤\u{FE0F}", "👨\u{200D}👩\u{200D}👧", "👍🏽", "1\u{FE0F}\u{20E3}", "e\u{301}"];
+    let mut field = LineEdit::new(parts.concat());
+    for part in parts.iter().rev() {
+        let at = field.cursor();
+        key(&mut field, Key::Left);
+        assert_eq!(field.cursor(), at - part.len(), "{part:?}");
+        assert_eq!(
+            field.columns(0..at) - field.columns(0..field.cursor()),
+            match *part {
+                "e\u{301}" => 1,
+                _ => 2,
+            }
+        );
+    }
+    key(&mut field, Key::End);
+    for left in (0..parts.len()).rev() {
+        key(&mut field, Key::Backspace);
+        assert_eq!(field.text(), parts[..left].concat());
+    }
+}
+
+#[test]
 fn the_cursor_steps_over_wide_characters_and_typing_lands_between_them() {
     let mut field = LineEdit::new("日本👍");
     key(&mut field, Key::Left);

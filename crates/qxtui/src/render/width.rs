@@ -1,6 +1,7 @@
 //! How many columns text takes on a terminal. Layout, wrapping and the cursor all go by this:
 //! one wrong width shifts everything after it on the row.
 
+use super::grapheme;
 use super::marks::MARKS;
 
 /// The columns `c` takes: 0 (a mark, a joiner, a selector), 1 or 2 (East Asian wide, most
@@ -157,22 +158,94 @@ pub(super) const fn may_be_wide(c: char) -> bool {
         && !matches!(c, '\u{2500}'..='\u{259F}' | '\u{2800}'..='\u{28FF}')
 }
 
-/// The columns a run of text takes. A ZWJ sequence (👨‍👩‍👧) counts once, as its first emoji;
-/// selectors and marks take none.
-pub fn of_text(text: &str) -> i32 {
-    let mut total = 0;
+/// Where the first cell's worth of `text` ends, and the columns it takes: a code point with
+/// what has no column of its own behind it (marks, selectors, tags), and an emoji that is
+/// written with several (👨‍👩‍👧, 👍🏽, a flag). A mark with nothing before it takes none and is
+/// shown nowhere. What [`of_text`], wrapping, cutting and drawing all go by. `text` must not be
+/// empty.
+#[inline]
+pub(crate) fn unit(text: &str) -> (usize, i32) {
+    // two ASCII bytes, the commonest pair, without decoding
+    if let [first, second, ..] = text.as_bytes()
+        && first.is_ascii()
+        && second.is_ascii()
+    {
+        return (1, 1);
+    }
+    let mut chars = text.chars();
+    let Some(c) = chars.next() else { return (0, 0) };
+    let columns = of(c);
+    let alone = match chars.next() {
+        None => true,
+        Some(next) => next.is_ascii() || (of(next) > 0 && !(is_regional(c) && is_regional(next))),
+    };
+    if alone || columns == 0 { (c.len_utf8(), columns) } else { with_the_rest(text, c, columns) }
+}
+
+#[inline(never)]
+fn with_the_rest(text: &str, first: char, columns: i32) -> (usize, i32) {
+    let cluster = &text[..grapheme::first(text)];
+    let mut end = first.len_utf8();
+    let (mut after_joiner, mut selected, mut toned, mut pair) = (false, false, false, false);
     let mut joined = false;
-    for c in text.chars() {
-        let w = of(c);
-        if c == '\u{200D}' {
-            joined = true;
-        } else if w > 0 {
-            if joined {
-                joined = false;
-            } else {
-                total += w;
-            }
+    for c in cluster[end..].chars() {
+        // these break a cluster, but are marks to the tables
+        if matches!(c, '\u{200B}' | '\u{FEFF}') {
+            break;
         }
+        let second = is_regional(first) && is_regional(c) && !pair;
+        if of(c) > 0 && !second {
+            if !after_joiner {
+                break;
+            }
+            joined = true;
+        }
+        pair |= second;
+        after_joiner = c == '\u{200D}';
+        selected |= c == '\u{FE0F}';
+        toned |= matches!(c, '\u{1F3FB}'..='\u{1F3FF}');
+        end += c.len_utf8();
+    }
+    let wide = pair || joined || (selected || toned) && takes_emoji_presentation(first);
+    (end, if wide { 2 } else { columns })
+}
+
+/// One of the letters two of which make a flag.
+pub(crate) fn is_regional(c: char) -> bool {
+    matches!(c, '\u{1F1E6}'..='\u{1F1FF}')
+}
+
+/// Whether `c` can be drawn as an emoji, two columns wide, by a selector or a skin tone.
+fn takes_emoji_presentation(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x23 | 0x2A | 0x30..=0x39 | 0xA9 | 0xAE | 0x203C | 0x2049 | 0x2122 | 0x2139
+        | 0x2194..=0x21AA | 0x2328 | 0x23CF | 0x23ED..=0x23EF | 0x23F1..=0x23F2
+        | 0x23F8..=0x23FA | 0x24C2 | 0x25AA..=0x25AB | 0x25B6 | 0x25C0 | 0x25FB..=0x25FC
+        | 0x2600..=0x27BF | 0x2934..=0x2935 | 0x2B05..=0x2B07 | 0x3030 | 0x303D | 0x3297
+        | 0x3299 | 0x1F170..=0x1F171 | 0x1F17E..=0x1F17F | 0x1F202 | 0x1F237
+        | 0x1F300..=0x1FAFF
+    )
+}
+
+/// The columns a terminal that joins nothing gives the code points of a cluster: a skin tone
+/// and each letter of a flag are emoji of their own to it.
+pub(crate) fn of_parts(text: &str) -> i32 {
+    text.chars()
+        .map(|c| if is_regional(c) || matches!(c, '\u{1F3FB}'..='\u{1F3FF}') { 2 } else { of(c) })
+        .sum()
+}
+
+/// The columns a run of text takes: what its [`unit`]s take.
+pub fn of_text(mut text: &str) -> i32 {
+    if text.is_ascii() {
+        return text.len() as i32;
+    }
+    let mut total = 0;
+    while !text.is_empty() {
+        let (end, columns) = unit(text);
+        total += columns;
+        text = &text[end..];
     }
     total
 }
@@ -260,7 +333,7 @@ mod tests {
             ("☀", 1),
             ("✓", 1),
             ("🙌🏾", 2),
-            ("❤\u{FE0F}", 1),
+            ("❤\u{FE0F}", 2),
         ] {
             assert_eq!(of_text(text), columns, "{text:?}");
         }

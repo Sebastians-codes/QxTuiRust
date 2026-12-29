@@ -1,7 +1,7 @@
 //! The exact bytes of frames, and what a terminal fed them shows.
 
 use super::*;
-use crate::render::{CaretShape, TextStyle};
+use crate::render::{CaretShape, TextStyle, width};
 use crate::testing::{ScreenCell, TerminalScreen};
 
 const NONE: Color = Color::DEFAULT;
@@ -1676,4 +1676,77 @@ fn every_frame_of_a_changing_screen_leads_where_the_buffer_says() {
         }
     }
     assert!(leading > 10_000, "{leading}");
+}
+
+/// What stands on row 0: a column's whole text, nothing for the right half of a wide one.
+fn read(screen: &TerminalScreen) -> String {
+    (0..screen.width())
+        .map(|x| screen.get(x, 0))
+        .filter(|cell| !cell.pad)
+        .map(|cell| cell.cluster.map_or_else(|| cell.ch.to_string(), str::to_owned))
+        .collect()
+}
+
+const PEOPLE: [&str; 6] =
+    ["👨\u{200D}👩\u{200D}👧", "🏳\u{FE0F}\u{200D}🌈", "👍🏽", "❤\u{FE0F}", "🇩🇪", "e\u{301}"];
+
+#[test]
+fn a_terminal_that_joins_shows_each_whole_character_and_a_changed_one_is_sent() {
+    let mut back = CellBuffer::new(12, 1);
+    let mut r = renderer(12, 1);
+    let mut screen = TerminalScreen::new(12, 1);
+    for who in PEOPLE.iter().chain(&["e\u{300}", "e", "👍", "👍🏽"]) {
+        back.clear();
+        text(&mut back, 0, 0, &format!("a{who}b"), NONE, NONE);
+        screen.feed(frame(&mut r, &mut back).as_bytes());
+        shows(&screen, &back, who);
+        assert_eq!(read(&screen).trim_end(), format!("a{who}b"));
+    }
+    assert_eq!(frame(&mut r, &mut back), "");
+}
+
+#[test]
+fn a_terminal_that_joins_nothing_shows_the_first_part_and_the_row_does_not_shift() {
+    for who in PEOPLE {
+        let mut back = CellBuffer::new(14, 1);
+        let mut r = renderer(14, 1);
+        let mut screen = TerminalScreen::new(14, 1);
+        screen.apart = true;
+        text(&mut back, 0, 0, "0123456789", NONE, NONE);
+        screen.feed(frame(&mut r, &mut back).as_bytes());
+        back.clear();
+        text(&mut back, 0, 0, &format!("a{who}bcdefg"), NONE, NONE);
+        screen.feed(frame(&mut r, &mut back).as_bytes());
+        let width = width::of_text(who);
+        assert_eq!(screen.get(1, 0).ch, who.chars().next().unwrap(), "{who:?}");
+        for (i, c) in "bcdefg".chars().enumerate() {
+            assert_eq!(screen.get(1 + width + i as i32, 0).ch, c, "{who:?}");
+        }
+        assert_eq!(screen.get(1 + width + 6, 0).ch, ' ', "{who:?}");
+        // and blanked again, nothing of the spill is left
+        back.clear();
+        screen.feed(frame(&mut r, &mut back).as_bytes());
+        assert_eq!(read(&screen).trim(), "", "{who:?}");
+    }
+}
+
+#[test]
+fn a_change_beside_whole_characters_and_a_scroll_keep_them_whole() {
+    let mut back = CellBuffer::new(12, 4);
+    let mut r = renderer(12, 4);
+    let mut screen = TerminalScreen::new(12, 4);
+    for step in 0..30 {
+        back.clear();
+        for y in 0..4 {
+            let who = PEOPLE[((y + step) % PEOPLE.len() as i32) as usize];
+            text(&mut back, step % 5, y, &format!("{who}{who}x"), NONE, NONE);
+        }
+        // over half of one
+        text(&mut back, step % 7, step % 4, "y", NONE, NONE);
+        if step % 3 == 0 {
+            r.scroll_hint(Rect::new(0, 0, 12, 4), 1);
+        }
+        screen.feed(frame(&mut r, &mut back).as_bytes());
+        shows(&screen, &back, &format!("step {step}"));
+    }
 }

@@ -40,30 +40,26 @@ fn wrap_plain<'a>(line: &'a str, max_width: usize, lines: &mut Vec<&'a str>) {
 #[derive(Clone, Copy, Default)]
 struct Painted {
     columns: i32,
-    /// After a joiner: the next character with a width is not drawn.
-    joined: bool,
 }
 
 impl Painted {
-    /// Paints `c`; answers its own width.
+    /// Paints `c`, which takes `width` columns unless it is a control.
     #[inline]
-    fn push(&mut self, c: char) -> i32 {
-        let width = width::of(c);
+    fn push(&mut self, c: char, width: i32) {
         if c == '\t' {
             self.columns = (self.columns / 8).saturating_add(1).saturating_mul(8);
         } else if c < ' ' || c == '\u{7F}' {
             self.columns = self.columns.saturating_add(1);
-        } else if c == '\u{200D}' {
-            self.joined = true;
-        } else if width > 0 && !std::mem::take(&mut self.joined) {
+        } else {
             self.columns = self.columns.saturating_add(width);
         }
-        width
     }
 
-    fn after(mut self, text: &str) -> Self {
-        for c in text.chars() {
-            self.push(c);
+    fn after(mut self, mut text: &str) -> Self {
+        while let Some(c) = text.chars().next() {
+            let (end, width) = width::unit(text);
+            self.push(c, width);
+            text = &text[end..];
         }
         self
     }
@@ -93,9 +89,13 @@ impl Step {
     #[inline]
     fn of(cluster: &str, before: Painted) -> Self {
         let mut step = Self { painted: before, blank: true, wide: false };
-        for c in cluster.chars() {
-            step.wide |= step.painted.push(c) >= 2;
-            step.blank &= c.is_whitespace();
+        let mut rest = cluster;
+        while let Some(c) = rest.chars().next() {
+            let (end, width) = width::unit(rest);
+            step.painted.push(c, width);
+            step.wide |= width >= 2;
+            step.blank &= rest[..end].chars().all(char::is_whitespace);
+            rest = &rest[end..];
         }
         step
     }
@@ -115,17 +115,17 @@ fn wrap_clusters<'a>(line: &'a str, max_width: i32, lines: &mut Vec<&'a str>) {
         let (next, step) = match line.as_bytes()[at..] {
             [byte @ b' '..=b'~'] | [byte @ b' '..=b'~', b' '..=b'~' | 0xC3 | 0xE5..=0xE9, ..] => {
                 let mut painted = used;
-                painted.push(char::from(byte));
+                painted.push(char::from(byte), 1);
                 (at + 1, Step { painted, blank: byte == b' ', wide: false })
             }
             [0xE5..=0xE9, _, _] | [0xE5..=0xE9, _, _, b' '..=b'~' | 0xC3 | 0xE5..=0xE9, ..] => {
                 let mut painted = used;
-                painted.push('\u{5000}');
+                painted.push('\u{5000}', 2);
                 (at + 3, Step { painted, blank: false, wide: true })
             }
             [0xC3, _] | [0xC3, _, b' '..=b'~' | 0xC3 | 0xE5..=0xE9, ..] => {
                 let mut painted = used;
-                painted.push('\u{C0}');
+                painted.push('\u{C0}', 1);
                 (at + 2, Step { painted, blank: false, wide: false })
             }
             _ => {

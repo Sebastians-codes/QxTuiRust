@@ -1,4 +1,4 @@
-use parity::{Line, Oracle, Reply, Rng, Script, assert_same, dump};
+use parity::{Line, Oracle, Reply, Rng, Script, agreeing, assert_same, dump};
 use qxtui::render::bar::Bar;
 use qxtui::render::frame::{self, BoxStyle};
 use qxtui::render::half_block::HalfBlockSurface;
@@ -315,7 +315,7 @@ impl Gen {
     /// A text to write from column `x` on. Tabs and control characters only from column 0 on:
     /// the C# writes them elsewhere left of it (parity/DIVERGENCES.md).
     fn text(&mut self, x: i32, most: i32) -> String {
-        (0..self.rng.below(most))
+        let text: String = (0..self.rng.below(most))
             .map(|_| {
                 if x >= 0 && self.rng.one_in(9) {
                     *self.rng.pick(CONTROLS)
@@ -323,7 +323,8 @@ impl Gen {
                     *self.rng.pick(CHARS)
                 }
             })
-            .collect()
+            .collect();
+        agreeing(&text)
     }
 
     fn hint(&mut self, x: i32) -> String {

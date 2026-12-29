@@ -14,9 +14,9 @@ use qxtui::color::Color;
 use qxtui::core::canvas::Canvas;
 use qxtui::core::{App, Styled, Ui, View, Widget};
 use qxtui::geom::Size;
-use qxtui::render::CellBuffer;
 use qxtui::render::drawing::{Camera, Mark, Marks, Measure, Points};
 use qxtui::render::status_line::{StatusItem, StatusLine};
+use qxtui::render::{CellBuffer, TextStyle};
 use qxtui::terminal::{HeadlessTerminal, KeyEvent, Terminal, Waker};
 use qxtui::text::syntax::{SyntaxLines, for_name};
 use qxtui::widgets::{
@@ -371,6 +371,45 @@ fn whole_frames_with_links_are_drawn_without_allocating() {
     ui.style_mut(linked).unwrap().grow = 1.0;
     let mut out = Vec::with_capacity(1 << 20);
     for _ in 0..4 {
+        ui.invalidate_all();
+        ui.frame(&mut app, &mut out);
+    }
+    let painted = allocations(|| {
+        for _ in 0..100 {
+            out.clear();
+            ui.invalidate_all();
+            ui.frame(&mut app, &mut out);
+            assert!(!out.is_empty());
+        }
+    });
+    assert_eq!(painted, 0);
+}
+
+/// Rows of characters of several code points, moving a column in every frame.
+struct Faces(u32);
+
+impl Styled for Faces {}
+
+impl Widget<Game> for Faces {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, Game>, canvas: &mut Canvas<'_>) {
+        self.0 += 1;
+        for y in 0..8 {
+            let text = "❤\u{FE0F} 👨\u{200D}👩\u{200D}👧 👍🏽 🇩🇪 e\u{301}";
+            canvas.text((self.0 % 7) as i32, y, text, TextStyle::default());
+        }
+    }
+}
+
+#[test]
+fn whole_frames_of_characters_already_known_are_drawn_without_allocating() {
+    let (mut ui, mut app) = (Ui::new(80, 24), Game::default());
+    let root = ui.root(Container::column());
+    let faces = ui.add(root, Faces(0));
+    ui.style_mut(faces).unwrap().grow = 1.0;
+    let mut out = Vec::with_capacity(1 << 20);
+    for _ in 0..16 {
         ui.invalidate_all();
         ui.frame(&mut app, &mut out);
     }

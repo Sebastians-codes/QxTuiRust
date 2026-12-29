@@ -572,19 +572,27 @@ impl CellBuffer {
 
         let mut written = 0;
         let mut cx = x;
-        let mut joined = false;
         // the first cell written, and whether it was a pad before
         let mut first = None;
+        let all_ascii = text.is_ascii();
         let mut chars = text.chars();
         loop {
             // printable ASCII, which text mostly is, has a column each and nothing to ask
             let ascii = chars.as_str().as_bytes().first().is_some_and(u8::is_ascii);
-            if ascii && !joined && cx >= low && cx < end {
+            if ascii && cx >= low && cx < end {
                 let rest = chars.as_str();
                 let cells = &mut self.cells[at + cx as usize..at + end as usize];
                 let was_pad = cells[0].is_pad();
                 let mut n = 0;
-                for (cell, &byte) in cells.iter_mut().zip(rest.as_bytes()) {
+                // the last one before anything else may have a mark on it
+                let plain = if all_ascii {
+                    rest.as_bytes()
+                } else {
+                    let bytes = rest.as_bytes();
+                    let other = bytes.iter().position(|byte| !byte.is_ascii());
+                    &bytes[..other.map_or(bytes.len(), |at| at.saturating_sub(1))]
+                };
+                for (cell, &byte) in cells.iter_mut().zip(plain) {
                     if !(b' '..0x7F).contains(&byte) {
                         break;
                     }
@@ -629,18 +637,10 @@ impl CellBuffer {
                 cx = cx.saturating_add(1);
                 continue;
             }
-            // a ZWJ sequence is one glyph, measured as its first emoji (width::of_text):
-            // draw only that one, or the line runs long
-            if c == '\u{200D}' {
-                joined = true;
-                continue;
-            }
-            let w = width::of(c);
+            let from = &text[text.len() - chars.as_str().len() - c.len_utf8()..];
+            let (length, w) = width::unit(from);
+            chars = from[length..].chars();
             if w == 0 {
-                continue;
-            }
-            if joined {
-                joined = false;
                 continue;
             }
             if cx < low {
@@ -653,10 +653,17 @@ impl CellBuffer {
             let i = at + cx as usize;
             first.get_or_insert((cx as usize, self.cells[i].is_pad()));
             paint(&mut self.cells[i], c, style);
+            // with no room in the table the first code point stands for it, a blank beside it
+            // where that one is narrower, so the line keeps its columns
+            let whole = length == c.len_utf8() || self.cells[i].set_cluster(&from[..length], w);
             if w == 2 {
-                let pad = &mut self.cells[i + 1];
-                pad.set_pad(c);
-                paint_attributes(pad, style);
+                if whole || width::of(c) == 2 {
+                    let pad = &mut self.cells[i + 1];
+                    pad.set_pad(c);
+                    paint_attributes(pad, style);
+                } else {
+                    paint(&mut self.cells[i + 1], ' ', style);
+                }
             }
             cx += w;
             written += w;
@@ -877,7 +884,7 @@ fn store(cells: &mut [Cell], cell: &Cell) {
 
 /// Whether the cell is the left half of a wide character (its pad follows).
 pub(super) fn is_wide(cell: &Cell) -> bool {
-    !cell.is_pad() && width::of(cell.ch()) == 2
+    !cell.is_pad() && cell.width() == 2
 }
 
 fn paint(cell: &mut Cell, ch: char, style: TextStyle) {
@@ -896,6 +903,7 @@ fn paint_attributes(cell: &mut Cell, style: TextStyle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::width;
 
     fn fg(fg: u8) -> TextStyle {
         TextStyle { fg: Color::palette(fg), ..TextStyle::default() }
@@ -1445,5 +1453,72 @@ mod tests {
         assert_eq!((at(&below, 5, 0).ch(), at(&below, 6, 0).ch()), ('#', ' '));
         assert!(!at(&below, 6, 0).is_pad());
         assert_eq!(at(&below, 7, 0).ch(), '|');
+    }
+
+    /// The characters of several code points, one for each way they are written.
+    const WHOLE: [(&str, i32); 9] = [
+        ("❤\u{FE0F}", 2),
+        ("🏳\u{FE0F}\u{200D}🌈", 2),
+        ("👍🏽", 2),
+        ("☝🏽", 2),
+        ("1\u{FE0F}\u{20E3}", 2),
+        ("👨\u{200D}👩\u{200D}👧", 2),
+        ("🇩🇪", 2),
+        ("e\u{301}", 1),
+        ("\u{5E9}\u{5B8}\u{5C1}", 1),
+    ];
+
+    #[test]
+    fn a_character_of_several_code_points_is_one_cell_and_reads_back_whole() {
+        for (text, columns) in WHOLE {
+            let mut b = CellBuffer::new(8, 1);
+            let written = b.write_text(1, 0, &format!("{text}x"), TextStyle::default());
+            assert_eq!(written, columns + 1, "{text:?}");
+            assert_eq!(width::of_text(text), columns, "{text:?}");
+            let cell = at(&b, 1, 0);
+            assert_eq!(cell.cluster(), Some(text), "{text:?}");
+            assert_eq!(cell.ch(), text.chars().next().unwrap(), "{text:?}");
+            assert_eq!(cell.width(), columns, "{text:?}");
+            assert_eq!(at(&b, 2, 0).is_pad(), columns == 2, "{text:?}");
+            assert_eq!(at(&b, 1 + columns, 0).ch(), 'x', "{text:?}");
+        }
+    }
+
+    #[test]
+    fn cells_with_the_same_text_are_equal_and_with_other_marks_are_not() {
+        let mut b = CellBuffer::new(6, 1);
+        b.write_text(0, 0, "e\u{301}e\u{300}e\u{301}e", TextStyle::default());
+        assert_eq!(at(&b, 0, 0), at(&b, 2, 0));
+        assert_ne!(at(&b, 0, 0), at(&b, 1, 0));
+        assert_ne!(at(&b, 0, 0), at(&b, 3, 0));
+    }
+
+    #[test]
+    fn a_whole_character_is_written_whole_or_not_at_all_and_no_half_is_left() {
+        let family = "👨\u{200D}👩\u{200D}👧";
+        let mut b = CellBuffer::new(4, 1);
+        // one column left: nothing of it
+        assert_eq!(b.write_text(3, 0, family, TextStyle::default()), 0);
+        assert_eq!(rows(&b), "    ");
+        // its first column left of the screen: nothing, and the column it would have had stays
+        b.write_text(-1, 0, &format!("{family}ab"), TextStyle::default());
+        assert_eq!(rows(&b), " ab ");
+        // written over one half, the other goes
+        for over in [0, 1] {
+            let mut b = CellBuffer::new(4, 1);
+            b.write_text(0, 0, family, TextStyle::default());
+            b.write_text(over, 0, "x", TextStyle::default());
+            assert!(b.cells().iter().all(|c| c.cluster().is_none() && !c.is_pad()), "{over}");
+            assert_eq!(at(&b, over, 0).ch(), 'x');
+        }
+    }
+
+    #[test]
+    fn a_stack_of_marks_too_long_to_keep_leaves_its_letter() {
+        let stack = format!("a{}", "\u{301}".repeat(40));
+        let mut b = CellBuffer::new(4, 1);
+        assert_eq!(b.write_text(0, 0, &format!("{stack}b"), TextStyle::default()), 2);
+        assert_eq!(rows(&b), "ab  ");
+        assert_eq!(at(&b, 0, 0).cluster(), None);
     }
 }

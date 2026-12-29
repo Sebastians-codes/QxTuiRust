@@ -373,6 +373,30 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
 `incremental_frames_leave_the_screen_a_full_redraw_does` and
 `an_emoji_changed_beside_anothers_right_half_is_sent_again` (render/renderer/tests.rs).
 
+### A cell holds a whole character
+
+`Render/CellBuffer.cs` keeps one code point in a cell (and its pad), so what is written with
+several shows in part or wrong: ❤️ and 1️⃣ plain and narrow, 👍🏽 without its tone, 🏳️‍🌈 as a white
+flag, 👨‍👩‍👧 as 👨, a separate accent or a vowel mark not at all, and a letter right after a joiner
+is lost. A flag of two letters is two cells that wrapping and cutting can part. The port keeps
+the whole of it in the one cell and sends it whole. It takes 2 columns where terminals were
+measured to give 2: a flag, a joined emoji, and an emoji widened by its selector or skin tone
+(☝🏽, where they differ, too). A terminal that joins nothing shows the first part and may draw
+the rest beside it, which the port then writes over, so no row shifts. With the table of such
+characters full (8192, or one past 64 bytes) the first code point stands for it, a blank beside
+it where that is narrower. Agreed by the overseer.
+
+The parity scripts leave out what the two show differently and keep the rest
+(`parity::agreeing`): a selector or tone behind a narrow character, the second letter of a
+flag, and a character behind a joiner unless both sides of it are wide emoji. Settings pages
+are compared by their bytes and filter by no accented letter or toned emoji.
+
+Pinned by `a_character_of_several_code_points_is_one_cell_and_reads_back_whole`
+(render/buffer.rs), `a_terminal_that_joins_shows_each_whole_character_and_a_changed_one_is_sent`,
+`a_terminal_that_joins_nothing_shows_the_first_part_and_the_row_does_not_shift`
+(render/renderer/tests.rs), `a_character_of_several_code_points_is_one_step_and_one_backspace`
+(widgets/line_edit/tests.rs) and `tests/clusters_full.rs`.
+
 ## Theme files
 
 - **VeryVague is the default** (`Core/Theme.cs`, `Theme.Default` is `Night`; `Core/ThemeFile.cs`
@@ -470,8 +494,8 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
 - **A region's flag spelled with tags** (`Render/UnicodeWidth.cs`, a C# bug). 🏴 followed by
   the tags U+E0020 to U+E007F is one flag. The C# gives each tag a column of its own and
   paints it into a cell; every terminal measured (foot, ghostty, hyq) takes 2 columns for the
-  whole flag, so the rest of the row moved left on screen. The port's tags take no column, and
-  like other characters without one are not painted: the black flag shows. The width test
+  whole flag, so the rest of the row moved left on screen. The port's tags take no column and
+  stay with the black flag in its cell ("A cell holds a whole character"). The width test
   allows just the tags. Pinned by `a_flag_spelled_with_tags_is_as_wide_as_its_black_flag` and
   `the_cursor_steps_over_a_flag_spelled_with_tags`. Agreed by the overseer.
 

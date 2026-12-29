@@ -52,37 +52,37 @@ impl Moved {
     }
 }
 
-/// What stands where in the store of texts (A.4) that the buffers of a ring share: each address
+/// What stands where in the store of texts (A.4) that the buffers of a ring share: each text
 /// once, after a place 0 that stays empty. The program only ever adds to it.
 #[derive(Default)]
 pub struct Texts {
     places: HashMap<Arc<str>, u32>,
     /// Bytes used.
     used: usize,
-    /// An address did not fit.
+    /// A text did not fit.
     full: bool,
     /// Whether all of the first frame's did; `None` before that frame is sent.
     fitted: Option<bool>,
 }
 
 impl Texts {
-    /// Where `address` lies in `store`, in units of 8 bytes, written there if it is new; 0 when
+    /// Where `text`, a link's address or a cell's cluster, lies in `store`, in units of 8 bytes, written there if it is new; 0 when
     /// there is no room for it.
-    fn place(&mut self, store: &mut [u8], address: &Arc<str>) -> u32 {
-        if let Some(&place) = self.places.get(address) {
+    fn place(&mut self, store: &mut [u8], text: &str) -> u32 {
+        if let Some(&place) = self.places.get(text) {
             return place;
         }
         let at = self.used.max(8);
-        let end = at + (4 + address.len()).next_multiple_of(8);
+        let end = at + (4 + text.len()).next_multiple_of(8);
         let place = (at / 8) as u32;
         let Some(to) = store.get_mut(at..end).filter(|_| place < 1 << 21) else {
             self.full = true;
             return 0;
         };
-        to[..4].copy_from_slice(&(address.len() as u32).to_le_bytes());
-        to[4..4 + address.len()].copy_from_slice(address.as_bytes());
+        to[..4].copy_from_slice(&(text.len() as u32).to_le_bytes());
+        to[4..4 + text.len()].copy_from_slice(text.as_bytes());
         self.used = end;
-        self.places.insert(address.clone(), place);
+        self.places.insert(text.into(), place);
         place
     }
 
@@ -234,8 +234,8 @@ impl Sheet {
     }
 
     /// Writes row `y` of `from` as the terminal is to show it: the one place that knows what
-    /// becomes of a [`Cell`]. The addresses its cells link to go into `store`, of which `texts`
-    /// knows what it holds.
+    /// becomes of a [`Cell`]. The addresses its cells link to, and their clusters, go into
+    /// `store`, of which `texts` knows what it holds.
     pub fn put_row(
         &self,
         from: &CellBuffer,
@@ -252,7 +252,7 @@ impl Sheet {
             simple &= cell.is_simple();
         }
         if !simple {
-            mend(row, shown);
+            mend(row, shown, texts, store);
         }
         if from.lines.in_row(y) {
             let (more, _) = to[self.more(y)].as_chunks_mut::<2>();
@@ -403,8 +403,9 @@ fn is_right_half(row: &[Cell], x: usize) -> bool {
 }
 
 /// Puts right the cells of a row that a terminal would not print as they stand: half a wide
-/// character is none, and the right half of a whole one looks as the left one does.
-fn mend(row: &[Cell], shown: &mut [Shown]) {
+/// character is none, and the right half of a whole one looks as the left one does. A cluster
+/// says where it lies in the store, and where there is no room, its first code point stands.
+fn mend(row: &[Cell], shown: &mut [Shown], texts: &mut Texts, store: &mut [u8]) {
     for (x, cell) in row.iter().enumerate() {
         if cell.is_simple() {
             continue;
@@ -415,11 +416,18 @@ fn mend(row: &[Cell], shown: &mut [Shown]) {
             mended.set_pad(' ');
         } else if cell.is_pad() {
             mended.set_ch(' ');
-        } else if width::may_be_wide(cell.ch())
+        } else if (cell.cluster().is_some() || width::may_be_wide(cell.ch()))
             && is_wide(cell)
             && !row.get(x + 1).is_some_and(Cell::is_pad)
         {
             mended.set_ch('?');
+        } else if let Some(text) = cell.cluster() {
+            let place = texts.place(store, text);
+            if place != 0 {
+                shown[x] = cell.stored(place);
+                continue;
+            }
+            mended.set_ch(cell.ch());
         } else {
             continue;
         }

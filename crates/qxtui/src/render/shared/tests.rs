@@ -478,3 +478,29 @@ fn each_drawing_has_the_number_of_its_header_and_one_too_many_is_no_shape() {
     assert_eq!(of_drawings, [0, 1, 2, 3, 4, 5, 6, 7]);
     assert_eq!(records[10 * 10..], [0; 20]);
 }
+
+#[test]
+fn a_whole_character_says_where_its_text_lies_and_without_room_its_first_stands() {
+    let sheet = sheet(4, 1);
+    let mut screen = CellBuffer::new(4, 1);
+    screen.write_text(0, 0, "❤\u{FE0F}e\u{301}", TextStyle::default());
+    for (room, whole) in [(64, true), (8, false)] {
+        let mut store = vec![0; room];
+        let mut to = vec![0; sheet.needed()];
+        sheet.put_row(&screen, 0, &mut to, &mut Texts::default(), &mut store);
+        let (heart, _) = at(&sheet, &to, 0, 0);
+        let (accented, _) = at(&sheet, &to, 2, 0);
+        for (cell, text) in [(heart, "❤\u{FE0F}"), (accented, "e\u{301}")] {
+            if whole {
+                assert_eq!(cell[2] >> 21 & 3, 3, "{text:?}");
+                let from = (cell[2] & 0x1F_FFFF) as usize * 8;
+                assert_eq!(store[from..from + 4], (text.len() as u32).to_le_bytes(), "{text:?}");
+                assert_eq!(&store[from + 4..from + 4 + text.len()], text.as_bytes());
+            } else {
+                assert_eq!(cell[2], text.chars().next().unwrap() as u32, "{text:?}");
+            }
+        }
+        // the right half of the wide one is a right half still
+        assert_eq!(at(&sheet, &to, 1, 0).0[2], 1 << 22);
+    }
+}

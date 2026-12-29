@@ -1058,10 +1058,13 @@ impl Frame<'_> {
             // the column right after the last image cell written in this row
             let mut place_run_end = -1;
             let prev_shown = skip_unchanged.then_some(&*prev);
-            let line = Line { row, prev: prev_shown, y, to: right.min(content_end), right };
+            let mut line = Line { row, prev: prev_shown, y, to: right.min(content_end), right };
+            // a terminal that doesn't join a cluster's code points draws them over the cells
+            // behind it: up to here they are sent again, changed or not
+            let mut spilt = 0;
             while x < right {
                 // a repeat is looked for from each cell, so with REP they go one at a time
-                if !self.use_rep && linked == 0 {
+                if !self.use_rep && linked == 0 && x >= spilt {
                     x = self.usual_cells(out, pen, line, x);
                     if x >= right {
                         break;
@@ -1082,14 +1085,21 @@ impl Frame<'_> {
 
                 // the cursor moves only right before something is written
                 if x >= content_end {
-                    if !skip_unchanged || scan::equal_run(&row[i..], &prev[i..]) < w - i {
+                    if !skip_unchanged
+                        || x < spilt
+                        || scan::equal_run(&row[i..], &prev[i..]) < w - i
+                    {
                         self.change_link(out, &mut pen.link, 0);
                         self.erase(out, pen, x, y, erase_bg);
                     }
                     break;
                 }
 
-                if skip_unchanged && plain(&cell) && cell.equals(&prev[i]) && settled(row, prev, i)
+                if skip_unchanged
+                    && x >= spilt
+                    && plain(&cell)
+                    && cell.equals(&prev[i])
+                    && settled(row, prev, i)
                 {
                     let end = unchanged_run(row, prev, i, right as usize) as i32;
                     if end >= right {
@@ -1145,6 +1155,23 @@ impl Frame<'_> {
                         }
                     }
                     x += 1;
+                    continue;
+                }
+
+                if let Some(text) = cell.cluster() {
+                    let pad = x + 1 < bw && row[i + 1].is_pad();
+                    let end = self.put_cluster(out, pen, &cell, text, pad, (x, y));
+                    x += cell.width().min(1 + i32::from(pad));
+                    if end > right {
+                        right = end;
+                        content_end = self.blank_tail(row, right).0;
+                        content_end = content_end.max((linked as i32).min(right));
+                        (line.to, line.right) = (right.min(content_end), right);
+                    }
+                    spilt = spilt.max(end);
+                    if x < right && pen.x != Some(x) {
+                        self.move_to(out, pen, x, y);
+                    }
                     continue;
                 }
 
@@ -1209,6 +1236,44 @@ impl Frame<'_> {
                 old.copy_from_slice(new);
             }
         }
+    }
+
+    /// Writes the cluster of the cell at (x, y), where the cursor is, `pad` telling whether a
+    /// right half stands beside it. Answers the column up to which what a terminal that doesn't
+    /// join it may have drawn has to be sent again; 0 for none. The cursor is left where it is
+    /// certain, or unknown.
+    #[cold]
+    #[inline(never)]
+    fn put_cluster(
+        self,
+        out: &mut Sink<'_>,
+        pen: &mut Pen,
+        cell: &Cell,
+        text: &str,
+        pad: bool,
+        (x, y): (i32, i32),
+    ) -> i32 {
+        let wide = cell.width() == 2;
+        let after = |columns: i32| (x + columns < self.width).then_some(x + columns);
+        if wide && !pad {
+            out.push(b'?');
+            pen.x = after(1);
+            return 0;
+        }
+        let columns = cell.width();
+        let apart = width::of_parts(text);
+        if !wide && apart <= 1 {
+            out.bytes(text.as_bytes());
+            pen.x = after(1);
+            return 0;
+        }
+        // it may draw less, too, and leave what was there
+        (0..columns).for_each(|_| out.push(b' '));
+        pen.x = None;
+        self.move_to(out, pen, x, y);
+        out.bytes(text.as_bytes());
+        pen.x = None;
+        if apart > columns { (x + apart).min(self.width) } else { 0 }
     }
 
     /// Sends the cells from column `x` on for as long as they are the usual ones: changed or not,
@@ -1372,6 +1437,7 @@ fn wide_cells(out: &mut Sink<'_>, pen: &mut Ink, line: Line<'_>, x: i32) -> usiz
             && half.is_pad()
             && cell.style() == style
             && is_wide(cell)
+            && cell.cluster().is_none()
         {
             change_ink(out, pen, cell.fg, cell.bg, style);
             writer::char(out, cell.ch());
@@ -1690,7 +1756,13 @@ pub fn write_lines(back: &CellBuffer, out: &mut Vec<u8>, color: bool) {
                 Some((image_row, col)) if color => image::encode(out, image_row, col),
                 // an image cell has no text to show
                 Some(_) => out.push(b' '),
-                None => writer::char(out, shown(row, x)),
+                None => match cell.cluster() {
+                    Some(text) if !is_wide(&cell) || row.get(x + 1).is_some_and(Cell::is_pad) => {
+                        out.bytes(text.as_bytes())
+                    }
+                    Some(_) => out.push(b'?'),
+                    None => writer::char(out, shown(row, x)),
+                },
             }
         }
         if back.lines.links.get(open).is_some() {

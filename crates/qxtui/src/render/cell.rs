@@ -1,6 +1,7 @@
 //! One terminal cell, 12 bytes (the C# cell is 24): the diff, the copy to the front buffer and
 //! every fill are bound by memory, so half of it is half the work.
 
+use super::{cluster, width};
 use crate::Color;
 
 /// What a cell shows besides its character and colours.
@@ -72,14 +73,17 @@ impl std::ops::BitOr for Style {
 pub struct Cell {
     pub fg: Color,
     pub bg: Color,
-    // bits 0..21 the character (or an image cell's place), then the flags below, then Style,
-    // then LINED
+    // bits 0..21 the character, or an image cell's place, or (with both flags below) the number
+    // of a cluster and whether it is wide; then the flags, then Style, then LINED
     glyph: u32,
 }
 
 const CHAR: u32 = 0x1F_FFFF;
 const PLACE: u32 = 1 << 21;
 const PAD: u32 = 1 << 22;
+/// Both: the cell shows a character of several code points.
+const CLUSTER: u32 = PLACE | PAD;
+const CLUSTER_WIDE: u32 = 1 << 13;
 const STYLE_SHIFT: u32 = 23;
 const LINED: u32 = 1 << 31;
 const PLACE_COL_BITS: u32 = 10;
@@ -115,7 +119,7 @@ impl Cell {
 
     /// What [`Cell::set_pad`] remembered: the low UTF-16 half of the wide character, or 0.
     pub const fn pad_low(&self) -> u16 {
-        if self.glyph & PAD == 0 { 0 } else { (self.glyph & CHAR) as u16 }
+        if self.is_pad() { (self.glyph & CHAR) as u16 } else { 0 }
     }
 
     /// One cell of a kitty image: its row and column in the image (each below 1024), with
@@ -125,15 +129,38 @@ impl Cell {
         Self { fg: id, bg, glyph: PLACE | (row << PLACE_COL_BITS | col) & CHAR }
     }
 
-    /// The character; a blank for an image cell or a wide character's right half.
-    pub const fn ch(&self) -> char {
-        if self.glyph & (PLACE | PAD) != 0 {
-            return ' ';
+    /// The character; a blank for an image cell or a wide character's right half. Of a cell
+    /// with a [`Cell::cluster`], its first.
+    pub fn ch(&self) -> char {
+        match self.glyph & CLUSTER {
+            0 => char::from_u32(self.glyph & CHAR).unwrap_or(' '),
+            CLUSTER => self.cluster().and_then(|text| text.chars().next()).unwrap_or(' '),
+            _ => ' ',
         }
-        match char::from_u32(self.glyph & CHAR) {
-            Some(c) => c,
-            None => ' ',
+    }
+
+    /// The text of a cell that shows a character of several code points: a letter with its
+    /// marks, a joined emoji, a flag.
+    pub fn cluster(&self) -> Option<&'static str> {
+        (self.glyph & CLUSTER == CLUSTER).then(|| cluster::text((self.glyph & 0x1FFF) as u16))
+    }
+
+    /// The columns what the cell shows takes: 2 for a wide character (its pad follows).
+    pub fn width(&self) -> i32 {
+        if self.glyph & CLUSTER == CLUSTER {
+            1 + i32::from(self.glyph & CLUSTER_WIDE != 0)
+        } else {
+            width::of(self.ch())
         }
+    }
+
+    /// Shows `text`, the character of several code points that takes `columns`. False where the
+    /// table of them has no room for it: the cell is as it was.
+    pub(super) fn set_cluster(&mut self, text: &str, columns: i32) -> bool {
+        let Some(number) = cluster::number(text) else { return false };
+        let wide = if columns == 2 { CLUSTER_WIDE } else { 0 };
+        self.glyph = self.glyph & !CHAR | CLUSTER | wide | u32::from(number);
+        true
     }
 
     /// Shows `ch` here, in place of whatever the cell was (an image's cell, half a wide
@@ -161,12 +188,12 @@ impl Cell {
     }
 
     pub const fn is_pad(&self) -> bool {
-        self.glyph & PAD != 0
+        self.glyph & CLUSTER == PAD
     }
 
     /// The row and column of the image this cell shows, if it shows one.
     pub const fn place(&self) -> Option<(u32, u32)> {
-        if self.glyph & PLACE == 0 {
+        if self.glyph & CLUSTER != PLACE {
             return None;
         }
         let at = self.glyph & CHAR;
@@ -203,6 +230,12 @@ impl Cell {
     /// neighbours.
     pub(super) const fn numbers(&self) -> [u32; 3] {
         [self.fg.raw() as u32, self.bg.raw() as u32, self.glyph]
+    }
+
+    /// [`Cell::numbers`] of a cell with a cluster that lies at `place` of the store of texts.
+    pub(super) const fn stored(&self, place: u32) -> [u32; 3] {
+        let [fg, bg, glyph] = self.numbers();
+        [fg, bg, glyph & !CHAR | place]
     }
 
     /// `==` without a branch per field, for the loops that compare whole screens.
@@ -243,7 +276,10 @@ impl std::fmt::Debug for Cell {
         match self.place() {
             Some((row, col)) => write!(f, "[image {row},{col}")?,
             None if self.is_pad() => f.write_str("[pad")?,
-            None => write!(f, "[{:?}", self.ch())?,
+            None => match self.cluster() {
+                Some(text) => write!(f, "[{text:?}")?,
+                None => write!(f, "[{:?}", self.ch())?,
+            },
         }
         write!(f, " {:?} on {:?} {:?}]", self.fg, self.bg, self.style())
     }

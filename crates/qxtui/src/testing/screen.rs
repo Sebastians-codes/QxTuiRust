@@ -1,13 +1,15 @@
 //! A small terminal emulator: applies the renderer's output to a grid, so a test checks what
 //! the terminal would show instead of matching bytes.
 
-use crate::render::{CellBuffer, Style, image, width};
+use crate::render::{CellBuffer, Style, cluster, image, width};
 use crate::{Color, Size};
 
 /// What one cell of the screen shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScreenCell {
     pub ch: char,
+    /// The whole of a character of several code points, `ch` its first.
+    pub cluster: Option<&'static str>,
     /// The right half of a wide character.
     pub pad: bool,
     pub fg: Color,
@@ -21,6 +23,7 @@ pub struct ScreenCell {
 
 pub const BLANK: ScreenCell = ScreenCell {
     ch: ' ',
+    cluster: None,
     pad: false,
     fg: Color::DEFAULT,
     bg: Color::DEFAULT,
@@ -59,6 +62,8 @@ pub struct TerminalScreen {
     caret_shape: i32,
     /// The screen of full-screen programs is on.
     pub alternate: bool,
+    /// As a terminal that joins nothing: each code point of a cluster is a character of its own.
+    pub apart: bool,
     /// The parameters and address of each link there has been, as sent.
     links: Vec<(String, String)>,
 }
@@ -82,6 +87,7 @@ impl TerminalScreen {
             caret_shows: true,
             caret_shape: 0,
             alternate: false,
+            apart: false,
             links: Vec::new(),
         }
     }
@@ -156,6 +162,7 @@ impl TerminalScreen {
     /// On bytes the renderer has no business sending.
     pub fn feed(&mut self, bytes: &[u8]) {
         let mut text = std::str::from_utf8(bytes).expect("bad UTF-8");
+        let before = text;
         while let Some(c) = text.chars().next() {
             text = &text[c.len_utf8()..];
             match c {
@@ -171,13 +178,23 @@ impl TerminalScreen {
                 // CAN cancels a sequence; between sequences it does nothing
                 '\x18' => {}
                 c if c < ' ' => panic!("unexpected control byte {c:?}"),
-                c => self.glyph(c),
+                // as a whole, where it is one: a terminal that joins puts it in one cell
+                c if self.apart => {
+                    self.glyph(c, None, width::of_parts(c.encode_utf8(&mut [0; 4])));
+                }
+                c if c == image::PLACEHOLDER => self.glyph(c, None, 1),
+                c => {
+                    let from = &before[before.len() - text.len() - c.len_utf8()..];
+                    let (end, columns) = width::unit(from);
+                    let cluster = (end > c.len_utf8()).then(|| &from[..end]);
+                    text = &from[end..];
+                    self.glyph(c, cluster, columns);
+                }
             }
         }
     }
 
-    fn glyph(&mut self, c: char) {
-        let w = if c == image::PLACEHOLDER { 1 } else { width::of(c) };
+    fn glyph(&mut self, c: char, cluster: Option<&str>, w: i32) {
         if w == 0 {
             // combining marks and kitty's diacritics attach
             return;
@@ -199,7 +216,8 @@ impl TerminalScreen {
         let at = (self.y * self.width + self.x) as usize;
         self.cut(at);
         self.cut(at + w as usize);
-        self.cells[at] = ScreenCell { ch: c, pad: false, ..self.pen };
+        let cluster = cluster.and_then(cluster::whole);
+        self.cells[at] = ScreenCell { ch: c, cluster, pad: false, ..self.pen };
         if w == 2 {
             self.cells[at + 1] = ScreenCell { ch: ' ', pad: true, ..self.pen };
         }
@@ -215,7 +233,7 @@ impl TerminalScreen {
     fn cut(&mut self, at: usize) {
         if self.cells.get(at).is_some_and(|c| c.pad) {
             for half in &mut self.cells[at - 1..=at] {
-                (half.ch, half.pad) = (' ', false);
+                (half.ch, half.cluster, half.pad) = (' ', None, false);
             }
         }
     }
@@ -284,7 +302,7 @@ impl TerminalScreen {
             'b' => {
                 let glyph = self.last_glyph.expect("REP with nothing to repeat");
                 for _ in 0..arg(0, 1) {
-                    self.glyph(glyph);
+                    self.glyph(glyph, None, width::of(glyph));
                 }
             }
             'J' => {
@@ -423,7 +441,7 @@ impl ScreenCell {
     pub fn printed(back: &CellBuffer, x: i32, y: i32) -> Self {
         let row = &back.cells()[(y * back.width()) as usize..][..back.width() as usize];
         let x = x as usize;
-        let wide = |x: usize| !row[x].is_pad() && width::of(row[x].ch()) == 2;
+        let wide = |x: usize| !row[x].is_pad() && row[x].width() == 2;
         let cell = row[x];
         let pad = cell.is_pad() && x > 0 && wide(x - 1);
         let ch = match cell.ch() {
@@ -432,9 +450,10 @@ impl ScreenCell {
             _ if wide(x) && !row.get(x + 1).is_some_and(|next| next.is_pad()) => '?',
             ch => ch,
         };
+        let cluster = cell.cluster().filter(|_| ch != '?');
         let underline = back.underline(x as i32, y);
         let link = 0;
-        Self { ch, pad, fg: cell.fg, bg: cell.bg, style: cell.style(), underline, link }
+        Self { ch, cluster, pad, fg: cell.fg, bg: cell.bg, style: cell.style(), underline, link }
     }
 
     /// The same without what nobody sees. A blank has ink only where a line through or under it
@@ -447,7 +466,7 @@ impl ScreenCell {
         }
         let inked = self.style.has(Style::STRIKE)
             || self.style.has(UNDERLINES) && self.underline.is_default();
-        if self.ch == ' ' && !inked {
+        if self.ch == ' ' && self.cluster.is_none() && !inked {
             self.fg = Color::DEFAULT;
             self.style = Style::from_bits(self.style.bits() & LINES.bits());
         }
