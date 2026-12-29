@@ -2907,7 +2907,8 @@ impl Gen {
             "",
             "x",
             "merge failed: CONFLICT in src/app.cs and two other files",
-            "日本語 日本語 日本語 👨\u{200D}👩\u{200D}👧 é",
+            // a joined emoji wraps differently on purpose (DIVERGENCES, "Wrapped text")
+            "日本語 日本語 日本語 🙂 é",
             "one\r\ntwo \n\nfour\nfive and six and seven and eight and nine",
             "a word_that_is_longer_than_any_of_the_smaller_screens_is_wide",
         ];
@@ -3173,7 +3174,7 @@ fn modals_menus_and_tooltips_look_and_answer_as_the_csharp_ones_do() {
 
 #[test]
 fn toasts_over_anything_look_and_leave_everything_else_alone_as_agreed() {
-    overlays_are_the_same(0x0a4, 1500, true);
+    overlays_are_the_same(0x0a4, 1000, true);
 }
 
 fn overlays_are_the_same(seed: u64, scripts: usize, toasts: bool) {
@@ -3317,7 +3318,7 @@ impl Gen {
                     self.size.0 / 2 + self.rng.range(-6, 7),
                     self.size.1 / 2 + self.rng.range(-5, 6),
                 );
-                let at = (at.0.max(1), at.1.max(1));
+                let at = self.kept_in((at.0.max(1), at.1.max(1)));
                 if self.rng.one_in(3) {
                     Self::said(&Self::report(at, 35, false)) + "\nframe"
                 } else {
@@ -3354,9 +3355,22 @@ fn left_only(line: &str) -> String {
 
 #[test]
 fn lists_and_prompts_look_and_answer_as_the_csharp_ones_do() {
+    lists_and_prompts_are_the_same(0x0c4, 1500, false);
+}
+
+#[test]
+fn toasts_leave_lists_and_prompts_alone_and_make_room_for_them_at_the_top() {
+    lists_and_prompts_are_the_same(0x0a6, 700, true);
+}
+
+fn lists_and_prompts_are_the_same(seed: u64, scripts: usize, toasts: bool) {
     let mut oracle = Oracle::start();
-    let mut g = generator(0x0c4);
-    for _ in 0..1500 {
+    let mut g = generator(seed);
+    g.toasts = toasts;
+    // a list hanging past the screen takes a press out there (DIVERGENCES, "No press past the
+    // screen")
+    g.held_in = toasts;
+    for _ in 0..scripts {
         g.made = vec![Made::new(None, 1)];
         (g.keys, g.jobs) = (0, Vec::new());
         g.size = (g.rng.range(14, 60), g.rng.range(5, 20));

@@ -101,7 +101,7 @@ pub(super) struct Toasts<A: App> {
     desktop: bool,
     title: Option<String>,
     pub(super) open: Option<WidgetId>,
-    /// The first row below the boxes of the other overlays.
+    /// The first row below the boxes of the other overlays, menus left out.
     pub(super) below: i32,
 }
 

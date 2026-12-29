@@ -1269,6 +1269,9 @@ impl<A: App> Ui<A> {
         // clearing costs by the room kept, which a large removal leaves behind
         if !self.buried.is_empty() {
             self.buried.clear();
+            // one removed before its first frame has only now heard it was mounted, and may
+            // have started something
+            self.forget_removed();
         }
     }
 

@@ -87,6 +87,31 @@ fn a_removed_widgets_timers_end_and_a_detached_ones_run_on() {
     assert!(!b.ui.animating());
 }
 
+/// Starts a timer as it is mounted.
+struct Busy;
+
+impl Styled for Busy {}
+
+impl Widget<Mine> for Busy {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, Mine>, _canvas: &mut Canvas<'_>) {}
+
+    fn mounted(&mut self, cx: &mut Cx<'_, Mine, ()>) {
+        cx.ui.every(1, 100 * MS);
+    }
+}
+
+#[test]
+fn one_removed_before_its_first_frame_leaves_no_timer_behind() {
+    let mut b = Bench::new(10, 2);
+    let root = b.ui.root(Container::column());
+    let busy = b.ui.add(root, Busy);
+    b.ui.remove(busy);
+    b.frame();
+    assert_eq!(b.ui.next_deadline(), None);
+}
+
 #[test]
 fn a_tick_that_removes_its_widget_is_its_last() {
     let (mut b, [a]) = probes(['a']);

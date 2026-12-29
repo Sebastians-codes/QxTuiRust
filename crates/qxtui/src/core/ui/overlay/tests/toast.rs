@@ -112,7 +112,7 @@ fn a_toast_of_too_many_lines_ends_in_an_ellipsis() {
     let mut rig = desk(30, 12);
     rig.toast("one\r\ntwo  \nthree\nfour and\nfive and six and seven");
     assert_eq!(rig.boxed().h, 6);
-    assert!(rig.anywhere(" two ") && rig.anywhere(" four and five and s… "), "{}", rig.row(9));
+    assert!(rig.anywhere(" two ") && rig.anywhere(" four and five and six… "), "{}", rig.row(9));
 }
 
 #[test]
@@ -226,6 +226,15 @@ fn at_the_top_a_toast_lies_right_below_the_open_dialog() {
     rig.ui.close(picker);
     rig.frame();
     assert_eq!((rig.boxed().y, rig.ch(rig.boxed().x, 0)), (0, '╭'));
+}
+
+#[test]
+fn at_the_top_a_menu_moves_no_toast() {
+    let mut rig = desk(60, 20);
+    at_top(&mut rig);
+    rig.ui.open(menu(vec![item("one")], 1, 18));
+    rig.toast("saved");
+    assert_eq!(rig.boxed().y, 0);
 }
 
 #[test]

@@ -839,7 +839,10 @@ impl<A: App> Ui<A> {
             let slot = self.overlays.root(at);
             self.overlays.layers[at].what = self.overlay_of(slot);
             let (boxed, body) = (self.box_of(app, slot), self.body_of(app, slot));
-            if let Some(boxed) = boxed.filter(|_| Some(at) != toast) {
+            // a menu may hang down to the last row, which would leave a toast no place
+            let menu = self.overlays.layers[at].what.kind == OverlayKind::Suggestions
+                || self.get(self.store.id(slot).cast::<ContextMenu<A>>()).is_some();
+            if let Some(boxed) = boxed.filter(|_| Some(at) != toast && !menu) {
                 self.store.toasts.below = self.store.toasts.below.max(boxed.bottom());
             }
             let layer = &mut self.overlays.layers[at];
