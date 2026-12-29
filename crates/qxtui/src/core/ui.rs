@@ -1150,7 +1150,8 @@ impl<A: App> Ui<A> {
         self.layout.all_content_changed();
         // a shadow reaches rows that no widget paints
         self.overlays.lay_again();
-        if self.store.ground.is_some() {
+        // shapes read what lies behind them off the cells, where the old colours would stay
+        if self.store.ground.is_some() || self.store.shaped {
             self.lay_ground_again();
         } else {
             self.invalidate_all();
@@ -1166,8 +1167,10 @@ impl<A: App> Ui<A> {
     }
 
     /// A cell no widget paints again would keep the ground it was last given.
-    fn lay_ground_again(&mut self) {
+    pub(super) fn lay_ground_again(&mut self) {
         self.base.clear();
+        self.store.slots.iter_mut().for_each(|slot| slot.shapes.clear());
+        self.shapes.changed = true;
         self.overlays.lay_again();
         self.invalidate_all();
     }
@@ -1689,6 +1692,9 @@ impl<A: App> Ui<A> {
             let area = rect.intersect(limit);
             let intact = slot.flags & HELD != 0 && slot.painted == (area, ui.epoch);
             let clip = if slot.parent == NONE { rect } else { area };
+            // where it had a shape the cells may still hold its own last paint, so what it
+            // laid then says what lies behind
+            let known = intact || slot.painted.0 == area;
             let layer = ui.layer_holding(id);
             let cells = match layer {
                 Some(layer) => {
@@ -1705,14 +1711,14 @@ impl<A: App> Ui<A> {
             if ui.store.shaped {
                 let flags = widget.flags();
                 if flags.clickable && flags.focusable {
-                    lay_grounds(cells, new, intact.then_some(old), 0, area);
+                    lay_grounds(cells, new, known.then_some(old), 0, area);
                     control = Some(new.len());
                 }
             }
             let mut canvas = Canvas::new(cells, rect, clip, &ui.store.theme, &mut hint)
                 .with_pictures(ui.gallery.brush());
             if ui.store.shaped {
-                canvas = canvas.with_shapes(new, intact.then_some(old));
+                canvas = canvas.with_shapes(new, known.then_some(old));
             }
             let view =
                 View { app, store: &ui.store, slot: index, now, intact, watches: true.into() };

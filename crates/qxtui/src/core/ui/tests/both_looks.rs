@@ -69,13 +69,41 @@ impl Side {
             let held = (c.ch(), c.pad_low(), c.is_pad(), c.place());
             (held, c.fg, c.bg, c.style(), screen.underline(x, y))
         };
-        (0..screen.height())
-            .flat_map(|y| (0..screen.width()).map(move |x| cell(x, y)))
-            .collect()
+        (0..screen.height()).flat_map(|y| (0..screen.width()).map(move |x| cell(x, y))).collect()
     }
 
     fn rects(&self) -> Vec<Rect> {
         self.ids.iter().map(|&id| self.ui.rect(id)).collect()
+    }
+
+    /// The list without its keys, which a fresh paint hands out anew, and each cell's marks.
+    fn laid(&self) -> (Vec<[u32; 10]>, Vec<u8>) {
+        let screen = self.ui.screen();
+        let list = screen.shapes().iter().map(|shape| {
+            let mut words = shape.words();
+            words[9] &= 0xFFFF;
+            words
+        });
+        let list = list.collect();
+        let marks = (0..screen.height())
+            .flat_map(|y| (0..screen.width()).map(move |x| screen.mark(x, y)))
+            .collect();
+        (list, marks)
+    }
+
+    /// Everything painted and laid anew, as when the terminal first says it draws shapes.
+    fn paint_afresh(&mut self) {
+        self.ui.set_shapes(false);
+        self.ui.set_shapes(true);
+        self.turn();
+    }
+
+    /// The screen's characters and colours.
+    fn text(&self) -> Vec<Option<(char, i32, i32)>> {
+        let screen = self.ui.screen();
+        let cells = (0..screen.height()).flat_map(|y| (0..screen.width()).map(move |x| (x, y)));
+        let looks = |(x, y)| screen.get(x, y).map(|c| (c.ch(), c.fg.raw(), c.bg.raw()));
+        cells.map(looks).collect()
     }
 
     fn hits(&mut self) -> Vec<Option<WidgetId>> {
@@ -136,7 +164,8 @@ fn take(side: &mut Side, step: &Step) {
         }
         Step::Resize(width, height) => ui.resize(width, height),
         Step::Menu(x, y) => {
-            let items = vec![MenuItem::new("first", "1".into()), MenuItem::new("second", "2".into())];
+            let items =
+                vec![MenuItem::new("first", "1".into()), MenuItem::new("second", "2".into())];
             ui.open(ContextMenu::new(items, Point::new(x, y)));
         }
         Step::Modal => {
@@ -148,14 +177,15 @@ fn take(side: &mut Side, step: &Step) {
 
 #[test]
 fn both_looks_show_and_do_the_same() {
-    let (mut shapes, mut seen) = (0, 0);
+    let (mut shapes, mut seen, mut compared) = (0, 0, 0);
     for seed in 0..150 {
         let mut rng = Rng(seed);
         let (mut plain, mut shaped) = (Side::new(false), Side::new(true));
         plain.turn();
         shaped.turn();
         for at in 0..60 {
-            let next = step(&mut rng, Size::new(plain.ui.screen().width(), plain.ui.screen().height()));
+            let next =
+                step(&mut rng, Size::new(plain.ui.screen().width(), plain.ui.screen().height()));
             take(&mut plain, &next);
             take(&mut shaped, &next);
             let here = format!("seed {seed}, step {at}: {next:?}");
@@ -167,15 +197,39 @@ fn both_looks_show_and_do_the_same() {
             assert_eq!(plain.app.0, shaped.app.0, "messages, {here}");
             let of = |side: &mut Side| {
                 let ids = side.ids.clone();
-                side.hits().into_iter().map(|hit| hit.map(|h| ids.iter().position(|&i| i == h)))
+                side.hits()
+                    .into_iter()
+                    .map(|hit| hit.map(|h| ids.iter().position(|&i| i == h)))
                     .collect::<Vec<_>>()
             };
             assert_eq!(of(&mut plain), of(&mut shaped), "hits, {here}");
             assert!(plain.ui.screen().shapes().is_empty(), "{here}");
             shapes += shaped.ui.screen().shapes().len();
+            // not at every step, so that what a partial repaint leaves behind has time to show
+            if rng.one_in(4) {
+                // a layout may take one turn more to come to rest
+                plain.turn();
+                shaped.turn();
+                let kept = shaped.laid();
+                // the text look too may keep what a fresh paint would not: nothing to
+                // compare with then
+                let was = plain.text();
+                plain.ui.invalidate_all();
+                plain.turn();
+                shaped.paint_afresh();
+                if was == plain.text() {
+                    let fresh = shaped.laid();
+                    assert_eq!(kept.0, fresh.0, "list, {here}");
+                    assert!(kept.1 == fresh.1, "marks, {here}");
+                    compared += 1;
+                }
+            }
         }
         seen += shaped.app.0.len();
     }
     // the script reaches what it is there to reach
-    assert!(shapes > 50_000 && seen > 20, "{shapes} shapes, {seen} messages");
+    assert!(
+        shapes > 50_000 && seen > 20 && compared > 500,
+        "{shapes} shapes, {seen} messages, {compared} compared"
+    );
 }

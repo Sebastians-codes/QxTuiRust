@@ -68,7 +68,12 @@ impl<'a> Canvas<'a> {
     /// Draws `part` of the graphical look at `area`, in the widget's cells: where there is no
     /// such look, nothing. As [`Canvas::shape`], to be called before the cells are painted.
     pub fn part(&mut self, part: Part, area: Rect, state: PartState) {
-        let Some(at) = self.lay_under(area) else { return };
+        // a sign lies on what the widget paints, and lays its own ground below
+        let placed = match part {
+            Part::Mark { .. } => self.placed(area),
+            _ => self.lay_under(area),
+        };
+        let Some(at) = placed else { return };
         let visible = self.visible();
         let theme = self.theme;
         // a sign keeps the ground it is on, which the widget may only be about to paint
@@ -91,18 +96,21 @@ impl<'a> Canvas<'a> {
         own.intersect(self.clip).intersect(screen)
     }
 
-    /// Before a shape is laid at `area`: the grounds it will lie on. Answers the area on the
-    /// screen, where shapes are drawn and some of it shows.
+    /// Before a shape is laid at `area`: the grounds it will lie on. Answers as
+    /// [`Canvas::placed`].
     fn lay_under(&mut self, area: Rect) -> Option<Rect> {
-        let visible = self.visible();
-        let at = Rect::new(self.screen_x(area.x), self.screen_y(area.y), area.w, area.h);
+        let at = self.placed(area)?;
+        let under = at.intersect(self.visible());
         let Laying { list, before } = self.shapes.as_mut()?;
-        let under = at.intersect(visible);
-        if under.is_empty() {
-            return None;
-        }
         lay_grounds(self.buf, list, *before, 0, under);
         Some(at)
+    }
+
+    /// `area` on the screen, where shapes are drawn and some of it shows.
+    fn placed(&self, area: Rect) -> Option<Rect> {
+        let at = Rect::new(self.screen_x(area.x), self.screen_y(area.y), area.w, area.h);
+        let shows = self.shapes.is_some() && !at.intersect(self.visible()).is_empty();
+        shows.then_some(at)
     }
 
     fn push_shape(&mut self, shape: Shape, visible: Rect) {
@@ -410,17 +418,20 @@ pub(super) fn lay_grounds(
 ) {
     let stood = |list: &[Shape], x: i32, y: i32, ground: Color| {
         let above = list[merge_from..].iter().rev();
-        let mut under = above.chain(list[..merge_from].iter().rev());
-        let top = under.find(|s| s.kind != Kind::Ground && s.area.contains(x, y));
-        top.is_some_and(|s| s.stands == Some(ground))
+        let under = above.chain(list[..merge_from].iter().rev());
+        let mut here = under.filter(|s| s.area.contains(x, y)).peekable();
+        // this very ground may be the last thing laid there
+        here.peek().is_some_and(|s| s.kind == Kind::Ground && s.fill == ground)
+            || here.find(|s| s.kind != Kind::Ground).is_some_and(|s| s.stands == Some(ground))
     };
     let behind = |x: i32, y: i32| {
         // where the widget's own shape lay, the cells hold what it painted there itself
         let holds = |s: &&Shape| s.area.contains(x, y);
         match before {
             Some(before) if before.iter().filter(holds).any(|s| s.kind != Kind::Ground) => {
-                let ground = before.iter().filter(holds).find(|s| s.kind == Kind::Ground);
-                ground.map_or(Color::DEFAULT, |s| s.fill)
+                // only what lies under them all was behind: a ground higher up is on a shape
+                let lowest = before.iter().find(holds).filter(|s| s.kind == Kind::Ground);
+                lowest.map_or(Color::DEFAULT, |s| s.fill)
             }
             _ => buf.get(x, y).map_or(Color::DEFAULT, |cell| cell.bg),
         }

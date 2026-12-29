@@ -174,10 +174,9 @@ impl<A: App> Ui<A> {
             self.store.slots.iter_mut().for_each(|slot| slot.shapes.clear());
         }
         self.shapes.changed = true;
-        // cells have to be marked, or lose their marks
-        self.base.mark_all_dirty();
-        self.overlays.lay_again();
-        self.invalidate_all();
+        // cells have to be marked, or lose their marks, and what is on them now would be read
+        // as what lies behind the shapes
+        self.lay_ground_again();
     }
 
     /// Starts the list of a screen with overlays with the shapes of the page.
