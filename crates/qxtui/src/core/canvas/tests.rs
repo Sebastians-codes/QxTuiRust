@@ -573,6 +573,7 @@ fn quiet_text_is_dim_where_the_raised_ground_has_come_up_to_its_colour() {
     let terminal = Color::rgb(23, 23, 36);
     assert_eq!(ink(None, &theme), theme.faint);
     assert_eq!(ink(Some(terminal), &theme), theme.dim);
+    assert_eq!(ink(Some(Color::rgb(0, 0, 0)), &theme), theme.faint);
     let light = Theme {
         panel_bg: Color::rgb(251, 251, 252),
         overlay: None,

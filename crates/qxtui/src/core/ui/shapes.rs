@@ -98,7 +98,7 @@ impl Gathered {
         let ground = theme.overlay_ground();
         let part = if at == 0 { Part::Popup(ground) } else { Part::Chip(theme.accent) };
         // what a drag carries is always off the page
-        self.surface(cells, Surface { area, shadow: true, part, theme, key });
+        self.surface(cells, Surface { area, shadow: true, from: None, part, theme, key });
         let Some(own) = carried.item else { return };
         if at > 0 || area.is_empty() {
             return;
@@ -120,7 +120,7 @@ impl Gathered {
     /// The surface of what is to be laid over `cells` at `area`: the grounds it and its shadow
     /// cover, the shadow and the box.
     pub fn surface(&mut self, cells: &CellBuffer, surface: Surface<'_>) {
-        let Surface { area, shadow, part, theme, key } = surface;
+        let Surface { area, shadow, from: hung, part, theme, key } = surface;
         let terminal = self.terminal;
         let screen = Rect::new(0, 0, cells.width(), cells.height());
         let whole = area.w >= screen.w && area.h >= screen.h;
@@ -133,6 +133,7 @@ impl Gathered {
             if shape.kind == Kind::Shadow && !shadow {
                 return;
             }
+            keep_off(&mut shape, area, hung);
             // one over the whole screen has no corners and no edge to show
             if whole {
                 (shape.radius, shape.line_width) = (0, 0);
@@ -148,15 +149,31 @@ impl Gathered {
         widgets: impl Iterator<Item = &'a [Shape]>,
         area: Rect,
         ground: Color,
+        hung: Option<Rect>,
     ) {
         for shape in widgets.flatten() {
             if let Some(mut shape) = shape.clipped(area) {
+                keep_off(&mut shape, area, hung);
                 if shape.stands == Some(Color::DEFAULT) {
                     shape.stands = Some(ground);
                 }
                 self.over.push(shape);
             }
         }
+    }
+}
+
+/// Keeps the shadow of a pop-up at `area`, and of what lies at its edge, off the field it hangs
+/// from: it is that of a smaller box, whose blur ends before it gets there.
+fn keep_off(shape: &mut Shape, area: Rect, field: Option<Rect>) {
+    let Some(field) = field.filter(|_| shape.kind == Kind::Shadow) else { return };
+    let is = shape.area;
+    let (side, there) = match field.y < area.y {
+        true => (1, is.y == area.y),
+        false => (3, is.bottom() == area.bottom()),
+    };
+    if there {
+        shape.inset[side] = is.h.saturating_mul(10).clamp(0, 20) as u8;
     }
 }
 
@@ -178,6 +195,8 @@ pub(super) struct Carried {
 pub(super) struct Surface<'a> {
     pub area: Rect,
     pub shadow: bool,
+    /// What it hangs from: a field over or under it, which its shadow leaves alone.
+    pub from: Option<Rect>,
     /// [`Part::Popup`], or another that stands off the page.
     pub part: Part,
     pub theme: &'a Theme,

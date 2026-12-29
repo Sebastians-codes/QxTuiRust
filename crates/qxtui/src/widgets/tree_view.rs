@@ -774,7 +774,7 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             // text on a solid bar is dark
             let solid = bar && !rimmed;
             let dark = canvas.ink_on(row_bg);
-            if current || hover || self.left == Some(y) || !row_bg.is_default() {
+            if current || bar || hover || self.left == Some(y) || !row_bg.is_default() {
                 let state = PartState { hover, current: bar, focus: focused, ..Default::default() };
                 // the glyph of the outermost stands where the row's mark would
                 let row = if depth == 0 { Part::BareRow(ground) } else { Part::Row(ground) };
