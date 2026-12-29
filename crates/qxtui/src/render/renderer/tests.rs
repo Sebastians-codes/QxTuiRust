@@ -1413,3 +1413,267 @@ fn the_test_screen_excuses_late_frames_until_one_for_its_size_has_arrived() {
     screen.feed("\x1b[?2026h\x1b[2J\x1b[1;1H你\x1b[?2026l".as_bytes());
     screen.feed(late);
 }
+
+/// Where each cell of the screen leads, as the address was sent.
+fn links(screen: &TerminalScreen, y: i32) -> Vec<Option<&str>> {
+    (0..screen.width()).map(|x| screen.link(x, y).map(|link| link.1)).collect()
+}
+
+/// Draws `b` and feeds the terminal; no link may be left open after a frame.
+fn draw(r: &mut Renderer, screen: &mut TerminalScreen, b: &mut CellBuffer) -> String {
+    let sent = frame(r, b);
+    screen.feed(sent.as_bytes());
+    assert!(!screen.link_open(), "a link left open: {sent:?}");
+    shows(screen, b, "after a frame");
+    sent
+}
+
+fn terminal(w: i32, h: i32) -> (Renderer, TerminalScreen, CellBuffer) {
+    (renderer(w, h), TerminalScreen::new(w, h), CellBuffer::new(w, h))
+}
+
+const A: &str = "https://a.example/x?y=1;z=%20";
+
+#[test]
+fn a_link_goes_out_as_osc_8_around_its_cells() {
+    let (mut r, mut screen, mut b) = terminal(10, 2);
+    text(&mut b, 0, 0, "see here now", NONE, NONE);
+    b.set_link(Rect::new(4, 0, 4, 1), A);
+    let sent = draw(&mut r, &mut screen, &mut b);
+    assert!(sent.contains("\x1b]8;id=qx"), "{sent:?}");
+    let a = Some(A);
+    assert_eq!(links(&screen, 0), [None, None, None, None, a, a, a, a, None, None]);
+    assert_eq!(links(&screen, 1), [None; 10]);
+}
+
+#[test]
+fn one_address_is_one_link_over_several_rows_and_frames() {
+    let (mut r, mut screen, mut b) = terminal(10, 3);
+    text(&mut b, 6, 0, "long", NONE, NONE);
+    text(&mut b, 0, 1, "link", NONE, NONE);
+    b.set_link(Rect::new(6, 0, 4, 1), A);
+    b.set_link(Rect::new(0, 1, 4, 1), A);
+    draw(&mut r, &mut screen, &mut b);
+    let id = screen.link(6, 0).unwrap().0.to_owned();
+    assert_eq!(screen.link(0, 1).unwrap().0, id);
+    text(&mut b, 0, 2, "more", NONE, NONE);
+    b.set_link(Rect::new(0, 2, 4, 1), A);
+    draw(&mut r, &mut screen, &mut b);
+    assert_eq!(screen.link(3, 2).unwrap(), (id.as_str(), A));
+}
+
+#[test]
+fn a_quiet_frame_sends_nothing_and_a_new_address_under_the_same_text_is_sent() {
+    let (mut r, mut screen, mut b) = terminal(10, 1);
+    let paint = |b: &mut CellBuffer, address: &str| {
+        b.clear();
+        text(b, 0, 0, "here", NONE, NONE);
+        b.set_link(Rect::new(0, 0, 4, 1), address);
+    };
+    paint(&mut b, A);
+    draw(&mut r, &mut screen, &mut b);
+    paint(&mut b, A);
+    assert_eq!(draw(&mut r, &mut screen, &mut b), "");
+    paint(&mut b, "https://b.example");
+    let sent = draw(&mut r, &mut screen, &mut b);
+    assert!(sent.contains("https://b.example") && sent.contains("here"), "{sent:?}");
+    assert_eq!(screen.link(0, 0).unwrap().1, "https://b.example");
+    // and taken away again
+    paint(&mut b, "");
+    let sent = draw(&mut r, &mut screen, &mut b);
+    assert!(sent.contains("here") && !sent.contains("]8;"), "{sent:?}");
+    assert_eq!(links(&screen, 0), [None; 10]);
+}
+
+#[test]
+fn a_quiet_frame_right_after_the_links_were_swept_sends_nothing() {
+    let (mut r, mut screen, mut b) = terminal(20, 2);
+    let paint = |b: &mut CellBuffer, other: &str| {
+        b.clear();
+        text(b, 0, 0, "stays", NONE, NONE);
+        b.set_link(Rect::new(0, 0, 5, 1), A);
+        b.set_link(Rect::new(0, 1, 5, 1), other);
+    };
+    for n in 0..40 {
+        b.lines.links.set_room(60);
+        paint(&mut b, &format!("https://passing.example/{n}"));
+        draw(&mut r, &mut screen, &mut b);
+        paint(&mut b, &format!("https://passing.example/{n}"));
+        assert_eq!(draw(&mut r, &mut screen, &mut b), "", "frame {n}");
+    }
+    assert!(b.lines.links.len() < 8, "{}", b.lines.links.len());
+    assert_eq!(screen.link(0, 0).unwrap().1, A);
+}
+
+#[test]
+fn a_wide_character_leads_where_its_left_half_does() {
+    let (mut r, mut screen, mut b) = terminal(8, 2);
+    text(&mut b, 0, 0, "日本", NONE, NONE);
+    text(&mut b, 0, 1, "日本", NONE, NONE);
+    // one half each: the left ones, then the right ones
+    b.set_link(Rect::new(0, 0, 1, 1), A);
+    b.set_link(Rect::new(1, 1, 1, 1), A);
+    draw(&mut r, &mut screen, &mut b);
+    assert_eq!(links(&screen, 0)[..3], [Some(A), Some(A), None]);
+    assert_eq!(links(&screen, 1), [None; 8]);
+}
+
+#[test]
+fn an_address_cannot_break_out_of_its_escape_code() {
+    let (mut r, mut screen, mut b) = terminal(10, 1);
+    text(&mut b, 0, 0, "abc", NONE, NONE);
+    for bad in ["x\x1b\\\x1b]0;title\x07", "x\x07", "x\nrm", "x\u{9c}", "x\u{7f}"] {
+        b.set_link(Rect::new(0, 0, 3, 1), bad);
+        let sent = draw(&mut r, &mut screen, &mut b);
+        assert!(!sent.contains("]8;") && !sent.contains("title"), "{bad:?}: {sent:?}");
+    }
+    // one byte of this letter is 0x9C, which ends the code for some terminals
+    b.set_link(Rect::new(0, 0, 3, 1), "https://x.example/Ü €");
+    let sent = draw(&mut r, &mut screen, &mut b);
+    assert_eq!(screen.link(0, 0).unwrap().1, "https://x.example/%C3%9C %E2%82%AC");
+    assert!(sent.bytes().all(|byte| byte < 127), "{sent:?}");
+    assert_eq!(b.link(0, 0), Some("https://x.example/Ü €"));
+}
+
+#[test]
+fn a_blank_that_leads_somewhere_is_neither_erased_nor_left_out() {
+    let paint = |b: &mut CellBuffer| {
+        text(b, 0, 0, "x", NONE, NONE);
+        b.set_link(Rect::new(1, 0, 6, 1), A);
+        b.set_link(Rect::new(0, 1, 2, 1), A);
+    };
+    let (mut r, mut screen, mut b) = terminal(20, 2);
+    paint(&mut b);
+    draw(&mut r, &mut screen, &mut b);
+    assert_eq!(links(&screen, 0)[..8], [&[None][..], &[Some(A); 6], &[None]].concat()[..]);
+    assert_eq!(links(&screen, 1)[..3], [Some(A), Some(A), None]);
+    // inline, where a blank at a row's end is otherwise not written at all
+    let (mut r, mut b) = (renderer(20, 2), CellBuffer::new(20, 2));
+    r.relative_rows = true;
+    paint(&mut b);
+    let sent = frame(&mut r, &mut b);
+    assert!(sent.contains("      \x1b]8;;\x1b\\"), "{sent:?}");
+    assert!(sent.contains("\x1b\\  \x1b]8;;"), "{sent:?}");
+    let mut b = CellBuffer::new(20, 1);
+    b.set_link(Rect::new(0, 0, 3, 1), A);
+    let mut out = Vec::new();
+    write_lines(&b, &mut out, true);
+    let line = String::from_utf8(out).unwrap();
+    assert!(line.starts_with("\x1b]8;id=qx") && line.ends_with("   \x1b]8;;\x1b\\\n"), "{line:?}");
+    let mut out = Vec::new();
+    write_lines(&b, &mut out, false);
+    assert_eq!(out, b"\n");
+}
+
+#[test]
+fn a_repeated_cell_ends_where_the_link_changes() {
+    let (mut r, mut screen, mut b) = terminal(40, 1);
+    r.use_rep = true;
+    fill(&mut b, 0, 0, 40, 1, plain_cell('-', NONE, NONE));
+    b.set_link(Rect::new(0, 0, 20, 1), A);
+    b.set_link(Rect::new(20, 0, 10, 1), "https://b.example");
+    b.set_underline(Rect::new(15, 0, 10, 1), ink(3));
+    let sent = draw(&mut r, &mut screen, &mut b);
+    assert!(has_csi(&sent, 'b'), "{sent:?}");
+    let want: Vec<_> = (0..40).map(|x| b.link(x, 0)).collect();
+    assert_eq!(links(&screen, 0), want);
+}
+
+#[test]
+fn links_stay_with_their_cells_when_rows_move() {
+    let (mut r, mut screen, mut b) = terminal(10, 6);
+    for y in 0..6 {
+        text(&mut b, 0, y, &format!("row {y}"), NONE, NONE);
+    }
+    b.set_link(Rect::new(0, 3, 5, 1), A);
+    draw(&mut r, &mut screen, &mut b);
+    let area = Rect::new(0, 0, 10, 6);
+    b.move_rows(area, 2);
+    r.scroll_hint(area, 2);
+    fill(&mut b, 0, 4, 10, 2, Cell::EMPTY);
+    draw(&mut r, &mut screen, &mut b);
+    assert_eq!(links(&screen, 1)[..6], [&[Some(A); 5][..], &[None]].concat()[..]);
+    assert_eq!(links(&screen, 3), [None; 10]);
+}
+
+#[test]
+fn a_buffer_copied_or_laid_over_another_brings_its_links_along() {
+    let (mut under, mut over) = (CellBuffer::new(8, 3), CellBuffer::new(8, 3));
+    under.set_link(Rect::new(0, 0, 8, 3), A);
+    text(&mut over, 2, 1, "box", NONE, NONE);
+    over.set_link(Rect::new(2, 1, 2, 1), "https://b.example");
+    under.blit_from(&over, Rect::new(2, 1, 4, 1));
+    let row: Vec<_> = (0..8).map(|x| under.link(x, 1)).collect();
+    let (a, b) = (Some(A), Some("https://b.example"));
+    assert_eq!(row, [a, a, b, b, None, None, a, a]);
+    let mut copy = CellBuffer::new(8, 3);
+    copy.copy_row(&under, 1);
+    assert_eq!((copy.link(2, 1), copy.link(0, 1), copy.link(0, 0)), (b, a, None));
+}
+
+#[test]
+fn set_link_is_cut_to_the_clip_and_a_fill_takes_it_away() {
+    let mut b = CellBuffer::new(8, 3);
+    b.set_clip(Rect::new(2, 1, 3, 1));
+    b.set_link(Rect::new(-4, 0, 20, 9), A);
+    b.reset_clip();
+    let linked = |b: &CellBuffer| {
+        let all = (0..3).flat_map(|y| (0..8).map(move |x| (x, y)));
+        all.filter(|&(x, y)| b.link(x, y).is_some()).collect::<Vec<_>>()
+    };
+    assert_eq!(linked(&b), [(2, 1), (3, 1), (4, 1)]);
+    fill(&mut b, 3, 0, 1, 3, Cell::EMPTY);
+    assert_eq!(linked(&b), [(2, 1), (4, 1)]);
+    // the underline's colour comes and goes without touching the link
+    b.set_underline(Rect::new(0, 1, 8, 1), ink(3));
+    assert_eq!((linked(&b), b.underline(2, 1)), (vec![(2, 1), (4, 1)], ink(3)));
+    b.set_underline(Rect::new(0, 1, 8, 1), NONE);
+    assert_eq!((linked(&b), b.underline(2, 1)), (vec![(2, 1), (4, 1)], NONE));
+}
+
+#[test]
+fn every_frame_of_a_changing_screen_leads_where_the_buffer_says() {
+    let addresses = [A, "https://b.example", "file:///c", ""];
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let mut leading = 0;
+    for round in 0..300 {
+        // every tenth big enough to be written on several threads
+        let (w, h) = if round % 10 == 0 { (200, 80) } else { (24, 6) };
+        let (mut r, mut screen, mut b) = terminal(w, h);
+        r.use_rep = round % 3 == 0;
+        for n in 0..8 {
+            for _ in 0..1 + rng.below(12) {
+                let x = rng.below(w as u32) as i32;
+                let y = rng.below(h as u32) as i32;
+                let area = Rect::new(x, y, 1 + rng.below(20) as i32, 1 + rng.below(3) as i32);
+                match rng.below(8) {
+                    0..3 => b.set_link(area, rng.pick(&addresses)),
+                    3 => b.set_underline(area, rng.pick(&[NONE, ink(1)])),
+                    4 => {
+                        text(&mut b, x, y, rng.pick(&["ab", "日本", "   ", "x"]), NONE, NONE);
+                    }
+                    5 => b.fill_rect(area, plain_cell(rng.pick(&[' ', '-']), NONE, NONE)),
+                    6 => {
+                        let area = Rect::new(0, 0, w, h);
+                        b.move_rows(area, 1);
+                        r.scroll_hint(area, 1);
+                    }
+                    _ => b.set_link(Rect::new(x, y, w, 1), rng.pick(&addresses)),
+                }
+            }
+            draw(&mut r, &mut screen, &mut b);
+            for y in 0..h {
+                for x in 0..w {
+                    // a right half leads where its character does
+                    let row = &b.cells()[(y * w) as usize..][..w as usize];
+                    let pad = row[x as usize].is_pad() && x > 0 && is_wide(&row[x as usize - 1]);
+                    let want = b.link(if pad { x - 1 } else { x }, y);
+                    let shown = screen.link(x, y).map(|link| link.1);
+                    assert_eq!(shown, want, "round {round} frame {n}: ({x},{y})");
+                    leading += usize::from(want.is_some());
+                }
+            }
+        }
+    }
+    assert!(leading > 10_000, "{leading}");
+}

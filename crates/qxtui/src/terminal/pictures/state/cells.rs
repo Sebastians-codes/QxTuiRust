@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::{Question, State, next};
 use crate::Size;
-use crate::render::shared::Sheet;
+use crate::render::shared::{Sheet, Texts};
 use crate::terminal::pictures::kitty;
 use crate::terminal::pictures::memory::Mapped;
 use crate::terminal::pictures::message::{self, CELL, NEVER, OF_CELLS};
@@ -54,6 +54,10 @@ pub enum Pace {
 pub struct Beat {
     pub at: u64,
     pub refresh: u64,
+    /// How long before each of them the terminal takes what it shows then; 0: it doesn't say.
+    pub lead: u64,
+    /// How many frames were sent after the one it said last that it showed.
+    pub unseen: u64,
 }
 
 impl Beat {
@@ -63,10 +67,23 @@ impl Beat {
     /// When a frame is to begin that follows one begun at `began`: at a refresh, so that it has
     /// all the time to the next. One that began between two of them counts for the nearer.
     pub fn after(self, began: u64) -> u64 {
-        let earliest = began.saturating_add(self.refresh / 2);
-        let since =
-            (earliest % self.refresh + self.refresh - self.at % self.refresh) % self.refresh;
-        earliest.saturating_add((self.refresh - since) % self.refresh)
+        self.first(self.at % self.refresh, began.saturating_add(self.refresh / 2))
+    }
+
+    /// The first moment from `time` on that the terminal takes a frame at.
+    pub fn taken_from(self, time: u64) -> u64 {
+        self.first((self.at % self.refresh + self.ahead()) % self.refresh, time)
+    }
+
+    /// From a refresh to when the terminal takes what it shows at the next.
+    pub fn ahead(self) -> u64 {
+        self.refresh - self.lead % self.refresh
+    }
+
+    /// The first from `time` on of those that lie `rest` after a whole number of refreshes.
+    fn first(self, rest: u64, time: u64) -> u64 {
+        let since = (time % self.refresh + self.refresh - rest) % self.refresh;
+        time.saturating_add((self.refresh - since) % self.refresh)
     }
 }
 
@@ -75,6 +92,10 @@ pub struct Ring {
     pub generation: u32,
     pub sheet: Sheet,
     pub buffers: Vec<Mapped>,
+    /// The store of texts all of them share, and what has been put there; none where the
+    /// terminal's can't be used, and links then lead nowhere.
+    pub store: Option<Mapped>,
+    pub texts: Texts,
 }
 
 /// Where frames go.
@@ -168,6 +189,9 @@ pub struct Cells {
     /// Something changed that the loop has to look at.
     due: bool,
     beat: Option<Beat>,
+    /// The last frame that was sent, and the last one it said it showed.
+    sent: u64,
+    seen: u64,
     /// Nobody sees the screen.
     hidden: bool,
     /// The loop has something to draw once somebody does.
@@ -282,14 +306,18 @@ impl State {
 
     /// The terminal showed a frame, or the screen can be seen again. It wakes nobody who has
     /// nothing to draw: when frames follow, the loop asks for the pace itself.
-    pub fn cells_next(&mut self, at: u64, refresh: u32) {
+    pub fn cells_next(&mut self, frame: u64, at: u64, refresh: u32, lead: u32) {
         let cells = &mut self.cells;
-        let at = if at == 0 { monotonic() } else { at };
+        // by the word itself it is known when frames were shown, not when they are taken
+        let (at, lead) = if at == 0 { (monotonic(), 0) } else { (at, lead) };
         // 0 is not known, and the rate known before may be another screen's
         cells.beat = (refresh > 0).then(|| Beat {
             at,
             refresh: u64::from(refresh).clamp(Beat::REFRESH[0], Beat::REFRESH[1]),
+            lead: lead.into(),
+            unseen: 0,
         });
+        cells.seen = frame;
         cells.hidden = false;
         if std::mem::take(&mut cells.held) {
             self.look_at_cells();
@@ -314,7 +342,9 @@ impl State {
         match cells.beat {
             _ if !shown => Pace::Own,
             _ if cells.hidden => Pace::Hidden,
-            Some(beat) => Pace::Screen(beat),
+            Some(beat) => {
+                Pace::Screen(Beat { unseen: cells.sent.saturating_sub(cells.seen), ..beat })
+            }
             None => Pace::Own,
         }
     }
@@ -410,6 +440,16 @@ impl State {
         }
     }
 
+    /// The store of texts of these buffers has no room left: others are asked for, with a new
+    /// one. The last frame stays up meanwhile.
+    pub fn cells_full(&mut self, generation: u32) {
+        let cells = &mut self.cells;
+        if cells.ring.take_if(|ring| ring.generation == generation).is_some() {
+            cells.came = None;
+            self.look_at_cells();
+        }
+    }
+
     pub fn cells_gone(&mut self, generation: u32) {
         let cells = &mut self.cells;
         if cells.ring.take_if(|ring| ring.generation == generation).is_some() {
@@ -479,6 +519,7 @@ impl State {
         }
         ring.taken[screen.buffer as usize] = screen.frame;
         ring.last = Some(screen.buffer as usize);
+        cells.sent = screen.frame;
         (cells.shown, cells.whole, cells.leaving) = (true, false, None);
         true
     }
@@ -534,8 +575,8 @@ impl State {
 
 /// The ring that `came` for a screen of `size`; `None` for one that can't be true.
 fn ring(came: &message::Ring, size: Size, attached: &mut Vec<OwnedFd>) -> Option<Ring> {
-    // the last is for texts that no cell has room for: none is ever written here
-    attached.pop()?;
+    // the last is for texts that no cell has room for
+    let store = attached.pop()?;
     let mut sheet = Sheet::new(size, came.offset, came.stride)?;
     if came.records > 0 {
         sheet = sheet.with_shapes(came.area, came.records)?;
@@ -550,5 +591,7 @@ fn ring(came: &message::Ring, size: Size, attached: &mut Vec<OwnedFd>) -> Option
         return None;
     }
     let buffers: Option<_> = attached.drain(..).map(|fd| Mapped::sealed(fd, len).ok()).collect();
-    Some(Ring { generation: came.generation, sheet, buffers: buffers? })
+    let store = usize::try_from(came.texts).ok().and_then(|len| Mapped::sealed(store, len).ok());
+    let texts = Texts::default();
+    Some(Ring { generation: came.generation, sheet, buffers: buffers?, store, texts })
 }

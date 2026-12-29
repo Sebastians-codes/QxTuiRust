@@ -22,6 +22,7 @@ use crate::render::{
 use crate::terminal::{KeyEvent, MouseEvent, restore};
 use crate::{Color, Rect, Size};
 
+mod beat;
 mod clipboard;
 mod drag;
 mod held;
