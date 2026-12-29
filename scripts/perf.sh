@@ -17,7 +17,8 @@ for scene; do
         diff-different | *1920x540) warm=5 frames=60 ;;
         *) warm=200 frames=2000 ;;
     esac
-    # a look- scene has no twin: beside it, the original's time for its own look
+    # a look- scene has no twin, so no verdict against the C#: beside it, the original's time for
+    # its own look, whose dim hides the page and so does far less (see bench/overlays.rs)
     look=0
     twin=$scene
     case $scene in look-*) look=1 twin=overlay-${scene#look-} ;; esac
