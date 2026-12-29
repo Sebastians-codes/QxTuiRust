@@ -87,7 +87,7 @@ impl Canvas<'_> {
             for (item, text) in side {
                 let wide = columns(&text);
                 if own(item.bg) {
-                    let part = match parts::is_count(&text) {
+                    let part = match parts::is_count(text.chars()) {
                         true => Part::Count { ground: item.bg, tight: false, own: true },
                         false => Part::Badge(item.bg),
                     };

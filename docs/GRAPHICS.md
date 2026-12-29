@@ -162,7 +162,6 @@ What each widget and drawn element names. "Now" is what this step draws; "rest" 
 | tree rows | row | bg | current raised, hover fills and fades out | now |
 | tree chevrons, the line under a marked folder's | folder, guide | bg, ch | | now |
 | counts beside tree rows and in the status line | count | bg | its row's: current, hover | now |
-| an app's clickable, focusable widget with one ground | control | bg | hover, focus | now |
 | an app's own widget that names nothing (§4.1) | surface, title bar, line, grip, row, button, control, field, badge, thumb, trough and segments, signs (chevrons, check, radio, switch) | as when named | hover, focus, pressed, current, disabled | now |
 | tree's marked-row bar, detail and drop row | strip, count, row | bg, ch | current, picked, dropped on | now |
 | scrollbar, everywhere | scrollbar: a round thumb in a round track, to a sixteenth of a row | bg, ch | hover | now |

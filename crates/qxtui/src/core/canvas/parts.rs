@@ -109,10 +109,12 @@ impl Part {
 
 /// Whether a piece of text is a count that has room for its shape, which is narrower than its
 /// cells: digits with a blank either side.
-pub(super) fn is_count(text: &str) -> bool {
-    let digits = text.trim();
-    let room = text.starts_with(' ') && text.ends_with(' ');
-    room && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+pub(super) fn is_count(mut text: impl DoubleEndedIterator<Item = char>) -> bool {
+    let room = text.next() == Some(' ') && text.next_back() == Some(' ');
+    let mut digits = text.skip_while(|&c| c == ' ').peekable();
+    let some = digits.peek().is_some_and(char::is_ascii_digit);
+    while digits.next_if(char::is_ascii_digit).is_some() {}
+    room && some && digits.all(|c| c == ' ')
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
