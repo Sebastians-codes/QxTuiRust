@@ -453,7 +453,9 @@ impl CellBuffer {
                 () if matches!(cell.ch(), '▐' | '▌') && shape.blocks == Some(cell.fg) => {
                     GROUND | CHARACTER
                 }
-                () if shape.stands.is_some() && cell.bg == stands => GROUND,
+                // a mark stands for its half blocks alone: other cells are what is under it's
+                () if shape.stands.is_none() => continue,
+                () if cell.bg == stands => GROUND,
                 () => 0,
             };
             self.put_mark(y, at, marks);

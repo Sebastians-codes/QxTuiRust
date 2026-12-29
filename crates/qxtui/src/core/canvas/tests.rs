@@ -555,6 +555,20 @@ fn a_small_part_on_the_pages_ground_has_the_themes_laid_under_it_at_every_paint(
 }
 
 #[test]
+fn what_lies_round_a_button_starts_at_its_line() {
+    let theme = Theme::very_vague();
+    let mut b = CellBuffer::new(8, 1);
+    let list = shaped(&mut b, &theme, |c| {
+        let state = PartState { focus: true, ..PartState::default() };
+        let part = Part::Button { ground: Color::DEFAULT, main: false };
+        c.part(part, Rect::new(1, 0, 6, 1), state);
+    });
+    let body = list.iter().find(|s| s.kind == Kind::Box).expect("a body").inset;
+    let round: Vec<_> = list.iter().filter(|s| s.kind == Kind::Shadow).map(|s| s.inset).collect();
+    assert_eq!(round, [body; 2], "its glow and its shadow");
+}
+
+#[test]
 fn a_pop_up_over_the_mark_of_a_current_row_lays_no_ground_on_it() {
     let theme = Theme::very_vague();
     let page = Color::rgb(250, 250, 250);

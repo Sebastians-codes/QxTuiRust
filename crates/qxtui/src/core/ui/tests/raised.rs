@@ -161,6 +161,9 @@ fn the_list_of_a_field_casts_its_shadow_everywhere_but_on_the_field() {
         desk.ui.dispatch_key(&mut desk.app, &up);
         desk.turn();
         let edge = if space == 3 { field.bottom() } else { field.y - 1 };
+        // and it shows whole, its mark's cell too
+        let shows = |x: &i32| desk.ui.screen().mark(*x, edge) & GROUND != 0;
+        assert_eq!((field.x..field.right()).find(|x| !shows(x)), None);
         let own = |s: &&Shape| s.kind == Kind::Shadow && s.strength > 0 && s.area.h == 1;
         let row = desk.shapes().iter().rfind(|s| own(s) && s.area.y == edge && s.fade > 0);
         let row = row.expect("a raised row").inset;
