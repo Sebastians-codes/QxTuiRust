@@ -45,7 +45,7 @@ impl Gathered {
     pub fn dim(&mut self, theme: &Theme) {
         let (ink, faint) = (theme.get(ThemeRole::Dim), theme.get(ThemeRole::Faint));
         let (text, fills) = (theme.get(ThemeRole::Text), super::coloured(theme));
-        let edge = theme.shapes.edge.unwrap_or(theme.get(ThemeRole::Border));
+        let edge = parts::edge(theme, self.terminal);
         for shape in &mut self.new {
             if shape.stands.is_some_and(|ground| fills.contains(&ground)) {
                 shape.stands = Some(faint);
@@ -62,7 +62,9 @@ impl Gathered {
             }
             // a sign or a rim in any other colour than the edges' would stay bright
             let drawn = shape.kind == Kind::Stroke || shape.line_width > 0;
-            if drawn && shape.kind != Kind::Line && shape.line != edge {
+            // a rule an app drew in an ink of its own goes flat only where that says something
+            let rule = shape.kind == Kind::Line && !fills.contains(&shape.line);
+            if drawn && !rule && shape.line != edge {
                 shape.line = ink;
             }
         }

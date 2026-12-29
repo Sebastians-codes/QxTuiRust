@@ -421,3 +421,50 @@ fn a_disabled_sign_and_its_box_go_dim() {
     assert_ne!(boxed.fill, accent);
     assert_ne!(boxed.line, accent);
 }
+
+/// On a terminal that has said its ground, a theme without one has its edges off that: a
+/// disabled control keeps them, and a rule in the accent does not stay bright.
+#[test]
+fn a_disabled_control_keeps_the_rim_the_terminals_ground_gives_it() {
+    let rim = |enabled: bool| {
+        let mut ui = Ui::<Heard>::new(20, 6);
+        ui.shapes.assumed = true;
+        ui.set_terminal_ground(Color::rgb(20, 20, 30));
+        let root = ui.root(Container::column());
+        let pressed = ui.add(root, Pressed);
+        ui.style_mut(pressed).unwrap().height = Some(1);
+        ui.set_enabled(pressed, enabled);
+        let mut side = Side { ui, app: Heard::default(), ids: Vec::new(), out: Vec::new() };
+        side.turn();
+        let shapes = side.ui.screen().shapes();
+        shapes.iter().find(|s| s.kind == Kind::Box).expect("a box").line
+    };
+    assert_eq!(rim(false), rim(true));
+}
+
+/// A rule an app draws in the accent.
+struct Ruled;
+
+impl Widget<Heard> for Ruled {
+    type Event = ();
+
+    fn paint(&mut self, cx: &View<'_, Heard>, canvas: &mut Canvas<'_>) {
+        let ink = cx.theme().get(ThemeRole::Accent);
+        canvas.part(Part::Line(Color::DEFAULT, ink), Rect::new(0, 0, 4, 1), PartState::default());
+    }
+}
+
+#[test]
+fn a_disabled_rule_in_the_accent_goes_dim() {
+    let mut ui = Ui::<Heard>::new(20, 6);
+    ui.shapes.assumed = true;
+    let root = ui.root(Container::column());
+    let ruled = ui.add(root, Ruled);
+    ui.style_mut(ruled).unwrap().height = Some(1);
+    ui.set_enabled(ruled, false);
+    let mut side = Side { ui, app: Heard::default(), ids: Vec::new(), out: Vec::new() };
+    side.turn();
+    let shapes = side.ui.screen().shapes();
+    let line = shapes.iter().find(|s| s.kind == Kind::Line).expect("a line").line;
+    assert_eq!(line, side.ui.theme().get(ThemeRole::Dim));
+}

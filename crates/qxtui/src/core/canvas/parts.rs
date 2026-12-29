@@ -112,6 +112,14 @@ fn cast(area: Rect, radius: u8, theme: &Theme, color: Color, strength: u8) -> Sh
     Shape { kind, area, radius, blur, strength, fill: color, ..Shape::default() }
 }
 
+/// The colour of the edges' lines: the theme's, or off the terminal's own ground where the
+/// theme leaves panels on that and the terminal has said what it looks like.
+pub(crate) fn edge(theme: &Theme, terminal: Color) -> Color {
+    let derived = theme.panel_bg.is_default() && terminal.is_rgb();
+    let own = || if derived { terminal.lifted(theme.shapes.lift.edge) } else { theme.border };
+    theme.shapes.edge.unwrap_or_else(own)
+}
+
 /// What a pop-up's ground is shown as, where the theme leaves panels on the terminal's own
 /// ground and the terminal has said what that looks like: off that, as the panels are, so that
 /// a near black of another hue does not lie on the page.
@@ -135,7 +143,7 @@ pub(crate) fn shapes(
     // looks like, so that they show as panels
     let derived = theme.panel_bg.is_default() && terminal.is_rgb();
     let panel = if derived { terminal.lifted(lift.panel) } else { theme.panel_bg };
-    let edge = look.edge.unwrap_or(if derived { terminal.lifted(lift.edge) } else { theme.border });
+    let edge = edge(theme, terminal);
     // what a part on the panel's ground takes its colours from
     let base = if panel.is_default() { theme.overlay_ground() } else { panel };
     let popup = popup_ground(theme, terminal);
@@ -290,7 +298,7 @@ pub(crate) fn shapes(
             thumb.stands = Some(Color::DEFAULT);
             push(thumb);
         }
-        Part::Mark { sign, ink, ground } => mark(sign, area, ink, ground, theme, &mut push),
+        Part::Mark { sign, ink, ground } => mark(sign, area, ink, ground, edge, theme, &mut push),
         Part::Badge(ground) => {
             let mut pill = lined(filled(area, seen(ground)), edge, look.line_width);
             (pill.radius, pill.stands) = (look.control_radius, Some(ground));
@@ -332,6 +340,7 @@ fn mark(
     area: Rect,
     ink: Color,
     ground: Color,
+    edge: Color,
     theme: &Theme,
     push: &mut impl FnMut(Shape),
 ) {
@@ -399,7 +408,7 @@ fn mark(
         }
         Sign::Switch(on) => {
             let fill = if on { theme.accent } else { theme.faint };
-            let mut track = about(32, 3, fill, theme.shapes.edge.unwrap_or(theme.border));
+            let mut track = about(32, 3, fill, edge);
             track.radius = u8::MAX;
             push(track);
             let mut knob = about(12, 5, theme.text, theme.text);
