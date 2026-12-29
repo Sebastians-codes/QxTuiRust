@@ -817,8 +817,8 @@ of something longer, and which of them is the first one in it:
 
 - The offset is absolute, so a frame passed over loses nothing. The terminal compares it with that
   of the frame it last **drew** for the key; the difference is how many rows the content went up
-  (below 0: down). The cells are those of the new place, as in any frame. The time says about how
-  long the way may take; the terminal chooses how it slows down.
+  (below 0: down). The cells are those of the new place, the same as without the record. The time
+  says about how long the way may take; the terminal chooses how it slows down.
 - The rectangle holds only what scrolls. A header that stays, a scrollbar or a frame lies outside.
 - What is in the rectangle goes along: cells, and records that lie wholly in it. A record that
   reaches out of it stands.
@@ -829,10 +829,13 @@ of something longer, and which of them is the first one in it:
   with them.
 - The terminal shows the frame at once, without a glide, where the key is new, the rectangle or the
   screen has another size or place, the flag says so, the offset changed by more rows than the
-  rectangle has, or the rows that should have stayed the same mostly didn't.
+  rectangle has, or fewer than half of the rows that stayed in it have the cells they had, taken
+  along by the difference. Rows that are blank on both sides are not counted there, and with none
+  left to count it doesn't glide.
 - The area stays in the list while nothing moves. One that is gone, and comes back, is new.
 - While a glide runs, a place the terminal reports to the program (the pointer) is the cell that
-  is **seen** there, not the one that will be.
+  is **seen** there, not the one that will be. A press on a row that has already left ends the glide
+  and is not reported.
 - A program leaves the record out where anything else lies over the rectangle: the cells are one
   layer, and what lies over would go along. Scroll areas don't overlap; a terminal skips one that
   overlaps one before it, and all after the 64th.
