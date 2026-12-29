@@ -129,7 +129,7 @@ What each widget and drawn element names. "Now" is what this step draws; "rest" 
 | text field | field | bg | glow and accent edge when focused | now |
 | tree rows | row | bg | current raised, hover fills and fades out | now |
 | tree chevrons | sign | bg, ch | | now |
-| an app's own widget that names nothing (§4.1) | surface, title bar, line, grip, row, control, field, badge, chevrons | as when named | hover, focus, pressed, current, disabled | now |
+| an app's own widget that names nothing (§4.1) | surface, title bar, line, grip, row, control, field, badge, thumb, signs (chevrons, check, radio) | as when named | hover, focus, pressed, current, disabled | now |
 | tree's marked-row bar and detail pill | row's strip, badge | bg, ch | | rest |
 | scrollbar | thumb in a track | bg, ch | hover | rest |
 | menu bar titles and icons | row, control, sign | bg, ch | hover, open | rest |
@@ -179,13 +179,14 @@ equal to that or to what is behind it is no ground of its own.
 
 | part | certain when | what it could get wrong, and why it does not |
 |---|---|---|
-| surface, title bar | a closed frame in one style, ink and ground, at least 3 by 3, that is the whole widget or has a ground of its own, unlike the one all round it. `├ ┤` in its sides are its own; no other junction is. Text in its top edge: title bar; text between blanks in its bottom edge: badge. The last corner may be `◢` | tables have junctions; a box in a diagram or code block is not the whole widget and has the ground of its surroundings. An overlay's outermost frame is left alone: its pop-up box stands for it already |
+| surface, title bar | a closed frame in one style, ink and ground, at least 3 by 3, that is the whole widget or has a ground of its own, unlike the one all round it. `├ ┤` in its sides are its own; no other junction is. Text in its top edge: title bar; text between blanks in its bottom edge: badge. The last corner may be `◢` | tables have junctions; a box in a diagram or code block is not the whole widget and has the ground of its surroundings. An overlay's outermost frame gets its title bar alone: its pop-up box stands for the rest already |
 | line | a row that holds only `─`, from side to side of the widget with the same 0 to 2 blanks at both ends, or from side to side of a frame. `│` down a widget one column wide (a sign may stand at its end), with a grip if it captures the mouse; or down the whole first or last column of a widget with no other `│` | indent guides, graph lanes and tree guides are in inner columns or broken by nodes; `━` and `═` are left (progress bars); a rule in a note as wide as its pane is a line either way |
 | row | one ground across the room, from at most one column in to at most three from the right, 1 to 3 rows, another ground above and below, and: `click_element` says rows; or `▌ ▍ ▎` in the accent in its first column, blank in all other rows (current); or the pointer is on it and the ground is `hover_band`'s; or the ground went with the pointer from one row to another (a list from then on) | an editor's current line moves with a press or a key, not with the pointer; a changed line and a code block of one line have none of these. Of several without a bar or the pointer nothing says what they are: they stay cells |
 | control | the widget is `clickable`; one ground, 1 to 3 rows, one label in at most two inks, in the middle (one cell more or less). Either the whole widget, or set apart in a row that holds nothing else but such grounds | status and menu bars have several texts or one at the left; a big view with one ground is higher than 3 rows. A text field filled to its end: see below |
 | badge | the same ground, one row and at most two blanks beside the text, where the widget is not `clickable` or the row holds other text too | a word selected with its blanks: see selections below |
-| field | the widget has the keyboard and one ground holds one cell of another ground, or `▏` in the accent: the caret. The ground is the whole widget, or has a ground of its own beside it and nothing right above or below it; what is typed begins at the left. Or the ground is the theme's own field colour, unlike the panel's, at least 8 wide, with its room at the right. In a form, where one field is known, also the grounds in the same column that have a label to their left | an editor's text has the ground of its surroundings, or other lines above and below; line numbers are no label |
-| sign | chevrons: first or last in a control's label, beside a blank; or first in a row that `click_element` calls an element | `›` between words, bullets, folds in an editor's gutter |
+| field | the widget has the keyboard and one ground holds one cell of another ground, or `▏` in the accent: the caret. The ground is the whole widget, or has a ground of its own beside it and nothing right above or below it but a frame's edge; what is typed begins at the left. Or the ground is the theme's own field colour, unlike the panel's, at least 8 wide, with its room at the right. In a form, where one field is known, also the grounds in the same column that have a label to their left | an editor's text has the ground of its surroundings, or other lines above and below; line numbers are no label |
+| sign | chevrons: first or last in a control's label, beside a blank; or first in a row that `click_element` calls an element. Tick boxes and radio signs `☐ ☑ [ ] [x] ( ) (•)`, before a blank and a text: in the same places, behind the row's bar or chevron, or first in a clickable widget one row high that does not capture the mouse | `›` between words, bullets, folds in an editor's gutter; the tasks of a note, which is clicked as one whole; `[x]` alone, which closes. `● ○` stay: they say other things too |
+| thumb | the last column of the widget, of a frame in it or of its overlay's box. On a track of `│` in one ink, 3 rows or more together: one run of `█`, `▐`, `┃` or of the braille a thumb is made of, in one ink, partly filled in its first and last row alone. Without a track: such braille, 3 rows or more, or 2 rows or more of the others in the theme's accent, border, dim or faint, where the rest of the column is blank. The track becomes a line, the thumb has the cells' colour and its quarter rows | a chart has more of its kind to the left; the sides of boxes and tables end in corners and junctions; a ring round what has the keyboard has its other half; one row alone may mark that row |
 
 Half blocks `▌` `▐` in the accent at both ends of a ground, or right beside it, say that it has the
 keyboard, and count as blanks.
@@ -193,8 +194,9 @@ keyboard, and count as blanks.
 **In doubt the cells stay.** Losses, for which a widget names the part: a card in the middle of a view
 without a ground of its own, a stretched button with its label at the left, buttons and tabs without a
 ground, a list's current row before the pointer was over it when the list has neither a bar nor
-`click_element`, a form's fields before one had the caret, and tick boxes, radio signs and scrollbars
-that a widget draws itself.
+`click_element`, a form's fields before one had the caret, tick boxes and radio signs in a widget of
+several rows that does not say with `click_element` what is clicked, and scrollbars that are grounds
+without characters or lie on a frame's edge.
 
 **A text field is no button.** Both can be one ground with a text in the middle, when a field is filled to
 its last cells. A field that lets the mouse select text sets `captures_mouse`; a button does not. So a
@@ -230,7 +232,9 @@ nothing is allocated once they have their size. COST
 expected, and beside them look-alikes that must lay nothing. `guess/tests/apps.rs` has the cells that
 xidian's, Edi's and QxGit's own widgets paint: their buttons, forms, menus, lists, file tree and bars, and
 the editor, note, diff and graphs, which stay. Random cells: no panic, no cell changed, no shape outside
-the widget.
+the widget. `core/ui/tests/by_hand.rs` has whole screens: a button by hand looks as a named one whatever is
+done to it, and a random script on such widgets shows the same cells and does the same with shapes and
+without.
 
 ## 5. Pop-ups, scrolling, clipping, redrawing
 

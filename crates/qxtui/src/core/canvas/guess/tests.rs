@@ -10,6 +10,7 @@ mod apps;
 const PAGE: Color = Color::rgb(20, 20, 26);
 const RAISED: Color = Color::rgb(60, 60, 74);
 const OTHER: Color = Color::rgb(90, 40, 40);
+const TEXT: Color = Color::rgb(220, 220, 230);
 
 /// A widget on a page of one ground, with all the library would know of it.
 struct Look {
@@ -108,7 +109,7 @@ impl Look {
         for &(part, area, state) in parts {
             let at = Rect::new(area.x + self.rect.x, area.y + self.rect.y, area.w, area.h);
             // it starts with the band, as one that `Canvas::frame` lays
-            if let (Part::TitleBar, Some(card)) = (part, list.last_mut()) {
+            if let (Part::TitleBar(_), Some(card)) = (part, list.last_mut()) {
                 card.inset[1] = 0;
             }
             super::parts::shapes(part, at, state, &self.theme, Color::DEFAULT, |shape| {
@@ -132,7 +133,7 @@ impl Look {
 }
 
 fn on(bg: Color) -> TextStyle {
-    TextStyle { fg: Color::rgb(220, 220, 230), bg, ..TextStyle::default() }
+    TextStyle { fg: TEXT, bg, ..TextStyle::default() }
 }
 
 fn ink(fg: Color, bg: Color) -> TextStyle {
@@ -331,7 +332,7 @@ fn a_frame_round_the_whole_widget_is_a_surface_with_a_title_bar() {
     let theme = Theme::very_vague();
     let whole = Rect::new(0, 0, 20, 5);
     let surface = |ink, state| (Part::Surface(ink), whole, state);
-    let title = (Part::TitleBar, Rect::new(0, 0, 20, 1), REST);
+    let title = (Part::TitleBar(Color::DEFAULT), Rect::new(0, 0, 20, 1), REST);
     for style in STYLES {
         for (ink, state) in [(theme.border, REST), (theme.accent, FOCUS)] {
             let paint = |c: &mut Canvas<'_>, name: &str| {
@@ -403,7 +404,7 @@ fn drawings_and_tables_stay() {
 
 #[test]
 fn a_rule_from_side_to_side_is_a_line() {
-    let line = |x, y, w| (Part::Line(Color::DEFAULT), Rect::new(x, y, w, 1), REST);
+    let line = |x, y, w| (Part::Line(Color::DEFAULT, TEXT), Rect::new(x, y, w, 1), REST);
     let paint = |c: &mut Canvas<'_>, x: i32, w: usize| {
         c.fill(Color::DEFAULT);
         c.text(0, 0, "Recent", on(Color::DEFAULT));
@@ -425,7 +426,7 @@ fn a_rule_across_a_frame_is_a_line_from_side_to_side() {
     let whole = Rect::new(0, 0, 16, 5);
     let parts = [
         (Part::Surface(border), whole, REST),
-        (Part::Line(Color::DEFAULT), Rect::new(1, 2, 14, 1), REST),
+        (Part::Line(Color::DEFAULT, Color::DEFAULT), Rect::new(1, 2, 14, 1), REST),
     ];
     for ends in ["│──────────────│", "├──────────────┤"]
     {
@@ -442,10 +443,160 @@ fn a_splitter_one_column_wide_is_a_line_with_a_grip() {
     let ground = Color::DEFAULT;
     let paint = |c: &mut Canvas<'_>| (0..8).for_each(|y| _ = c.text(0, y, "│", on(ground)));
     let mut look = Look::new(1, 8);
-    look.shows(&[(Part::Line(ground), down, REST)], paint);
+    look.shows(&[(Part::Line(ground, TEXT), down, REST)], paint);
     look.flags.captures_mouse = true;
     look.at(0, 3);
-    look.shows(&[(Part::Line(ground), down, HOVER), (Part::Grip, down, HOVER)], paint);
+    look.shows(&[(Part::Line(ground, TEXT), down, HOVER), (Part::Grip, down, HOVER)], paint);
+}
+
+// ---- scrollbars
+
+/// A column of characters down the right side, the track in one ink and the thumb in another.
+fn column(c: &mut Canvas<'_>, y: i32, cells: &str, track: Color, thumb: Color) {
+    let x = c.size().w - 1;
+    for (y, ch) in (y..).zip(cells.chars()) {
+        let fg = if ch == '│' { track } else { thumb };
+        c.text(x, y, ch.encode_utf8(&mut [0; 4]), ink(fg, Color::DEFAULT));
+    }
+}
+
+#[test]
+fn a_thumb_on_its_track_is_a_scrollbar() {
+    let theme = Theme::very_vague();
+    let track = |y, h| (Part::Line(Color::DEFAULT, theme.faint), Rect::new(11, y, 1, h), REST);
+    // the cells, and the thumb's first row, its rows and the quarters it leaves free
+    let cases = [
+        ("│⣿⣿│││││", 1, 2, [0, 0]),
+        ("│⣶⣿⠉││││", 1, 3, [1, 3]),
+        ("││││││⣀⠿", 6, 2, [3, 1]),
+        ("███│││││", 0, 3, [0, 0]),
+        ("││││││▐▐", 6, 2, [0, 0]),
+        ("││┃│││││", 2, 1, [0, 0]),
+    ];
+    for (cells, y, h, [above, below]) in cases {
+        let mut look = Look::new(12, 9);
+        let list = look.paint(|c| {
+            c.text(0, 0, "a heading", on(Color::DEFAULT));
+            c.text(0, 3, "text", on(Color::DEFAULT));
+            column(c, 1, cells, theme.faint, OTHER);
+        });
+        let line = look.named(&[track(1, 8)]);
+        let [bar, thumb] = list[..] else { panic!("{cells}: {list:?}") };
+        assert_eq!(bar, line[0], "{cells}");
+        assert_eq!(thumb.area, Rect::new(15, 3 + y, 1, h), "{cells}");
+        assert_eq!((thumb.fill, thumb.fill_to), theme.shapes.shades(OTHER), "{cells}");
+        assert_eq!([thumb.inset[1], thumb.inset[3]], [above * 4, below * 4], "{cells}");
+        assert!(thumb.every && thumb.stands == Some(Color::DEFAULT), "{cells}");
+    }
+}
+
+#[test]
+fn a_thumb_without_a_track_is_one_in_a_column_that_is_free_otherwise() {
+    let theme = Theme::very_vague();
+    let paint = |cells: &'static str, fg: Color| {
+        move |c: &mut Canvas<'_>| {
+            c.text(0, 2, "text", on(Color::DEFAULT));
+            column(c, 0, cells, theme.faint, fg);
+        }
+    };
+    let mut look = Look::new(12, 6);
+    for cells in ["  ▐▐  ", "┃┃    ", "   ⣶⣿⠛"] {
+        let list = look.paint(paint(cells, theme.accent));
+        let [thumb] = list[..] else { panic!("{cells}: {list:?}") };
+        assert!(thumb.kind == Kind::Box && thumb.every, "{cells}: {thumb:?}");
+    }
+    // one row alone may be the mark of that row, and a colour of its own says something else
+    look.stays(paint("  ▐   ", theme.accent));
+    look.stays(paint("  ▐▐  ", OTHER));
+    // something else in the column, the other half of a ring
+    look.stays(paint("x ▐▐  ", theme.accent));
+    look.stays(|c| {
+        paint("  ▐▐  ", theme.accent)(c);
+        (2..4).for_each(|y| _ = c.text(0, y, "▌", ink(theme.accent, Color::DEFAULT)));
+    });
+}
+
+#[test]
+fn what_is_like_a_scrollbar_but_is_none_stays() {
+    let faint = Theme::very_vague().faint;
+    let mut look = Look::new(12, 6);
+    // a chart that ends there, a thumb of two pieces, one broken inside, a side of a box
+    look.stays(|c| {
+        rows(c, &["  ⣀⣤⣶⣿⣿⣿⣿⣿⣿⣿"; 4]);
+        column(c, 4, "││", faint, OTHER);
+    });
+    look.stays(|c| column(c, 0, "│⣿│⣿││", faint, OTHER));
+    look.stays(|c| column(c, 0, "│⣿⣤⣿││", faint, OTHER));
+    look.stays(|c| column(c, 0, "┐│██│┘", faint, OTHER));
+    // braille that no thumb has, and a part in another colour
+    look.stays(|c| column(c, 0, "│⢸⢸│││", faint, OTHER));
+    look.stays(|c| {
+        column(c, 0, "│⣿⣿│││", faint, OTHER);
+        c.text(11, 1, "⣿", ink(RAISED, Color::DEFAULT));
+    });
+}
+
+// ---- tick boxes
+
+#[test]
+fn a_tick_box_before_the_text_of_what_is_clicked_is_drawn() {
+    let cases = [
+        ("☐", 1, Sign::Check(false)),
+        ("☑", 1, Sign::Check(true)),
+        ("[ ]", 3, Sign::Check(false)),
+        ("[x]", 3, Sign::Check(true)),
+        ("( )", 3, Sign::Radio(false)),
+        ("(•)", 3, Sign::Radio(true)),
+    ];
+    let mark = |sign, area| (Part::Mark { sign, ink: TEXT, ground: Color::DEFAULT }, area, REST);
+    let drawn = |mut look: Look, text: &str, parts: &[(Part, Rect, PartState)]| {
+        let mut list = look
+            .paint(|c| (0..c.size().h).for_each(|y| _ = c.text(0, y, text, on(Color::DEFAULT))));
+        for shape in &mut list {
+            assert_eq!(shape.every, shape.kind == Kind::Box, "{text}: {shape:?}");
+            shape.every = false;
+        }
+        assert_eq!(list, look.named(parts), "{text}");
+    };
+    for (glyph, w, sign) in cases {
+        let text = format!("{glyph} remember");
+        drawn(Look::pressable(16, 1), &text, &[mark(sign, Rect::new(0, 0, w, 1))]);
+        let mut list = Look::pressable(16, 2);
+        list.element = |at| at.y as u64;
+        let both = [0, 1].map(|y| mark(sign, Rect::new(2, y, w, 1)));
+        drawn(list, &format!("  {text}"), &both);
+    }
+}
+
+#[test]
+fn a_tick_box_is_found_behind_the_bar_and_the_chevron_of_its_row() {
+    let accent = Theme::very_vague().accent;
+    let mut look = Look::pressable(20, 3);
+    look.element = |at| at.y as u64;
+    let list = look.paint(|c| {
+        rows(c, &["  ☐ one", "  ▾ ☐ two", "  ☐ three"]);
+        c.text(0, 0, "▌", ink(accent, Color::DEFAULT));
+    });
+    let boxes: Vec<i32> =
+        list.iter().filter(|s| s.kind == Kind::Box).map(|s| s.area.x - 4).collect();
+    let strokes = list.iter().filter(|s| s.kind == Kind::Stroke).count();
+    assert_eq!((&boxes[..], strokes), (&[2, 4, 2][..], 2), "{list:?}");
+}
+
+#[test]
+fn tick_boxes_in_a_text_stay() {
+    let text = ["- [ ] buy milk", "☐ call back", "( ) none"];
+    Look::new(20, 3).stays(|c| rows(c, &text));
+    // it is clicked, but as one whole
+    Look::pressable(20, 3).stays(|c| rows(c, &text));
+    // typed into
+    let mut field = Look::pressable(20, 1);
+    field.flags.captures_mouse = true;
+    field.stays(|c| rows(c, &["[x] a query"]));
+    // no text after it, no blank, something else in it
+    for text in ["[x]", "[ ]one", "[a] key", "(x) no", "[] none", "[ x] none"] {
+        Look::pressable(20, 1).stays(|c| rows(c, &[text]));
+    }
 }
 
 // ---- lists

@@ -388,7 +388,7 @@ fn a_widget_in_the_place_of_a_removed_one_is_looked_at_anew() {
 }
 
 #[test]
-fn a_pop_up_with_a_frame_of_its_own_has_one_box() {
+fn a_pop_up_with_a_frame_of_its_own_has_one_box_and_a_title_bar() {
     let mut page = Page::new(true);
     let root = page.ui.root(Container::column());
     let row = page.ui.add(root, Container::row().height(5));
@@ -404,7 +404,8 @@ fn a_pop_up_with_a_frame_of_its_own_has_one_box() {
     let shown = page.ui.overlays.shown().expect("composed");
     let own = |s: &&Shape| s.area.intersect(Framed::BOX) == s.area && s.kind != Kind::Ground;
     let popup: Vec<Shape> = shown.shapes().iter().filter(own).copied().collect();
-    assert_eq!((boxes(&popup), lines(&popup)), (1, 1), "{popup:?}");
+    // the pop-up's own box, and the band of its title on it
+    assert_eq!((boxes(&popup), lines(&popup)), (2, 1), "{popup:?}");
 }
 
 #[test]
@@ -529,5 +530,47 @@ fn a_view_full_of_code_is_looked_through_in_little_time() {
         let [text, named, looked] = [(false, true), (true, true), (true, false)]
             .map(|(shaped, as_painted)| median(shaped, as_painted));
         println!("round {round}: text look {text:?}, shapes {named:?}, looked through {looked:?}");
+    }
+}
+
+/// Things to tick, longer than what shows of them.
+struct Ticks;
+
+impl Styled for Ticks {}
+
+impl Widget<Quiet> for Ticks {
+    type Event = ();
+
+    fn flags(&self) -> Flags {
+        Flags { clickable: true, ..Flags::default() }
+    }
+
+    fn click_element(&self, _cx: &View<'_, Quiet>, at: Point) -> u64 {
+        at.y as u64
+    }
+
+    fn paint(&mut self, _cx: &View<'_, Quiet>, canvas: &mut Canvas<'_>) {
+        canvas.fill(Color::DEFAULT);
+        let faint = TextStyle { fg: canvas.color(ThemeRole::Faint), ..TextStyle::default() };
+        for (y, text) in (0..).zip(["[x] one", "[ ] two", "☑ three", "☐ four"]) {
+            canvas.text(1, y, text, TextStyle::default());
+            canvas.text(19, y, if y == 1 { "⣿" } else { "│" }, faint);
+        }
+    }
+}
+
+#[test]
+fn the_characters_of_a_tick_box_and_a_scrollbar_are_not_sent_where_shapes_stand_for_them() {
+    let mut page = Page::new(true);
+    let root = page.ui.root(Container::column());
+    let row = page.ui.add(root, Container::row().height(4));
+    page.ui.add(row, Ticks.width(20));
+    page.turn();
+    let screen = page.ui.screen();
+    let drawn = |x, y| screen.mark(x, y) & crate::render::CHARACTER != 0;
+    for (y, w) in (0..).zip([3, 3, 1, 1]) {
+        let row: Vec<i32> = (0..20).filter(|&x| drawn(x, y)).collect();
+        let expected: Vec<i32> = (1..=w).chain([19]).collect();
+        assert_eq!(row, expected, "row {y}");
     }
 }

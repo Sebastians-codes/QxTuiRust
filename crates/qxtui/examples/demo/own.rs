@@ -1,6 +1,6 @@
 //! Widgets as an app writes its own: they fill, frame and write text, and name no part. Where
-//! shapes are drawn, the library recognises the buttons, fields, rows, lines and cards here; the
-//! drawing at the bottom it leaves alone.
+//! shapes are drawn, the library recognises the buttons, fields, rows, lines, tick boxes, scrollbars
+//! and cards here; the drawing at the bottom it leaves alone.
 
 use qxtui::core::canvas::Canvas;
 use qxtui::core::{App, Cx, Flags, Id, Styled, Ui, View, Widget};
@@ -21,6 +21,7 @@ pub fn page<A: App>(ui: &mut Ui<A>, parent: Id<Container>) -> Id<Container> {
     let middle = ui.add(page, Container::row().grow(1.0));
     ui.add(middle, Rows::default().grow(3.0));
     ui.add(middle, Rail.width(1));
+    ui.add(middle, Choices::default().grow(2.0));
     ui.add(middle, Card.grow(2.0));
     ui.add(page, Drawing.height(3));
     page
@@ -267,6 +268,93 @@ impl<A: App> Widget<A> for Rows {
         self.current = (self.current + step).clamp(0, FILES.len() as i32 - 1);
         cx.ui.repaint();
         true
+    }
+}
+
+const CHOICES: [&str; 14] = [
+    "Wrap long lines",
+    "Show blanks",
+    "Number the rows",
+    "Save on leaving",
+    "Check spelling",
+    "Fold by indent",
+    "Follow the file",
+    "Mark changes",
+    "Sort by name",
+    "Hide ignored",
+    "Trim line ends",
+    "Blink the caret",
+    "Ring the bell",
+    "Ask on quitting",
+];
+
+/// Things to tick, under a scrollbar made of characters.
+#[derive(Default)]
+struct Choices {
+    ticked: [bool; CHOICES.len()],
+    top: i32,
+}
+
+impl Choices {
+    /// How far down it goes in `h` rows.
+    fn last(h: i32) -> i32 {
+        (CHOICES.len() as i32 - h).max(0)
+    }
+}
+
+impl Styled for Choices {}
+
+impl<A: App> Widget<A> for Choices {
+    type Event = ();
+
+    fn flags(&self) -> Flags {
+        Flags { clickable: true, ..Flags::default() }
+    }
+
+    fn paint(&mut self, _cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
+        let theme = canvas.theme();
+        let (text, dim, faint) = (theme.text, theme.dim, theme.faint);
+        let Size { w, h } = canvas.size();
+        canvas.fill(Color::DEFAULT);
+        self.top = self.top.clamp(0, Self::last(h));
+        let shown = CHOICES.iter().zip(self.ticked).skip(self.top as usize);
+        for (y, (name, ticked)) in (0..h).zip(shown) {
+            canvas.text(1, y, if ticked { "[x]" } else { "[ ]" }, plain(text));
+            canvas.text(5, y, name, plain(text));
+        }
+        let last = Self::last(h);
+        if last == 0 {
+            return;
+        }
+        let thumb = (h * h / CHOICES.len() as i32).max(1);
+        let from = (h - thumb) * self.top / last;
+        for y in 0..h {
+            let held = (from..from + thumb).contains(&y);
+            let (cell, fg) = if held { ("█", dim) } else { ("│", faint) };
+            canvas.text(w - 2, y, "  ", plain(text));
+            canvas.text(w - 1, y, cell, plain(fg));
+        }
+    }
+
+    fn mouse(&mut self, cx: &mut Cx<'_, A, ()>, event: &MouseEvent) -> bool {
+        match event.kind {
+            MouseKind::WheelUp => self.top -= 1,
+            MouseKind::WheelDown => self.top += 1,
+            _ => return false,
+        }
+        cx.ui.repaint();
+        true
+    }
+
+    fn click(&mut self, cx: &mut Cx<'_, A, ()>, at: Point) {
+        if let Some(ticked) = self.ticked.get_mut((self.top + at.y) as usize) {
+            *ticked = !*ticked;
+        }
+        cx.ui.repaint();
+    }
+
+    fn click_element(&self, _cx: &View<'_, A>, at: Point) -> u64 {
+        (self.top + at.y) as u64
     }
 }
 

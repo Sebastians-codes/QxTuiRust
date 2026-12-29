@@ -6,6 +6,7 @@
 //! what the widget answers about its cells. Where that is missing the cells stay as they are.
 
 use std::cell::Cell as Slot;
+use std::ops::Range;
 
 use super::parts::{self, Part, PartState, Sign};
 use super::{Theme, lit};
@@ -125,6 +126,18 @@ struct Band {
     on: bool,
 }
 
+/// A thumb, and the track it runs along if that shows.
+#[derive(Clone, Copy)]
+struct Scrollbar {
+    /// All of it, the thumb's rows among them.
+    track: Rect,
+    ink: Option<Color>,
+    thumb: Rect,
+    /// Quarters of its first row above the thumb, and of its last below it.
+    cut: [u8; 2],
+    color: Color,
+}
+
 /// Lists kept for their capacity.
 #[derive(Default)]
 pub(crate) struct Scratch {
@@ -186,6 +199,7 @@ pub(crate) fn guess(
     let uprights = guess.sheet.scan(scratch);
     guess.base = scratch.blocks.iter().max_by_key(|b| b.area.w * b.area.h).unwrap().ground;
     guess.frames(scratch);
+    guess.scrollbars(&scratch.frames);
     guess.lines(&scratch.frames, uprights);
     guess.rows(scratch, memory);
     guess.places(scratch, &before);
@@ -396,7 +410,10 @@ impl Guess<'_> {
         }
         let covers = |s: &&Shape| s.area.intersect(under) == under;
         let mut here = self.list.iter().rev().filter(covers).peekable();
-        let stood = here.peek().is_some_and(|s| s.kind == Kind::Ground && s.fill == behind)
+        // the overlay's box lies under all of it
+        let boxed = self.known.outline.is_some() && behind == self.known.plain;
+        let stood = boxed && here.peek().is_none()
+            || here.peek().is_some_and(|s| s.kind == Kind::Ground && s.fill == behind)
             || here.find(|s| s.kind != Kind::Ground).is_some_and(|s| s.stands == Some(behind));
         if !stood && !behind.is_default() {
             let ground =
@@ -450,6 +467,11 @@ impl Guess<'_> {
             let Some(frame) = self.trace(corner) else { continue };
             // the overlay's own has its surface already
             if self.outline() == Some(frame.area) {
+                let edge = Rect { h: 1, ..frame.area };
+                if frame.title && frame.area.h > 2 && self.free(edge) {
+                    let band = Part::TitleBar(self.known.plain);
+                    self.lay(band, edge, frame.ground, PartState::default());
+                }
                 continue;
             }
             let Some(behind) = self.behind_frame(&frame) else { continue };
@@ -466,6 +488,11 @@ impl Guess<'_> {
         let plain = self.is_plain(frame.ground);
         let own = if plain { self.known.plain } else { frame.ground };
         let own = Some(own).filter(|_| !plain || self.known.outline.is_some());
+        // a pop-up's may be shown off the terminal's
+        let own = own.map(|own| match parts::popup_ground(self.theme, self.known.terminal) {
+            Some((ground, shown)) if ground == own => shown,
+            _ => own,
+        });
         let look = self.theme.shapes;
         let state =
             PartState { focus: frame.ink == self.theme.accent, ..self.state(frame.area, false) };
@@ -489,7 +516,7 @@ impl Guess<'_> {
             let own =
                 own.filter(|own| own.is_rgb() && text.is_rgb()).map(|own| own.mix(text, 0.08));
             let edge = Rect::new(frame.area.x, frame.area.y, frame.area.w, 1);
-            self.lay_as(Part::TitleBar, edge, ground, rest, |shape| {
+            self.lay_as(Part::TitleBar(Color::DEFAULT), edge, ground, rest, |shape| {
                 if let Some(own) = own {
                     (shape.fill, shape.fill_to) = look.shades(own);
                 }
@@ -677,18 +704,120 @@ impl Guess<'_> {
         }
     }
 
+    /// A line in the theme's own colour is an edge like the others.
+    fn edge_ink(&self, ink: Color) -> Color {
+        if ink == self.theme.border { Color::DEFAULT } else { ink }
+    }
+
     /// `whole`: the widget is nothing but this line, so that what takes the mouse is it.
     fn line(&mut self, area: Rect, whole: bool) {
-        let ground = self.sheet.ground(area.x, area.y).unwrap_or_default();
-        if !self.free(area) {
+        let Some(first) = self.sheet.at(area.x, area.y).copied().filter(|_| self.free(area)) else {
             return;
-        }
+        };
+        let (ground, ink) = (first.bg, self.edge_ink(first.fg));
         let dragged = whole && self.known.flags.captures_mouse;
         let state = if dragged { self.known.state } else { PartState::default() };
-        self.lay(Part::Line(ground), area, ground, state);
+        self.lay(Part::Line(ground, ink), area, ground, state);
         if dragged {
             self.lay(Part::Grip, area, ground, state);
         }
+    }
+
+    // ---- scrollbars
+
+    /// A scrollbar runs down the last column of the widget, of a frame in it or of its overlay.
+    fn scrollbars(&mut self, frames: &[Frame]) {
+        let bounds = self.sheet.bounds();
+        let boxed = self.outline().map(inset).filter(|room| *room != bounds);
+        for room in frames.iter().map(|frame| inset(frame.area)).chain(boxed).chain([bounds]) {
+            if let Some(bar) = self.scrollbar(room) {
+                self.lay_scrollbar(bar);
+            }
+        }
+    }
+
+    fn scrollbar(&self, room: Rect) -> Option<Scrollbar> {
+        let x = room.right() - 1;
+        let shown = room.intersect(self.sheet.shown);
+        let is_thumb = |y: &i32| thumb(self.sheet.ch(x, *y)).is_some();
+        let top = (shown.y..shown.bottom()).find(is_thumb)?;
+        let bottom = (top..shown.bottom()).find(|y| !is_thumb(y)).unwrap_or(shown.bottom());
+        let first = *self.sheet.at(x, top)?;
+        let (from, _) = thumb(first.ch())?;
+        let (_, to) = thumb(self.sheet.ch(x, bottom - 1))?;
+        let braille = is_braille(first.ch());
+        let one = (top..bottom).all(|y| {
+            let own = self.sheet.at(x, y).filter(|c| (c.fg, c.bg) == (first.fg, first.bg));
+            let whole = own.and_then(|cell| match braille {
+                true => thumb(cell.ch()),
+                false => Some((0, 3)).filter(|_| cell.ch() == first.ch()),
+            });
+            // it is partly there in its first and last row alone, and no end of a drawing
+            whole.is_some_and(|(a, b)| (a == 0 || y == top) && (b == 3 || y == bottom - 1))
+                && !is_block(self.sheet.ch(x - 1, y))
+        });
+        if !one {
+            return None;
+        }
+        let on_track = |y: &i32| {
+            self.sheet.at(x, *y).is_some_and(|cell| cell.ch() == '│' && cell.bg == first.bg)
+        };
+        let start = (shown.y..top).rev().take_while(on_track).last().unwrap_or(top);
+        let end = (bottom..shown.bottom()).take_while(on_track).last().map_or(bottom, |y| y + 1);
+        let track = Rect::new(x, start, 1, end - start);
+        let own = |y: &i32| !(top..bottom).contains(y);
+        let mut inks = (start..end).filter(own).filter_map(|y| Some(self.sheet.at(x, y)?.fg));
+        let ink = inks.next();
+        let proven = match ink {
+            // no side of a box or of a table, and no second thumb
+            Some(ink) => {
+                let ends = [start - 1, end];
+                let open = |y| {
+                    let cell = self.sheet.at(x, y);
+                    !cell.is_some_and(|c| c.is_box_drawing() || thumb(c.ch()).is_some())
+                };
+                track.h >= 3 && inks.all(|other| other == ink) && ends.into_iter().all(open)
+            }
+            // between two rows it may cover all of a short track
+            None if braille => track.h >= 3 && (from > 0 || to < 3),
+            None => self.bare_thumb(x, top..bottom, shown, first.fg),
+        };
+        let thumb = Rect::new(x, top, 1, bottom - top);
+        let found = Scrollbar { track, ink, thumb, cut: [from, 3 - to], color: first.fg };
+        Some(found).filter(|_| proven && self.free(track))
+    }
+
+    /// Whether what stands in column `x` at `rows` is a thumb though it has no track: a few
+    /// rows of a column that is free otherwise, in one of the theme's colours for lines.
+    fn bare_thumb(&self, x: i32, rows: Range<i32>, shown: Rect, ink: Color) -> bool {
+        let theme = self.theme;
+        let inks = [theme.accent, theme.border, theme.dim, theme.faint];
+        let mut others = (shown.y..shown.bottom()).filter(|y| !rows.contains(y));
+        // half blocks at both ends are a ring round what has the keyboard
+        let ringed = |y| (shown.x..x).any(|x| self.sheet.ch(x, y) == '▌');
+        rows.len() >= 2
+            && inks.contains(&ink)
+            && shown.h > rows.len() as i32
+            && others.all(|y| self.sheet.blank(x, y))
+            && !rows.clone().any(ringed)
+    }
+
+    fn lay_scrollbar(&mut self, bar: Scrollbar) {
+        let Scrollbar { track, ink, thumb, cut, color } = bar;
+        let ground = self.sheet.ground(thumb.x, thumb.y).unwrap_or_default();
+        let rest = PartState::default();
+        if let Some(ink) = ink {
+            self.lay(Part::Line(ground, self.edge_ink(ink)), track, ground, rest);
+        }
+        let look = self.theme.shapes;
+        self.lay_as(Part::Thumb, thumb, ground, rest, |shape| {
+            // its widget says with its colour whether it is held
+            if !color.is_default() {
+                (shape.fill, shape.fill_to) = look.shades(color);
+            }
+            (shape.inset[1], shape.inset[3]) = (cut[0] * 4, cut[1] * 4);
+            (shape.stands, shape.every) = (Some(ground), true);
+        });
     }
 
     // ---- rows
@@ -774,17 +903,19 @@ impl Guess<'_> {
 
     /// Whether `area` has the bar of a current row, in a column all other rows leave free.
     fn bar(&self, area: Rect, room: Rect) -> bool {
-        let barred = |y| {
-            let cell = self.sheet.at(area.x, y);
-            let accent = self.theme.accent;
-            cell.is_some_and(|c| c.fg == accent && matches!(c.ch(), '▌' | '▍' | '▎'))
-        };
+        let barred = |y| self.is_bar(area.x, y);
         (area.y..area.bottom()).all(barred) && {
             let shown = room.intersect(self.sheet.shown);
             let mut others =
                 (shown.y..shown.bottom()).filter(|y| !(area.y..area.bottom()).contains(y));
             others.all(|y| self.sheet.blank(area.x, y))
         }
+    }
+
+    fn is_bar(&self, x: i32, y: i32) -> bool {
+        let accent = self.theme.accent;
+        let cell = self.sheet.at(x, y);
+        cell.is_some_and(|c| c.fg == accent && matches!(c.ch(), '▌' | '▍' | '▎'))
     }
 
     /// Whether a click means the same all over `area` and something else above or below it.
@@ -1205,38 +1336,106 @@ impl Guess<'_> {
             };
             let Label { row, first, last, .. } = label;
             if last - first >= 2 {
-                for (x, next) in [(first, first + 1), (last, last - 1)] {
-                    if self.sheet.blank(next, row) {
-                        self.sign(x, row);
-                    }
+                if let Some(at) = self.sign_at(first, row) {
+                    self.sign(at);
+                }
+                if self.sheet.blank(last - 1, row)
+                    && let Some(sign) = self.sheet.at(last, row).and_then(sign_of)
+                {
+                    self.sign((sign, Rect::new(last, row, 1, 1)));
                 }
             }
         }
-        if !self.known.flags.clickable {
+        let Flags { clickable, captures_mouse, .. } = self.known.flags;
+        if !clickable {
             return;
         }
-        let shown = self.sheet.shown;
+        let (bounds, shown) = (self.sheet.bounds(), self.sheet.shown);
+        // what is not one thing to click is no tick box, but maybe a field with such a text
+        let whole = bounds.h == 1 && !captures_mouse && scratch.places.is_empty();
         for y in shown.y..shown.bottom() {
             let mut cells = self.sheet.row(y).iter().zip(shown.x..);
-            let Some((cell, x)) = cells.find(|(cell, _)| !cell.is_blank()) else { continue };
-            if sign_of(cell).is_none() || !self.sheet.blank(x + 1, y) || self.sheet.blank(x + 2, y)
-            {
-                continue;
-            }
-            let area = Rect::new(x, y, shown.right() - x, 1);
-            if area.w >= 4 && self.is_element(area, self.sheet.bounds()) && self.free(area) {
-                self.sign(x, y);
+            let barred = |x| x == shown.x && self.is_bar(x, y);
+            let first = cells.find(|(cell, x)| !cell.is_blank() && !barred(*x));
+            let Some((_, mut x)) = first else { continue };
+            // a tree has a tick box behind the chevron
+            for _ in 0..2 {
+                let Some((sign, at)) = self.sign_at(x, y) else { break };
+                let ticked = matches!(sign, Sign::Check(_) | Sign::Radio(_));
+                let area = Rect::new(x, y, shown.right() - x, 1);
+                let own = area.w >= 4 && self.is_element(area, bounds) || ticked && whole;
+                if !own || !self.free(area) {
+                    break;
+                }
+                self.sign((sign, at));
+                x = at.right() + 1;
+                if ticked {
+                    break;
+                }
             }
         }
     }
 
-    fn sign(&mut self, x: i32, y: i32) {
-        let Some(cell) = self.sheet.at(x, y).copied() else { return };
-        if let Some(sign) = sign_of(&cell) {
-            let part = Part::Mark { sign, ink: cell.fg, ground: cell.bg };
-            self.lay(part, Rect::new(x, y, 1, 1), cell.bg, PartState::default());
-        }
+    /// The sign before a text that begins at `x`, one blank between them.
+    fn sign_at(&self, x: i32, y: i32) -> Option<(Sign, Rect)> {
+        let cell = self.sheet.at(x, y)?;
+        let (sign, w) = match cell.ch() {
+            '☐' => (Sign::Check(false), 1),
+            '☑' => (Sign::Check(true), 1),
+            open @ ('[' | '(') => {
+                let [inner, close] = [x + 1, x + 2].map(|x| self.sheet.at(x, y));
+                let (inner, close) = (inner?, close?);
+                if inner.bg != cell.bg || close.bg != cell.bg {
+                    return None;
+                }
+                let sign = match (open, inner.ch(), close.ch()) {
+                    ('[', ' ', ']') => Sign::Check(false),
+                    ('[', 'x' | 'X' | '✓' | '✔', ']') => Sign::Check(true),
+                    ('(', ' ', ')') => Sign::Radio(false),
+                    ('(', '•' | '●', ')') => Sign::Radio(true),
+                    _ => return None,
+                };
+                (sign, 3)
+            }
+            _ => (sign_of(cell)?, 1),
+        };
+        let wide = self.sheet.at(x + w, y).is_some_and(Cell::is_pad);
+        let w = w + i32::from(wide);
+        let before_text = self.sheet.blank(x + w, y)
+            && self.sheet.at(x + w + 1, y).is_some_and(|cell| !cell.is_blank());
+        before_text.then(|| (sign, Rect::new(x, y, w, 1)))
     }
+
+    fn sign(&mut self, (sign, area): (Sign, Rect)) {
+        let Some(cell) = self.sheet.at(area.x, area.y).copied() else { return };
+        let part = Part::Mark { sign, ink: cell.fg, ground: cell.bg };
+        self.lay_as(part, area, cell.bg, PartState::default(), |shape| {
+            // a box alone leaves the characters in it
+            shape.every = shape.kind == Kind::Box;
+        });
+    }
+}
+
+/// The quarters of a row that a character of a thumb fills, from the top: first and last.
+fn thumb(ch: char) -> Option<(u8, u8)> {
+    Some(match ch {
+        '⣿' | '█' | '▐' | '┃' => (0, 3),
+        '⣶' => (1, 3),
+        '⣤' => (2, 3),
+        '⣀' => (3, 3),
+        '⠉' => (0, 0),
+        '⠛' => (0, 1),
+        '⠿' => (0, 2),
+        _ => return None,
+    })
+}
+
+fn is_braille(ch: char) -> bool {
+    matches!(ch, '\u{2801}'..='\u{28FF}')
+}
+
+fn is_block(ch: char) -> bool {
+    matches!(ch, '\u{2580}'..='\u{259F}') || is_braille(ch)
 }
 
 fn sign_of(cell: &Cell) -> Option<Sign> {

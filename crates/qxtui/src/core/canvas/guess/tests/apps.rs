@@ -2,6 +2,8 @@
 //! them is a part, and what must stay as it is.
 
 use super::*;
+use crate::core::theme::ScrollbarStyle;
+use crate::widgets::vscroll::{self, Scroll, Track};
 
 const PANEL: Color = Color::rgb(28, 28, 36);
 const POPUP: Color = Color::rgb(46, 46, 58);
@@ -108,7 +110,7 @@ fn menu(c: &mut Canvas<'_>, current: Option<i32>) {
 fn a_menu_has_its_line_and_from_the_second_row_on_the_one_under_the_pointer() {
     let mut look = Look::new(24, 7);
     look.outline = Some(look.rect);
-    let line = (Part::Line(POPUP), Rect::new(1, 3, 22, 1), REST);
+    let line = (Part::Line(POPUP, Color::DEFAULT), Rect::new(1, 3, 22, 1), REST);
     look.at(5, 1).shows(&[line], |c| menu(c, Some(1)));
     let lit = (Part::Row(LIT), Rect::new(1, 2, 22, 1), HOVER);
     look.at(5, 2).shows(&[line, lit], |c| menu(c, Some(2)));
@@ -118,7 +120,7 @@ fn a_menu_has_its_line_and_from_the_second_row_on_the_one_under_the_pointer() {
 fn the_rows_of_a_view_and_the_rule_under_its_filter() {
     let mut look = Look::pressable(40, 8);
     look.page = PANEL;
-    let rule = (Part::Line(PANEL), Rect::new(2, 2, 36, 1), REST);
+    let rule = (Part::Line(PANEL, Color::DEFAULT), Rect::new(2, 2, 36, 1), REST);
     let paint = |hot: i32| {
         move |c: &mut Canvas<'_>| {
             c.fill(PANEL);
@@ -141,7 +143,7 @@ fn the_rows_of_a_view_and_the_rule_under_its_filter() {
 fn a_folded_panels_rail_is_a_line() {
     let mut look = Look::pressable(1, 10);
     look.page = PANEL;
-    look.shows(&[(Part::Line(PANEL), Rect::new(0, 1, 1, 9), REST)], |c| {
+    look.shows(&[(Part::Line(PANEL, Color::DEFAULT), Rect::new(0, 1, 1, 9), REST)], |c| {
         c.fill(PANEL);
         c.text(0, 0, "›", ink(accent(), PANEL));
         (1..10).for_each(|y| _ = c.text(0, y, "│", ink(border(), PANEL)));
@@ -149,10 +151,46 @@ fn a_folded_panels_rail_is_a_line() {
 }
 
 #[test]
-fn the_file_tree_has_its_current_row_and_keeps_its_guides() {
+fn a_view_with_the_librarys_scrollbar_has_a_track_and_a_thumb() {
+    let theme = Theme::very_vague();
+    for offset in 0..=30 {
+        let mut look = Look::new(30, 10);
+        look.page = PANEL;
+        let list = look.paint(|c| {
+            c.fill(PANEL);
+            c.text(1, 1, "a note", on(PANEL));
+            let (bar, view) =
+                (Track { top: 2, height: 8 }, Scroll { offset, visible: 10, total: 40 });
+            vscroll::draw(c, 29, bar, view, theme.dim, theme.faint, ScrollbarStyle::Braille);
+        });
+        let kinds: Vec<Kind> = list.iter().map(|s| s.kind).collect();
+        assert_eq!(kinds, [Kind::Line, Kind::Box], "at {offset}: {list:?}");
+        // as long at every offset, to the quarter of a row
+        let quarters = list[1].area.h * 4 - i32::from(list[1].inset[1] + list[1].inset[3]) / 4;
+        assert_eq!(quarters, 8, "at {offset}: {:?}", list[1]);
+    }
+}
+
+#[test]
+fn a_slim_thumb_with_no_track_is_one() {
+    let mut look = Look::pressable(30, 10);
+    look.page = PANEL;
+    let list = look.paint(|c| {
+        c.fill(PANEL);
+        for y in 1..10 {
+            c.text(2, y, "Program.cs", on(PANEL));
+        }
+        (4..7).for_each(|y| _ = c.text(29, y, "▐", ink(accent(), PANEL)));
+    });
+    let [thumb] = list[..] else { panic!("{list:?}") };
+    assert_eq!((thumb.area, thumb.stands), (Rect::new(33, 6, 1, 3), Some(PANEL)));
+}
+
+#[test]
+fn the_file_tree_has_its_thumb_and_its_current_row_and_keeps_its_guides() {
     let mut look = Look::pressable(26, 7);
     look.flags.captures_mouse = true;
-    look.shows(&[(Part::Row(LIT), Rect::new(0, 3, 25, 1), CURRENT)], |c| {
+    let list = look.paint(|c| {
         c.fill(PANEL);
         c.text(1, 0, "EXPLORER", on(PANEL));
         for (y, text) in
@@ -166,6 +204,9 @@ fn the_file_tree_has_its_current_row_and_keeps_its_guides() {
         c.text(25, 1, "▐", ink(accent(), PANEL));
         c.text(25, 2, "▐", ink(accent(), PANEL));
     });
+    let (thumb, row) = list.split_first().unwrap();
+    assert_eq!((thumb.area, thumb.stands), (Rect::new(29, 3, 1, 2), Some(PANEL)));
+    assert_eq!(row, look.named(&[(Part::Row(LIT), Rect::new(0, 3, 25, 1), CURRENT)]));
 }
 
 #[test]
