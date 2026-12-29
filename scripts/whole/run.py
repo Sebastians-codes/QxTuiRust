@@ -14,7 +14,7 @@ sys.path.insert(0, here)
 import dbus
 from PIL import Image, ImageChops
 from fake import Fake
-from own import Own, wait_for
+from own import Own, kind, wait_for
 
 root = os.path.dirname(os.path.dirname(here))
 PROGRAMS = {"cs": f"{root}/parity/.out-whole/whole", "rust": f"{root}/target/release/examples/whole"}
@@ -91,6 +91,13 @@ class Run:
 
     def __exit__(self, *_):
         self.own.__exit__()
+
+    def shared(self):
+        """Whether the program draws into a screen it shares with hyq, as Zemes does."""
+        for p, cmd in self.own.mine().items():
+            if kind(cmd) == "program":
+                return "memfd:hyq" in open(f"/proc/{p}/maps").read()
+        raise RuntimeError("the program is gone")
 
     # where things are
 
@@ -172,7 +179,7 @@ def measure(run):
             ms.append(run.until(numbers, lambda s: s.tobytes() != before, at))
     elif run.scene == "burst":
         done = run.point(35, rows - 1)
-        for k in range(1, 4):
+        for k in range(1, max(10, run.samples // 2) + 1):
             at = run.press("b")
             ms.append(run.until(done, colour(ENDS[k % 2]), at, 60))
             time.sleep(0.5)
@@ -188,7 +195,7 @@ def measure(run):
             ms.append(run.until(run.point(col, row), lambda s: s.tobytes() != base[row], at, 1))
     elif run.scene == "popup":
         corner = run.point(cols // 2 - 30, rows // 2)
-        for _ in range(max(3, run.samples // 4)):
+        for _ in range(max(5, run.samples // 2)):
             before = run.screen.grab(*corner).tobytes()
             at = run.press("o")
             ms.append(run.until(corner, lambda s: s.tobytes() != before, at))
@@ -238,6 +245,9 @@ def one(a, column, card, hz, cols, rows, cell, scene, tag):
             run.shot("no-start")
             return result
         time.sleep(1.5)
+        result["shared"] = run.shared()
+        if result["shared"] != (column == "B"):
+            raise RuntimeError(f"column {column} {'shares' if result['shared'] else 'does not share'} a screen with hyq")
         result["asked"] = open(f"{run.own.run}/panes/a/size").read()
         run.shot("first")
         result["first"], result["row"] = f"{run.own.run}/first.png", run.ch
@@ -280,8 +290,22 @@ def unlike(one, other, row):
     return 100 * apart.histogram()[255] / (apart.width * apart.height)
 
 
+def starts(results):
+    """The start is the same work in every scene, so all runs of a setting count as its samples."""
+    groups = {}
+    for r in results:
+        groups.setdefault((r["card"], r["hz"], r["size"]), {}).setdefault(r["column"], []).append(r["startup_ms"])
+    for (card, hz, size), by in groups.items():
+        print(f"\nstart to KWin  {size}  {hz} Hz  {card}")
+        print(f"  {'':28}" + "".join(f"{c:>12}" for c in by))
+        for name, part in (("ms, middle", 0.5), ("ms, largest", 1.0)):
+            print(f"  {name:28}" + "".join(f"{middle(v, part) or 0:>12.1f}" for v in by.values()))
+        print(f"  {'samples':28}" + "".join(f"{len(v):>12}" for v in by.values()))
+
+
 def table(results):
     """One block per card, rate, size and scene: a line per measure, a column per column."""
+    starts(results)
     groups = {}
     for r in results:
         groups.setdefault((r["card"], r["hz"], r["size"], r["scene"]), {}).setdefault(r["column"], []).append(r)
@@ -292,22 +316,29 @@ def table(results):
             def put(name, value):
                 lines.setdefault(name, {})[column] = value
             all_of = lambda key: [v for r in runs for v in r.get(key) or []]
-            for key, name in (("ms", "to screen"), ("drag", "drag to screen")):
+            for key, name in (("ms", "to KWin"), ("drag", "drag to KWin")):
                 values = all_of(key)
                 if values:
                     put(f"{name} ms, middle", middle(values))
-                    put(f"{name} ms, 95 %", middle(values, 0.95))
+                    # of fewer than 20 the 95th is only the largest
+                    put(f"{name} ms, 95 %", middle(values, 0.95) if len(values) >= 20 else None)
+                    put(f"{name} ms, largest", max((v for v in values if v is not None), default=None))
+                    put(f"{name}, samples", len(values))
+                    # a whole run can come out slower than the next, whatever its column
+                    each = [middle(r[key]) for r in runs if r.get(key)]
+                    each = [v for v in each if v is not None]
+                    put(f"{name}, lowest run's middle", min(each, default=None))
+                    put(f"{name}, highest run's middle", max(each, default=None))
                     put(f"{name}, never seen", sum(v is None for v in values))
             movers = [r["mover"] for r in runs if "mover" in r]
             if movers:
-                put("pictures a second", statistics.median(m["changes_s"] for m in movers))
-                put("refreshes missed %", statistics.median(m["missed_pct"] for m in movers))
+                put("new pictures a second", statistics.median(m["changes_s"] for m in movers))
+                put("periods with none, %", statistics.median(m["missed_pct"] for m in movers))
             for who in ("program", "hyq"):
                 values = [r["cpu_ms_s"].get(who, 0) for r in runs if "cpu_ms_s" in r]
                 if values:
                     put(f"CPU {who}, ms a second", statistics.median(values))
                     put(f"memory {who}, MiB", statistics.median(r["pss_mib"].get(who, 0) for r in runs if "pss_mib" in r))
-            put("start to screen, ms", middle([r["startup_ms"] for r in runs]))
             if scene != "picture" and "A" in by and column != "A" and runs[0].get("first"):
                 put("pixels unlike A, %", unlike(by["A"][0]["first"], runs[0]["first"], runs[0]["row"]))
             put("size the program saw", " ".join(sorted({r.get("asked", "-").replace(" ", "x") for r in runs})))

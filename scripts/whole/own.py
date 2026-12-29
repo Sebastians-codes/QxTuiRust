@@ -86,6 +86,47 @@ class Own:
         return out
 
     def cpu(self):
+        """Milliseconds each process has run, by (who, process), its ended threads included."""
+        out = {}
+        for p, cmd in self.mine().items():
+            try:
+                # the process's CPU clock, as clock_getcpuclockid(3) names it
+                out[(kind(cmd), p)] = time.clock_gettime(~p << 3 | 2) * 1000
+            except OSError:
+                pass
+        return out
+
+    def memory(self):
+        """Proportional set size in MiB, by who."""
+        out = {}
+        for p, cmd in self.mine().items():
+            try:
+                rollup = open(f"/proc/{p}/smaps_rollup").read()
+            except OSError:
+                continue
+            kb = int(next(l for l in rollup.splitlines() if l.startswith("Pss:")).split()[1])
+            out[kind(cmd)] = out.get(kind(cmd), 0) + kb / 1024
+        return out
+
+    def mine(self):
+        out = {}
+        for child in (self.kwin, self.attached):
+            if child: child.poll()  # one that has ended isn't running
+        for p in filter(str.isdigit, os.listdir("/proc")):
+            if int(p) == os.getpid():
+                continue
+            try:
+                own = f"XDG_RUNTIME_DIR={self.run}/rt".encode() in open(f"/proc/{p}/environ", "rb").read().split(b"\0")
+            except OSError:
+                own = False  # kwin's can't be read: it is found by the session it was started in
+            try:
+                if own or (self.session and int(open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()[3]) == self.session):
+                    out[int(p)] = open(f"/proc/{p}/cmdline").read().replace("\0", " ").strip()
+            except OSError:
+                pass
+        return out
+
+    def cpu(self):
         """Milliseconds each thread ran, by (who, process, thread, name)."""
         out = {}
         for p, cmd in self.mine().items():

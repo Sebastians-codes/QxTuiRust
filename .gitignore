@@ -6,3 +6,4 @@
 /parity/.out-whole/
 /parity/whole/bin/
 /parity/whole/obj/
+__pycache__/

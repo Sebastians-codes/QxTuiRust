@@ -1,6 +1,6 @@
 """Pointer and keys for the headless KWin of a run (org_kde_kwin_fake_input), spoken straight over its socket.
 Only ever given the socket in the run's own folder."""
-import os, socket, struct, time
+import socket, struct
 
 class Fake:
     def __init__(self, path):
@@ -33,10 +33,9 @@ class Fake:
             if not more: raise RuntimeError('kwin hung up')
             self.buf += more
     def fixed(self, v): return struct.pack('<i', round(v * 256))
-    def move(self, x, y): self.req(self.id, 9, self.fixed(x) + self.fixed(y)); self.sync(); time.sleep(0.03)
-    def button(self, down): self.req(self.id, 2, struct.pack('<II', 0x110, down)); self.sync(); time.sleep(0.03)
-    def wheel(self, v): self.req(self.id, 3, struct.pack('<I', 0) + self.fixed(v)); self.sync(); time.sleep(0.03)
+    def move(self, x, y): self.req(self.id, 9, self.fixed(x) + self.fixed(y)); self.sync()
+    def button(self, down): self.req(self.id, 2, struct.pack('<II', 0x110, down)); self.sync()
     def key(self, *codes):
         for c in codes: self.req(self.id, 10, struct.pack('<II', c, 1))
         for c in reversed(codes): self.req(self.id, 10, struct.pack('<II', c, 0))
-        self.sync(); pass
+        self.sync()
