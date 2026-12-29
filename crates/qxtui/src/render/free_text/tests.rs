@@ -92,9 +92,9 @@ fn a_text_is_drawn_while_the_cells_show_it_as_it_was_written() {
     assert!(!at(5, |cell| cell.set_style(Style::UNDERLINE)));
     assert!(!at(5, |cell| cell.set_ch('x')));
     assert!(!at(7, |cell| *cell = Cell::new(' ', INK, PAGE)));
-    // round it any character may stand, on the same ground or on none
+    // round it any character may stand, on the same ground
     assert!(at(3, |cell| cell.set_ch('x')));
-    assert!(at(3, |cell| cell.bg = Color::DEFAULT));
+    assert!(!at(3, |cell| cell.bg = Color::DEFAULT));
     assert!(!at(3, |cell| cell.bg = INK));
     assert!(at(2, |cell| cell.bg = INK));
 }
