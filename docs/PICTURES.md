@@ -4,8 +4,9 @@ How an app built on QxTui shows a picture, a video or a game in any terminal, an
 a faster way that hyq gets first and any other terminal can have too. Its messages are in a document
 of their own, [PICTURE-PROTOCOL.md](PICTURE-PROTOCOL.md); T and P numbers here are rules there.
 
-Built are the interface with its ways but sixel (§2, §3), shared buffers in memory with `Next` and
-`Hidden` (§4, §5), and the test client: steps 1 to 4 of §10. The rest is design. Each claim says
+Built are the interface with its ways but sixel (§2, §3), shared buffers in memory and on the card with
+`Next` and `Hidden` (§4 to §6), the screen as cells (§7), and the test client: all of §10 but step 6.
+Sixel is design. Each claim says
 where it comes from: **measured** (§1), **tried** (the trial of §1.3), **read** in code or a
 specification, or **guess**.
 
@@ -672,15 +673,16 @@ frames in milliseconds:
 | AMD, 4K | 6.6 / 7.0 | 6.6 / 6.8 | **4.4 / 4.5** |
 
 So hyq keeps one texture for each picture and fills it from staging buffers of its own that stay
-mapped. In this trial that met the target for half of the frames on NVIDIA; in hyq itself it doesn't
-(§9.1).
+mapped. In this trial that met the target for half of the frames on NVIDIA. In hyq itself it didn't
+at first (§9.1); with those buffers in main memory it does (§9.2).
 
-### 9.1 Stage one as measured
+### 9.1 Stage one as first measured
 
-hyq and QxTui as built, alone on the machine, 6 seconds a run, a window of 2560x1440 on a screen of
-60 Hz, a second pane that answers keys all the while. Times are half / 95 % / longest of the frames,
-in milliseconds. **Bold misses the target.** "Own clock" is a program that draws 60 a second whether
-or not the window is ready; "with `Next`" one that waits to be asked.
+Before the changes of §9.2. hyq and QxTui as built then, alone on the machine, 6 seconds a run, a
+window of 2560x1440 on a screen of 60 Hz, a second pane that answers keys all the while. Times are
+half / 95 % / longest of the frames, in milliseconds. **Bold misses the target.** "Own clock" is a
+program that draws 60 a second whether or not the window is ready; "with `Next`" one that waits to
+be asked.
 
 | | Target | NVIDIA | AMD |
 |---|---|---|---|
@@ -723,7 +725,7 @@ What it says:
   keeps the bus slow: 2.5 GT/s in 70 of 80 readings while the video played, never above 5, on a link
   that can do 16. The usual times at 4K fit a faster bus, the rare slow ones the slowest. Staging
   buffers in main memory would spare the processor this, but the card would then fetch the pixels in
-  the queue the window draws with. Which is better is for a measurement to say.
+  the queue the window draws with. Measured, main memory is better: §9.2.
 - **`Next` doesn't shorten the wait for a repaint yet.** It is said when a frame was drawn, so the
   program draws at once and its frame then waits for the rest of the refresh. Said later, as late as
   the frame can still make it, the wait would shrink to what is left over.
@@ -731,9 +733,46 @@ What it says:
   window copies one frame of a picture for each repaint, so at 4K on AMD a frame lies up to 10 ms
   before a copy of 2.5.
 
-Both misses look like work on hyq's side only, with the messages as they are. The picture is the
+Both misses looked like work on hyq's side only, with the messages as they are. The picture is the
 same by both ways: screenshots of a still through Zemes and through kitty's protocol differ in no
 pixel, on either card.
+
+### 9.2 Both stages as measured
+
+hyq with both stages and its staging buffers in main memory. The window and the screen as in §9.1, one
+run of 5 to 6 seconds each, every program with its own clock, 60 a second. NVIDIA was alone on the
+machine; AMD was measured while a game used the other card. Times are half / 95 % / longest, in
+milliseconds. **Bold misses the target.**
+
+| Stage one, through memory | Target | NVIDIA | AMD, beside a game |
+|---|---|---|---|
+| 1080p: frame done to upload submitted | 3 | 0.6 / 0.7 / 1.1 | 2.0 / **5.9 / 6.5** |
+| of it copy and upload | | 0.6 / 0.7 / 1.1 | 1.0 / 1.2 / 1.5 |
+| 4K: frame done to upload submitted | 14 | 2.8 / 3.4 / **16.7** | 4.6 / **16.6 / 17.1** |
+| of it copy and upload | | 2.8 / 3.4 / 8.8 | 3.6 / 5.0 / 9.5 |
+| Window's CPU, 1080p (43 and 36 without pictures) | 150 ms/s | 75 | 110 |
+| Window's CPU, 4K | | 233 | 283 |
+| Another pane's longest wait, 1080p and 4K | 1 | 0.5, **1.1** | 0.5, **1.1** |
+
+| Stage two, on the card | Target | NVIDIA | AMD, beside a game |
+|---|---|---|---|
+| 1080p: frame done to copy submitted | 1.5 | 0.1 / 0.2 / 0.2 | 0.2 / 0.2 / 0.4 |
+| 4K: the same | 2.5 | 0.1 / 0.1 / 0.2 | 0.2 / 0.6 / 2.4 |
+| 1080p, drawn by the other card | 3 | 0.1 / 0.1 / **5.3** | not measured |
+| 4K, drawn by the other card | 6 | 0.1 / 0.2 / 0.2 | not measured |
+| Window's CPU, 1080p | 60 ms/s | 35 | 58 |
+| Window's CPU, 4K | | 34 | 55 |
+| Another pane's longest wait, 1080p and 4K | 1 | 0.6, 0.5 | 0.7, 0.3 |
+
+- **The copy on NVIDIA meets its target**: 0.6 ms at 1080p where it took 5.9, and the window's CPU
+  fell from 389 to 75 ms a second.
+- Every run showed 58.6 to 59.9 frames a second, those of programs that draw 120 or 240 a second too;
+  half of the frames came 16.7 ms after the one before.
+- A frame of a program faster than the screen waits before its copy begins, 2 to 4 ms on NVIDIA and up
+  to 8 on AMD, since the window takes one frame of a picture for each repaint. The copy itself stays at
+  0.6 to 0.7 ms at 1080p on NVIDIA.
+- On AMD the frames that miss waited for their copy to begin. Without a game, §9.1 has 0.6 / 0.7 / 1.1
+  there; whether the game is the reason was not measured.
 
 ## 10. Building it
 
