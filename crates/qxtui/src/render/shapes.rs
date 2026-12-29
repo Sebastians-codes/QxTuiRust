@@ -98,8 +98,8 @@ pub struct Shape {
     /// outline alone: what is drawn there is shown by shapes, whatever it is made of. It says
     /// only what is not sent, so it is no part of the record.
     pub every: bool,
-    /// Half blocks in its area whose ink is this are stood for by it: the rounded ends and the
-    /// bars that the text look makes of them. Like `every`, no part of the record.
+    /// Half blocks, and the slimmer bars, in its area whose ink is this are stood for by it: the
+    /// rounded ends and the bars that the text look makes of them. Like `every`, no part of the record.
     pub blocks: Option<Color>,
     /// The fill it takes where its widget is disabled, whatever its own colour: for a shape that
     /// is there in place of characters, or behind such a one and has to stay apart from it. Like
@@ -114,6 +114,18 @@ impl Shape {
     pub(crate) fn spread(&self) -> Rect {
         let a = self.area;
         Rect::new(a.x - 2, a.y - 1, a.w + 4, a.h + 2)
+    }
+
+    /// The theme's ground, if this is what lies under the page: a ground on the `whole` screen.
+    pub(crate) fn page(&self, whole: Rect) -> Option<Color> {
+        (self.kind == Kind::Ground && self.area == whole).then_some(self.fill)
+    }
+
+    /// Whether it lies between the cells and what is under it: a ground, or what stands for
+    /// cells. A line or a mark on a shape stands for none, or only for half blocks: the cells
+    /// are still the shape's.
+    pub(crate) fn covers(&self) -> bool {
+        self.kind == Kind::Ground || self.stands.is_some()
     }
 }
 

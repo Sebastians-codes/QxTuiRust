@@ -708,7 +708,8 @@ fn what_is_pressed_and_filled_with_one_ground_is_drawn_as_a_control() {
     play.far.draws_shapes();
     let root = play.ui.root(Container::column());
     let plate = play.ui.add(root, Plate);
-    play.ui.style_mut(plate).unwrap().height = Some(1);
+    let style = play.ui.style_mut(plate).unwrap();
+    (style.width, style.height) = (Some(4), Some(1));
     play.shares = true;
     play.rest().unwrap();
     let screen = play.ui.screen();

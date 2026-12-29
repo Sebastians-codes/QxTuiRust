@@ -343,8 +343,6 @@ fn a_menu_bar_and_a_tab_strip_are_drawn_without_allocating() {
     assert_eq!(painted, 0);
 }
 
-/// Talks with an app as a terminal does that takes the screen from shared memory
-/// (docs/PICTURE-PROTOCOL.md, annex A), and tells of every frame once its buffer is free again.
 /// Two addresses over its rows, the second new to the row at every other frame.
 struct Linked(usize);
 
@@ -386,6 +384,8 @@ fn whole_frames_with_links_are_drawn_without_allocating() {
     assert_eq!(painted, 0);
 }
 
+/// Talks with an app as a terminal does that takes the screen from shared memory
+/// (docs/PICTURE-PROTOCOL.md, annex A), and tells of every frame once its buffer is free again.
 fn take_cells(listener: &OwnedFd, frames: &Sender<()>) {
     let app = rustix::net::accept(listener).unwrap();
     let say = |kind: u32, body: &[u32], attached: &[OwnedFd]| {

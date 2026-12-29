@@ -264,7 +264,7 @@ impl<A: App> Widget<A> for Modal<A> {
 
     fn flags(&self) -> Flags {
         // a drag by the title goes on beyond the box
-        Flags { clickable: true, captures_mouse: true, ..Flags::default() }
+        Flags { clickable: true, captures_mouse: true, as_painted: true, ..Flags::default() }
     }
 
     fn overlay(&self) -> Overlay {

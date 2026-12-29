@@ -130,7 +130,10 @@ what is drawn there by shapes whatever it is made of; that says only what is not
 part of the record. A drop shadow without a colour, a pop-up's, spreads on all sides: it marks
 the cells two columns to each side of its box and a row above and below, and grounds are laid for
 them. Where it is drawn, the cells are not darkened for the shadow at all, as hyq would show that
-in steps over the soft one; text under it keeps its colour. Other shadows mark none.
+in steps over the soft one; text under it keeps its colour. The shadow or glow of a part, which has a
+colour, marks bg on the cells it reaches that have the page's ground (below) with no other shape
+between, and on no others. A shape that stands only for half blocks and bars in its ink (`▐ ▌ ▍ ▎`, the strip of a current row) marks
+those, bg and ch, and leaves its other cells to what lies under it.
 
 **What lies behind** is in the list too. Before a shape takes cells, the library looks at each: one
 not yet bg-marked and not default has its ground sent as a **ground record** (a flat rect, one for a
@@ -139,6 +142,12 @@ gets none. `canvas.shape` is called before the widget paints, so it reads what i
 are set when the paint returns. The library keeps the records with the widget's shapes for later
 paints of that widget alone; when the parent repaints, the child reads afresh. That this holds for
 every way a widget is repainted is to be shown by step 1's `every_way` run.
+
+**The page's ground** is laid once: where the theme gives the page a ground of its own, one ground
+record of the whole screen is the lowest shape, and no part lays that ground again under itself. So a
+shadow lies on it whole, all round its part. It is there only while other shapes are. Where a ground is
+only in the cells (an app's own coloured bar), a shadow would show in the part's corners alone: a part
+there casts none, and has no glow.
 
 What each widget and drawn element names. "Now" is what this step draws; "rest" is step 2.
 
@@ -154,6 +163,7 @@ What each widget and drawn element names. "Now" is what this step draws; "rest" 
 | tree chevrons, the line under a marked folder's | folder, guide | bg, ch | | now |
 | counts beside tree rows and in the status line | count | bg | its row's: current, hover | now |
 | an app's clickable, focusable widget with one ground | control | bg | hover, focus | now |
+| an app's own widget that names nothing (§4.1) | surface, title bar, line, grip, row, button, control, field, badge, thumb, trough and segments, signs (chevrons, check, radio, switch) | as when named | hover, focus, pressed, current, disabled | now |
 | tree's marked-row bar, detail and drop row | strip, count, row | bg, ch | current, picked, dropped on | now |
 | scrollbar, everywhere | scrollbar: a round thumb in a round track, to a sixteenth of a row | bg, ch | hover | now |
 | menu bar titles, badge and icons | bar, button, disc, sign, search | bg, ch | hover, open | now |
@@ -182,15 +192,108 @@ move no channel by 10 of 255, as on a light theme's deep accent, it is lifted tw
 as far.
 
 **An app's own `paint(canvas)` keeps working**, unchanged. What it draws with `canvas.frame` gets
-a surface. What it fills with one non-default ground over its whole rect, on a widget that is
-`clickable` and `focusable` (the demo's `Button`) and names no part, is drawn as a control. Box
-characters it writes by hand stay characters. So an app's own drawing may look square next to the
-rest until it names parts.
+a surface. What it writes by hand and names no part for is recognised where that is certain (§4.1),
+and stays characters where it is not.
 
 **The theme gains** `shapes: ShapeLook`: radius of a control, panel and pop-up, line width, shadow
 blur and strength, gradient, glow, fade, and a control ground and edge colour of its own. Defaults
 come from the theme's colours. (`Theme` is a struct with public fields; one made with `Theme::new`
 is not affected.)
+
+### 4.1 Parts a widget does not name
+
+An app's own widget that names no part gets its parts recognised from what it painted
+(`core/canvas/guess.rs`). The step runs in `paint_one`, right after `widget.paint`, and only reads: the
+finished cells of the widget's rect, its flags, its state and the pointer. What it finds goes through
+`parts::shapes` like a named part, so a guess looks like the real thing. Cells, layout and hit areas
+are not touched, and with shapes off it does not run.
+
+**What makes a guess certain.** Characters and colours alone prove little: a note can hold every
+pattern a widget paints. Three things a text cannot know do prove something, and each guess needs one:
+
+- **Measured by the widget:** it runs exactly from edge to edge of the rect, or of a frame found in it.
+- **Set apart:** a ground of its own with a blank inside at both ends, and outside at both ends two
+  blanks, the edge of a frame it is in or, in a widget one row high, one blank or the widget's edge.
+  Inline code, a search match or a marked word in running text has one blank.
+- **Said by the library's own knowledge:** `click_element` differs from row to row and is the same
+  across a row; the ground is exactly the one `hover_band` makes; the bar is in the theme's accent; a
+  ground went with the pointer from row to row while nothing was pressed.
+
+Grounds are compared as they are seen: the terminal's own is the page's (or the overlay's), and a ground
+equal to that or to what is behind it is no ground of its own.
+
+| part | certain when | what it could get wrong, and why it does not |
+|---|---|---|
+| surface, title bar | a closed frame in one style, ink and ground, at least 3 by 3, that is the whole widget or has a ground of its own, unlike the one all round it. `├ ┤` in its sides are its own; no other junction is. Text in its top edge: title bar; text between blanks in its bottom edge: badge. The last corner may be `◢` | tables have junctions; a box in a diagram or code block is not the whole widget and has the ground of its surroundings. An overlay's outermost frame gets its title bar alone: its pop-up box stands for the rest already |
+| line | a row that holds only `─`, from side to side of the widget with the same 0 to 2 blanks at both ends, or from side to side of a frame. `│` down a widget one column wide (a sign may stand at its end), with a grip if it captures the mouse; or down the whole first or last column of a widget with no other `│` | indent guides, graph lanes and tree guides are in inner columns or broken by nodes; `━` and `═` are left (progress bars); a rule in a note as wide as its pane is a line either way |
+| row | one ground across the room, from at most one column in to at most three from the right, 1 to 3 rows, another ground above and below, and: `click_element` says rows; or `▌ ▍ ▎` in the accent in its first column, blank in all other rows (current); or the pointer is on it and the ground is `hover_band`'s; or the ground went with the pointer from one row to another (a list from then on) | an editor's current line moves with a press or a key, not with the pointer; a changed line and a code block of one line have none of these. Of several without a bar or the pointer nothing says what they are: they stay cells, and so does any other beside the one with the bar. A ground goes on behind the few things on it that have another, if two thirds of it show. The current one gets the look's strip where its first cell is blank or a bar in the accent, and none where something else is there |
+| button, control | the widget is `clickable`; one ground, 1 to 3 rows, one label in at most two inks, in the middle (one cell more or less). Either the whole widget, or set apart in a row that holds nothing else but such grounds | status and menu bars have several texts or one at the left; a big view with one ground is higher than 3 rows. A text field filled to its end: see below |
+| switch | the widget is `clickable`; a ground of 4 to 6 cells with its rounded ends, whose one character is `●` or `⬤` (turned off also `○`): at one end, with at least two cells more at the other. One ground on both sides, and a blank beside it | a dot with a word is a state, one in the middle or on a longer ground a slider |
+| trough, segments | the widget is `clickable` and does not capture the mouse; labels on one ground, about as far apart all along and from the ends, one of them alone on another ground (and one more under the pointer). `click_element` tells the labels apart, or there are three or more and it says nothing. Of two, the chosen one is in the accent | bars of menus and of states have room at one end or uneven gaps; the head of a table goes from side to side |
+| badge | the same ground, one row and at most two blanks beside the text, where the widget is not `clickable` or the row holds other text too. At the end of a list's rows also right above one another, if `click_element` says rows, all have the same room left and right, and nothing follows them. Of those in one column with one ground all are badges, or none. Digits with a blank either side get the count's shape, in the ground they have | a column of a table on one ground has more room on one side in some row; a word selected with its blanks: see selections below |
+| field | the widget has the keyboard and one ground holds one cell of another ground, or `▏` in the accent: the caret. The ground is the whole widget, or has a ground of its own beside it and nothing right above or below it but a frame's edge; what is typed begins at the left. Or the ground is the theme's own field colour, unlike the panel's, at least 8 wide, with its room at the right. In a form, where one field is known, also the grounds in the same column that have a label to their left | an editor's text has the ground of its surroundings, or other lines above and below; line numbers are no label |
+| sign | chevrons: first or last in a control's label, beside a blank; or first in a row that `click_element` calls an element. Tick boxes and radio signs `☐ ☑ [ ] [x] ( ) (•)`, before a blank and a text: in the same places, behind the row's bar or chevron, or first in a clickable widget one row high that does not capture the mouse. `×`, `+` and `⌕`: only first or last in a control's label | a `+` before a row's text is text, as in a diff; `›` between words, bullets, folds in an editor's gutter; the tasks of a note, which is clicked as one whole; `[x]` alone, which closes. `● ○` and `■ □` stay, also where they are the theme's `glyphs`: they say other things too (`■` is a stop button) |
+| thumb | the last column of the widget, of a frame in it or of its overlay's box. On a track of `│` in one ink, 3 rows or more together: one run of `█`, `▐`, `┃` or of the braille a thumb is made of, in one ink, partly filled in its first and last row alone. Without a track: such braille, 3 rows or more, or 2 rows or more of the others in the theme's accent, border, dim or faint, where the rest of the column is blank. With a track it is the library's scrollbar, its thumb where the cells have it, to the quarter row; without one a thumb alone, as round. In the accent it is held; in a grey of lines it has the look's own colour, in any other its own | a chart has more of its kind to the left; the sides of boxes and tables end in corners and junctions; a ring round what has the keyboard has its other half; one row alone may mark that row |
+
+**Buttons and fields have one look (§4), also those written by hand.** A button in the accent is the main
+one. One in a grey is a button like any other: the look's own grey takes the place of the app's, if its
+text reads as well on that. A field in a grey has the fill of the library's own field in the same way. The
+app's grey stays where it says something: when it differs between the buttons, or the fields at rest, of a
+widget, or has changed at rest or under the pointer (a field: with the keyboard) since it was first seen,
+as that of a button turned on. One in a colour (a red "Delete", a field with a mistake in it) keeps it.
+The chosen segment keeps its colour too, as its text goes with it.
+
+Half blocks `▐` before and `▌` behind a ground, in its colour, are its rounded ends and belong to it.
+Half blocks `▌` `▐` in the accent at both ends of a ground, or right beside it, say that it has the
+keyboard, and count as blanks.
+
+**In doubt the cells stay.** Losses, for which a widget names the part: a card in the middle of a view
+without a ground of its own, a stretched button with its label at the left, buttons and tabs without a
+ground, a list's current row before the pointer was over it when the list has neither a bar nor
+`click_element`, a form's fields before one had the caret (one alone beside its label, with room behind
+its text, is found before), choices whose labels have separators or uneven gaps, a button turned on by
+its grey alone until it was seen both ways, tick boxes and radio signs in a widget of several rows that
+does not say with `click_element` what is clicked, counts on rows that touch in such a widget, and
+scrollbars that are grounds without characters or lie on a frame's edge.
+
+**A text field is no button.** Both can be one ground with a text in the middle, when a field is filled to
+its last cells. A field that lets the mouse select text sets `captures_mouse`; a button does not. So a
+ground that is the whole of such a widget, or the only one in its one row, is never a control. Once seen
+with a caret it is remembered as a field. What is left is a field without mouse selection that never had
+the keyboard and is filled to its end: it would name its part.
+
+**Named wins.** A guess that touches a cell of a named part's shapes is dropped, unless it lies wholly
+inside the outline of a named box of 3 rows or more (rows in a `canvas.frame`). `Flags::as_painted`
+switches guessing off for a widget. The library's own widgets set it: they name their parts (§8).
+
+**Selections, and a blinking caret.** A widget keeps the fields, controls and badges found at its last
+paint. While it keeps its size and such a place still has its ground, it stays what it was, caret on or
+off, focused or not. A new ground set apart is taken only if the widget has no `selected_text`; this is
+asked only when there is a new one. A change of theme forgets all of it, since every ground is another.
+
+**What lies behind.** A guess is known only after the cells are painted over. Inside the widget the
+ground behind is that of the cells beside it, read at every paint. At the widget's edge it is what was there before: only the
+rim is read before the paint, when it is painted afresh, and if it is not all one ground, nothing that
+is the whole widget is guessed.
+
+**State.** Hover and pressed go to the guess the pointer is in; focus to a control that is the whole
+widget or has the half blocks, and to the field with the caret; disabled to all. They are read with the
+paint. A widget is painted again when the pointer comes and goes; one in which controls were found also
+when it goes from one of them to the next, so that hover is never left behind. The row of a list the
+pointer has left stays in the list of shapes, unlit, so that it fades out (§5.1).
+
+**Cost.** Nothing for a widget that is not repainted, or that is `as_painted`: one test of a flag. For
+the others one pass over the finished cells, which stops only at a change of ground and at frame
+characters; everything else is looked at only where that pass stopped. The lists keep their capacity, so
+nothing is allocated once they have their size. COST
+
+**Tests.** `guess/tests.rs` has made-up widgets for each line of the table, with the part, rect and state
+expected, and beside them look-alikes that must lay nothing. `guess/tests/apps.rs` has the cells that
+xidian's, Edi's and QxGit's own widgets paint: their buttons, forms, menus, lists, file tree and bars, and
+the editor, note, diff and graphs, which stay. Random cells: no panic, no cell changed, no shape outside
+the widget. `core/ui/tests/by_hand.rs` has whole screens: a button by hand looks as a named one whatever is
+done to it, a field as the library's, a page after a change of theme as one that never had another, and a random script on such widgets shows the same cells and does the same with shapes and
+without.
 
 ## 5. Pop-ups, scrolling, clipping, redrawing
 

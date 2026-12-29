@@ -107,6 +107,14 @@ impl Part {
     }
 }
 
+/// Whether a piece of text is a count that has room for its shape, which is narrower than its
+/// cells: digits with a blank either side.
+pub(super) fn is_count(text: &str) -> bool {
+    let digits = text.trim();
+    let room = text.starts_with(' ') && text.ends_with(' ');
+    room && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sign {
     ChevronUp,
@@ -204,7 +212,7 @@ fn filled(area: Rect, ground: Color) -> Shape {
 
 /// A box of `ground` that is lighter at its top, by `by` as [`Color::lifted`] counts. A light
 /// one has no room above it, so there it is the bottom that is darker.
-fn shaded(area: Rect, ground: Color, by: u8) -> Shape {
+pub(super) fn shaded(area: Rect, ground: Color, by: u8) -> Shape {
     let other = ground.lifted(by);
     let (fill, fill_to) = match () {
         () if other.to_rgb() == ground.to_rgb() => (ground, None),
@@ -369,11 +377,15 @@ pub(crate) fn shapes(
             let fill = match () {
                 () if state.current && state.hover => hovered(theme.accent, lift.hover),
                 () if state.current => theme.accent,
-                // to be seen on a track and on a bar alike, the lighter of which this is above
+                // to be seen on a track and on a bar alike, it is lifted off the one that is itself
+                // further that way: the lighter in a dark theme, the darker in a light one
                 () => {
                     let bar = lift.title.saturating_add(look.gradient);
-                    let under = look.control.unwrap_or(base.lifted(lift.control.max(bar)));
-                    hovered(under, lift.hover)
+                    let panel = base.lifted(lift.control.max(bar));
+                    let luma = |color: Color| color.to_rgb().luma();
+                    let lighter = luma(panel) < 128;
+                    let further = |own: &Color| (luma(*own) > luma(panel)) == lighter;
+                    hovered(look.control.filter(further).unwrap_or(panel), lift.hover)
                 }
             };
             let mut piece = filled(area, fill);
