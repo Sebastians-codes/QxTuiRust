@@ -4,7 +4,7 @@
 
 use std::fmt::Write as _;
 
-use crate::core::canvas::Canvas;
+use crate::core::canvas::{Canvas, Part, PartState, Sign};
 use crate::core::theme::ThemeRole;
 use crate::core::{App, View};
 use crate::render::frame::BoxStyle;
@@ -125,6 +125,9 @@ impl<A: App> SettingsView<A> {
         let screen = canvas.bounds();
         let b = if self.over { self.box_in(screen) } else { screen };
         let c = Colors::of(canvas);
+        if self.over {
+            canvas.part(Part::Popup(c.ground), b, PartState::default());
+        }
         fill(canvas, b, c.text, c.ground);
         let mut canvas = canvas.clipped(b);
         let canvas = &mut canvas;
@@ -135,7 +138,10 @@ impl<A: App> SettingsView<A> {
             let (kept, tail) = text::ellipsized(&self.title, (b.w - 8).max(0));
             pieces(canvas, &mut self.line, b.x + 2, b.y, &[" ", kept, tail, " "], title);
             let area = Rect::new(b.right() - 4, b.y, 3, 1);
-            let close = if self.under_pointer(area) {
+            let over = self.under_pointer(area);
+            let state = PartState { hover: over, ..PartState::default() };
+            canvas.part(Part::Row(if over { c.danger } else { c.ground }), area, state);
+            let close = if over {
                 TextStyle { fg: c.ink, bg: c.danger, bold: true }
             } else {
                 plain(c.dim, c.ground)
@@ -168,6 +174,9 @@ impl<A: App> SettingsView<A> {
 
         if footed {
             let y = bottom;
+            let line = if self.over { b } else { inner };
+            let line = Rect::new(line.x, y, line.w, 1);
+            canvas.part(Part::Line(c.ground, c.border), line, PartState::default());
             for x in inner.x..inner.right() {
                 canvas.text(x, y, "─", plain(c.border, c.ground));
             }
@@ -195,6 +204,8 @@ impl<A: App> SettingsView<A> {
         if self.rows.len() > height {
             let thumb = (height * height / self.rows.len()).max(1);
             let top = (height - thumb) * self.scroll / (self.rows.len() - height);
+            let at = Rect::new(inner.right() - 1, body.y + top as i32, 1, thumb as i32);
+            canvas.part(Part::Thumb(c.ground), at, PartState::default());
             for y in top..top + thumb {
                 let at = body.y + y as i32;
                 canvas.text(inner.right() - 1, at, "▐", plain(c.lit, c.ground));
@@ -208,6 +219,7 @@ impl<A: App> SettingsView<A> {
 
     fn search_line(&self, canvas: &mut Canvas<'_>, line: Rect, c: Colors) {
         let Rect { x, y, w, .. } = line;
+        canvas.part(Part::Field(c.field), line, PartState::default());
         fill(canvas, line, c.text, c.field);
         let typed = !self.filter.is_empty();
         let mark = if typed { c.accent } else { c.dim };
@@ -238,7 +250,10 @@ impl<A: App> SettingsView<A> {
             let section = self.shown[at].section;
             let on = current == Some(section);
             let area = Rect::new(body.x + 1, y, width - 2, 1);
-            let bg = if self.under_pointer(area) { c.hover } else { c.ground };
+            let over = self.under_pointer(area);
+            let bg = if over { c.hover } else { c.ground };
+            let state = PartState { hover: over, current: on, ..PartState::default() };
+            canvas.part(Part::Row(bg), area, state);
             fill(canvas, area, c.text, bg);
             if on {
                 canvas.text(area.x, y, "▌", plain(c.accent, bg));
@@ -251,6 +266,8 @@ impl<A: App> SettingsView<A> {
                 at += 1;
             }
         }
+        let line = Rect::new(body.x + width, body.y, 1, body.h);
+        canvas.part(Part::Line(c.ground, c.border), line, PartState::default());
         for y in body.y..body.bottom() {
             canvas.text(body.x + width, y, "│", plain(c.border, c.ground));
         }
@@ -272,6 +289,8 @@ impl<A: App> SettingsView<A> {
                 } else {
                     c.track
                 };
+                let state = PartState { hover: over, focus: on, ..PartState::default() };
+                canvas.part(Part::Button { ground: back, main: at == 0 }, area, state);
                 caps(canvas, area.x, area.y, wide - 2, back, c.ground);
                 // Save is the one the page asks for
                 let fg = if on {
@@ -281,6 +300,7 @@ impl<A: App> SettingsView<A> {
                 } else {
                     c.text
                 };
+                let fg = canvas.button_ink(at == 0, fg);
                 let style = TextStyle { fg, bg: back, bold: on || at == 0 };
                 canvas.text(area.x + 2, area.y, label, style);
                 self.presses.push((area, press));
@@ -326,15 +346,24 @@ impl<A: App> SettingsView<A> {
             let y = list.y + (r - self.scroll) as i32;
             let Some(at) = self.rows[r].entry else { continue };
             let entry = self.shown[at];
-            let part =
-                !matches!(self.rows[r].kind, RowKind::Section | RowKind::Head | RowKind::Gap);
+            let part = self.is_setting_row(r);
             let chosen = part && at == self.selected && self.foot.is_none();
             let row = Rect::new(list.x, y, list.w, 1);
+            let first = r == self.scroll || self.rows[r - 1].entry != Some(at);
             let bg = match () {
                 _ if chosen => c.chosen,
                 _ if part && lit == Some(at) => c.hover,
                 _ => c.ground,
             };
+            if part && (first || !self.is_setting_row(r - 1)) {
+                let high = (r..end)
+                    .take_while(|&r| self.rows[r].entry == Some(at) && self.is_setting_row(r))
+                    .count();
+                let area = Rect::new(list.x, y, list.w, high as i32);
+                let hover = lit == Some(at);
+                let state = PartState { hover, current: chosen, ..PartState::default() };
+                canvas.part(Part::Row(bg), area, state);
+            }
             if bg != c.ground {
                 fill(canvas, row, c.text, bg);
             }
@@ -378,6 +407,11 @@ impl<A: App> SettingsView<A> {
                 RowKind::Head | RowKind::Gap => {}
             }
         }
+    }
+
+    /// Whether row `r` of the list belongs to a setting, not to a section's head or a gap.
+    fn is_setting_row(&self, r: usize) -> bool {
+        !matches!(self.rows[r].kind, RowKind::Section | RowKind::Head | RowKind::Gap)
     }
 
     /// Which of its lines in view holds the chosen list's value; `None` when the wheel has
@@ -428,6 +462,12 @@ impl<A: App> SettingsView<A> {
         let wide = (longest(options) + marked + 4).max(20).min(self.list.w - 10);
         let area = Rect::new(x, y, wide, 1);
         let current = option == get(cx.app).min(options.len() - 1);
+        // the box of the whole list, laid with the first of its lines in view
+        let shown = options.len().min(LINES);
+        if line == 0 || y == self.list.y {
+            let lines = Rect::new(x, y, wide, shown.saturating_sub(line) as i32);
+            canvas.part(Part::Field(c.field), lines, PartState::default());
+        }
         // the value is filled only in the chosen list: elsewhere it would compete with the choice
         let chosen = self.foot.is_none()
             && self
@@ -445,6 +485,10 @@ impl<A: App> SettingsView<A> {
             _ if current => c.accent,
             _ => c.text,
         };
+        let hover = self.under_pointer(area);
+        // the list's own ground first: the row's part would else lay the card's over the box
+        fill(canvas, area, c.text, c.field);
+        canvas.part(Part::Row(back), area, PartState { hover, ..PartState::default() });
         fill(canvas, area, ink, back);
         let style = TextStyle { fg: ink, bg: back, bold: current };
         let note = marks.get(option).map_or("", String::as_str);
@@ -457,11 +501,16 @@ impl<A: App> SettingsView<A> {
         self.presses.push((area, Press::Pick(entry, option)));
 
         let beside = area.right() + 1;
-        let shown = options.len().min(LINES);
+        let chevron = |canvas: &mut Canvas<'_>, sign| {
+            let part = Part::Mark { sign, ink: c.dim, ground: bg };
+            canvas.part(part, Rect::new(beside, y, 1, 1), PartState::default());
+        };
         if line == 0 && *top > 0 {
+            chevron(canvas, Sign::ChevronUp);
             canvas.text(beside, y, "▲", plain(c.dim, bg));
         }
         if line + 1 == shown && top + shown < options.len() {
+            chevron(canvas, Sign::ChevronDown);
             canvas.text(beside, y, "▼", plain(c.dim, bg));
         }
         if line == usize::from(shown > 1) && options.len() > shown {
@@ -496,6 +545,9 @@ impl<A: App> SettingsView<A> {
                     (false, false) => c.track,
                     (false, true) => c.lit,
                 };
+                let part = Part::Mark { sign: Sign::Switch(on), ink: c.title, ground: back };
+                let state = PartState { hover: over(area), ..PartState::default() };
+                canvas.part(part, area, state);
                 caps(canvas, area.x, y, 3, back, under);
                 let knob = if on { c.ink } else { c.title };
                 canvas.text(area.x + if on { 3 } else { 1 }, y, "●", plain(knob, back));
@@ -523,6 +575,8 @@ impl<A: App> SettingsView<A> {
                     return right - width;
                 }
                 let start = right - strip;
+                let track = Rect::new(start, y, strip, 1);
+                canvas.part(Part::Trough(c.track), track, PartState::default());
                 caps(canvas, start, y, strip - 2, c.track, under);
                 let mut x = start + 1;
                 for (i, option) in options.iter().enumerate() {
@@ -533,6 +587,12 @@ impl<A: App> SettingsView<A> {
                         _ if over(area) => c.lit,
                         _ => c.track,
                     };
+                    // the end segments have their cap with them
+                    let caps = (i32::from(i == 0), i32::from(i + 1 == options.len()));
+                    let piece = Rect::new(area.x - caps.0, y, area.w + caps.0 + caps.1, 1);
+                    let state =
+                        PartState { hover: over(area), current: on, ..PartState::default() };
+                    canvas.part(Part::Segment(back), piece, state);
                     fill(canvas, area, c.text, back);
                     let fg = if on { c.ink } else { c.text };
                     canvas.text(x + 1, y, option, TextStyle { fg, bg: back, bold: on });
@@ -578,8 +638,10 @@ impl<A: App> SettingsView<A> {
                     _ if over(area) => c.lit,
                     _ => c.track,
                 };
+                let state = PartState { hover: over(area), focus: chosen, ..PartState::default() };
+                canvas.part(Part::Button { ground: back, main: false }, area, state);
                 caps(canvas, area.x, y, width - 2, back, under);
-                let fg = if chosen { c.ink } else { c.title };
+                let fg = canvas.button_ink(false, if chosen { c.ink } else { c.title });
                 let style = TextStyle { fg, bg: back, bold: chosen };
                 cut(canvas, area.x + 2, y, width - 4, label, style);
                 self.presses.push((area, Press::Run(entry)));
@@ -604,6 +666,7 @@ fn cycler(
     ends: [(bool, Press); 2],
     c: Colors,
 ) {
+    canvas.part(Part::Trough(c.track), Rect::new(x, y, width, 1), PartState::default());
     caps(canvas, x, y, width - 2, c.track, under);
     let style = TextStyle { fg: c.title, bg: c.track, bold: true };
     let spare = width - 6 - width::of_text(value);
@@ -617,6 +680,13 @@ fn cycler(
             _ if over => c.ink,
             _ if leads => c.title,
             _ => c.lit,
+        };
+        let state = PartState { hover: over, disabled: !leads, ..PartState::default() };
+        canvas.part(Part::Button { ground: back, main: false }, area, state);
+        let fg = match () {
+            _ if !canvas.has_shapes() => fg,
+            _ if leads => canvas.button_ink(false, fg),
+            _ => c.dim,
         };
         // the cap at its outer edge stays
         let inner = Rect::new(if at == x { at + 1 } else { at }, y, 2, 1);

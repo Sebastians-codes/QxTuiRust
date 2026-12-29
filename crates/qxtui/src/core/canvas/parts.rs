@@ -269,6 +269,11 @@ pub(crate) fn shapes(
             let mut body = filled(area, fill);
             (body.radius, body.stands) = (radius, Some(ground));
             body.fade = look.fade;
+            // at rest it lets what it lies on through, a list's sunk box as the page
+            let rests = plain || ground == theme.overlay_field();
+            if rests && !state.current && !state.hover {
+                body.fill_alpha = 0;
+            }
             let rim = toward(fill, theme.accent, 0.55);
             body = lined(body, rim, look.line_width);
             body.line_alpha = if state.current { 255 } else { 0 };
