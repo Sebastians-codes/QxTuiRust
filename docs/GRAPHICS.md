@@ -109,7 +109,7 @@ every way a widget is repainted is to be shown by step 1's `every_way` run.
 | text field | rounded box with border | bg | border brighter / accent border |
 | panel, `canvas.frame` | rounded box through the border cells, gap for the title | bg ch on the border | accent border when focused |
 | panel header chip and lead | rounded fill | bg | as buttons |
-| tree, list rows | rounded fill under the current and the hovered row, accent strip on the current; pill behind a detail | bg (the `▌`: ch) | hover fill, fading out; the current row follows focus |
+| tree, list rows | rounded fill under the current and the hovered row, accent strip on the current; pill behind a detail | bg (the `▌`: bg ch) | hover fill, fading out; the current row follows focus |
 | split, divider | 1 px line in the cell's middle | bg ch | accent, 2 px, while hovered or dragged |
 | scrollbar | rounded track and thumb, at the braille's quarter-cell steps | bg ch | wider when hovered, inside its column |
 | menu bar, menu | pop-up box, shadow, rounded current row, separator line | bg, ch | current row |
