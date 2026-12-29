@@ -380,7 +380,8 @@ fn a_frame_on_a_ground_of_its_own_is_a_card_in_that_colour() {
     let [body] = list[..] else { panic!("{list:?}") };
     assert_eq!((body.kind, body.stands), (Kind::Box, Some(RAISED)));
     assert_eq!(body.area, Rect::new(8, 3, 12, 4));
-    assert_eq!((body.fill, body.fill_to), theme.shapes.shades(RAISED));
+    let filled = super::parts::shaded(card, RAISED, theme.shapes.gradient);
+    assert_eq!((body.fill, body.fill_to), (filled.fill, filled.fill_to));
 }
 
 #[test]
@@ -484,7 +485,7 @@ fn a_thumb_on_its_track_is_a_scrollbar() {
         let [bar, thumb] = list[..] else { panic!("{cells}: {list:?}") };
         assert_eq!(bar, line[0], "{cells}");
         assert_eq!(thumb.area, Rect::new(15, 3 + y, 1, h), "{cells}");
-        assert_eq!((thumb.fill, thumb.fill_to), theme.shapes.shades(OTHER), "{cells}");
+        assert_eq!((thumb.fill, thumb.fill_to), (OTHER, None), "{cells}");
         assert_eq!([thumb.inset[1], thumb.inset[3]], [above * 4, below * 4], "{cells}");
         assert!(thumb.every && thumb.stands == Some(Color::DEFAULT), "{cells}");
     }

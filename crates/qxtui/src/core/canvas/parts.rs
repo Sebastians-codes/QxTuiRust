@@ -88,7 +88,7 @@ fn filled(area: Rect, ground: Color) -> Shape {
 
 /// A box of `ground` that is lighter at its top, by `by` as [`Color::lifted`] counts. A light
 /// one has no room above it, so there it is the bottom that is darker.
-fn shaded(area: Rect, ground: Color, by: u8) -> Shape {
+pub(super) fn shaded(area: Rect, ground: Color, by: u8) -> Shape {
     let other = ground.lifted(by);
     let (fill, fill_to) = match () {
         () if other == ground => (ground, None),

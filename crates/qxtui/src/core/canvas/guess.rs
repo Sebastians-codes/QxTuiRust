@@ -508,20 +508,20 @@ impl Guess<'_> {
                     shape.inset[1] = 0;
                 }
                 if let Some(own) = own {
-                    (shape.fill, shape.fill_to) = look.shades(own);
+                    let filled = parts::shaded(frame.area, own, look.gradient);
+                    (shape.fill, shape.fill_to) = (filled.fill, filled.fill_to);
                     shape.fill_alpha = 255;
                 }
             }
         });
         let rest = PartState::default();
         if frame.title {
-            let text = self.theme.text;
-            let own =
-                own.filter(|own| own.is_rgb() && text.is_rgb()).map(|own| own.mix(text, 0.08));
+            let own = own.filter(|own| own.is_rgb()).map(|own| own.lifted(look.lift.title));
             let edge = Rect::new(frame.area.x, frame.area.y, frame.area.w, 1);
             self.lay_as(Part::TitleBar(Color::DEFAULT), edge, ground, rest, |shape| {
                 if let Some(own) = own {
-                    (shape.fill, shape.fill_to) = look.shades(own);
+                    let filled = parts::shaded(edge, own, look.bevel);
+                    (shape.fill, shape.fill_to) = (filled.fill, filled.fill_to);
                 }
             });
         }
@@ -812,11 +812,10 @@ impl Guess<'_> {
         if let Some(ink) = ink {
             self.lay(Part::Line(ground, self.edge_ink(ink)), track, ground, rest);
         }
-        let look = self.theme.shapes;
         self.lay_as(Part::Thumb, thumb, ground, rest, |shape| {
             // its widget says with its colour whether it is held
             if !color.is_default() {
-                (shape.fill, shape.fill_to) = look.shades(color);
+                shape.fill = color;
             }
             (shape.inset[1], shape.inset[3]) = (cut[0] * 4, cut[1] * 4);
             (shape.stands, shape.every) = (Some(ground), true);
