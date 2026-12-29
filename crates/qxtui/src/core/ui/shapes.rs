@@ -3,7 +3,7 @@
 
 use super::{App, MOUNTED, Ui};
 use crate::core::canvas::guess::Scratch;
-use crate::core::canvas::{Part, PartState, lay_grounds, parts};
+use crate::core::canvas::{Part, PartState, Under, lay_grounds, parts};
 use crate::core::theme::Theme;
 use crate::render::{CellBuffer, Kind, Shape};
 use crate::{Color, Rect};
@@ -23,6 +23,8 @@ pub(super) struct Gathered {
     was_over: bool,
     /// [`Ui::allow_shapes`] said no.
     pub refused: bool,
+    /// The app has animations off: whatever changes is there at once.
+    pub still: bool,
     /// What the terminal's own ground looks like, once it has said.
     pub terminal: Color,
     /// A test's word that shapes are drawn, where there is no terminal to say it.
@@ -83,20 +85,50 @@ impl Gathered {
         }
     }
 
+    /// Piece `at` of what is dragged, at `area`: first the item or its label, then the chips that
+    /// say more of it.
+    pub fn carried(
+        &mut self,
+        cells: &CellBuffer,
+        (at, area): (usize, Rect),
+        carried: Carried,
+        theme: &Theme,
+        key: u16,
+    ) {
+        let ground = theme.overlay_ground();
+        let part = if at == 0 { Part::Popup(ground) } else { Part::Chip(theme.accent) };
+        // what a drag carries is always off the page
+        self.surface(cells, Surface { area, shadow: true, part, theme, key });
+        let Some(own) = carried.item else { return };
+        if at > 0 || area.is_empty() {
+            return;
+        }
+        let screen = Rect::new(0, 0, cells.width(), cells.height());
+        let mut push = |shape: Shape| {
+            let shape = Shape { key: key | 0x8000, fade: 0, ..shape };
+            self.over.extend(shape.clipped(screen));
+        };
+        // the item's cells have the ground of where it was lifted from: the surface shows there
+        if !own.is_default() && own != ground {
+            push(Shape { area, stands: Some(own), fill_alpha: 0, ..Shape::default() });
+        }
+        let edge = Rect::new(area.x, area.y, 1, area.h);
+        let strip = Part::Strip { ink: theme.accent, ground, through: false };
+        parts::shapes(strip, edge, PartState::default(), theme, self.terminal, push);
+    }
+
     /// The surface of what is to be laid over `cells` at `area`: the grounds it and its shadow
     /// cover, the shadow and the box.
     pub fn surface(&mut self, cells: &CellBuffer, surface: Surface<'_>) {
-        let Surface { area, shadow, ground, theme, key } = surface;
+        let Surface { area, shadow, part, theme, key } = surface;
         let terminal = self.terminal;
         let screen = Rect::new(0, 0, cells.width(), cells.height());
         let whole = area.w >= screen.w && area.h >= screen.h;
         let shadow = shadow && !whole && theme.shapes.shadow_strength > 0;
-        // two columns to the side and one row down: the cell shadow's reach
-        let reach = Rect::new(area.x, area.y, area.w + 2 * i32::from(shadow), area.h);
-        let reach = Rect::new(reach.x, reach.y, reach.w, reach.h + i32::from(shadow));
+        let spread = Shape { area, ..Shape::default() }.spread();
+        let reach = if shadow { spread } else { area };
         let from = self.over.len();
-        lay_grounds(cells, &mut self.over, None, from, reach.intersect(screen), Color::DEFAULT);
-        let part = Part::Popup(ground);
+        lay_grounds(cells, &mut self.over, None, from, reach.intersect(screen), Under::default());
         parts::shapes(part, area, PartState::default(), theme, terminal, |mut shape| {
             if shape.kind == Kind::Shadow && !shadow {
                 return;
@@ -135,11 +167,19 @@ pub(super) fn stand_on(list: &mut [Shape], ground: Color) {
     stood.for_each(|shape| shape.stands = Some(ground));
 }
 
+/// How what is dragged is drawn.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Carried {
+    /// The ground of the lifted item's cells; `None` where a label stands for it.
+    pub item: Option<Color>,
+}
+
 /// What [`Gathered::surface`] lays.
 pub(super) struct Surface<'a> {
     pub area: Rect,
     pub shadow: bool,
-    pub ground: Color,
+    /// [`Part::Popup`], or another that stands off the page.
+    pub part: Part,
     pub theme: &'a Theme,
     pub key: u16,
 }
@@ -219,6 +259,9 @@ impl<A: App> Ui<A> {
                 }
             }
         }
+        if self.shapes.still {
+            self.shapes.list.iter_mut().for_each(|shape| shape.fade = 0);
+        }
         // grounds are laid as the cells have them
         if let Some((own, shown)) = parts::popup_ground(&self.store.theme, self.shapes.terminal) {
             let grounds = self.shapes.list.iter_mut().filter(|s| s.kind == Kind::Ground);
@@ -249,8 +292,8 @@ fn mark_changed(screen: &mut CellBuffer, list: &[Shape]) {
         let (was, is) = (screen.shapes().get(at).copied(), list.get(at).copied());
         if was != is {
             for shape in [was, is].into_iter().flatten() {
-                // a shadow reaches a row further
-                (shape.area.y..=shape.area.bottom()).for_each(|y| screen.mark_row(y));
+                let reach = shape.spread();
+                (reach.y..reach.bottom()).for_each(|y| screen.mark_row(y));
             }
         }
     }

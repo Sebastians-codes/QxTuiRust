@@ -1726,7 +1726,11 @@ impl<A: App> Ui<A> {
             let ground = ui.store.ground.filter(|_| layer.is_none());
             let theme_ground = ground.map_or(Color::DEFAULT, |role| ui.store.theme.get(role));
             let mut hint = None;
-            let terminal = ui.shapes.terminal;
+            let popup = match layer {
+                Some(_) => ui.store.theme.overlay_ground(),
+                None => Color::DEFAULT,
+            };
+            let under = Under { terminal: ui.shapes.terminal, theme: theme_ground, popup };
             let (old, new, scratch) = ui.shapes.lend(&mut ui.store.slots[i].shapes);
             // an overlay with the original look lays no shapes
             let guesses = ui.store.shaped && !(layer.is_some() && ui.store.original_look);
@@ -1746,7 +1750,6 @@ impl<A: App> Ui<A> {
             let mut canvas = Canvas::new(cells, rect, clip, &ui.store.theme, &mut hint)
                 .with_pictures(ui.gallery.brush());
             if ui.store.shaped {
-                let under = Under { terminal, theme: theme_ground };
                 canvas = canvas.with_shapes(new, known.then_some(old), under);
             }
             let view =
@@ -1786,7 +1789,7 @@ impl<A: App> Ui<A> {
                         Some(_) => theme.overlay_ground(),
                         None => theme_ground,
                     },
-                    terminal,
+                    terminal: under.terminal,
                     outline,
                     element: &element,
                     selects: &|| guarded::<A, _>(selected).unwrap_or(true),

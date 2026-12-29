@@ -77,14 +77,12 @@ pub(crate) struct Memory {
 }
 
 impl Memory {
-    /// Whether the pointer goes from one of the controls that were found to another, or on or off
-    /// one, as it goes from one cell to the other. They are counted from the widget's top left.
+    /// Whether the pointer goes from one of the parts found that it lights to another, or on or
+    /// off one, as it goes from one cell to the other. They are counted from the widget's top left.
     pub(crate) fn parts(&self, from: Point, to: Point) -> bool {
-        let is_control = |place: &&Place| {
-            matches!(place.kind, Placed::Control | Placed::Switch(_) | Placed::Choice)
-        };
+        let is_lit = |place: &&Place| !matches!(place.kind, Placed::Badge | Placed::Count);
         from != to
-            && self.places.iter().filter(is_control).any(|place| {
+            && self.places.iter().filter(is_lit).any(|place| {
                 let Rect { x, y, w, h } = place.area;
                 // with the ends that may round it, which are part of it
                 let around = Rect::new(x - 1, y, w + 2, h);

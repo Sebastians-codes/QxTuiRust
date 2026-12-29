@@ -162,7 +162,16 @@ fn a_view_with_the_librarys_scrollbar_has_a_track_and_a_thumb() {
             c.text(1, 1, "a note", on(PANEL));
             let (bar, view) =
                 (Track { top: 2, height: 8 }, Scroll { offset, visible: 10, total: 40 });
-            vscroll::draw(c, 29, bar, view, theme.dim, theme.faint, ScrollbarStyle::Braille);
+            // its cells alone, as one that paints them by hand does: the library's names itself
+            let (mut cells, mut hint) = (CellBuffer::new(1, 10), None);
+            let all = Rect::new(0, 0, 1, 10);
+            let mut own = Canvas::new(&mut cells, all, all, &theme, &mut hint);
+            let (thumb, track) = (theme.dim, theme.faint);
+            vscroll::draw(&mut own, 0, bar, view, thumb, track, ScrollbarStyle::Braille, REST);
+            for y in 2..10 {
+                let cell = cells.get(0, y).unwrap();
+                c.text(29, y, cell.ch().encode_utf8(&mut [0; 4]), ink(cell.fg, PANEL));
+            }
         });
         let kinds: Vec<Kind> = list.iter().map(|s| s.kind).collect();
         assert_eq!(kinds, [Kind::Line, Kind::Box], "at {offset}: {list:?}");

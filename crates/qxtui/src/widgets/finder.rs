@@ -12,10 +12,10 @@ use std::sync::Arc;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use super::spinner::FRAMES;
+use super::spinner::{FRAMES, ring};
 use super::{card, extent};
 use crate::anim::AnimId;
-use crate::core::canvas::Canvas;
+use crate::core::canvas::{Canvas, Part, PartState};
 use crate::core::jobs::{self, Cancel};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::core::{App, Cx, Flags, Overlay, OverlayKind, Sender, View, Widget};
@@ -821,6 +821,8 @@ impl Finder {
     fn paint_query(&self, canvas: &mut Canvas<'_>, list: Rect, y: i32, original: bool) {
         let (bg, accent) = (canvas.theme().panel_bg, canvas.theme().accent);
         let (text, dim) = (canvas.theme().text, canvas.color(ThemeRole::Dim));
+        let state = PartState { focus: true, ..PartState::default() };
+        canvas.part(Part::Field(bg), Rect::new(list.x, y, list.w, 1), state);
         let mut canvas = canvas.clipped(list);
         let count = i32::try_from(self.count.chars().count()).unwrap_or(0);
         let busy = if self.busy() { 2 } else { 0 };
@@ -855,7 +857,10 @@ impl Finder {
         canvas.text(x + caret - at, y, under, TextStyle { fg: bg, bg: accent, bold: false });
         if self.busy() {
             let style = TextStyle { fg: accent, bg, bold: false };
-            canvas.text(list.right() - 1 - count - busy, y, FRAMES[self.spin_frame], style);
+            let x = list.right() - 1 - count - busy;
+            let ring = ring(self.spin_frame, accent, bg);
+            canvas.part(ring, Rect::new(x, y, 1, 1), PartState::default());
+            canvas.text(x, y, FRAMES[self.spin_frame], style);
         }
         let style = TextStyle { fg: dim, bg, bold: false };
         canvas.text(list.right() - 1 - count, y, &self.count, style);
@@ -865,7 +870,7 @@ impl Finder {
         let theme = canvas.theme();
         let (bg, text, accent) = (theme.panel_bg, theme.text, theme.accent);
         let dim = canvas.color(ThemeRole::Dim);
-        let faint = canvas.color(ThemeRole::Faint);
+        let faint = canvas.raised_ink(theme.faint);
         let y0 = list.y + 2;
         let rows = usize::try_from(list.bottom() - y0).unwrap_or(0);
         if rows == 0 {
@@ -888,8 +893,13 @@ impl Finder {
         for (row, item) in self.view.iter().enumerate().skip(self.top).take(rows) {
             let current = row == self.cursor;
             let y = y0 + (row - self.top) as i32;
-            let colors = theme.row_colors(current, text);
+            let colors = canvas.row_colors(current, text);
             let row_bg = colors.bg;
+            // all of them, so that the current one fades into the next; the last column is the
+            // scrollbar's when there is one
+            let state = PartState { current, focus: true, ..PartState::default() };
+            let across = list.w - i32::from(self.view.len() > rows);
+            canvas.part(Part::Row(row_bg), Rect::new(list.x, y, across, 1), state);
             // a filled row: the accent, and text that can be read on it
             let solid = current && !colors.bar;
             let fg = if solid { canvas.ink_on(row_bg) } else { colors.fg };
@@ -941,6 +951,12 @@ impl Finder {
             let thumb = (rows * rows / len).max(1);
             let at = (rows - thumb) * top / (len - rows).max(1);
             let border = theme.border;
+            let long = (16 * rows * rows / len).max(16);
+            let from = (16 * rows - long) * top / (len - rows).max(1);
+            let (from, to) = (from as i32, (from + long) as i32);
+            let part = Part::Scrollbar { ground: bg, thumb: bg, from, to };
+            let bar = Rect::new(list.right() - 1, y0, 1, rows as i32);
+            canvas.part(part, bar, PartState::default());
             for r in 0..rows {
                 let on = r >= at && r < at + thumb;
                 let style = TextStyle { fg: if on { border } else { bg }, bg, bold: false };
@@ -991,6 +1007,8 @@ impl Finder {
             let style = TextStyle { fg, bg: line_bg, bold: false };
             let mut canvas = canvas.clipped(r);
             if is_marked {
+                let state = PartState::default();
+                canvas.part(Part::Row(line_bg), Rect::new(r.x, y, r.w, 1), state);
                 for x in r.x..r.right() {
                     canvas.text(x, y, " ", style);
                 }
@@ -1001,7 +1019,7 @@ impl Finder {
             let _ = write!(left, "{}", preview.first_line_number + i);
             let n = 20 - left.len();
             if let Ok(number) = std::str::from_utf8(&number[..n]) {
-                let ink = if is_marked { theme.title } else { theme.border };
+                let ink = if is_marked { theme.title } else { canvas.raised_ink(theme.border) };
                 canvas.text(text_x - 1 - n as i32, y, number, TextStyle { fg: ink, ..style });
             }
             let mut canvas = canvas.clipped(text_area);
@@ -1391,6 +1409,10 @@ where
         let b = self.box_in(cx.rect(), cx.overlays_at_top());
         let theme = canvas.theme();
         let (bg, border) = (theme.panel_bg, theme.border);
+        // before the cells are filled: the box under the band is the overlay's own
+        if b.h > 2 {
+            canvas.part(Part::TitleBar(theme.overlay_ground()), b, PartState::default());
+        }
         card(canvas, b, "", border);
         // the original puts two blanks around this title, one of them its own
         if b.h >= 2 && b.w - 4 > width::of_text(&self.title) + 2 {
@@ -1404,6 +1426,8 @@ where
         self.paint_query(canvas, list, b.y + 1, original);
         let line = TextStyle { fg: border, bg, bold: false };
         let rule = b.y + 2;
+        let across = Rect::new(list.x, rule, list.w, 1);
+        canvas.part(Part::Line(bg, Color::DEFAULT), across, PartState::default());
         {
             let mut canvas = canvas.clipped(b);
             canvas.text(b.x, rule, "├", line);
@@ -1415,6 +1439,8 @@ where
         self.paint_list(canvas, list, original);
         if preview.w > 0 {
             let x = list.right();
+            let down = Rect::new(x, b.y + 1, 1, (b.h - 2).max(0));
+            canvas.part(Part::Line(bg, Color::DEFAULT), down, PartState::default());
             {
                 let mut canvas = canvas.clipped(b);
                 canvas.text(x, b.y, "┬", line);

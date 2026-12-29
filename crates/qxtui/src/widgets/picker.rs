@@ -4,7 +4,7 @@ use std::cell::Cell as Kept;
 
 use crate::Rect;
 use crate::anim::Eased;
-use crate::core::canvas::Canvas;
+use crate::core::canvas::{Canvas, Part, PartState};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::core::{App, Cx, Flags, Overlay, OverlayKind, View, Widget};
 use crate::render::{TextStyle, grapheme, text, width};
@@ -311,6 +311,8 @@ impl Picker {
         let y = b.y + 2;
         let (bg, fg) = (canvas.color(ThemeRole::Field), canvas.color(ThemeRole::Text));
         let title = canvas.color(ThemeRole::Title);
+        let state = PartState { focus: true, ..PartState::default() };
+        canvas.part(Part::Field(bg), Rect::new(b.x + 1, y, b.w - 2, 1), state);
         canvas.fill_rect(Rect::new(b.x + 1, y, b.w - 2, 1), bg);
         let room = (b.w - 4).max(1);
         let first = self.query.scroll_to_cursor(room);
@@ -481,10 +483,13 @@ impl<A: App> Widget<A> for Picker {
             let y = first_line + (row - self.top) as i32;
             let current = row == self.cursor;
             let theme = canvas.theme();
-            let mut colors = theme.row_colors(current, theme.text);
+            let mut colors = canvas.row_colors(current, theme.text);
             if current && !colors.bar {
                 colors.fg = canvas.ink_on(colors.bg);
             }
+            // all of them, so that the current one fades into the next
+            let state = PartState { current, focus: true, ..PartState::default() };
+            canvas.part(Part::Row(colors.bg), Rect::new(b.x + 1, y, b.w - 2, 1), state);
             let style = TextStyle { fg: colors.fg, bg: colors.bg, bold: current };
             let lead = if colors.bar { Theme::ROW_BAR_GLYPH } else { " " };
             // by the widths: what is left of a box off screen is cut from each piece

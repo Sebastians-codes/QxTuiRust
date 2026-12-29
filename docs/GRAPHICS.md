@@ -107,8 +107,10 @@ whose ground is the one it stands for (a selection inside has another ground and
 the box characters its line or border runs through (bg and ch), and a stroke the character it
 takes the place of. A box can also say that it stands for **every** character on its ground, for
 what is drawn there by shapes whatever it is made of; that says only what is not sent, so it is no
-part of the record. A drop shadow without a colour, a pop-up's, marks the cells beside and below
-its box; other shadows mark none.
+part of the record. A drop shadow without a colour, a pop-up's, spreads on all sides: it marks
+the cells two columns to each side of its box and a row above and below, and grounds are laid for
+them. Where it is drawn, the cells are not darkened for the shadow at all, as hyq would show that
+in steps over the soft one; text under it keeps its colour. Other shadows mark none.
 
 **What lies behind** is in the list too. Before a shape takes cells, the library looks at each: one
 not yet bg-marked and not default has its ground sent as a **ground record** (a flat rect, one for a
@@ -135,9 +137,10 @@ What each widget and drawn element names. "Now" is what this step draws; "rest" 
 | scrollbar | thumb in a track | bg, ch | hover | rest |
 | menu bar titles and icons | row, control, sign | bg, ch | hover, open | rest |
 | tab strip | control (current tab), line, sign (×) | bg, ch | current, hover | rest |
-| modal and its chips, prompt | control, badge (the pop-up is there already) | bg | focus, pressed | rest |
+| modal's chips and close, Settings' buttons | button, the main one filled with the accent; row (close) | bg | main, hover, pressed, focus, disabled; Settings acts on the press itself, so its buttons are never held | now |
+| prompt | field (the pop-up is there already) | bg | focus | now |
 | picker, finder, suggestion list | field, row, line | bg | current, hover | rest |
-| settings | row, field, control, sign (check, radio, switch, chevrons) | bg, ch | current, disabled | rest |
+| settings | row (a setting is a card), field (search, lists), trough and segment (choice, stepper), thumb, sign (switch, chevrons), line | bg, ch | current, hover, disabled | now |
 | key guide, key caps | badge | bg | | rest |
 | toast, hint, tooltip | pop-up, row's strip in the role's colour | bg, ch | | rest |
 | drag hint, drop mark, scroll hints, focus marks | row, sign | bg, ch | | rest |
@@ -336,6 +339,7 @@ met), and hyq's time for a one-cell change still about 0.9 ms (PICTURES.md §7).
 
 Entering shows the hover look at once. Leaving fades it over about 100 ms (`ShapeLook`, 0: none).
 The window runs the fade; the app sends one frame and then does nothing.
+An app that turns animation off (`OverlaySettings::animate`) sends `fade` 0.
 
 **The message** is that frame's record for the shape: its new colour and `fade` in milliseconds,
 "go to this in this time". It is not a message of its own, so that it arrives with the cells and

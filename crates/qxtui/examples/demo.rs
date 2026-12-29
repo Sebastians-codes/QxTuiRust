@@ -708,8 +708,9 @@ impl Widget<Demo> for Button {
             pressed: cx.pressed(),
             ..PartState::default()
         };
-        canvas.part(Part::Control(bg), canvas.bounds(), state);
+        canvas.part(Part::Button { ground: bg, main: false }, canvas.bounds(), state);
         canvas.fill(bg);
+        let fg = canvas.button_ink(false, fg);
         canvas.text(1, 0, self.0, TextStyle { fg, bg, bold: true });
     }
 

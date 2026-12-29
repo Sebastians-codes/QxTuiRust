@@ -2,15 +2,23 @@
 
 use std::time::Duration;
 
-use crate::Size;
 use crate::anim::AnimId;
-use crate::core::canvas::Canvas;
+use crate::core::canvas::{Canvas, Part, PartState};
 use crate::core::theme::ThemeRole;
 use crate::core::{App, Cx, Flags, Node, Styled, View, Widget};
 use crate::render::TextStyle;
+use crate::{Color, Rect, Size};
+
+const ONE: Rect = Rect::new(0, 0, 1, 1);
 
 /// The dots going round, one step a frame.
 pub(super) const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+/// The dots in the ring of the graphical look, at a step of [`FRAMES`].
+pub(super) fn ring(frame: usize, ink: Color, ground: Color) -> Part {
+    let turn = (frame % FRAMES.len() * 256 / FRAMES.len()) as u8;
+    Part::Spin { turn, ink, ground }
+}
 
 /// One cell that turns by itself, for work whose progress is unknown.
 ///
@@ -80,6 +88,7 @@ impl<A: App> Widget<A> for Spinner {
 
     fn paint(&mut self, cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
         let style = TextStyle { fg: cx.theme().get(self.role), ..TextStyle::default() };
+        canvas.part(ring(self.frame, style.fg, style.bg), ONE, PartState::default());
         canvas.fill(style.bg);
         canvas.text(0, 0, FRAMES[self.frame], style);
     }
