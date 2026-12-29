@@ -65,6 +65,16 @@ impl<'a> Canvas<'a> {
         Color::palette(if pale { 231 } else { 232 })
     }
 
+    /// The colour of a button's label: in the text look `usual`, which goes with the ground the
+    /// widget paints, and in the graphical one what goes with the button drawn there.
+    pub fn button_ink(&self, main: bool, usual: Color) -> Color {
+        match () {
+            () if !self.has_shapes() => usual,
+            () if main => self.ink_on(self.theme.accent),
+            () => self.theme.title,
+        }
+    }
+
     /// Lays a shape under the widget's cells, its area in the widget's cells. To be called
     /// before those cells are painted: what lies behind them is read now.
     pub fn shape(&mut self, shape: Shape) {
@@ -77,8 +87,9 @@ impl<'a> Canvas<'a> {
     /// such look, nothing. As [`Canvas::shape`], to be called before the cells are painted.
     pub fn part(&mut self, part: Part, area: Rect, state: PartState) {
         // a sign lies on what the widget paints, and lays its own ground below
+        let sign = matches!(part, Part::Mark { sign, .. } if !matches!(sign, Sign::Switch(_)));
         let placed = match part {
-            Part::Mark { .. } => self.placed(area),
+            Part::Mark { .. } if sign => self.placed(area),
             _ => self.lay_under(area),
         };
         let Some(at) = placed else { return };
@@ -86,6 +97,7 @@ impl<'a> Canvas<'a> {
         let theme = self.theme;
         // a sign keeps the ground it is on, which the widget may only be about to paint
         if let Part::Mark { ground, .. } = part
+            && sign
             && !ground.is_default()
             && let Some(Laying { list, .. }) = &mut self.shapes
             && let under = at.intersect(visible)

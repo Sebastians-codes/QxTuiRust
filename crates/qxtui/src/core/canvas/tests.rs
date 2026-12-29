@@ -188,7 +188,7 @@ fn a_part_is_nothing_without_the_look_and_cut_to_the_widget_with_it() {
         Part::Row(Color::DEFAULT),
         Part::Line(Color::DEFAULT, Color::DEFAULT),
         Part::Grip,
-        Part::Thumb,
+        Part::Thumb(Color::DEFAULT),
         Part::Mark { sign: Sign::Switch(true), ink: theme.text, ground: Color::DEFAULT },
         Part::Badge(theme.accent),
     ];

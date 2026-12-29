@@ -16,8 +16,16 @@ pub enum Part {
     /// The band behind a surface's title, its first row: on a pop-up's ground, or with
     /// [`Color::DEFAULT`] on a panel's.
     TitleBar(Color),
-    /// What can be pressed, on this ground.
+    /// A button: the one look of everything that is pressed to do something. `ground` is what
+    /// its cells are painted with, which says only where it is; the main one of its likes is
+    /// filled with the accent.
+    Button { ground: Color, main: bool },
+    /// Something of an app's own that can be pressed, in the colour of its ground.
     Control(Color),
+    /// The one track of a choice between a few, side by side, on this ground.
+    Trough(Color),
+    /// One choice in such a track, on this ground; the current one is a piece in it.
+    Segment(Color),
     /// What is typed into, on this ground.
     Field(Color),
     /// A row of a list or menu, on this ground.
@@ -27,8 +35,8 @@ pub enum Part {
     Line(Color, Color),
     /// The dots in the middle of a rule that can be dragged; with the pointer on it, a pill.
     Grip,
-    /// What is dragged along a track.
-    Thumb,
+    /// What is dragged along a track, drawn over the characters on this ground.
+    Thumb(Color),
     /// A small sign drawn in place of a character.
     Mark { sign: Sign, ink: Color, ground: Color },
     /// A count or a tag on a ground of its own.
@@ -43,6 +51,7 @@ pub enum Sign {
     ChevronRight,
     Check(bool),
     Radio(bool),
+    /// Unlike the others not a character's stand-in: it takes all of its cells.
     Switch(bool),
 }
 
@@ -146,19 +155,18 @@ pub(crate) fn shapes(
     };
     // the glow round what the keyboard is at
     let glow = |area, radius| {
-        let shadow = cast(area, radius, theme, theme.accent, look.glow);
-        Shape { blur: look.glow_blur, ..shadow }
+        let strength = if state.focus { look.glow } else { 0 };
+        let shadow = cast(area, radius, theme, theme.accent, strength);
+        Shape { blur: look.glow_blur, fade: look.fade, ..shadow }
     };
     match part {
         Part::Surface(line) => {
             let radius = look.panel_radius;
-            if state.focus {
-                push(glow(area, radius));
-            }
+            push(glow(area, radius));
             let line = if line == theme.border { edge } else { line };
             let mut card = lined(shaded(area, panel, look.gradient), line, look.line_width);
             (card.radius, card.inset) = (radius, [HALF; 4]);
-            card.stands = Some(Color::DEFAULT);
+            (card.stands, card.fade) = (Some(Color::DEFAULT), look.fade);
             push(card);
         }
         Part::Popup(ground) => {
@@ -183,8 +191,17 @@ pub(crate) fn shapes(
             band.cut.bottom = true;
             push(band);
         }
+        Part::Button { ground, main } => {
+            // one in a pop-up takes its grey from the pop-up, as what is on the page does
+            let behind = if popped(ground) { seen(ground) } else { base };
+            let own = match main {
+                true => theme.accent,
+                false => look.control.unwrap_or(behind.lifted(lift.control)),
+            };
+            let line = if main { toward(own, theme.text, 0.25) } else { edge };
+            pressable(area, state, theme, (own, behind, line), ground, &mut push);
+        }
         Part::Control(ground) => {
-            let radius = look.control_radius;
             // one painted like the panel has to stand out from it all the same
             let behind = if popped(ground) { seen(ground) } else { base };
             let own = if ground.is_default() || ground == theme.panel_bg || popped(ground) {
@@ -192,24 +209,27 @@ pub(crate) fn shapes(
             } else {
                 ground
             };
-            let own = match () {
-                () if state.disabled => toward(own, behind, 0.5),
-                () if state.pressed => toward(own, SHADE, 0.25),
-                () if state.hover => own.lifted(lift.hover),
-                () => own,
+            pressable(area, state, theme, (own, behind, edge), ground, &mut push);
+        }
+        Part::Trough(ground) => {
+            let behind = if panel.is_default() { base } else { panel };
+            let own = if ground.is_default() { behind } else { ground };
+            let sink = if own.to_rgb().luma() < 128 { look.sink } else { look.sink / 4 };
+            let mut track = filled(area, toward(behind, SHADE, f32::from(sink) / 255.0));
+            track = lined(track, edge, look.line_width);
+            (track.radius, track.stands, track.blocks) = (u8::MAX, Some(ground), Some(ground));
+            push(track);
+        }
+        Part::Segment(ground) => {
+            let fill = match () {
+                () if state.current => theme.accent,
+                () => base.lifted(lift.control.saturating_add(lift.hover)),
             };
-            if state.focus {
-                push(glow(area, radius));
-            }
-            let raised = !state.pressed && !state.disabled;
-            if raised {
-                push(cast(area, radius, theme, SHADE, look.shadow_strength));
-            }
-            let line = if state.focus { theme.accent } else { edge };
-            let bevel = if raised { look.bevel } else { 0 };
-            let mut body = lined(shaded(area, own, bevel), line, look.line_width);
-            (body.radius, body.stands) = (radius, Some(ground));
-            push(body);
+            let mut piece = filled(area, fill);
+            piece.fill_alpha = if state.current || state.hover { 255 } else { 0 };
+            (piece.radius, piece.inset) = (u8::MAX, [2, 2, 2, 2]);
+            (piece.stands, piece.blocks, piece.fade) = (Some(ground), Some(ground), look.fade);
+            push(piece);
         }
         Part::Field(ground) => {
             let radius = look.control_radius;
@@ -224,12 +244,10 @@ pub(crate) fn shapes(
             // as deep on a light ground, it would be a dark slab with its text hard to read
             let sink = if own.to_rgb().luma() < 128 { look.sink } else { look.sink / 4 };
             let sunk = toward(own, SHADE, f32::from(sink) / 255.0);
-            if state.focus {
-                push(glow(area, radius));
-            }
+            push(glow(area, radius));
             let line = if state.focus { theme.accent } else { edge };
             let mut body = lined(filled(area, sunk), line, look.line_width);
-            (body.radius, body.stands) = (radius, Some(ground));
+            (body.radius, body.stands, body.fade) = (radius, Some(ground), look.fade);
             push(body);
         }
         Part::Row(ground) => {
@@ -246,26 +264,24 @@ pub(crate) fn shapes(
                 () if !panel.is_default() && ground == theme.faint => base.lifted(lift.hover),
                 () => seen(ground),
             };
-            if state.current {
-                push(cast(area, radius, theme, SHADE, look.shadow_strength));
-            }
+            let shade = if state.current { look.shadow_strength } else { 0 };
+            push(Shape { fade: look.fade, ..cast(area, radius, theme, SHADE, shade) });
             let mut body = filled(area, fill);
             (body.radius, body.stands) = (radius, Some(ground));
             body.fade = look.fade;
-            if state.current {
-                let rim = toward(fill, theme.accent, 0.55);
-                body = lined(body, rim, look.line_width);
-            }
+            let rim = toward(fill, theme.accent, 0.55);
+            body = lined(body, rim, look.line_width);
+            body.line_alpha = if state.current { 255 } else { 0 };
+            // the strip that says which, in the cells' first column
+            let accent = if state.disabled { theme.dim } else { theme.accent };
+            body.blocks = state.current.then_some(accent);
             push(body);
-            if state.current {
-                // the strip that says which, in the cells' first column
-                let accent = if state.disabled { theme.dim } else { theme.accent };
-                let strip = Rect::new(area.x, area.y, 1, area.h);
-                let mut strip = filled(strip, Color::DEFAULT);
-                (strip.fill, strip.fill_alpha, strip.radius) = (accent, 255, 6);
-                strip.inset = [5, 4, 8, 4];
-                push(strip);
-            }
+            let strip = Rect::new(area.x, area.y, 1, area.h);
+            let mut strip = filled(strip, Color::DEFAULT);
+            (strip.fill, strip.radius, strip.fade) = (accent, 6, look.fade);
+            strip.fill_alpha = if state.current { 255 } else { 0 };
+            strip.inset = [5, 4, 8, 4];
+            push(strip);
         }
         Part::Line(ground, ink) => {
             let held = state.hover || state.pressed || state.focus;
@@ -283,12 +299,16 @@ pub(crate) fn shapes(
         Part::Grip => {
             grip(area, state.hover || state.pressed || state.focus, theme, &mut push);
         }
-        Part::Thumb => {
+        Part::Thumb(ground) => {
             let color = if state.hover || state.pressed { theme.accent } else { theme.dim };
             let mut thumb = filled(area, color);
             (thumb.radius, thumb.inset) = (look.control_radius, [4, 0, 4, 0]);
-            thumb.stands = Some(Color::DEFAULT);
+            (thumb.stands, thumb.every, thumb.fade) = (Some(ground), true, look.fade);
             push(thumb);
+        }
+        Part::Mark { sign: Sign::Switch(on), ground, .. } => {
+            let behind = if popped(ground) { seen(ground) } else { base };
+            switch(area, on, state, theme, behind, ground, &mut push);
         }
         Part::Mark { sign, ink, ground } => mark(sign, area, ink, ground, theme, &mut push),
         Part::Badge(ground) => {
@@ -296,6 +316,69 @@ pub(crate) fn shapes(
             (pill.radius, pill.stands) = (look.control_radius, Some(ground));
             push(pill);
         }
+    }
+}
+
+/// The body every button and every pressable thing of an app's own has: the light round one the
+/// keyboard is at, the shadow one not held down casts, and the box. `own` is its colour at rest,
+/// `behind` what it lies on.
+fn pressable(
+    area: Rect,
+    state: PartState,
+    theme: &Theme,
+    (own, behind, edge): (Color, Color, Color),
+    ground: Color,
+    push: &mut impl FnMut(Shape),
+) {
+    let look = &theme.shapes;
+    let radius = look.control_radius;
+    let own = match () {
+        () if state.disabled => toward(own, behind, 0.5),
+        () if state.pressed => toward(own, SHADE, 0.25),
+        () if state.hover => own.lifted(look.lift.hover),
+        () => own,
+    };
+    let glow = if state.focus { look.glow } else { 0 };
+    let glow = cast(area, radius, theme, theme.accent, glow);
+    push(Shape { blur: look.glow_blur, fade: look.fade, ..glow });
+    let raised = !state.pressed && !state.disabled;
+    let shade = if raised { look.shadow_strength } else { 0 };
+    push(Shape { fade: look.fade, ..cast(area, radius, theme, SHADE, shade) });
+    let line = if state.focus { theme.accent } else { edge };
+    let bevel = if raised { look.bevel } else { 0 };
+    let mut body = lined(shaded(area, own, bevel), line, look.line_width);
+    (body.radius, body.fade) = (radius, look.fade);
+    (body.stands, body.blocks) = (Some(ground), Some(ground));
+    push(body);
+}
+
+/// A pill with a knob at the end it is turned to. Both ends have a knob and one of them shows,
+/// so that turning it fades the one into the other.
+fn switch(
+    area: Rect,
+    on: bool,
+    state: PartState,
+    theme: &Theme,
+    behind: Color,
+    ground: Color,
+    push: &mut impl FnMut(Shape),
+) {
+    let look = &theme.shapes;
+    let off = behind.lifted(look.lift.control.saturating_add(look.lift.hover));
+    let fill = if on { theme.accent } else { off };
+    let fill = if state.hover { fill.lifted(look.lift.hover) } else { fill };
+    let mut track = lined(filled(area, fill), look.edge.unwrap_or(theme.border), look.line_width);
+    track.line_alpha = if on { 0 } else { 255 };
+    (track.radius, track.inset, track.fade) = (u8::MAX, [0, 2, 0, 2], look.fade);
+    (track.stands, track.blocks, track.every) = (Some(ground), Some(ground), true);
+    push(track);
+    let knob = if theme.accent.to_rgb().luma() < 128 || !on { theme.text } else { SHADE };
+    let knob = if on { toward(knob, theme.accent, 0.1) } else { knob };
+    for (turned, x) in [(false, area.x), (true, area.right() - 2)] {
+        let mut dot = filled(Rect::new(x, area.y, 2, area.h), knob);
+        dot.fill_alpha = if turned == on { 255 } else { 0 };
+        (dot.radius, dot.inset, dot.fade) = (u8::MAX, [5, 4, 5, 4], look.fade);
+        push(dot);
     }
 }
 
@@ -397,22 +480,7 @@ fn mark(
                 push(dot);
             }
         }
-        Sign::Switch(on) => {
-            let fill = if on { theme.accent } else { theme.faint };
-            let mut track = about(32, 3, fill, theme.shapes.edge.unwrap_or(theme.border));
-            track.radius = u8::MAX;
-            push(track);
-            let mut knob = about(12, 5, theme.text, theme.text);
-            knob.radius = u8::MAX;
-            // to the end it is turned to
-            let [left, top, right, bottom] = knob.inset;
-            let slide = 8.min(left);
-            knob.inset = if on {
-                [left + slide, top, right - slide, bottom]
-            } else {
-                [left - slide, top, right + slide, bottom]
-            };
-            push(knob);
-        }
+        // drawn by [`switch`], over all of its cells
+        Sign::Switch(_) => {}
     }
 }

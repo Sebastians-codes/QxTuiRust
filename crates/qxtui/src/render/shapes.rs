@@ -98,6 +98,9 @@ pub struct Shape {
     /// outline alone: what is drawn there is shown by shapes, whatever it is made of. It says
     /// only what is not sent, so it is no part of the record.
     pub every: bool,
+    /// Half blocks in its area whose ink is this are stood for by it: the rounded ends and the
+    /// bars that the text look makes of them. Like `every`, no part of the record.
+    pub blocks: Option<Color>,
 }
 
 impl Default for Shape {
@@ -124,6 +127,7 @@ impl Default for Shape {
             key: 0,
             stands: None,
             every: false,
+            blocks: None,
         }
     }
 }
