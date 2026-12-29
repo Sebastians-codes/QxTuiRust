@@ -205,7 +205,9 @@ fn a_buffer_whose_frame_nobody_took_is_written_again_the_next_time() {
     let caret = Some(Caret::new(9, 9));
     assert!(b.screen.share(place, &mut b.cells, caret, None, &b.far.presenter).is_none());
     let ring = b.screen.ring.as_mut().unwrap();
-    assert!(ring.sheet.shows(ring.buffers[place.buffer].numbers_mut(), &b.cells));
+    let new = ring.buffers[place.buffer].numbers_mut();
+    let store = ring.store.as_mut().unwrap().bytes_mut();
+    assert!(ring.sheet.shows(new, &b.cells, &mut ring.texts, store));
 }
 
 #[test]
@@ -338,7 +340,7 @@ fn the_cells_stay_until_what_was_printed_is_out() {
 #[test]
 fn a_frame_begins_at_the_first_refresh_that_leaves_half_of_one_between() {
     let check = |at: u64, refresh: u64, began: u64| {
-        let next = Beat { at, refresh }.after(began);
+        let next = Beat { at, refresh, lead: 0, unseen: 0 }.after(began);
         let said = format!("{at} every {refresh}, begun at {began}: {next}");
         assert_eq!(next.abs_diff(at) % refresh, 0, "{said}");
         let earliest = began + refresh / 2;
@@ -363,7 +365,31 @@ fn a_frame_begins_at_the_first_refresh_that_leaves_half_of_one_between() {
     // what a terminal may say, whatever it means by it
     for at in [0, 1, u64::MAX] {
         for began in [0, 1, u64::MAX] {
-            assert!(Beat { at, refresh: 1_000_000 }.after(began) >= began);
+            assert!(Beat { at, refresh: 1_000_000, lead: 0, unseen: 0 }.after(began) >= began);
         }
     }
+}
+
+#[test]
+fn a_full_store_of_addresses_brings_new_buffers_with_an_empty_one() {
+    let mut b = Bench::new();
+    // the terminal's store holds 4096 bytes: three of these
+    for n in 0..12 {
+        let end = Instant::now() + LONG;
+        let place = loop {
+            b.far.pump(&b.link);
+            if let Way::Share(place) = b.screen.way(LARGE) {
+                break place;
+            }
+            assert!(Instant::now() < end, "no buffer for frame {n}");
+        };
+        let address = format!("https://{n}.example/{}", "x".repeat(1000));
+        b.cells.fill_rect(Rect::new(0, 0, LARGE.w, LARGE.h), Cell::EMPTY);
+        b.cells.set_link(Rect::new(0, 0, 4, 1), &address);
+        assert!(b.screen.share(place, &mut b.cells, None, None, &b.far.presenter).is_some());
+    }
+    b.far.pump(&b.link);
+    assert_eq!(b.far.broken(), Vec::<String>::new());
+    // every fourth frame found no room, and the next went through new buffers
+    assert!(b.far.counts().rings >= 3, "{}", b.far.counts().rings);
 }

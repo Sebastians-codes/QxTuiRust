@@ -20,7 +20,7 @@ fn sheet(width: i32, height: i32) -> Sheet {
 
 fn put(sheet: &Sheet, from: &CellBuffer) -> Vec<u32> {
     let mut to = vec![0; sheet.needed()];
-    (0..sheet.height).for_each(|y| sheet.put_row(from, y, &mut to));
+    (0..sheet.height).for_each(|y| sheet.put_row(from, y, &mut to, &mut Texts::default(), &mut []));
     to
 }
 
@@ -177,7 +177,7 @@ fn rows_that_move_take_the_colour_of_their_underlines_along() {
     assert!(runs(&sheet, &new, count).iter().all(|run| run.0 == 3), "{count}");
     let mut shown = old;
     take(&sheet, &mut shown, &new, count, Some(moved));
-    assert!(sheet.shows(&mut shown, &screen));
+    assert!(sheet.shows(&mut shown, &screen, &mut Texts::default(), &mut []));
 }
 
 #[test]
@@ -341,10 +341,100 @@ fn moves_and_runs_make_each_frame_of_the_one_before() {
             let count = sheet.compare(&mut new, &old, &marked, moved);
             assert!(count <= 4 * marked.iter().filter(|m| **m).count());
             take(&sheet, &mut shown, &new, count, moved);
-            assert!(sheet.shows(&mut shown, &screen), "{moved:?}");
-            assert!(sheet.shows(&mut new, &screen));
+            assert!(sheet.shows(&mut shown, &screen, &mut Texts::default(), &mut []), "{moved:?}");
+            assert!(sheet.shows(&mut new, &screen, &mut Texts::default(), &mut []));
             old = new;
         }
     }
     assert!(kept[0] > 1000 && kept[1] > 1000, "{kept:?}");
+}
+
+/// The address the second plane names for a cell, as the terminal reads it.
+fn leads<'a>(
+    sheet: &Sheet,
+    buffer: &[u32],
+    store: &'a [u8],
+    x: usize,
+    y: usize,
+) -> Option<&'a str> {
+    let (cell, more) = at(sheet, buffer, x, y);
+    let place = (more[1] & 0x1F_FFFF) as usize * 8;
+    if cell[2] >> 31 == 0 || place == 0 {
+        return None;
+    }
+    let len = u32::from_le_bytes(store[place..][..4].try_into().unwrap()) as usize;
+    Some(std::str::from_utf8(&store[place + 4..][..len]).unwrap())
+}
+
+#[test]
+fn a_link_lies_in_the_store_once_and_the_cells_name_its_place() {
+    let sheet = sheet(8, 2);
+    let (mut texts, mut store) = (Texts::default(), vec![0; 4096]);
+    let mut screen = CellBuffer::new(8, 2);
+    screen.write_text(0, 0, "日本 go", LOOK);
+    // one byte of this letter is 0x9C: the store has the address as it was given
+    let a = "https://x.example/Ü";
+    screen.set_link(Rect::new(0, 0, 1, 1), a);
+    screen.set_link(Rect::new(5, 0, 2, 1), "https://b.example");
+    screen.set_link(Rect::new(0, 1, 3, 1), a);
+    screen.set_underline(Rect::new(0, 1, 1, 1), Color::palette(9));
+    let mut new = vec![0; sheet.needed()];
+    for y in 0..2 {
+        sheet.put_row(&screen, y, &mut new, &mut texts, &mut store);
+    }
+    let first: Vec<_> = (0..8).map(|x| leads(&sheet, &new, &store, x, 0)).collect();
+    let b = Some("https://b.example");
+    assert_eq!(first, [Some(a), Some(a), None, None, None, b, b, None]);
+    assert_eq!(leads(&sheet, &new, &store, 2, 1), Some(a));
+    assert_eq!(at(&sheet, &new, 0, 1).1[0], 9);
+    // place 0 stays empty, and each address is there once: 8 + 24 + 24
+    assert_eq!(store[..8], [0; 8]);
+    assert_eq!(texts.used, 8 + 24 + 24);
+    assert!(sheet.shows(&mut new, &screen, &mut texts, &mut store));
+    assert!(!texts.sent() && !texts.full);
+}
+
+#[test]
+fn another_address_under_the_same_text_is_a_run_of_its_own() {
+    let sheet = sheet(8, 1);
+    let (mut texts, mut store) = (Texts::default(), vec![0; 4096]);
+    let mut screen = CellBuffer::new(8, 1);
+    screen.write_text(0, 0, "go there", LOOK);
+    screen.set_link(Rect::new(3, 0, 5, 1), "https://one");
+    let mut old = vec![0; sheet.needed()];
+    sheet.put_row(&screen, 0, &mut old, &mut texts, &mut store);
+    let mut new = old.clone();
+    sheet.put_row(&screen, 0, &mut new, &mut texts, &mut store);
+    assert_eq!(sheet.compare(&mut new, &old, &[true], None), 0);
+    screen.set_link(Rect::new(3, 0, 5, 1), "https://two");
+    sheet.put_row(&screen, 0, &mut new, &mut texts, &mut store);
+    let count = sheet.compare(&mut new, &old, &[true], None);
+    assert_eq!(runs(&sheet, &new, count), [(0, 3, 5)]);
+    assert_eq!(leads(&sheet, &new, &store, 3, 0), Some("https://two"));
+}
+
+#[test]
+fn a_full_store_is_replaced_only_where_a_fresh_one_would_do() {
+    let sheet = sheet(4, 1);
+    let mut screen = CellBuffer::new(4, 1);
+    let mut to = vec![0; sheet.needed()];
+    // room for one address of up to 12 bytes
+    let (mut texts, mut store) = (Texts::default(), vec![0; 24]);
+    screen.set_link(Rect::new(0, 0, 4, 1), "https://one");
+    sheet.put_row(&screen, 0, &mut to, &mut texts, &mut store);
+    assert!(!texts.sent());
+    screen.set_link(Rect::new(0, 0, 4, 1), "https://two");
+    sheet.put_row(&screen, 0, &mut to, &mut texts, &mut store);
+    assert_eq!(leads(&sheet, &to, &store, 0, 0), None);
+    assert!(texts.sent(), "a fresh one would take it");
+
+    // what is too much from the first frame on would be so again and again
+    let (mut texts, mut store) = (Texts::default(), vec![0; 24]);
+    screen.set_link(Rect::new(0, 0, 4, 1), "https://much.too.long.for.it");
+    sheet.put_row(&screen, 0, &mut to, &mut texts, &mut store);
+    assert!(!texts.sent() && !texts.sent());
+    // and no store at all is none to be had
+    let mut texts = Texts::default();
+    sheet.put_row(&screen, 0, &mut to, &mut texts, &mut []);
+    assert!(!texts.sent());
 }

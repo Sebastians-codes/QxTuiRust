@@ -72,6 +72,17 @@ A whole frame of a tree, a field and a modal allocates nothing, with nothing new
 three painted again (same file). Measured in the original (`notes-*` scenes, 200x60): none with
 nothing new, 4,224 bytes a frame with the three painted again.
 
+## Additions
+
+What the C# has no twin of. With none of it in use, the bytes and the shared cells are as
+without it, so parity stands unchanged.
+
+- Link addresses: `Canvas::link` and `CellBuffer::set_link` make cells lead to an address. It
+  goes out as OSC 8 (with an `id` made of the address, so what lies apart is one link; bytes
+  past printable ASCII percent-encoded) and through Zemes' shared cells (as given, in the store
+  of texts). An address that is empty, longer than 8192 bytes or has a control character links
+  to nothing. No widget sets one by itself.
+
 ## Left out for now
 
 Inline mode (InlineTerminal, InlineSequences, IInlineHost), Windows (WindowsTerminal,

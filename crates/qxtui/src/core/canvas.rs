@@ -412,6 +412,16 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Makes the `columns` cells from (x, y) on link to `address`, as
+    /// [`CellBuffer::set_link`] does.
+    pub fn link(&mut self, x: i32, y: i32, columns: i32, address: &str) {
+        let (x0, x1) = (x.max(0), self.rect.w.min(x.saturating_add(columns)));
+        if y >= 0 && y < self.rect.h && x0 < x1 {
+            let run = Rect::new(self.screen_x(x0), self.screen_y(y), x1 - x0, 1);
+            self.buf.set_link(run, address);
+        }
+    }
+
     fn screen_x(&self, x: i32) -> i32 {
         self.rect.x.saturating_add(x)
     }
@@ -470,7 +480,9 @@ pub(super) fn lay_grounds(
     let stood = |list: &[Shape], x: i32, y: i32, ground: Color| {
         let above = list[merge_from..].iter().rev();
         let under = above.chain(list[..merge_from].iter().rev());
-        let mut here = under.filter(|s| s.area.contains(x, y)).peekable();
+        // a stroke for no ground, as a grip's, says nothing of what it was drawn on
+        let says = |s: &&Shape| s.kind != Kind::Stroke || s.stands.is_some();
+        let mut here = under.filter(|s| s.area.contains(x, y)).filter(says).peekable();
         // this very ground may be the last thing laid there
         here.peek().is_some_and(|s| s.kind == Kind::Ground && s.fill == ground)
             || here.find(|s| s.kind != Kind::Ground).is_some_and(|s| s.stands == Some(ground))

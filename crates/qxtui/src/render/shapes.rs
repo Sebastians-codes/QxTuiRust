@@ -103,6 +103,16 @@ pub struct Shape {
     pub blocks: Option<Color>,
 }
 
+impl Shape {
+    /// The cells a drop shadow of this shape's area can be seen on: two columns to each side
+    /// and a row above and below, as cells are twice as high as wide.
+    #[must_use]
+    pub(crate) fn spread(&self) -> Rect {
+        let a = self.area;
+        Rect::new(a.x - 2, a.y - 1, a.w + 4, a.h + 2)
+    }
+}
+
 impl Default for Shape {
     fn default() -> Self {
         Self {

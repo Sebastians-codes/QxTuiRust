@@ -1038,6 +1038,8 @@ impl<A: App> Ui<A> {
         let theme = &self.store.theme;
         let ground = if original { Color::DEFAULT } else { theme.overlay_ground() };
         let shaped = self.store.shaped && !original;
+        // a drawn shadow takes the cells' one's place, which would show under it in steps
+        let cast = !(shaped && theme.shapes.shadow_strength > 0);
         for ghost in &self.overlays.ghosts {
             for &rect in &ghost.rects {
                 if shaped {
@@ -1046,7 +1048,8 @@ impl<A: App> Ui<A> {
                     self.shapes.surface(&back, Surface { area, shadow, ground, theme, key });
                     self.shapes.layer(std::iter::once(&ghost.shapes[..]), area, ground);
                 }
-                let shade = ghost.shadow.then_some(Shade { theme, original, strip: None });
+                let shade =
+                    (cast && ghost.shadow).then_some(Shade { theme, original, strip: None });
                 let on = Ground { color: ground, within: ghost.boxed };
                 lay(&mut back, &ghost.buf, reveal(rect, ghost.reveal), band, shade, on, &mut rows);
             }
@@ -1086,7 +1089,11 @@ impl<A: App> Ui<A> {
                     let own = own.iter().map(|&i| &self.store.slots[i as usize].shapes[..]);
                     self.shapes.layer(own, area, ground);
                 }
-                let shade = placed.shadow.then_some(Shade { theme, original, strip: Some(strip) });
+                let shade = (cast && placed.shadow).then_some(Shade {
+                    theme,
+                    original,
+                    strip: Some(strip),
+                });
                 let on = Ground { color: ground, within: placed.within };
                 lay(&mut back, buf, rect, band, shade, on, &mut rows);
             }
@@ -1115,7 +1122,8 @@ impl<A: App> Ui<A> {
         let theme = &self.store.theme;
         let color = if original { Color::DEFAULT } else { theme.overlay_ground() };
         for &rect in rects.iter() {
-            let shade = shadow.then_some(Shade { theme, original, strip: None });
+            let drawn = shapes.is_some() && theme.shapes.shadow_strength > 0;
+            let shade = (shadow && !drawn).then_some(Shade { theme, original, strip: None });
             let on = Ground { color, within: rect };
             let area = reveal(rect, layer.reveal);
             if let Some(gathered) = &mut shapes {
@@ -1194,8 +1202,8 @@ fn fade(dst: &mut CellBuffer, band: Rect, theme: &Theme, split: &mut Split, most
     let ink = theme.dim;
     // the few rows with underline colours of their own
     for y in band.y..band.bottom() {
-        for line in dst.row_mut(y).1 {
-            *line = line.faded(into, 0.5);
+        for more in dst.row_mut(y).1 {
+            more.color = more.color.faded(into, 0.5);
         }
     }
     let width = usize::try_from(dst.width()).unwrap_or(0).max(1);

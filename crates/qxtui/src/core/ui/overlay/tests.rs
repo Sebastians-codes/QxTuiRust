@@ -377,6 +377,51 @@ fn a_dimming_modal_fades_an_underlines_own_colour_once_and_gives_it_back() {
     assert_eq!(line(&rig), [bright, Color::DEFAULT]);
 }
 
+struct Linked;
+
+impl Styled for Linked {}
+
+impl Widget<Shell> for Linked {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, Shell>, canvas: &mut Canvas<'_>) {
+        canvas.fill(Color::DEFAULT);
+        for y in 0..canvas.height() {
+            canvas.link(0, y, canvas.width(), "https://under.example");
+        }
+    }
+}
+
+#[test]
+fn a_pop_up_covers_the_links_under_it_and_gives_them_back() {
+    let (mut rig, _) = Rig::new(30, 12);
+    let under = rig.under;
+    let word = rig.ui.add(under, Linked);
+    let style = rig.ui.style_mut(word).unwrap();
+    (style.width, style.height) = (Some(30), Some(12));
+    let linked = |rig: &Rig| {
+        let all = (0..12).flat_map(|y| (0..30).map(move |x| (x, y)));
+        all.filter(|&(x, y)| rig.ui.screen().link(x, y).is_some()).count()
+    };
+    rig.frame();
+    assert_eq!(linked(&rig), 360);
+    rig.frame();
+    assert!(rig.out.is_empty(), "{:?}", String::from_utf8_lossy(&rig.out));
+    let modal = rig.open(Modal::new("t").line("x"));
+    for _ in 0..3 {
+        rig.frame();
+        let covered = 360 - linked(&rig);
+        assert!(covered > 0 && covered < 360, "{covered}");
+        assert_eq!(rig.ui.screen().link(0, 0), Some("https://under.example"));
+        rig.ui.invalidate(word);
+    }
+    rig.ui.close(modal);
+    rig.frame();
+    assert_eq!(linked(&rig), 360);
+    rig.frame();
+    assert!(rig.out.is_empty());
+}
+
 #[test]
 fn the_screen_beside_a_floating_box_goes_on_painting_and_stays_under_it() {
     let (mut rig, base) = Rig::new(30, 12);

@@ -15,6 +15,8 @@ pub struct ScreenCell {
     pub style: Style,
     /// The colour of its underline, where that has one of its own.
     pub underline: Color,
+    /// Which link it is part of, for [`TerminalScreen::link`]; 0 for none.
+    pub link: u16,
 }
 
 pub const BLANK: ScreenCell = ScreenCell {
@@ -24,6 +26,7 @@ pub const BLANK: ScreenCell = ScreenCell {
     bg: Color::DEFAULT,
     style: Style::NONE,
     underline: Color::DEFAULT,
+    link: 0,
 };
 
 const LINES: Style = Style::STRIKE.with(UNDERLINES);
@@ -31,7 +34,7 @@ const UNDERLINES: Style =
     Style::UNDERLINE.with(Style::DOUBLE_UNDERLINE).with(Style::CURLY_UNDERLINE);
 
 /// It understands exactly what the renderer sends (CUP, CUF, CUB, CUU, CUD, CHA, CR, LF, SGR,
-/// DECSTBM, SU, SD, ED 2, EL, REP, DECSCUSR, private modes, CAN) and panics on anything else, so
+/// DECSTBM, SU, SD, ED 2, EL, REP, DECSCUSR, OSC 8, private modes, CAN) and panics on anything else, so
 /// a new sequence can't slip past. It resizes as Ghostty's alternate screen does.
 #[derive(Clone)]
 pub struct TerminalScreen {
@@ -56,6 +59,8 @@ pub struct TerminalScreen {
     caret_shape: i32,
     /// The screen of full-screen programs is on.
     pub alternate: bool,
+    /// The parameters and address of each link there has been, as sent.
+    links: Vec<(String, String)>,
 }
 
 impl TerminalScreen {
@@ -77,6 +82,7 @@ impl TerminalScreen {
             caret_shows: true,
             caret_shape: 0,
             alternate: false,
+            links: Vec::new(),
         }
     }
 
@@ -114,6 +120,36 @@ impl TerminalScreen {
     pub fn get(&self, x: i32, y: i32) -> ScreenCell {
         assert!((0..self.width).contains(&x) && (0..self.height).contains(&y));
         self.cells[(y * self.width + x) as usize]
+    }
+
+    /// The parameters and the address of the link at (x, y), as they were sent.
+    ///
+    /// # Panics
+    /// When the screen has no cell there.
+    pub fn link(&self, x: i32, y: i32) -> Option<(&str, &str)> {
+        let link = usize::from(self.get(x, y).link).checked_sub(1)?;
+        self.links.get(link).map(|(params, address)| (params.as_str(), address.as_str()))
+    }
+
+    /// Whether a link was left open.
+    pub fn link_open(&self) -> bool {
+        self.pen.link != 0
+    }
+
+    /// OSC 8 with its number taken off.
+    fn open_link(&mut self, rest: &str) {
+        let (params, address) = rest.split_once(';').expect("OSC 8 without an address");
+        assert!(address.bytes().all(|b| (b' '..=b'~').contains(&b)), "unsafe address {address:?}");
+        self.pen.link = if address.is_empty() {
+            0
+        } else {
+            let link = (params.to_owned(), address.to_owned());
+            let at = self.links.iter().position(|old| *old == link).unwrap_or_else(|| {
+                self.links.push(link);
+                self.links.len() - 1
+            });
+            u16::try_from(at + 1).expect("too many links")
+        };
     }
 
     /// # Panics
@@ -193,6 +229,9 @@ impl TerminalScreen {
                 let body = chars.as_str();
                 let end = body.find(['\x07', '\x1b']).expect("unterminated string");
                 let st = if body.as_bytes()[end] == 0x07 { 1 } else { 2 };
+                if let Some(rest) = body[..end].strip_prefix("8;") {
+                    self.open_link(rest);
+                }
                 return &body[end + st..];
             }
             '[' => {}
@@ -297,7 +336,8 @@ impl TerminalScreen {
             let pen = &mut self.pen;
             let mut turn = |style: Style, off: Style| pen.style = pen.style.without(off) | style;
             match code {
-                "" | "0" => self.pen = BLANK,
+                // a reset leaves a link open, as terminals do
+                "" | "0" => self.pen = ScreenCell { link: pen.link, ..BLANK },
                 "1" => turn(Style::BOLD, Style::NONE),
                 "2" => turn(Style::FAINT, Style::NONE),
                 "3" => turn(Style::ITALIC, Style::NONE),
@@ -393,12 +433,15 @@ impl ScreenCell {
             ch => ch,
         };
         let underline = back.underline(x as i32, y);
-        Self { ch, pad, fg: cell.fg, bg: cell.bg, style: cell.style(), underline }
+        let link = 0;
+        Self { ch, pad, fg: cell.fg, bg: cell.bg, style: cell.style(), underline, link }
     }
 
     /// The same without what nobody sees. A blank has ink only where a line through or under it
     /// is drawn in its text colour; a right half looks as its left one does.
     pub fn seen(mut self) -> Self {
+        // where it leads is not to be seen
+        self.link = 0;
         if self.pad {
             return Self { pad: true, ..BLANK };
         }

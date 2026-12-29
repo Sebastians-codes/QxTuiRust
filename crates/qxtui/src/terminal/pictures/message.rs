@@ -91,6 +91,8 @@ pub struct Ring {
     pub modifier: u64,
     /// Bytes of one buffer.
     pub size: u64,
+    /// Bytes of the store of texts, which comes with buffers of cells; 0 where it isn't said.
+    pub texts: u64,
     /// For buffers of cells with `SHAPES`: where the shapes lie in one, and how many there is
     /// room for.
     pub area: u64,
@@ -131,6 +133,8 @@ pub enum Said {
         /// Nanoseconds on the monotonic clock; 0: not known.
         at: u64,
         refresh: u32,
+        /// How long before a refresh a frame is taken to be shown at it; 0: not known.
+        lead: u32,
     },
     /// Picture 0: all of them.
     Hidden(u32),
@@ -204,15 +208,20 @@ pub fn read(m: &[u8], attached: usize) -> Option<Said> {
             offset: u64_at(m, 40),
             modifier: u64_at(m, 48),
             size: u64_at(m, 56),
+            texts: if m.len() < 72 { 0 } else { u64_at(m, 64) },
             area: if m.len() >= 88 { u64_at(m, 72) } else { 0 },
             records: if m.len() >= 88 { u32_at(m, 80) } else { 0 },
         }),
         0x8003 => Said::Refused { picture, generation, why: u32_at(m, 16) },
         0x8004 => Said::Gone { picture, generation },
         0x8005 => Said::Free { picture, generation, buffer: u32_at(m, 16), frame: u64_at(m, 24) },
-        0x8006 => {
-            Said::Next { picture, frame: u64_at(m, 16), at: u64_at(m, 24), refresh: u32_at(m, 32) }
-        }
+        0x8006 => Said::Next {
+            picture,
+            frame: u64_at(m, 16),
+            at: u64_at(m, 24),
+            refresh: u32_at(m, 32),
+            lead: u32_at(m, 36),
+        },
         0x8007 => Said::Hidden(picture),
         0x8008 => Said::Move,
         _ => Said::End(u32_at(m, 8)),
@@ -473,6 +482,7 @@ mod tests {
             offset: 64,
             modifier: 3 << 56 | 9,
             size: 25_664,
+            texts: 0,
             area: 0,
             records: 0,
         };
@@ -500,8 +510,8 @@ mod tests {
             ),
             (
                 0x8006,
-                vec![5, 0, 9, 1, 7, 0, 16, 0],
-                Said::Next { picture: 5, frame: 1 << 32 | 9, at: 7, refresh: 16 },
+                vec![5, 0, 9, 1, 7, 0, 16, 3],
+                Said::Next { picture: 5, frame: 1 << 32 | 9, at: 7, refresh: 16, lead: 3 },
             ),
             (0x8007, vec![5, 0], Said::Hidden(5)),
             (0x8009, vec![4, 3], Said::End(4)),

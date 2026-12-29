@@ -240,7 +240,9 @@ impl Talk<'_> {
             Said::Free { picture, generation, buffer, .. } => {
                 state.freed(picture, generation, buffer);
             }
-            Said::Next { picture, frame, at, refresh } => state.next(picture, frame, at, refresh),
+            Said::Next { picture, frame, at, refresh, lead } => {
+                state.next(picture, frame, at, refresh, lead);
+            }
             Said::End(_) => return false,
             Said::Unknown => {}
         }
