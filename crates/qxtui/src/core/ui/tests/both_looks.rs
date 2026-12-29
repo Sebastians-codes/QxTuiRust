@@ -7,6 +7,7 @@ use std::fmt::Debug;
 
 use super::orders::Rng;
 use super::*;
+use crate::core::canvas::{Part, PartState, Sign};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::core::{ContextMenu, MenuItem};
 use crate::render::{GROUND, Kind, Shape};
@@ -384,4 +385,39 @@ fn a_disabled_coloured_control_is_flat_in_its_box_too() {
     assert_eq!(body.stands, Some(screen.get(at.x, at.y).unwrap().bg));
     assert_ne!(body.fill, accent);
     assert_eq!(screen.mark(at.x, at.y) & GROUND, GROUND);
+}
+
+/// A check box an app paints itself, ticked.
+struct Ticked;
+
+impl Widget<Heard> for Ticked {
+    type Event = ();
+
+    fn paint(&mut self, cx: &View<'_, Heard>, canvas: &mut Canvas<'_>) {
+        let ink = cx.theme().get(ThemeRole::Accent);
+        let part = Part::Mark { sign: Sign::Check(true), ink, ground: Color::DEFAULT };
+        canvas.part(part, Rect::new(0, 0, 3, 1), PartState::default());
+        canvas.text(1, 0, "x", TextStyle { fg: ink, ..TextStyle::default() });
+    }
+}
+
+#[test]
+fn a_disabled_sign_and_its_box_go_dim() {
+    let mut ui = Ui::<Heard>::new(20, 6);
+    ui.shapes.assumed = true;
+    let root = ui.root(Container::column());
+    let ticked = ui.add(root, Ticked);
+    ui.style_mut(ticked).unwrap().height = Some(1);
+    ui.set_enabled(ticked, false);
+    let mut side = Side { ui, app: Heard::default(), ids: Vec::new(), out: Vec::new() };
+    side.turn();
+    let (dim, accent) =
+        (side.ui.theme().get(ThemeRole::Dim), side.ui.theme().get(ThemeRole::Accent));
+    let shapes = side.ui.screen().shapes();
+    let ticks: Vec<_> = shapes.iter().filter(|s| s.kind == Kind::Stroke).collect();
+    assert_eq!(ticks.len(), 2);
+    assert!(ticks.iter().all(|s| s.line == dim), "{ticks:?}");
+    let boxed = shapes.iter().find(|s| s.kind == Kind::Box).expect("a box");
+    assert_ne!(boxed.fill, accent);
+    assert_ne!(boxed.line, accent);
 }
