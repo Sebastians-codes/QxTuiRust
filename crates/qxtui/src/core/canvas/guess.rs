@@ -11,6 +11,7 @@ use std::ops::Range;
 
 use super::parts::{self, Part, PartState, Sign};
 use super::{Theme, lit};
+use crate::core::theme::ThemeRole;
 use crate::core::widget::Flags;
 use crate::render::frame::BoxStyle;
 use crate::render::{Cell, CellBuffer, Kind, Shape};
@@ -1120,35 +1121,51 @@ impl Guess<'_> {
         }
     }
 
-    /// Notes which of the buttons say something with their ground. The rest have only the grey
-    /// that their app paints buttons in, and the look has its own for those.
+    /// Notes which of the buttons and fields say something with their ground. The rest have only
+    /// the grey that their app paints such things in, and the look has its own for those.
     fn compare(&self, places: &mut [Place]) {
         let PartState { pressed, disabled, .. } = self.known.state;
-        let mut likes: Option<Color> = None;
-        let mut differ = false;
-        for place in places.iter_mut().filter(|place| place.kind == Placed::Control) {
-            if pressed || disabled || !self.reads(place.area, place.ground) {
-                continue;
+        for kind in [Placed::Control, Placed::Field] {
+            let mut likes: Option<Color> = None;
+            let mut differ = false;
+            for place in places.iter_mut().filter(|place| place.kind == kind) {
+                let over = self.on(self.capped(place.area));
+                // a field lights up for the keyboard, and some do for the pointer
+                let (lit, passing) = match kind {
+                    Placed::Field => (self.has_keys(place), over),
+                    _ => (over, false),
+                };
+                if pressed || disabled || passing || !self.reads(kind, place.area, place.ground) {
+                    continue;
+                }
+                let first = place.first[usize::from(lit)].get_or_insert(place.ground);
+                place.telling |= *first != place.ground;
+                differ |= !lit && *likes.get_or_insert(place.ground) != place.ground;
             }
-            let over = self.on(self.capped(place.area));
-            let first = place.first[usize::from(over)].get_or_insert(place.ground);
-            place.telling |= *first != place.ground;
-            differ |= !over && *likes.get_or_insert(place.ground) != place.ground;
+            if differ {
+                let alike = places.iter_mut().filter(|place| place.kind == kind);
+                alike.for_each(|place| place.telling = true);
+            }
         }
-        if differ {
-            places.iter_mut().for_each(|place| place.telling = true);
+    }
+
+    /// The ground the library's own text field would have here.
+    fn field(&self) -> Color {
+        match self.theme.overlay_ground() == self.known.plain {
+            true => self.theme.overlay_field(),
+            false => self.theme.get(ThemeRole::Field),
         }
     }
 
     /// Whether the look's own grey can take the place of `ground` under the text at `area`: it
     /// is a grey too, and the text reads as well on the other.
-    fn reads(&self, area: Rect, ground: Color) -> bool {
+    fn reads(&self, kind: Placed, area: Rect, ground: Color) -> bool {
         let theme = self.theme;
-        let instead = match (theme.shapes.control, self.known.plain) {
-            (Some(control), _) => control,
-            (None, plain) if plain.is_default() => theme.overlay_ground(),
-            (None, plain) => plain,
+        let own = match kind {
+            Placed::Field => self.field(),
+            _ => theme.shapes.control.unwrap_or(self.known.plain),
         };
+        let instead = if own.is_default() { theme.overlay_ground() } else { own };
         let (own, instead) = (ground.to_rgb(), instead.to_rgb());
         if !own.is_rgb() || !instead.is_rgb() {
             return false;
@@ -1307,25 +1324,17 @@ impl Guess<'_> {
         let Place { kind, area, ground, behind, .. } = place;
         let around = self.capped(area);
         let whole = around == self.sheet.bounds();
-        let focus = self.known.state.focus
-            && match kind {
-                Placed::Field => {
-                    whole || self.caret_in(area, ground).is_some() || self.ringed(area)
-                }
-                Placed::Control => whole || self.ringed(area),
-                Placed::Switch(_) => whole,
-                Placed::Badge | Placed::Count | Placed::Choice => false,
-            };
-        let mut state = self.state(around, focus);
+        let mut state = self.state(around, self.has_keys(&place));
         if whole {
             (state.hover, state.pressed) = (self.known.state.hover, self.known.state.pressed);
         }
+        let plain = !place.telling && self.reads(kind, area, ground);
+        // the ground of what is laid, in place of the one the cells have
+        let own = if kind == Placed::Field && plain { self.field() } else { ground };
         let part = match kind {
-            Placed::Field => Part::Field(ground),
+            Placed::Field => Part::Field(own),
             Placed::Control if ground == self.theme.accent => Part::Button { ground, main: true },
-            Placed::Control if !place.telling && self.reads(area, ground) => {
-                Part::Button { ground, main: false }
-            }
+            Placed::Control if plain => Part::Button { ground, main: false },
             Placed::Control => Part::Control(ground),
             Placed::Switch(on) => {
                 Part::Mark { sign: Sign::Switch(on), ink: self.theme.text, ground }
@@ -1333,10 +1342,26 @@ impl Guess<'_> {
             Placed::Badge | Placed::Count | Placed::Choice => Part::Badge(ground),
         };
         self.lay_as(part, around, behind, state, |shape| {
-            if around != area && shape.stands == Some(ground) {
-                shape.blocks = Some(ground);
+            if shape.stands == Some(own) {
+                shape.stands = Some(ground);
+                shape.blocks = shape.blocks.or(Some(ground).filter(|_| around != area));
             }
         });
+    }
+
+    /// Whether what was found is what the keyboard is at.
+    fn has_keys(&self, place: &Place) -> bool {
+        let Place { kind, area, ground, .. } = *place;
+        let whole = || self.capped(area) == self.sheet.bounds();
+        self.known.state.focus
+            && match kind {
+                Placed::Field => {
+                    whole() || self.caret_in(area, ground).is_some() || self.ringed(area)
+                }
+                Placed::Control => whole() || self.ringed(area),
+                Placed::Switch(_) => whole(),
+                Placed::Badge | Placed::Count | Placed::Choice => false,
+            }
     }
 
     // ---- switches and choices
@@ -1462,7 +1487,7 @@ impl Guess<'_> {
     fn lay_choice(&mut self, place: Place) {
         let Place { area, ground, behind, .. } = place;
         // the greys of the look only where the text stays readable on them
-        let reads = self.reads(area, ground);
+        let reads = self.reads(Placed::Choice, area, ground);
         let rest = PartState::default();
         self.lay_as(Part::Trough(ground), self.capped(area), behind, rest, |shape| {
             if !reads {

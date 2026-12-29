@@ -112,8 +112,14 @@ impl Look {
             if let (Part::TitleBar(_), Some(card)) = (part, list.last_mut()) {
                 card.inset[1] = 0;
             }
-            super::parts::shapes(part, at, state, &self.theme, Color::DEFAULT, |shape| {
-                list.push(shape);
+            // a grey well has the fill of the library's own field
+            let usual = self.theme.get(ThemeRole::Field);
+            let (laid, stands) = match part {
+                Part::Field(own) if own != OTHER => (Part::Field(usual), Some(own)),
+                _ => (part, None),
+            };
+            super::parts::shapes(laid, at, state, &self.theme, Color::DEFAULT, |shape| {
+                list.push(Shape { stands: shape.stands.and(stands).or(shape.stands), ..shape });
             });
         }
         list
@@ -1084,6 +1090,43 @@ fn a_lone_ground_beside_a_label_is_a_field_before_it_has_a_caret() {
         entry(c, 1, "Ann");
         c.text(12, 1, " ", on(TEXT));
     });
+}
+
+#[test]
+fn a_field_keeps_a_ground_that_says_something() {
+    let field = |y| Rect::new(8, y, 18, 1);
+    let form = |grounds: [Color; 2]| {
+        move |c: &mut Canvas<'_>| {
+            for (y, ground) in [1, 3].into_iter().zip(grounds) {
+                c.text(1, y, "Name", on(PAGE));
+                c.text(8, y, &" ".repeat(18), on(ground));
+            }
+            c.text(9, 1, " ", on(TEXT));
+        }
+    };
+    let look = || {
+        let mut look = Look::pressable(30, 5);
+        look.state = FOCUS;
+        look
+    };
+    // what is wrong is red
+    let parts = [(Part::Field(OTHER), field(1), FOCUS), (Part::Field(RAISED), field(3), REST)];
+    look().shows(&parts, form([OTHER, RAISED]));
+    // of two greys at rest, one may be that of a field that takes nothing
+    let mut look = look();
+    look.shows(
+        &[(Part::Field(RAISED), field(1), FOCUS), (Part::Field(RAISED), field(3), REST)],
+        form([RAISED; 2]),
+    );
+    look.state = REST;
+    let fills = |list: &[Shape]| -> Vec<Color> {
+        list.iter().filter(|s| s.kind == Kind::Box).map(|s| s.fill).collect()
+    };
+    let same = fills(&look.paint(form([RAISED; 2])));
+    assert_eq!(same[0], same[1]);
+    let other = Color::rgb(44, 44, 50);
+    let apart = fills(&look.paint(form([RAISED, other])));
+    assert!(apart[0] != apart[1] && !apart.contains(&same[0]), "{apart:?}");
 }
 
 #[test]

@@ -12,7 +12,7 @@ use crate::core::{Flags, Id, Overlay};
 use crate::render::frame::BoxStyle;
 use crate::render::{Kind, Shape, TextStyle};
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
-use crate::widgets::{TreeItem, TreeView};
+use crate::widgets::{TextField, TreeItem, TreeView};
 use crate::{Color, Point, Size};
 
 const RAISED: Color = Color::rgb(60, 60, 70);
@@ -415,6 +415,63 @@ fn a_field_is_one_from_its_first_caret_on() {
     page.turn();
     assert_eq!(page.stands(RAISED, well), Some(well), "after the caret");
     assert!(glows(&page) < focused, "the keyboard is elsewhere");
+}
+
+#[test]
+fn a_field_by_hand_looks_as_the_librarys() {
+    for (panel, text) in [(Color::DEFAULT, 220), (Color::rgb(252, 252, 252), 40)] {
+        let mut page = Page::new(true);
+        let mut theme = Theme::very_vague();
+        (theme.panel_bg, theme.text) = (panel, Color::rgb(text, text, text));
+        page.ui.set_theme(theme);
+        page.ui.set_ground(Some(ThemeRole::PanelBg));
+        let root = page.ui.root(Container::column());
+        let row = page.ui.add(root, Container::row().height(1));
+        let own = page.ui.add(row, Typed.width(12));
+        let library = page.ui.add(root, TextField::new().height(1));
+        let press = page.ui.add(root, Press::new(Way::ByHand).height(1));
+        let looks = |page: &Page, y: i32| -> Vec<(Color, Color, u8, u8)> {
+            let shapes = page.ui.screen().shapes().iter();
+            let own = shapes.filter(|s| s.area.y == y && s.kind != Kind::Ground);
+            own.map(|s| (s.fill, s.line, s.strength, s.radius)).collect()
+        };
+        for id in [own.raw(), press.raw(), library.raw(), press.raw()] {
+            page.ui.focus(id);
+            page.turn();
+            if id == press.raw() {
+                assert_eq!(looks(&page, 0), looks(&page, 1), "at rest on {panel:?}");
+            }
+        }
+        page.ui.focus(own);
+        page.turn();
+        let focused = looks(&page, 0);
+        page.ui.focus(library);
+        page.turn();
+        assert_eq!(focused, looks(&page, 1), "with the keyboard on {panel:?}");
+    }
+}
+
+/// A grey with a caret at its left while it has the keyboard.
+struct Typed;
+
+impl Styled for Typed {}
+
+impl Widget<Quiet> for Typed {
+    type Event = ();
+
+    fn flags(&self) -> Flags {
+        Flags { focusable: true, clickable: true, ..Flags::default() }
+    }
+
+    fn paint(&mut self, cx: &View<'_, Quiet>, canvas: &mut Canvas<'_>) {
+        let light = canvas.theme().text.to_rgb().luma() > 128;
+        let bg = if light { RAISED } else { Color::rgb(214, 214, 214) };
+        canvas.fill(bg);
+        if cx.focused() {
+            let bg = canvas.theme().text;
+            canvas.text(1, 0, " ", TextStyle { bg, ..TextStyle::default() });
+        }
+    }
 }
 
 /// What an [`Entry`] looks like without its caret, but nothing one types into.
