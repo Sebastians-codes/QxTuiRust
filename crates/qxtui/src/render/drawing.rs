@@ -82,7 +82,6 @@ pub enum MarkKind {
     Disc = 2,
     /// The line of a circle.
     Ring = 3,
-    // 4 is kept for text
 }
 
 /// How wide a line is, or how far a circle reaches, and what the zoom does to it. All of it is
@@ -230,6 +229,11 @@ impl Units {
     /// The middle of a cell.
     pub fn middle(self, cell: Point) -> [f32; 2] {
         [cell.x as f32 * 2.0 + 1.0, (cell.y as f32 + 0.5) * self.row]
+    }
+
+    /// Where `units` lie in cells, as fine as they do: for a free text beside a point.
+    pub fn cells(self, units: [f32; 2]) -> [f32; 2] {
+        [units[0] / 2.0, units[1] / self.row]
     }
 
     /// How many units `columns` and `rows` are.

@@ -2,7 +2,8 @@
 //! shadows, lines and flat grounds, as records of forty bytes in cell units (docs/GRAPHICS.md
 //! §6). The cells stay the whole text interface; a record only says how some of them look.
 
-use super::drawing::Camera;
+use super::drawing::{Camera, Drawings};
+use super::free_text::{Anchor, FreeText, FreeTexts};
 use crate::{Color, Rect};
 
 /// Most records a screen can hold.
@@ -26,10 +27,13 @@ pub enum Kind {
     Stroke,
     /// Lines, discs and rings from lists of their own (docs/PICTURE-PROTOCOL.md, A.9).
     Drawing,
+    /// A line of text at a place finer than the cells (A.10).
+    Text,
 }
 
 /// From where a drawing is seen, as its record says it: where its point (0, 0) lies in cells
-/// right of and below the area's first corner, and the zoom.
+/// right of and below the area's first corner, and the zoom. Of a free text, which has no zoom,
+/// where its anchor and its upper edge lie.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Seen {
     pub x: f32,
@@ -85,8 +89,11 @@ impl Cut {
     }
 }
 
-/// The kind of a drawing's record.
+/// The kinds of the records that have a layout of their own.
 const DRAWING: u32 = 6;
+const TEXT: u32 = 7;
+/// Of a free text: it is bold.
+const BOLD: u32 = 4;
 
 const STRIP: u32 = 1 << 4;
 const GRADIENT: u32 = 1 << 5;
@@ -110,6 +117,7 @@ pub struct Shape {
     pub seen: Seen,
     /// A drawing's points and marks, by their versions.
     pub lists: [u32; 2],
+    pub text: FreeText,
     pub fill: Color,
     pub fill_alpha: u8,
     /// With this, the fill goes from `fill` at the top to it at the bottom.
@@ -162,9 +170,9 @@ impl Shape {
 
     /// Whether it lies between the cells and what is under it: a ground, or what stands for
     /// cells. A line or a mark on a shape stands for none, or only for half blocks: the cells
-    /// are still the shape's.
+    /// are still the shape's. A free text lies on a ground and is none.
     pub(crate) fn covers(&self) -> bool {
-        self.kind == Kind::Ground || self.stands.is_some()
+        self.kind == Kind::Ground || self.stands.is_some() && self.kind != Kind::Text
     }
 }
 
@@ -180,6 +188,7 @@ impl Default for Shape {
             ends: [0; 4],
             seen: Seen::default(),
             lists: [0; 2],
+            text: FreeText::default(),
             fill: Color::DEFAULT,
             fill_alpha: 255,
             fill_to: None,
@@ -256,6 +265,25 @@ impl Shape {
         [place[0], place[1], DRAWING, x, y, zoom, tint, 0, amount, key]
     }
 
+    /// A free text's record, but for its place in the store; of one that stays in its cells
+    /// alone, a record of no kind.
+    fn written(&self) -> [u32; WORDS] {
+        let FreeText { anchor, bold, plain, .. } = self.text;
+        if plain {
+            return [0; WORDS];
+        }
+        let place = Self { kind: Kind::Ground, ..*self }.words();
+        let anchor = match anchor {
+            Anchor::Start => 0,
+            Anchor::Middle => 1,
+            Anchor::End => 2,
+        };
+        let look = TEXT | (anchor | (u32::from(bold) * BOLD)) << 8;
+        let [x, y, _] = self.seen.bits();
+        let (ink, alpha) = (self.fill.raw() as u32, u32::from(self.fill_alpha) << 16);
+        [place[0], place[1], look, x, y, 0, ink, 0, alpha, 0]
+    }
+
     /// The record as it lies in memory.
     pub fn words(&self) -> [u32; WORDS] {
         let short = |n: i32| n.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as u16;
@@ -269,6 +297,7 @@ impl Shape {
             Kind::Ground => 4,
             Kind::Stroke => 5,
             Kind::Drawing => return self.drawn(),
+            Kind::Text => return self.written(),
         };
         let mut flags = self.cut.bits();
         if self.strip {
@@ -305,6 +334,13 @@ impl Shape {
             u32::from(self.text_too) | u32::from(self.key) << 16,
         ]
     }
+}
+
+/// What the shapes of a screen name and don't have themselves.
+#[derive(Default)]
+pub(crate) struct Named {
+    pub drawings: Drawings,
+    pub texts: FreeTexts,
 }
 
 #[cfg(test)]

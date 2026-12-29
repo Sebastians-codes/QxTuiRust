@@ -12,7 +12,7 @@ use super::orders::Rng;
 use super::*;
 use crate::anim::Clock;
 use crate::core::{ContextMenu, MenuItem};
-use crate::render::{Caret, CaretShape, GROUND, Kind, Style, TextStyle};
+use crate::render::{Anchor, Caret, CaretShape, GROUND, Kind, Style, TextStyle};
 use crate::terminal::MouseKind;
 use crate::terminal::pictures::tests::far::{Cards, Far, Fault, Manner, Zemes};
 use crate::terminal::pictures::tests::glass::Counts;
@@ -967,4 +967,160 @@ fn a_terminal_that_draws_shapes_and_no_drawings_gets_braille() {
     assert!(play.ui.screen().shapes().iter().all(|shape| shape.kind != Kind::Drawing));
     assert!(dots(&play) > 10);
     assert!(play.far.shows_cells() && play.far.drawn().is_empty());
+}
+
+/// A name at a place of its own beside a few rows of others, over a terminal that draws it.
+struct Labels {
+    names: Vec<([f32; 2], String)>,
+    anchor: Anchor,
+}
+
+impl Styled for Labels {}
+
+impl<A: App> Widget<A> for Labels {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
+        canvas.fill(Color::DEFAULT);
+        for (at, name) in &self.names {
+            canvas.free_text(*at, name, TextStyle::default(), self.anchor);
+        }
+    }
+}
+
+/// An app at rest that shows the names over a terminal that draws free texts.
+fn labelled(names: &[([f32; 2], &str)]) -> (Play, Id<Labels>) {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_texts();
+    let root = play.ui.root(Container::column());
+    let names = names.iter().map(|&(at, name)| (at, name.to_string())).collect();
+    let labels = Labels { names, anchor: Anchor::Middle };
+    let labels = play.ui.add(root, labels.grow(1.0));
+    play.shares = true;
+    play.rest().unwrap();
+    (play, labels)
+}
+
+/// The places and texts of what the terminal draws, counted from the screen's first cell.
+fn placed(play: &Play) -> Vec<([f32; 2], String)> {
+    let texts = play.far.placed().into_iter().map(|placed| {
+        let [x, y] = [placed.record[0] as i16, (placed.record[0] >> 16) as i16].map(f32::from);
+        let [right, down] = [placed.record[3], placed.record[4]].map(f32::from_bits);
+        ([x + right, y + down], placed.text)
+    });
+    texts.collect()
+}
+
+#[test]
+fn free_texts_come_to_the_terminal_where_the_app_has_them_in_every_frame() {
+    let (mut play, labels) = labelled(&[]);
+    let mut rng = Rng(11);
+    let words = ["one", "two words", "界 wide", "é", "a longer name than most"];
+    let mut most = 0;
+    for _ in 0..200 {
+        let shown = play.ui.get_mut(labels).unwrap();
+        let mut quarters = |most: u64| rng.below(most * 4) as f32 / 4.0;
+        // one to a row, so that none covers another
+        let at = |quarters: &mut dyn FnMut(u64) -> f32, row: usize| {
+            [quarters(24), row as f32 * 2.0 + quarters(1)]
+        };
+        match shown.names.len() {
+            row @ 0..4 => {
+                let name = words[quarters(5) as usize].to_string();
+                shown.names.push((at(&mut quarters, row), name));
+            }
+            _ if quarters(6) < 1.0 => shown.names.clear(),
+            many => {
+                let row = quarters(many as u64) as usize;
+                shown.names[row].0 = at(&mut quarters, row);
+            }
+        }
+        play.turn().unwrap();
+        play.rest().unwrap();
+        // two frames may differ in nothing but the place of a text
+        let want = play.ui.get(labels).unwrap().names.clone();
+        play.until(|play| play.settled() && !play.ui.unsent && placed(play) == want).unwrap();
+        most = most.max(want.len());
+    }
+    assert!(most == 4 && frames(&play) > 150, "{}", frames(&play));
+}
+
+#[test]
+fn a_moving_free_text_makes_a_frame_and_sends_its_string_once() {
+    let (mut play, labels) = labelled(&[([12.0, 2.0], "a name")]);
+    let of = |play: &Play| play.far.placed()[0].record[5];
+    let (place, mut before) = (of(&play), frames(&play));
+    for n in 0..40 {
+        // within its cells, and out of them
+        let to = [12.0 + n as f32 / 8.0, 2.25];
+        play.ui.get_mut(labels).unwrap().names[0].0 = to;
+        play.turn().unwrap();
+        play.rest().unwrap();
+        play.until(|play| placed(play) == [(to, "a name".to_string())]).unwrap();
+        assert_eq!((of(&play), frames(&play)), (place, before + 1));
+        before += 1;
+    }
+    for _ in 0..5 {
+        play.ui.invalidate(labels);
+        play.turn().unwrap();
+    }
+    play.rest().unwrap();
+    assert_eq!(frames(&play), before, "at rest nothing is sent");
+}
+
+#[test]
+fn a_store_that_is_full_leaves_a_free_text_to_its_cells_until_there_is_a_new_one() {
+    let (mut play, labels) = labelled(&[]);
+    let rings = play.far.counts().rings;
+    // the terminal's store holds 4096 bytes
+    for n in 0..60 {
+        let name = format!("{n} {}", "x".repeat(200));
+        play.ui.get_mut(labels).unwrap().names = vec![([12.5, 1.5], name.clone())];
+        play.turn().unwrap();
+        play.until(|play| placed(play).iter().any(|placed| placed.1 == name)).unwrap();
+    }
+    play.rest().unwrap();
+    assert!(play.far.counts().rings > rings + 1);
+}
+
+#[test]
+fn a_free_text_is_plain_cells_at_once_when_they_go_another_way() {
+    let (mut play, _) = labelled(&[([12.25, 2.5], "a name")]);
+    let marked = |play: &Play| {
+        let screen = play.ui.screen();
+        let cells = (0..screen.height()).flat_map(|y| (0..screen.width()).map(move |x| (x, y)));
+        cells.filter(|&(x, y)| screen.mark(x, y) != 0).count()
+    };
+    let read = |play: &Play| {
+        let cells = Sight::drawn(&play.ui).cells;
+        let all: String = cells.iter().map(|cell| cell.ch).collect();
+        all.contains("a name")
+    };
+    assert!(marked(&play) > 0 && read(&play));
+    play.allow(false);
+    play.shares = false;
+    while play.ui.store.texts {
+        assert!(read(&play));
+        play.turn().unwrap();
+    }
+    // no frame between with neither
+    assert_eq!((marked(&play), read(&play)), (0, true));
+    play.rest().unwrap();
+    play.allow(true);
+    play.shares = true;
+    play.rest().unwrap();
+    assert_eq!((play.far.placed().len(), read(&play)), (1, true));
+}
+
+#[test]
+fn a_terminal_that_draws_shapes_and_no_free_texts_gets_cells_without_marks() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_shapes();
+    let root = play.ui.root(Container::column());
+    let names = vec![([12.25, 2.5], "a name".to_string())];
+    play.ui.add(root, Labels { names, anchor: Anchor::End }.grow(1.0));
+    play.shares = true;
+    play.rest().unwrap();
+    assert!(play.ui.screen().shapes().iter().all(|shape| shape.kind != Kind::Text));
+    assert!(play.far.shows_cells() && play.far.placed().is_empty());
 }

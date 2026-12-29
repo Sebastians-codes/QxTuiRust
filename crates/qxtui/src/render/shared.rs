@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use super::buffer::is_wide;
 use super::drawing::{self, MOST_DRAWINGS};
+use super::free_text::FreeTexts;
 use super::{Cell, CellBuffer, Kind, Shape, lines, shapes, width};
 use crate::Size;
 
@@ -53,37 +54,67 @@ impl Moved {
 }
 
 /// What stands where in the store of texts (A.4) that the buffers of a ring share: each address
-/// once, after a place 0 that stays empty. The program only ever adds to it.
+/// and each free text once, after a place 0 that stays empty. The program only ever adds to it.
 #[derive(Default)]
 pub struct Texts {
     places: HashMap<Arc<str>, u32>,
     /// Bytes used.
     used: usize,
-    /// An address did not fit.
+    /// One did not fit.
     full: bool,
     /// Whether all of the first frame's did; `None` before that frame is sent.
     fitted: Option<bool>,
 }
 
 impl Texts {
-    /// Where `address` lies in `store`, in units of 8 bytes, written there if it is new; 0 when
+    /// Where `text` lies in `store`, in units of 8 bytes, written there if it is new; 0 when
     /// there is no room for it.
-    fn place(&mut self, store: &mut [u8], address: &Arc<str>) -> u32 {
-        if let Some(&place) = self.places.get(address) {
+    fn place(&mut self, store: &mut [u8], text: &Arc<str>) -> u32 {
+        if let Some(&place) = self.places.get(text) {
             return place;
         }
         let at = self.used.max(8);
-        let end = at + (4 + address.len()).next_multiple_of(8);
+        let end = at + (4 + text.len()).next_multiple_of(8);
         let place = (at / 8) as u32;
         let Some(to) = store.get_mut(at..end).filter(|_| place < 1 << 21) else {
             self.full = true;
             return 0;
         };
-        to[..4].copy_from_slice(&(address.len() as u32).to_le_bytes());
-        to[4..4 + address.len()].copy_from_slice(address.as_bytes());
+        to[..4].copy_from_slice(&(text.len() as u32).to_le_bytes());
+        to[4..4 + text.len()].copy_from_slice(text.as_bytes());
         self.used = end;
-        self.places.insert(address.clone(), place);
+        self.places.insert(text.clone(), place);
         place
+    }
+
+    /// Puts the free texts among the shapes of `cells` into `store` and answers with `places`,
+    /// in their order, where each lies. One that finds no room stays in its cells alone.
+    pub(crate) fn place_free(
+        &mut self,
+        cells: &mut CellBuffer,
+        texts: &FreeTexts,
+        store: &mut [u8],
+        places: &mut Vec<u32>,
+    ) {
+        places.clear();
+        let mut lost = false;
+        for at in 0..cells.shapes().len() {
+            let shape = cells.shapes()[at];
+            if shape.kind != Kind::Text || shape.text.plain {
+                continue;
+            }
+            match texts.get(shape.text.id).map_or(0, |text| self.place(store, text)) {
+                0 => {
+                    cells.shapes_mut()[at].text.plain = true;
+                    (shape.area.y..shape.area.bottom()).for_each(|y| cells.mark_row(y));
+                    lost = true;
+                }
+                place => places.push(place),
+            }
+        }
+        if lost {
+            cells.mark_shapes();
+        }
     }
 
     /// A frame went to the terminal. Whether a new store is to be asked for: this one has no
@@ -179,8 +210,9 @@ impl Sheet {
     }
 
     /// Writes the list, or as much of it as there is room for: their count, a number of no
-    /// meaning, and the records.
-    pub fn put_shapes(&self, list: &[Shape], to: &mut [u32]) {
+    /// meaning, and the records. `texts` are the places in the store of the free texts that are
+    /// drawn, in their order.
+    pub fn put_shapes(&self, list: &[Shape], texts: &[u32], to: &mut [u32]) {
         if !self.has_shapes() {
             return;
         }
@@ -189,8 +221,12 @@ impl Sheet {
         (area[0], area[1]) = (count as u32, 0);
         let (records, _) = area[2..].as_chunks_mut::<{ shapes::WORDS }>();
         let mut drawings = 0;
+        let mut texts = texts.iter();
         for (record, shape) in records.iter_mut().zip(list) {
             *record = shape.words();
+            if shape.kind == Kind::Text && !shape.text.plain {
+                record[5] = texts.next().copied().unwrap_or(0);
+            }
             if shape.kind == Kind::Drawing {
                 // each has the header of its place among them, and one too many is no shape
                 match drawings {

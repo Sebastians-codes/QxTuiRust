@@ -1,7 +1,7 @@
 use super::*;
 use crate::core::theme::RowMark;
 use crate::render::drawing::{Mark, Measure};
-use crate::render::{CHARACTER, GROUND};
+use crate::render::{Anchor, CHARACTER, GROUND};
 
 /// Paints on a canvas that fills a buffer of `w` by `h`.
 fn painted(w: i32, h: i32, paint: impl FnOnce(&mut Canvas<'_>)) -> CellBuffer {
@@ -938,4 +938,138 @@ fn a_count_takes_its_row_s_hue_and_keeps_off_the_row_s_edge() {
         assert_eq!(pill.inset[2], 2 * pill.inset[1]);
         assert_eq!(pill.radius, theme.shapes.control_radius);
     }
+}
+
+/// What `paint` leaves in the cells and among the shapes of a page of one ground, at a widget
+/// that lies partly off the screen; `texts`: the terminal draws free texts.
+fn labelled(texts: bool, paint: impl FnOnce(&mut Canvas<'_>)) -> (CellBuffer, Vec<Shape>) {
+    let (theme, mut kept) = (Theme::very_vague(), FreeTexts::default());
+    let mut b = CellBuffer::new(12, 4);
+    let all = Rect::new(0, 0, 12, 4);
+    b.fill_rect(all, Cell::new(' ', Color::DEFAULT, LABELLED));
+    let (mut list, mut hint) = (Vec::new(), None);
+    let widget = Rect::new(-2, -1, 13, 4);
+    let mut c = Canvas::new(&mut b, widget, widget.intersect(all), &theme, &mut hint);
+    let under = Under { theme: LABELLED, ..Under::default() };
+    c = c.with_shapes(&mut list, None, under, None);
+    paint(&mut if texts { c.with_texts(&mut kept) } else { c });
+    (b, list)
+}
+
+const LABELLED: Color = Color::rgb(4, 5, 6);
+const LABEL: TextStyle = TextStyle { fg: Color::rgb(200, 210, 220), bg: LABELLED, bold: false };
+
+#[test]
+fn a_free_text_is_written_into_the_nearest_cells_on_every_terminal() {
+    // the widget's cell (2, 1) is the screen's first
+    let places = [
+        ([4.0, 2.0], Anchor::Start, Rect::new(4, 2, 4, 1)),
+        ([4.49, 1.51], Anchor::Start, Rect::new(4, 2, 4, 1)),
+        ([4.5, 2.49], Anchor::Start, Rect::new(5, 2, 4, 1)),
+        ([6.2, 2.0], Anchor::Middle, Rect::new(4, 2, 4, 1)),
+        ([8.6, 2.0], Anchor::End, Rect::new(5, 2, 4, 1)),
+        ([0.4, 2.0], Anchor::Start, Rect::new(0, 2, 4, 1)),
+        ([11.7, 2.0], Anchor::Start, Rect::new(12, 2, 4, 1)),
+        ([-9.0, 90.0], Anchor::Start, Rect::new(-9, 90, 4, 1)),
+    ];
+    for (at, anchor, cells) in places {
+        let mut answers = [Rect::default(); 2];
+        let [plain, drawn] = [false, true].map(|texts| {
+            labelled(texts, |c| {
+                answers[usize::from(texts)] = c.free_text(at, "na界", LABEL, anchor);
+            })
+        });
+        assert_eq!(answers, [cells; 2], "{at:?} {anchor:?}");
+        assert_eq!(plain.0.cells(), drawn.0.cells(), "{at:?} {anchor:?}");
+        let (written, _) = labelled(false, |c| _ = c.text(cells.x, cells.y, "na界", LABEL));
+        assert_eq!(plain.0.cells(), written.cells(), "{at:?} {anchor:?}");
+        assert!(plain.1.is_empty());
+    }
+    for at in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let (b, list) = labelled(true, |c| {
+            assert_eq!(c.free_text([at, 1.0], "name", LABEL, Anchor::Start), Rect::default());
+            assert_eq!(c.free_text([1.0, at], "name", LABEL, Anchor::Start), Rect::default());
+            c.free_text([f32::MAX, f32::MIN], "name", LABEL, Anchor::Middle);
+        });
+        assert!(list.is_empty() && b.cells().iter().all(|cell| cell.ch() == ' '));
+    }
+}
+
+#[test]
+fn a_free_text_is_a_shape_that_keeps_its_place_when_it_is_cut() {
+    let bold = TextStyle { bold: true, ..LABEL };
+    let (_, list) = labelled(true, |c| {
+        c.free_text([6.75, 1.25], "name", bold, Anchor::Middle);
+        c.free_text([2.5, 1.0], "name", LABEL, Anchor::End);
+        c.free_text([10.0, 3.5], "name", LABEL, Anchor::Start);
+    });
+    let [whole, left, corner] = list[..] else { panic!("{list:?}") };
+    assert_eq!((whole.kind, whole.area), (Kind::Text, Rect::new(2, 0, 5, 2)));
+    assert_eq!((whole.seen.x, whole.seen.y), (2.75, 0.25));
+    assert_eq!((whole.fill, whole.fill_alpha, whole.stands), (bold.fg, 255, Some(LABELLED)));
+    assert_eq!((whole.text.anchor, whole.text.bold), (Anchor::Middle, true));
+    assert_eq!(whole.text.cells, Rect::new(3, 0, 4, 1));
+    // it ends half a column into the screen
+    assert_eq!((left.area, left.seen.x), (Rect::new(0, 0, 1, 1), 0.5));
+    assert_eq!(left.text.cells, Rect::new(-3, 0, 4, 1));
+    // the widget ends before the screen does
+    assert_eq!((corner.area, corner.seen.y), (Rect::new(8, 2, 3, 1), 0.5));
+    assert_eq!(corner.text.id, left.text.id);
+}
+
+#[test]
+fn a_free_text_has_the_ground_it_is_written_on_laid_under_it() {
+    let card = Color::rgb(60, 60, 74);
+    let on = TextStyle { bg: card, ..LABEL };
+    let grounds = |list: &[Shape]| -> Vec<_> {
+        let grounds = list.iter().filter(|s| s.kind == Kind::Ground);
+        grounds.map(|s| (s.fill, s.area)).collect()
+    };
+    // one that nothing stands for, under two of them
+    let (_, list) = labelled(true, |c| {
+        c.fill_rect(Rect::new(2, 1, 9, 3), card);
+        c.free_text([3.5, 1.5], "name", on, Anchor::Start);
+        c.free_text([3.5, 1.5], "name", on, Anchor::Start);
+    });
+    assert_eq!(grounds(&list), [(card, Rect::new(1, 0, 5, 2))]);
+    assert_eq!(list.last().unwrap().kind, Kind::Text);
+    // partly on the card, partly on the page
+    let (_, list) = labelled(true, |c| {
+        c.fill_rect(Rect::new(2, 1, 4, 3), card);
+        c.free_text([4.5, 1.0], "name", on, Anchor::Start);
+    });
+    let covered = |x: i32| grounds(&list).iter().rfind(|(_, a)| a.contains(x, 0)).map(|g| g.0);
+    assert_eq!((covered(2), covered(6)), (Some(card), Some(card)));
+    // a part that stands for its ground needs none more than it has without the text
+    let [bare, own] = [false, true].map(|texts| {
+        let (_, list) = labelled(texts, |c| {
+            c.fill_rect(Rect::new(2, 1, 9, 3), card);
+            c.part(Part::Control(card), Rect::new(2, 1, 9, 3), PartState::default());
+            c.free_text([4.5, 2.5], "name", on, Anchor::Start);
+        });
+        (grounds(&list), list.iter().filter(|s| s.kind == Kind::Text).count())
+    });
+    assert_eq!((own.1, bare.1), (1, 0));
+    assert_eq!(own.0, bare.0);
+}
+
+#[test]
+fn a_part_painted_after_a_free_text_finds_the_ground_that_is_under_both() {
+    // a widget painted alone looks at what it laid before: a text says nothing of a ground
+    let theme = Theme::very_vague();
+    let mut b = CellBuffer::new(12, 2);
+    let all = Rect::new(0, 0, 12, 2);
+    b.fill_rect(all, Cell::new(' ', Color::DEFAULT, LABELLED));
+    let mut kept = FreeTexts::default();
+    let mut paint = |before: Option<&[Shape]>| {
+        let (mut list, mut hint) = (Vec::new(), None);
+        let mut c = Canvas::new(&mut b, all, all, &theme, &mut hint)
+            .with_shapes(&mut list, before, Under::default(), None)
+            .with_texts(&mut kept);
+        c.free_text([1.5, 0.5], "name", LABEL, Anchor::Start);
+        c.part(Part::Button { ground: LABELLED, main: false }, all, PartState::default());
+        list
+    };
+    let first = paint(None);
+    assert_eq!(paint(Some(&first)), first);
 }

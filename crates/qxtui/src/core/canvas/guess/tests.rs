@@ -3,8 +3,9 @@
 
 use super::*;
 use crate::core::canvas::{Canvas, Sharp};
-use crate::render::TextStyle;
 use crate::render::drawing::{Camera, Drawings, Marks, Points};
+use crate::render::free_text::FreeTexts;
+use crate::render::{Anchor, TextStyle};
 
 mod apps;
 
@@ -81,7 +82,8 @@ impl Look {
         let mut hint = None;
         let canvas = Canvas::new(&mut cells, self.rect, area, &self.theme, &mut hint);
         let sharp = Sharp { drawings: &mut Drawings::default(), row: 4.0 };
-        paint(&mut canvas.with_shapes(&mut list, None, Under::default(), Some(sharp)));
+        let canvas = canvas.with_shapes(&mut list, None, Under::default(), Some(sharp));
+        paint(&mut canvas.with_texts(&mut FreeTexts::default()));
         let selects = self.selects;
         let known = Known {
             flags: self.flags,
@@ -755,6 +757,26 @@ fn what_lies_over_a_drawing_stays() {
             c.text(7, 2, "a note", on(RAISED));
         });
         list.retain(|shape| shape.kind != Kind::Drawing);
+        list
+    };
+    assert!(!paint(false).is_empty(), "nothing there to take for something");
+    assert_eq!(paint(true), []);
+}
+
+#[test]
+fn what_a_free_text_stands_on_stays() {
+    let paint = |free: bool| {
+        let mut list = Look::new(24, 3).paint(|c| {
+            c.text(1, 0, "alpha", on(Color::DEFAULT));
+            c.text(1, 1, "inbox", on(Color::DEFAULT));
+            c.text(9, 1, "    ", on(OTHER));
+            match free {
+                true => _ = c.free_text([10.4, 1.2], "v2", on(OTHER), Anchor::Start),
+                false => _ = c.text(10, 1, "v2", on(OTHER)),
+            }
+            c.text(1, 2, "gamma", on(Color::DEFAULT));
+        });
+        list.retain(|shape| shape.kind != Kind::Text);
         list
     };
     assert!(!paint(false).is_empty(), "nothing there to take for something");
