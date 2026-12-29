@@ -76,6 +76,11 @@ impl Screen {
         self.link.0.state().cells_due()
     }
 
+    /// Whether the terminal draws shapes under what goes to it.
+    pub fn draws_shapes(&self) -> bool {
+        self.link.0.state().cells_draw_shapes()
+    }
+
     /// What the loop times its next frame by; `waits` says that it has one to make.
     pub fn pace(&self, waits: bool) -> Pace {
         // on the way back to escape codes the terminal's word is of cells nobody writes any more

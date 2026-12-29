@@ -15,7 +15,9 @@ use crate::core::pictures::{Gallery, Looks};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::core::widget::{Cx, Erased, Flags, Node, Place, View, Widget};
 use crate::layout::{Content, Layout, NodeId, Style, take_out};
-use crate::render::{Cell, CellBuffer, RenderResult, Renderer, Style as CellStyle, TextStyle};
+use crate::render::{
+    Cell, CellBuffer, RenderResult, Renderer, Shape, Style as CellStyle, TextStyle,
+};
 use crate::terminal::{KeyEvent, MouseEvent, restore};
 use crate::{Color, Rect, Size};
 
@@ -31,6 +33,7 @@ mod overlay;
 mod resize;
 mod rest;
 mod run;
+mod shapes;
 mod time;
 mod tip;
 mod told;
@@ -202,6 +205,8 @@ struct Slot<A: App> {
     painted_times: u64,
     /// Its last paint panicked.
     failed: bool,
+    /// What it laid under its cells at its last paint.
+    shapes: Vec<Shape>,
 }
 
 pub(crate) struct Store<A: App> {
@@ -227,6 +232,8 @@ pub(crate) struct Store<A: App> {
     pub(crate) overlays_at_top: bool,
     /// [`OverlaySettings::original_look`], likewise.
     pub(crate) original_look: bool,
+    /// Whether the widgets lay shapes under their cells.
+    pub(crate) shaped: bool,
 }
 
 impl<A: App> Store<A> {
@@ -348,6 +355,7 @@ pub struct Ui<A: App> {
     /// [`Ui::set_hardware_scroll`] was called: the terminal's name no longer decides it.
     hardware_scroll_set: bool,
     base: CellBuffer,
+    shapes: shapes::Gathered,
     renderer: Renderer,
     /// Counts whatever may have overwritten painted cells behind their widgets' backs.
     epoch: u64,
@@ -474,6 +482,7 @@ impl<A: App> Ui<A> {
                 pointer: None,
                 overlays_at_top: false,
                 original_look: false,
+                shaped: false,
             },
             layout: Layout::new(),
             node_slots: Vec::new(),
@@ -509,6 +518,7 @@ impl<A: App> Ui<A> {
             resized: false,
             hardware_scroll_set: false,
             base: CellBuffer::new(width, height),
+            shapes: shapes::Gathered::default(),
             renderer: Renderer::new(width, height),
             epoch: 0,
             pass: 0,
@@ -571,6 +581,7 @@ impl<A: App> Ui<A> {
                 slot.flags = LIVE | DIRTY;
                 slot.node = layout;
                 slot.resizable = Resizable::No;
+                slot.shapes.clear();
                 index
             }
             None => {
@@ -593,6 +604,7 @@ impl<A: App> Ui<A> {
                     off: false,
                     painted_times: 0,
                     failed: false,
+                    shapes: Vec::new(),
                 });
                 index
             }
@@ -1377,6 +1389,7 @@ impl<A: App> Ui<A> {
         self.tick_timers(app);
         self.drag_scroll_due(app);
         self.follow_pictures();
+        self.follow_shapes();
         self.rest_due(app);
         self.overlays.tick(self.timers.clock.now());
         if held {
@@ -1415,8 +1428,9 @@ impl<A: App> Ui<A> {
         if painted || laid_out || settled || changed {
             self.compose_layers();
         }
+        let reshaped = self.gather_shapes();
         let due = self.host.as_ref().is_some_and(|host| host.due());
-        if painted || laid_out || settled || changed || self.unsent || due {
+        if painted || laid_out || settled || changed || reshaped || self.unsent || due {
             let cells = self.overlays.composed().unwrap_or(&mut self.base);
             let sent = match &mut self.host {
                 Some(host) => host.show(&mut self.renderer, cells, out, now),
@@ -1486,6 +1500,7 @@ impl<A: App> Ui<A> {
     /// The paint order, the watchers and the dirty bits, from the tree as it now is.
     fn rebuild_order(&mut self) {
         self.tree_changed = false;
+        self.shapes.changed = true;
         self.order.clear();
         self.watchers.clear();
         self.stack.clear();
@@ -1676,8 +1691,12 @@ impl<A: App> Ui<A> {
             };
             let before = cells.set_clip(clip);
             let mut hint = None;
+            let (old, new) = ui.shapes.lend(&mut ui.store.slots[i].shapes);
             let mut canvas = Canvas::new(cells, rect, clip, &ui.store.theme, &mut hint)
                 .with_pictures(ui.gallery.brush());
+            if ui.store.shaped {
+                canvas = canvas.with_shapes(new, intact.then_some(old));
+            }
             let view =
                 View { app, store: &ui.store, slot: index, now, intact, watches: true.into() };
             canvas.overlaid = layer.is_some() && !ui.store.original_look;
@@ -1685,9 +1704,12 @@ impl<A: App> Ui<A> {
             if let Some(what) = &failed {
                 paint_error(&mut canvas, widget.name(), what);
             }
-            if let (None, Some(role)) = (layer, ui.store.ground) {
+            let ground = ui.store.ground.filter(|_| layer.is_none());
+            if let Some(role) = ground {
                 stand_on(cells, area, ui.store.theme.get(role));
             }
+            let ground = ground.map(|role| ui.store.theme.get(role));
+            ui.shapes.keep(&mut ui.store.slots[i].shapes, ground);
             cells.set_clip(before);
             // a hint names rows of the screen, which an overlay's cells are not
             if let (None, Some((rect, delta))) = (layer, hint) {

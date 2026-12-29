@@ -607,3 +607,42 @@ fn buffers_for_cells_that_never_come_are_not_waited_for() {
     play.until(|play| !play.far.shows_cells()).unwrap();
     play.rest().unwrap();
 }
+
+/// A box of the theme's control ground, two rows high.
+struct Raised;
+
+impl Styled for Raised {}
+
+impl Widget<Plain> for Raised {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, Plain>, canvas: &mut Canvas<'_>) {
+        let area = Rect::new(0, 0, 4, 2);
+        canvas.shape(Shape { area, fill_alpha: 255, ..Shape::default() });
+        canvas.text(0, 0, "ok", TextStyle::default());
+    }
+}
+
+#[test]
+fn shapes_are_laid_only_for_a_terminal_that_draws_them() {
+    for draws in [false, true] {
+        let mut play = Play::new(Zemes::Here, false);
+        if draws {
+            play.far.draws_shapes();
+        }
+        let root = play.ui.root(Container::column());
+        let raised = play.ui.add(root, Raised);
+        play.ui.style_mut(raised).unwrap().height = Some(2);
+        play.shares = true;
+        play.rest().unwrap();
+        let laid = play.ui.screen().shapes().to_vec();
+        assert_eq!(laid.len(), usize::from(draws), "{laid:?}");
+        if draws {
+            assert_eq!(laid[0].area, Rect::new(0, 0, 4, 2));
+            play.ui.allow_shapes(false);
+            play.turn().unwrap();
+            play.rest().unwrap();
+            assert!(play.ui.screen().shapes().is_empty());
+        }
+    }
+}

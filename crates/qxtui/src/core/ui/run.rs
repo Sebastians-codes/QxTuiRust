@@ -92,6 +92,10 @@ impl Host {
         }
     }
 
+    pub(super) fn draws_shapes(&self) -> bool {
+        self.screen.draws_shapes()
+    }
+
     /// Whether [`Host::show`] has something to do though nothing changed.
     pub(super) fn due(&self) -> bool {
         self.screen.due()

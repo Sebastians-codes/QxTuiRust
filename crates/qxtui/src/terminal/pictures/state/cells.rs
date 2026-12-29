@@ -139,6 +139,8 @@ pub struct Cells {
     off: bool,
     /// The terminal said hello and takes them.
     offered: bool,
+    /// The one frames go to draws shapes.
+    shapes: bool,
     over: Over,
     /// The last one asked for, on any connection.
     generation: u32,
@@ -236,6 +238,23 @@ impl State {
             self.cells.offered = true;
             self.cells_go_first(session);
         }
+    }
+
+    /// Whether the terminal frames go to draws shapes.
+    pub fn cells_shapes(&mut self, session: u32, drawn: bool) {
+        if self.is_link(session) && std::mem::replace(&mut self.cells.shapes, drawn) != drawn {
+            self.look_at_cells();
+        }
+    }
+
+    /// Whether what goes out from here on goes to a terminal that draws shapes.
+    pub fn cells_draw_shapes(&self) -> bool {
+        let cells = &self.cells;
+        cells.shapes
+            && cells.offered
+            && !cells.off
+            && !matches!(cells.refused, Refused::Always)
+            && !matches!(cells.over, Over::Lacking)
     }
 
     /// Frames go over the first connection: no other is there now.
