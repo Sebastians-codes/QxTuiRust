@@ -80,17 +80,22 @@ fn toward(from: Color, to: Color, by: f32) -> Color {
     if from.is_rgb() && to.is_rgb() { from.mix(to, by) } else { from }
 }
 
-/// `ground` taken `by` of the way to white, or to black where it is light.
-fn off(ground: Color, by: f32) -> Color {
-    let far = if ground.luma() < 128 { Color::rgb(255, 255, 255) } else { SHADE };
-    ground.mix(far, by)
+/// A box of `ground`, or with no fill on the terminal's own.
+fn filled(area: Rect, ground: Color) -> Shape {
+    let fill_alpha = if ground.is_default() { 0 } else { 255 };
+    Shape { area, fill: ground, fill_alpha, ..Shape::default() }
 }
 
-/// A box of `ground`, shaded from top to bottom, or with no fill on the terminal's own.
-fn filled(area: Rect, theme: &Theme, ground: Color) -> Shape {
-    let (fill, fill_to) = theme.shapes.shades(ground);
-    let fill_alpha = if ground.is_default() { 0 } else { 255 };
-    Shape { area, fill, fill_to, fill_alpha, ..Shape::default() }
+/// A box of `ground` that is lighter at its top, by `by` as [`Color::lifted`] counts. A light
+/// one has no room above it, so there it is the bottom that is darker.
+fn shaded(area: Rect, ground: Color, by: u8) -> Shape {
+    let other = ground.lifted(by);
+    let (fill, fill_to) = match () {
+        () if other == ground => (ground, None),
+        () if ground.luma() < 128 => (other, Some(ground)),
+        () => (ground, Some(other)),
+    };
+    Shape { fill, fill_to, ..filled(area, ground) }
 }
 
 fn lined(mut shape: Shape, color: Color, width: u8) -> Shape {
@@ -108,11 +113,11 @@ fn cast(area: Rect, radius: u8, theme: &Theme, color: Color, strength: u8) -> Sh
 }
 
 /// What a pop-up's ground is shown as, where the theme leaves panels on the terminal's own
-/// ground and the terminal has said what that looks like: off that, as the panels are and a
-/// step more, so that a near black of another hue does not lie on the page.
+/// ground and the terminal has said what that looks like: off that, as the panels are, so that
+/// a near black of another hue does not lie on the page.
 pub(crate) fn popup_ground(theme: &Theme, terminal: Color) -> Option<(Color, Color)> {
     let own = theme.panel_bg.is_default() && terminal.is_rgb();
-    own.then(|| (theme.overlay_ground(), off(terminal, 0.055)))
+    own.then(|| (theme.overlay_ground(), terminal.lifted(theme.shapes.lift.popup)))
 }
 
 /// Appends the shapes of `part` at `area`, lowest first.
@@ -125,12 +130,12 @@ pub(crate) fn shapes(
     mut push: impl FnMut(Shape),
 ) {
     let look = &theme.shapes;
+    let lift = &look.lift;
     // a theme that leaves panels on the terminal's own ground has them a little off what that
     // looks like, so that they show as panels
     let derived = theme.panel_bg.is_default() && terminal.is_rgb();
-    let panel = if derived { off(terminal, 0.035) } else { theme.panel_bg };
-    let edge =
-        look.edge.unwrap_or_else(|| if derived { off(terminal, 0.17) } else { theme.border });
+    let panel = if derived { terminal.lifted(lift.panel) } else { theme.panel_bg };
+    let edge = look.edge.unwrap_or(if derived { terminal.lifted(lift.edge) } else { theme.border });
     // what a part on the panel's ground takes its colours from
     let base = if panel.is_default() { theme.overlay_ground() } else { panel };
     let popup = popup_ground(theme, terminal);
@@ -151,7 +156,7 @@ pub(crate) fn shapes(
                 push(glow(area, radius));
             }
             let line = if line == theme.border { edge } else { line };
-            let mut card = lined(filled(area, theme, panel), line, look.line_width);
+            let mut card = lined(shaded(area, panel, look.gradient), line, look.line_width);
             (card.radius, card.inset) = (radius, [HALF; 4]);
             card.stands = Some(Color::DEFAULT);
             push(card);
@@ -161,14 +166,15 @@ pub(crate) fn shapes(
             if look.shadow_strength > 0 {
                 push(cast(area, radius, theme, Color::DEFAULT, look.shadow_strength));
             }
-            let mut boxed = lined(filled(area, theme, seen(ground)), edge, look.line_width);
+            let boxed = shaded(area, seen(ground), look.gradient);
+            let mut boxed = lined(boxed, edge, look.line_width);
             (boxed.radius, boxed.stands) = (radius, Some(ground));
             push(boxed);
         }
         Part::TitleBar(popup) => {
             let on = if popup.is_default() { panel } else { seen(popup) };
-            let ground = toward(on, theme.text, 0.08);
-            let mut band = filled(Rect::new(area.x, area.y, area.w, 1), theme, ground);
+            let row = Rect::new(area.x, area.y, area.w, 1);
+            let mut band = shaded(row, on.lifted(lift.title), look.bevel);
             // a panel's card lies half a cell in, a pop-up's box fills its cells
             (band.radius, band.inset) = match popup.is_default() {
                 true => (look.panel_radius, [HALF, 0, HALF, 0]),
@@ -182,14 +188,14 @@ pub(crate) fn shapes(
             // one painted like the panel has to stand out from it all the same
             let behind = if popped(ground) { seen(ground) } else { base };
             let own = if ground.is_default() || ground == theme.panel_bg || popped(ground) {
-                look.control.unwrap_or_else(|| toward(behind, theme.text, 0.12))
+                look.control.unwrap_or(behind.lifted(lift.control))
             } else {
                 ground
             };
             let own = match () {
                 () if state.disabled => toward(own, behind, 0.5),
                 () if state.pressed => toward(own, SHADE, 0.25),
-                () if state.hover => toward(own, theme.text, 0.08),
+                () if state.hover => own.lifted(lift.hover),
                 () => own,
             };
             if state.focus {
@@ -200,24 +206,29 @@ pub(crate) fn shapes(
                 push(cast(area, radius, theme, SHADE, look.shadow_strength));
             }
             let line = if state.focus { theme.accent } else { edge };
-            let mut body = lined(filled(area, theme, own), line, look.line_width);
-            if !raised {
-                (body.fill, body.fill_to) = (own, None);
-            }
+            let bevel = if raised { look.bevel } else { 0 };
+            let mut body = lined(shaded(area, own, bevel), line, look.line_width);
             (body.radius, body.stands) = (radius, Some(ground));
             push(body);
         }
         Part::Field(ground) => {
             let radius = look.control_radius;
-            // sunk into what it is on: darker, lightest at the bottom
-            let own = if ground.is_default() { base } else { seen(ground) };
-            let sunk = toward(own, SHADE, 0.3);
+            // sunk into what it is on: darker. One in an overlay has a lighter ground in cells,
+            // which can't show it sunk
+            let stepped = theme.field != Some(ground) && ground == theme.overlay_field();
+            let own = match () {
+                () if ground.is_default() => base,
+                () if stepped => seen(theme.overlay_ground()),
+                () => seen(ground),
+            };
+            // as deep on a light ground, it would be a dark slab with its text hard to read
+            let sink = if own.to_rgb().luma() < 128 { look.sink } else { look.sink / 4 };
+            let sunk = toward(own, SHADE, f32::from(sink) / 255.0);
             if state.focus {
                 push(glow(area, radius));
             }
             let line = if state.focus { theme.accent } else { edge };
-            let mut body = lined(filled(area, theme, sunk), line, look.line_width);
-            (body.fill, body.fill_to) = (sunk, own.is_rgb().then_some(own));
+            let mut body = lined(filled(area, sunk), line, look.line_width);
             (body.radius, body.stands) = (radius, Some(ground));
             push(body);
         }
@@ -227,17 +238,18 @@ pub(crate) fn shapes(
             let plain = plain || popped(ground);
             let base = if popped(ground) { seen(ground) } else { base };
             let fill = match () {
-                // no lighter than what is behind, so that dim text on it keeps its contrast
                 () if state.current && plain => {
-                    toward(toward(base, theme.accent, 0.1), SHADE, 0.08)
+                    toward(base, theme.accent, f32::from(look.tint) / 255.0)
                 }
-                () if plain && state.hover => toward(base, theme.text, 0.08),
+                () if plain && state.hover => base.lifted(lift.hover),
+                // the grey a row on the page's own ground is lit with, of no hue of the page's
+                () if !panel.is_default() && ground == theme.faint => base.lifted(lift.hover),
                 () => seen(ground),
             };
             if state.current {
                 push(cast(area, radius, theme, SHADE, look.shadow_strength));
             }
-            let mut body = filled(area, theme, fill);
+            let mut body = filled(area, fill);
             (body.radius, body.stands) = (radius, Some(ground));
             body.fade = look.fade;
             if state.current {
@@ -249,7 +261,7 @@ pub(crate) fn shapes(
                 // the strip that says which, in the cells' first column
                 let accent = if state.disabled { theme.dim } else { theme.accent };
                 let strip = Rect::new(area.x, area.y, 1, area.h);
-                let mut strip = filled(strip, theme, Color::DEFAULT);
+                let mut strip = filled(strip, Color::DEFAULT);
                 (strip.fill, strip.fill_alpha, strip.radius) = (accent, 255, 6);
                 strip.inset = [5, 4, 8, 4];
                 push(strip);
@@ -273,14 +285,14 @@ pub(crate) fn shapes(
         }
         Part::Thumb => {
             let color = if state.hover || state.pressed { theme.accent } else { theme.dim };
-            let mut thumb = filled(area, theme, color);
+            let mut thumb = filled(area, color);
             (thumb.radius, thumb.inset) = (look.control_radius, [4, 0, 4, 0]);
             thumb.stands = Some(Color::DEFAULT);
             push(thumb);
         }
         Part::Mark { sign, ink, ground } => mark(sign, area, ink, ground, theme, &mut push),
         Part::Badge(ground) => {
-            let mut pill = lined(filled(area, theme, seen(ground)), edge, look.line_width);
+            let mut pill = lined(filled(area, seen(ground)), edge, look.line_width);
             (pill.radius, pill.stands) = (look.control_radius, Some(ground));
             push(pill);
         }
@@ -300,7 +312,7 @@ fn grip(line: Rect, held: bool, theme: &Theme, push: &mut impl FnMut(Shape)) {
         Rect::new(line.x + (line.w - 3) / 2, line.y, 3, 1)
     };
     if held {
-        let mut pill = filled(area, theme, theme.accent);
+        let mut pill = filled(area, theme.accent);
         pill.inset = if upright { [3, 0, 3, 0] } else { [0, 5, 0, 5] };
         pill.radius = theme.shapes.control_radius;
         push(pill);
