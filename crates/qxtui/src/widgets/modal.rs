@@ -3,7 +3,7 @@
 use std::cell::Cell as Kept;
 
 use crate::core::canvas::Canvas;
-use crate::core::{App, Cx, Flags, Overlay, View, Widget};
+use crate::core::{App, Cx, Flags, Overlay, OverlayKind, View, Widget};
 use crate::render::TextStyle;
 use crate::render::text::ellipsize;
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
@@ -266,6 +266,10 @@ impl<A: App> Widget<A> for Modal<A> {
 
     fn overlay(&self) -> Overlay {
         Overlay {
+            kind: match self.backdrop {
+                Backdrop::None => OverlayKind::Window,
+                _ => OverlayKind::Modal,
+            },
             blocks_base: self.backdrop == Backdrop::Clear,
             dims: self.backdrop == Backdrop::Dim,
             outside_closes: self.outside_closes,

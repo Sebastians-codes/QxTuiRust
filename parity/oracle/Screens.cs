@@ -68,6 +68,18 @@ internal static class Screens
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_overlays")]
     private static extern ref List<Widget> Overlays(App app);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_focusBefore")]
+    private static extern ref Dictionary<Widget, Widget?> FocusBefore(App app);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_parent")]
+    private static extern ref ContextMenuPopup? ParentMenu(ContextMenuPopup menu);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_Sideways")]
+    private static extern Action<int>? Sideways(ContextMenuPopup menu);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_pressed")]
+    private static extern ref Widget? Pressed(App app);
+
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "CycleFocus")]
     private static extern void CycleFocus(App app, int dir);
 
@@ -109,7 +121,7 @@ internal static class Screens
 
         public override void OnClick(Point local)
         {
-            var menu = new ContextMenuPopup(_items(), Rect.X + local.X, Rect.Y + local.Y, "");
+            var menu = new ContextMenuPopup(_items(), Rect.X + local.X, Rect.Y + local.Y, "") { RaisesOnInteract = false };
             _menus.Add(menu);
             App?.PushOverlay(menu);
         }
@@ -144,6 +156,9 @@ internal static class Screens
         private readonly Dictionary<int, string> _labels = [];
         private readonly Dictionary<TreeNode, string> _details = [];
         private readonly HashSet<Widget> _hidden = [];
+        // the original's menus do not say what opened them: the widget the input that did was on
+        private readonly Dictionary<ContextMenuPopup, Widget?> _openedFrom = [];
+        private Widget? _inputOn;
         private readonly ManualResetEventSlim _work = new(false);
         private int _attaches;
 
@@ -168,6 +183,8 @@ internal static class Screens
             {
                 SayOwed();
                 Say($"preview {Control.Told(k)} {Held()}");
+                _inputOn = App.Focused;
+                AfterInput(ListsAlong);
                 return k.Char == 'q' || FocusedFirst(k);
             };
             App.OnKey = k =>
@@ -185,7 +202,9 @@ internal static class Screens
             {
                 SayOwed();
                 Say($"mouse preview {Control.Told(m)}");
-                return m.Button == 1;
+                _inputOn = App.WidgetAt(m.X, m.Y);
+                AfterInput(ListsAlong);
+                return Swallowed(m) || m.Button == 1;
             };
             App.CtrlWheel += turn => Say($"ctrl wheel {turn}");
             App.FocusChanged += w => Say(w is null ? "focus -" : $"focus {Id(w)}");
@@ -312,7 +331,7 @@ internal static class Screens
                     break;
                 case "collapse": _widgets[l.Int()].Collapsed = l.Bool(); break;
                 case "enable": _widgets[l.Int()].Enabled = l.Bool(); break;
-                case "resize": _desk.Terminal.Resize(l.Int(), l.Int()); break;
+                case "resize": Resize(l.Int(), l.Int()); break;
                 case "tick": _desk.Clock.Advance(TimeSpan.FromMilliseconds(l.Int())); break;
                 case "post": App.Post(new Do(l.Text())); break;
                 case "every":
@@ -673,12 +692,15 @@ internal static class Screens
                     string title = l.Text();
                     int most = l.Int();
                     bool centered = l.Bool(), selectable = l.Bool();
-                    App.PushOverlay(new ContextMenuPopup(Items(l.Text()), x, y, title)
+                    var pushed = new ContextMenuPopup(Items(l.Text()), x, y, title)
                     {
                         MaxRows = most < 0 ? null : most,
                         Centered = centered,
                         Selectable = selectable,
-                    });
+                        RaisesOnInteract = false,
+                    };
+                    App.PushOverlay(pushed);
+                    _openedFrom[pushed] = null;
                     break;
                 }
                 case "guide":
@@ -739,7 +761,7 @@ internal static class Screens
                     if (_hidden.Remove(w)) App.PushOverlay(w);
                     break;
                 }
-                case "front": App.BringToFront(_widgets[l.Int()]); break;
+                case "front": App.BringToFront(_widgets[l.Int()]); ListsAlong(); break;
                 case "overlays":
                     App.AnimateOverlays = l.Bool();
                     App.OverlayShadows = l.Bool();
@@ -825,7 +847,7 @@ internal static class Screens
                 (row, query) => Answer($"picked {id} {row} {query}"),
                 commands ? (c, row, query) => Say($"key {id} {(int)c} {row} {query}") : null,
                 search ? q => [.. Lines().Where(line => line.Contains(q, StringComparison.Ordinal))] : null,
-                creates ? name => Answer($"created {id} {name}") : null);
+                creates ? name => Answer($"created {id} {name}") : null) { RaisesOnInteract = false };
             _widgets[id] = picker;
             App.PushOverlay(picker);
         }
@@ -845,6 +867,138 @@ internal static class Screens
             _widgets[id] = prompt;
             _texts[id] = "";
             App.PushOverlay(prompt);
+        }
+
+        // as the port has it: a right click's menu goes with a screen of another size, where
+        // the pointer's cell names no place (parity/DIVERGENCES.md)
+        private void Resize(int width, int height)
+        {
+            if ((Math.Max(1, width), Math.Max(1, height)) != (_desk.Terminal.Width, _desk.Terminal.Height))
+                foreach (var menu in Overlays(App).OfType<ContextMenuPopup>().ToArray())
+                    if (menu.RaisesOnInteract && ParentMenu(menu) is null && Sideways(menu) is null)
+                        App.PopOverlay(menu);
+            _desk.Terminal.Resize(width, height);
+        }
+
+        /// <summary>Whether the button held was pressed beside a modal.</summary>
+        private bool _held;
+
+        // a drag and its release belong to a widget that captured the press, else they go by
+        // where they are
+        private bool Swallowed(MouseEvent m)
+        {
+            if (m.Kind == MouseKind.Press)
+            {
+                _held = false;
+                return (_usedUp = TooEarly(m)) || (_held = Shielded(m));
+            }
+            if (m.Kind == MouseKind.Release && _usedUp) return !(_usedUp = false);
+            if (m.Kind is MouseKind.Release or MouseKind.Motion)
+            {
+                bool held = _held;
+                if (m.Kind == MouseKind.Release) _held = false;
+                if (held) return true;
+                // a release lost ends the drag in both, and the motion that told of it is heard
+                // by nothing beside a modal
+                if (App.Drag is not null)
+                {
+                    if (m.Kind != MouseKind.Motion || m.Button != 3 || !Shielded(m)) return false;
+                    App.CancelDrag();
+                    return true;
+                }
+                if (Pressed(App) is { CapturesMouse: true }) return false;
+            }
+            return Shielded(m);
+        }
+
+        private void Uncover()
+        {
+            foreach (var widget in _covered) widget.OutsideClickCloses = true;
+            _covered.Clear();
+        }
+
+        /// <summary>The overlays a frame has shown, and whether the last press was used up.</summary>
+        private readonly HashSet<Widget> _seen = [];
+        private bool _usedUp;
+
+        /// <summary>A closed overlay is unseen again when it comes back.</summary>
+        public void ForgetClosed()
+        {
+            _seen.IntersectWith(Overlays(App));
+            HandOn();
+        }
+
+        /// <summary>Who had the keyboard when each open overlay opened, at the last look.</summary>
+        private readonly Dictionary<Widget, Widget?> _had = [];
+
+        // as the port has it: an overlay that would give the keyboard into one that has closed
+        // gives it where that one would have (parity/DIVERGENCES.md)
+        private void HandOn()
+        {
+            var had = FocusBefore(App);
+            foreach (var (gone, before) in _had)
+            {
+                if (had.ContainsKey(gone)) continue;
+                foreach (var other in had.Keys.ToArray())
+                    for (var at = had[other]; at is not null; at = at.Parent)
+                        if (at == gone)
+                        {
+                            had[other] = before;
+                            break;
+                        }
+            }
+            _had.Clear();
+            foreach (var (overlay, before) in had) _had[overlay] = before;
+        }
+
+        // as the port has it: a press that came before a pop-up was on screen chooses and
+        // closes nothing (parity/DIVERGENCES.md)
+        private bool TooEarly(MouseEvent m)
+        {
+            Uncover();
+            var open = Overlays(App);
+            for (int i = open.Count - 1; i >= 0; i--)
+            {
+                var overlay = open[i];
+                bool modal = overlay is Prompt or Modal { Backdrop: not ModalBackdrop.None };
+                if (!_seen.Contains(overlay))
+                {
+                    if (overlay is TooltipBox || overlay.GetType().Name == "SuggestionPopup") continue;
+                    if (modal || overlay.OutsideClickCloses || overlay.OwnsPoint(m.X, m.Y)) return true;
+                }
+                else if (modal || overlay.OutsideClickCloses || overlay.OwnsPoint(m.X, m.Y)) return false;
+            }
+            return false;
+        }
+
+        /// <summary>The overlays below a modal that a press beside would have closed.</summary>
+        private readonly List<Widget> _covered = [];
+
+        // as the port has it: nothing beside a prompt is pressed or hovered, and a press closes
+        // nothing under a modal (parity/DIVERGENCES.md)
+        private bool Shielded(MouseEvent m)
+        {
+            Uncover();
+            var open = Overlays(App);
+            bool under = false;
+            for (int i = open.Count - 1; i >= 0; i--)
+            {
+                var overlay = open[i];
+                if (under)
+                {
+                    if (overlay.OutsideClickCloses)
+                    {
+                        overlay.OutsideClickCloses = false;
+                        _covered.Add(overlay);
+                    }
+                }
+                else if (overlay.OwnsPoint(m.X, m.Y)) return false;
+                else if (overlay is Prompt) return true;
+                // one that closes on this press ends the walk by itself
+                else if (overlay.OutsideClickCloses && m.Kind == MouseKind.Press) return false;
+                else under = overlay is Modal { Backdrop: not ModalBackdrop.None };
+            }
+            return false;
         }
 
         private static bool Idle()
@@ -915,6 +1069,7 @@ internal static class Screens
             string title = l.Text(), items = l.Text();
             var finder = new Finder(title)
             {
+                RaisesOnInteract = false,
                 RankInPlaceLimit = limit,
                 MaxResults = most,
                 MinSearchLength = least,
@@ -1465,7 +1620,12 @@ internal static class Screens
                 if (target is not Widget && (lasts == App.OverlayEntrance && easing == Easing.OutCubic
                     || lasts == App.OverlayExit && easing == Easing.InQuad)) continue;
                 if (target is Widget widget && lasts == TimeSpan.FromMilliseconds(120)
-                    && Destroyed(widget)) continue;
+                    && (_gone.Contains(run) || Destroyed(widget))) continue;
+                if (target is Widget popup && PutAway(popup))
+                {
+                    _gone.Add(run);
+                    continue;
+                }
                 return true;
             }
             return false;
@@ -1489,6 +1649,51 @@ internal static class Screens
             return false;
         }
 
+        /// <summary>What ran on a suggestion list when it was last put away.</summary>
+        private readonly HashSet<object> _gone = [];
+
+        /// <summary>Runs <paramref name="act"/> once this frame has routed its input and before it
+        /// is painted: the original's timers are read there.</summary>
+        private void AfterInput(Action act)
+        {
+            IAnimationHandle? run = null;
+            run = App.Scheduler.Animate(0, 1, new Transition(TimeSpan.Zero), _ =>
+            {
+                act();
+                run!.Dispose();
+            });
+        }
+
+        /// <summary>The port's window takes the lists and menus opened from it along when it is
+        /// raised (parity/DIVERGENCES.md). The original leaves them under it.</summary>
+        private void ListsAlong()
+        {
+            var stack = Overlays(App);
+            foreach (var menu in stack.OfType<ContextMenuPopup>())
+                _openedFrom.TryAdd(menu, ParentMenu(menu) ?? (_inputOn is ContextMenuPopup ? null : _inputOn));
+            _inputOn = null;
+            foreach (var list in stack.ToList())
+            {
+                var around = list is ContextMenuPopup menu ? _openedFrom[menu]
+                    : list.GetType().Name == "SuggestionPopup" ? FieldOf(list) : null;
+                while (around is not null && !stack.Contains(around)) around = around.Parent;
+                if (around is not null && stack.IndexOf(list) < stack.IndexOf(around)) App.BringToFront(list);
+            }
+        }
+
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_parent")]
+        private static extern ref ContextMenuPopup? ParentMenu(ContextMenuPopup menu);
+
+        [DynamicDependency(DynamicallyAccessedMemberTypes.NonPublicFields, "QxTui.Widgets.SuggestionPopup", "QxTui")]
+        private static TextField FieldOf(Widget list) => (TextField)list.GetType()
+            .GetField("_field", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(list)!;
+
+        // the port's suggestion list closes when it has nothing to show, and its flash with it
+        private static bool PutAway(Widget widget)
+        {
+            return widget.GetType().Name == "SuggestionPopup" && !FieldOf(widget).SuggestionsVisible;
+        }
+
         private bool Destroyed(Widget widget)
         {
             if (_removed.Contains(widget)) return true;
@@ -1500,6 +1705,8 @@ internal static class Screens
         public void Frame(Reply r)
         {
             App.RunFrame();
+            _seen.Clear();
+            _seen.UnionWith(Overlays(App));
             SayOwed();
             foreach (var said in _events) Say(said);
             _events.Clear();
@@ -1540,7 +1747,7 @@ internal static class Screens
                         world = new World(l.Int(), l.Int());
                         break;
                     case "frame": world!.Frame(reply); break;
-                    default: world!.Run(l); world.SayOwed(); break;
+                    default: world!.Run(l); world.SayOwed(); world.ForgetClosed(); break;
                 }
             }
         }

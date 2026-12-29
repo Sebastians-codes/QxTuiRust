@@ -39,7 +39,7 @@ pub use drag::{Drag, DragData, DropEffect, Lift};
 pub use hosted::{AppHost, Ended, HostSender, TimerId, ViewId};
 pub(crate) use menu::BarAsk;
 pub use menu::{ContextMenu, MenuItem, MenuPicked};
-pub use overlay::{Overlay, OverlaySettings};
+pub use overlay::{Overlay, OverlayKind, OverlaySettings};
 pub use resize::Resizable;
 use time::{Due, Timer};
 pub use work::Sender;
@@ -273,6 +273,9 @@ struct Buried<A: App> {
     parent: Option<WidgetId>,
 }
 
+/// Asked of a widget the keyboard came to or left.
+pub(crate) struct FocusHeld;
+
 /// What a widget is owed as soon as the app is at hand.
 enum Task<M> {
     Mounted(WidgetId, bool),
@@ -282,6 +285,8 @@ enum Task<M> {
     /// With the widget under it that took the keyboard.
     DescendantFocused(WidgetId, WidgetId),
     FocusChanged(Option<WidgetId>),
+    /// A widget got the keyboard or lost it: it is asked [`FocusHeld`].
+    FocusHeld(WidgetId),
     DragStarted,
     DragCancel(Box<Drag>),
     /// A message for the app, from a widget that has to say it behind what is already waiting.
@@ -1175,7 +1180,11 @@ impl<A: App> Ui<A> {
 
     /// The terminal's size, which the next frame takes on. Below one cell counts as one.
     pub fn resize(&mut self, width: i32, height: i32) {
-        self.size = Size::new(width.max(1), height.max(1));
+        let size = Size::new(width.max(1), height.max(1));
+        if size != self.size {
+            self.close_pointer_menus();
+        }
+        self.size = size;
         // also for the size it has: the terminal may have lost cells on the way there
         self.resized = true;
     }
@@ -1278,6 +1287,10 @@ impl<A: App> Ui<A> {
                 self.call(id, |w, ui| w.descendant_focused(app, ui, id, focused));
             }
             Task::FocusChanged(to) => self.with_app(app, |app, ui| app.focus_changed(ui, to)),
+            // not `ask`, which would settle from inside the settling
+            Task::FocusHeld(id) => {
+                self.call(id, |w, ui| w.asked(app, ui, id, &mut FocusHeld));
+            }
             Task::DragStarted => self.resolve_drag(app),
             Task::DragCancel(drag) => self.end_drag(app, *drag, DropEffect::None),
             Task::Update(message) => {

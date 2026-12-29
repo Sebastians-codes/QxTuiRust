@@ -170,11 +170,22 @@ impl<A: App> ContextMenu<A> {
         self
     }
 
+    /// Whether it opened where the pointer was, which names no place on a screen of another
+    /// size.
+    pub(super) fn at_pointer(&self) -> bool {
+        self.of.is_some()
+    }
+
     /// For the menu a bar drops: Left and Right walk the bar, and `bar` hears of the pointer
     /// leaving.
     pub(crate) fn of_bar(mut self, bar: WidgetId) -> Self {
         self.bar = Some(bar);
         self
+    }
+
+    /// Takes the menu along as far as what it hangs from has moved.
+    pub(crate) fn move_by(&mut self, by: Point) {
+        self.at = Point::new(self.at.x.saturating_add(by.x), self.at.y.saturating_add(by.y));
     }
 
     pub fn items(&self) -> &[MenuItem<A::Msg>] {
@@ -353,7 +364,7 @@ impl<A: App> Widget<A> for ContextMenu<A> {
     type Event = ();
 
     fn overlay(&self) -> Overlay {
-        Overlay { outside_closes: true, ..Overlay::default() }
+        Overlay { kind: OverlayKind::List, ..Overlay::default() }
     }
 
     fn overlay_box(&self, cx: &View<'_, A>, screen: Rect) -> Option<Rect> {
