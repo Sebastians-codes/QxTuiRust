@@ -264,10 +264,12 @@ pub(crate) fn shapes(
             let row = Rect::new(area.x, area.y, area.w, 1);
             let mut band = shaded(row, on.lifted(lift.title), look.bevel);
             // a panel's card lies half a cell in, a pop-up's box fills its cells
+            // and either's line stays in sight round it
             (band.radius, band.inset) = match popup.is_default() {
-                true => (look.panel_radius, [HALF, 0, HALF, 0]),
-                false => (look.popup_radius, [0; 4]),
+                true => (look.panel_radius, [HALF + 2, 1, HALF + 2, 0]),
+                false => (look.popup_radius, [2, 1, 2, 0]),
             };
+            band.radius = band.radius.saturating_sub(look.line_width);
             band.cut.bottom = true;
             push(band);
         }
@@ -432,10 +434,10 @@ pub(crate) fn shapes(
             };
             // the key's front shows below its top
             let mut front = filled(area, toward(own, SHADE, 0.45));
-            (front.radius, front.inset, front.stands) = (18, [0, 4, 0, 1], Some(ground));
+            (front.radius, front.inset, front.stands) = (18, [3, 4, 3, 0], Some(ground));
             push(front);
             let mut top = lined(shaded(area, own, look.bevel), edge, look.line_width);
-            (top.radius, top.inset, top.stands) = (18, [0, 1, 0, 3], Some(ground));
+            (top.radius, top.inset, top.stands) = (18, [3, 0, 3, 2], Some(ground));
             push(top);
         }
         Part::Bar(ground) => {
@@ -486,7 +488,7 @@ pub(crate) fn shapes(
         }
         Part::Spin { turn, ink, ground } => {
             const DOTS: [[i16; 2]; 8] =
-                [[8, 5], [12, 6], [13, 8], [12, 10], [8, 11], [4, 10], [3, 8], [4, 6]];
+                [[8, 5], [12, 6], [14, 8], [12, 10], [8, 11], [4, 10], [2, 8], [4, 6]];
             for (at, [x, y]) in DOTS.into_iter().enumerate() {
                 let ends = [x, y, x, y];
                 let dot = Shape { kind: Kind::Stroke, area, ends, ..Shape::default() };
@@ -574,6 +576,8 @@ fn pressable(
     let bevel = if raised { look.bevel } else { 0 };
     let mut body = lined(shaded(area, own, bevel), line, look.line_width);
     (body.radius, body.fade) = (radius, look.fade);
+    // two side by side don't touch
+    body.inset = [2, 0, 2, 0];
     (body.stands, body.blocks) = (Some(ground), Some(ground));
     push(body);
 }

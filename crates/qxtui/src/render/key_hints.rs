@@ -259,6 +259,22 @@ mod tests {
     }
 
     #[test]
+    fn caps_are_placed_where_they_are_drawn() {
+        let cap = Color::rgb(1, 2, 3);
+        let colors = HintColors { cap_bg: cap, ..HintColors::default() };
+        for hint in ["ctrl+p", "ctrl+k ctrl+left", "g G", "space c l", "日 x", ""] {
+            let mut buf = CellBuffer::new(40, 1);
+            draw(&mut buf, Rect::new(0, 0, 40, 1), 0, 0, hint, KeyHintStyle::Caps, colors);
+            let mut placed = [false; 40];
+            places(hint, |from, columns| {
+                (from..from + columns).for_each(|x| placed[x as usize] = true);
+            });
+            let drawn: Vec<bool> = buf.cells().iter().map(|cell| cell.bg == cap).collect();
+            assert_eq!(drawn, placed, "{hint}");
+        }
+    }
+
+    #[test]
     fn a_tab_is_one_blank_of_a_hint() {
         for style in [KeyHintStyle::Text, KeyHintStyle::Caps] {
             let mut buf = CellBuffer::new(12, 1);

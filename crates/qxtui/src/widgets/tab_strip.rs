@@ -393,7 +393,7 @@ impl<A: App> Widget<A> for TabStrip {
                 } else if on || hot.is_some() {
                     dim
                 } else {
-                    theme.get(ThemeRole::Faint)
+                    canvas.raised_ink(theme.get(ThemeRole::Faint))
                 };
                 sign(canvas, Sign::Close, Rect::new(x + w - 2, 0, 2, 1), fg, bg, close_hot);
                 canvas.text(x + w - 2, 0, "× ", style(fg, bg, close_hot));

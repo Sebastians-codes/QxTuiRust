@@ -133,6 +133,15 @@ impl Default for Shape {
 }
 
 impl Shape {
+    /// Whether it is the shadow of something off the page and lies over (x, y): beside and
+    /// below its box, two columns and a row, as far as the shadow of cells reaches.
+    pub fn shades(&self, x: i32, y: i32) -> bool {
+        let area = self.area;
+        let from = if y == area.bottom() { area.x + 1 } else { area.right() };
+        let drops = self.kind == Kind::Shadow && self.fill.is_default();
+        drops && y > area.y && y <= area.bottom() && x >= from && x < area.right() + 2
+    }
+
     /// The part of it inside `clip`, with the sides cut there marked; `None` when nothing is
     /// left. Insets and the gap stay with the sides they belong to.
     pub fn clipped(mut self, clip: Rect) -> Option<Self> {

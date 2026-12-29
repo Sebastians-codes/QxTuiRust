@@ -1,7 +1,7 @@
 //! A widget's own surface, in its own coordinates.
 
 use crate::core::pictures::{Brush, PictureId};
-use crate::core::theme::{Theme, ThemeRole};
+use crate::core::theme::{RowColors, Theme, ThemeRole};
 use crate::render::frame::{self, BoxStyle};
 use crate::render::key_hints::{self, HintColors, KeyHintStyle};
 use crate::render::{Cell, CellBuffer, Kind, Shape, Style, TextStyle, text, width, wrap};
@@ -61,8 +61,29 @@ impl<'a> Canvas<'a> {
     /// The ink of text on a solid `fill`: near black, as the text look has it on any, but near
     /// white where shapes are drawn and the fill is too dark for that.
     pub fn ink_on(&self, fill: Color) -> Color {
-        let pale = self.has_shapes() && !fill.is_default() && fill.to_rgb().luma() < 128;
-        Color::palette(if pale { 231 } else { 232 })
+        ink_on(fill, self.has_shapes())
+    }
+
+    /// A quiet `ink` as text on a panel or a pop-up can have it. Where shapes are drawn those
+    /// are raised off the page, and in a dark theme that may be up to its faint colour, on
+    /// which nothing in that could be read: the dim one then.
+    pub fn raised_ink(&self, ink: Color) -> Color {
+        let theme = self.theme;
+        let Some(Laying { under, .. }) = &self.shapes else { return ink };
+        let raised = parts::popup_ground(theme, under.terminal);
+        let raised = raised.map_or(theme.overlay_ground(), |(_, shown)| shown);
+        let apart = (raised.to_rgb().luma() - ink.to_rgb().luma()).abs();
+        if apart < 12 && !ink.is_default() { theme.dim } else { ink }
+    }
+
+    /// [`Theme::row_colors`], but where shapes are drawn the current row of every list looks
+    /// the same: [`Part::Row`] tints and marks it, whatever the theme fills it with in cells.
+    pub fn row_colors(&self, current: bool, idle: Color) -> RowColors {
+        let (theme, shaped) = (self.theme, self.has_shapes());
+        match current && shaped {
+            true => RowColors { fg: theme.accent, bg: theme.panel_bg, bar: true },
+            false => theme.row_colors(current, idle),
+        }
     }
 
     /// The colour of a button's label: in the text look `usual`, which goes with the ground the
@@ -424,6 +445,12 @@ impl<'a> Canvas<'a> {
     }
 }
 
+/// [`Canvas::ink_on`], for what is painted without a canvas.
+pub(super) fn ink_on(fill: Color, shaped: bool) -> Color {
+    let pale = shaped && !fill.is_default() && fill.to_rgb().luma() < 128;
+    Color::palette(if pale { 231 } else { 232 })
+}
+
 /// What [`Canvas::hover_band`] makes of a cell's ground.
 pub(crate) fn lit(theme: &Theme, ground: Color) -> Color {
     const LIFT: f32 = 0.1;
@@ -478,10 +505,13 @@ pub(super) fn lay_grounds(
     let stood = |list: &[Shape], x: i32, y: i32, ground: Color| {
         let above = list[merge_from..].iter().rev();
         let under = above.chain(list[..merge_from].iter().rev());
-        let mut here = under.filter(|s| s.area.contains(x, y)).peekable();
+        let mut here = under.filter(|s| s.area.contains(x, y) || s.shades(x, y)).peekable();
         // this very ground may be the last thing laid there
         here.peek().is_some_and(|s| s.kind == Kind::Ground && s.fill == ground)
-            || here.find(|s| stands(s)).is_some_and(|s| s.stands == Some(ground))
+            // and a cell in a shadow is dark only because that is all it can show of it
+            || here
+                .find(|s| stands(s) || s.shades(x, y))
+                .is_some_and(|s| s.stands == Some(ground) || s.kind == Kind::Shadow)
     };
     let behind = |list: &[Shape], x: i32, y: i32| {
         // where the widget's own shape lay, the cells hold what it painted there itself: what
@@ -492,9 +522,10 @@ pub(super) fn lay_grounds(
             Some(before)
                 if !again() && before.iter().filter(holds).any(|s| s.kind != Kind::Ground) =>
             {
-                // only what lies under them all was behind: a ground higher up is on a shape
+                // only what lies under them all was behind: a ground higher up is on a shape.
+                // A sign on the theme's ground has none laid under it
                 let lowest = before.iter().find(holds).filter(|s| s.kind == Kind::Ground);
-                lowest.map_or(Color::DEFAULT, |s| s.fill)
+                lowest.map_or(grounds.theme, |s| s.fill)
             }
             _ => match buf.get(x, y) {
                 // the theme's ground goes onto the cells once the widget has painted

@@ -387,7 +387,7 @@ impl<A: App> Widget<A> for ContextMenu<A> {
     fn paint(&mut self, cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
         let theme = canvas.theme();
         let (text, faint, dim, border, panel) =
-            (theme.text, theme.faint, theme.dim, theme.border, theme.panel_bg);
+            (theme.text, canvas.raised_ink(theme.faint), theme.dim, theme.border, theme.panel_bg);
         let b = self.menu_rect(theme.key_hints, cx.rect());
         for y in b.y..b.bottom() {
             for x in b.x..b.right() {
@@ -427,8 +427,7 @@ impl<A: App> Widget<A> for ContextMenu<A> {
             // the row a submenu opened from stays lit while the submenu is open
             let open = self.child.is_some_and(|(_, at)| at == i);
             let current = self.selectable && (i == self.cursor || open) && item.enabled;
-            let mut colors =
-                cx.theme().row_colors(current, if item.enabled { text } else { faint });
+            let mut colors = canvas.row_colors(current, if item.enabled { text } else { faint });
             // the whole row is the fill, not just its label and its hint
             let fill = current && !colors.bar;
             if fill {

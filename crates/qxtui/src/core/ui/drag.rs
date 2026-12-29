@@ -3,6 +3,7 @@
 
 use super::shapes::Carried;
 use super::*;
+use crate::core::canvas::ink_on;
 use crate::render::text::ellipsize;
 use crate::render::{TextStyle, width};
 use crate::terminal::MouseEvent;
@@ -444,6 +445,7 @@ impl<A: App> Ui<A> {
         let theme = &self.store.theme;
         let screen = Rect::new(0, 0, back.width(), back.height());
         let (accent, raised) = (theme.accent, theme.panel_bg);
+        let ink = ink_on(accent, self.store.shaped);
         let more = drag.count() - 1;
         // a space, the plus, the digits and a space
         let badge_w = more.checked_ilog10().map_or(0, |log| log as i32 + 4);
@@ -496,7 +498,7 @@ impl<A: App> Ui<A> {
         {
             line.clear();
             _ = write!(line, " +{more} ");
-            let look = TextStyle { fg: Color::palette(232), bg: accent, bold: true };
+            let look = TextStyle { fg: ink, bg: accent, bold: true };
             back.write_text_clipped(screen, to.x, to.y, line, look);
             rects.push(Rect::new(to.x, to.y, badge_w, 1));
         }
@@ -517,7 +519,7 @@ impl<A: App> Ui<A> {
             let y = if body.bottom() < screen.h { body.bottom() } else { body.y - 1 };
             let room = (screen.w - width::of_text(line)).max(0);
             let x = at.x.saturating_add(1).clamp(0, room);
-            let look = TextStyle { fg: Color::palette(232), bg: accent, bold: false };
+            let look = TextStyle { fg: ink, bg: accent, bold: false };
             back.write_text_clipped(screen, x, y, line, look);
             rects.push(Rect::new(x, y, width::of_text(line), 1));
         }

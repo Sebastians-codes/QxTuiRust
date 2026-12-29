@@ -205,7 +205,7 @@ impl<A: App> Widget<A> for SuggestionPopup {
             let y = b.y + row as i32;
             let on = field.highlight() == Some(i);
             // in the graphical look as the rows of every other list
-            let colors = theme.row_colors(on, text);
+            let colors = canvas.row_colors(on, text);
             let shaped = canvas.has_shapes();
             let bg = match () {
                 () if shaped => colors.bg,
@@ -221,7 +221,7 @@ impl<A: App> Widget<A> for SuggestionPopup {
             }
             let fg = match () {
                 () if !on => text,
-                () if shaped && colors.bar => colors.fg,
+                () if shaped => colors.fg,
                 () => canvas.ink_on(bg),
             };
             let style = TextStyle { fg, bg, bold: false };

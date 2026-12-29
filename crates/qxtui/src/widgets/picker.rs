@@ -479,7 +479,7 @@ impl<A: App> Widget<A> for Picker {
             let y = first_line + (row - self.top) as i32;
             let current = row == self.cursor;
             let theme = canvas.theme();
-            let mut colors = theme.row_colors(current, theme.text);
+            let mut colors = canvas.row_colors(current, theme.text);
             if current && !colors.bar {
                 colors.fg = canvas.ink_on(colors.bg);
             }

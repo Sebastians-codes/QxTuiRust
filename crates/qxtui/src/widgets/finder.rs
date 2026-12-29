@@ -870,7 +870,7 @@ impl Finder {
         let theme = canvas.theme();
         let (bg, text, accent) = (theme.panel_bg, theme.text, theme.accent);
         let dim = canvas.color(ThemeRole::Dim);
-        let faint = canvas.color(ThemeRole::Faint);
+        let faint = canvas.raised_ink(theme.faint);
         let y0 = list.y + 2;
         let rows = usize::try_from(list.bottom() - y0).unwrap_or(0);
         if rows == 0 {
@@ -893,7 +893,7 @@ impl Finder {
         for (row, item) in self.view.iter().enumerate().skip(self.top).take(rows) {
             let current = row == self.cursor;
             let y = y0 + (row - self.top) as i32;
-            let colors = theme.row_colors(current, text);
+            let colors = canvas.row_colors(current, text);
             let row_bg = colors.bg;
             // all of them, so that the current one fades into the next; the last column is the
             // scrollbar's when there is one
@@ -1019,7 +1019,7 @@ impl Finder {
             let _ = write!(left, "{}", preview.first_line_number + i);
             let n = 20 - left.len();
             if let Ok(number) = std::str::from_utf8(&number[..n]) {
-                let ink = if is_marked { theme.title } else { theme.border };
+                let ink = if is_marked { theme.title } else { canvas.raised_ink(theme.border) };
                 canvas.text(text_x - 1 - n as i32, y, number, TextStyle { fg: ink, ..style });
             }
             let mut canvas = canvas.clipped(text_area);

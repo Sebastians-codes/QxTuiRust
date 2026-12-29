@@ -705,7 +705,9 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
         let accent = theme.get(ThemeRole::Accent);
         let panel = theme.get(ThemeRole::PanelBg);
         // a theme that leaves the background to the terminal still needs a fill for selected rows
-        let set_bg = if panel.is_default() { theme.get(ThemeRole::Faint) } else { panel };
+        // and so does the graphical look, where the panel's own shows nothing
+        let bare = panel.is_default() || canvas.has_shapes();
+        let set_bg = if bare { theme.get(ThemeRole::Faint) } else { panel };
         let cursor = self.model.cursor();
         // the depth of the outermost selected folder the row is inside, seen from above the view
         let first = usize::try_from(self.offset).unwrap_or(0);
@@ -748,11 +750,11 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             let drop_here = self.drop.as_ref() == Some(&node.key);
             let bar = bar || drop_here;
             // in the graphical look the rim says where the keyboard is, on a dark row
-            let rimmed = bar && focused && !drop_here && canvas.has_shapes();
-            let row_bg = if drop_here {
-                theme.get(ThemeRole::Title)
-            } else if rimmed {
+            let rimmed = bar && (focused || drop_here) && canvas.has_shapes();
+            let row_bg = if rimmed {
                 Color::DEFAULT
+            } else if drop_here {
+                theme.get(ThemeRole::Title)
             } else if bar {
                 bar_bg
             } else if selected {
