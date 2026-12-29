@@ -181,24 +181,25 @@ buffer and cuts it the same way. A drag's ghost likewise.
 **Clipping.** The app cuts a shape to the canvas's clip itself and says which sides were cut, so
 that no corner or border appears at a cut. No clip shape.
 
-**Scrolling.** Shapes are in screen coordinates and are not moved by a `Frame`'s moves. A shape that
-passes straight through the moved rows (both its ends outside them) looks the same after the move
-and needs nothing; one that starts, ends or has a corner inside them needs runs over its old and new
-cells.
+**Scrolling.** Shapes are in screen coordinates and are not moved by a `Frame`'s moves. The cells
+move as today; a shape that changed place is found in the list, one that didn't is drawn where it
+was.
 
-**Only what changed.** Runs stay the only damage, and MUST cover every cell where the picture
-changes, also when the cell's own bytes are the same: for a box with a fill whose fill changes, all
-its cells; for a box that is only a border, its edge cells; for a shadow, the strip it reaches. So a
-focus change on a panel copies no inside cells, and a scroll inside it stays a move. hyq's kept
-picture joins parts whose rows touch into one rect (`kept.rs`, `join`), so it redraws the panel's
-whole rect for a border change, as it does today for the border's cells; over a quarter of the window
-it draws the whole scene. In hyq the shapes of a grid are a second instance list in the kept grid
-(`Grid`), so that the scene keeps its number and only the changed parts are drawn (a new scene is
-drawn whole).
+**Only what changed.** hyq takes damage from two places. Runs say which cells changed, as today.
+Shapes are **not** damaged by runs: hyq keeps a row's old line, not reading it again, when the row's
+bytes are what they were, run or not (`zemes/board.rs`, `held_at`), so a change of a shape alone (a
+hovered scrollbar widening) would never show. hyq instead compares the new list with the last one,
+by key, and redraws the rect of every record added, removed or changed, old and new, a shadow's
+reach included. The library sends a frame when the list differs even if no cell does. So a focus
+change on a panel copies no cells. hyq's kept picture joins parts whose rows touch into one rect
+(`kept.rs`, `join`), so it redraws the panel's whole rect for a border change, as it does today for
+the border's cells; over a quarter of the window it draws the whole scene. In hyq the shapes of a
+grid are a second instance list in the kept grid (`Grid`), so that the scene keeps its number and
+only the changed parts are drawn (a new scene is drawn whole).
 
 **In the library** each buffer keeps the shapes painted into it, by widget, in lists it reuses, as
 it keeps its cells. Only when a repainted widget's list differs are the lists put together
-again and the changed rects added to the runs.
+again and written.
 
 **Speed.** Shapes off: one test of a flag in `shape`, `frame` and `fill`, nothing else. A quiet
 frame: nothing painted, no frame sent, nothing allocated, as now. A frame with shapes writes the
@@ -284,7 +285,11 @@ pointer or length from outside.
 - Another window takes over, one without shapes: it ignores the bits and the list and shows the
   TUI look at once. The app stops making shapes at that window's `Hello` and sends the screen
   whole. A window with shapes taking over gets them with the whole screen of P22.
-- What the terminal copies into its own screen at `Drop` or a crash (T34) is the cells.
+- What the terminal copies into its own screen at `Drop` or a crash (T34) is the cells **without
+  their marks**. hyq puts the decoded cells into the pane's own screen (`pane.rs`, `copy_screen`),
+  which has no list: a mark carried along would leave that ground or border unpainted for good. The
+  copy clears the marks. Test: a program with marked cells ends without a last print, and the pane
+  shows every ground and border character.
 
 ## 7. Copying, selecting, screenshots, agents
 
