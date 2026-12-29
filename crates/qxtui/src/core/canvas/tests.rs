@@ -130,6 +130,21 @@ fn without_shapes_there_are_none() {
     });
 }
 
+#[test]
+fn text_on_a_dark_fill_is_white_only_where_shapes_are_drawn() {
+    let (dark, pale) = (Color::rgb(11, 99, 206), Color::rgb(230, 190, 190));
+    let (near_black, near_white) = (Color::palette(232), Color::palette(231));
+    painted(4, 1, |c| {
+        assert_eq!([dark, pale].map(|fill| c.ink_on(fill)), [near_black; 2]);
+    });
+    let mut b = CellBuffer::new(4, 1);
+    shaped(&mut b, &Theme::very_vague(), |c| {
+        assert_eq!(c.ink_on(dark), near_white);
+        assert_eq!(c.ink_on(pale), near_black);
+        assert_eq!(c.ink_on(Color::DEFAULT), near_black);
+    });
+}
+
 /// The shapes `paint` lays on a canvas filling `b`, with the marks the finished cells get.
 fn shaped(b: &mut CellBuffer, theme: &Theme, paint: impl FnOnce(&mut Canvas<'_>)) -> Vec<Shape> {
     let all = Rect::new(0, 0, b.width(), b.height());
