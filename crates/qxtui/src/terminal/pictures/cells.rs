@@ -11,6 +11,7 @@ use crate::Size;
 use crate::render::shared::Moved;
 use crate::render::{Caret, CellBuffer, RenderResult, Shape};
 use crate::terminal::Presenter;
+use crate::terminal::pictures::memory::Mapped;
 
 /// Where a frame goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,6 +202,7 @@ impl Screen {
             return Some(RenderResult::default());
         }
         let began = monotonic();
+        let store = ring.store.as_mut().map_or(&mut [][..], Mapped::bytes_mut);
         if whole {
             // what is printed next is all of the screen: this one is not needed any more
             presenter.cancel_pending();
@@ -216,7 +218,7 @@ impl Screen {
         let stale = &mut self.stale[buffer];
         for (y, stale) in stale.iter_mut().enumerate() {
             if std::mem::take(stale) || marked[y] {
-                ring.sheet.put_row(cells, y, new.numbers_mut());
+                ring.sheet.put_row(cells, y, new.numbers_mut(), &mut ring.texts, store);
             }
         }
         if !std::mem::replace(&mut self.shaped[buffer], true) {
@@ -230,7 +232,8 @@ impl Screen {
             return Some(RenderResult::default());
         }
         if cfg!(debug_assertions) {
-            assert!(ring.sheet.shows(new.numbers_mut(), cells), "a write missed its row's mark");
+            let shows = ring.sheet.shows(new.numbers_mut(), cells, &mut ring.texts, store);
+            assert!(shows, "a write missed its row's mark");
         }
         let side = |at: i32, of: i32| at.clamp(0, of - 1) as u16;
         let cursor = caret.map(|c| (side(c.x, cells.width()), side(c.y, cells.height())));
@@ -253,6 +256,7 @@ impl Screen {
             let _ = write!(shape, "\x1b[{} q", caret.decscusr());
             presenter.submit_control(&shape);
         }
+        let screen_generation = screen.generation;
         if !self.link.0.with(|state| state.cells_written(screen)) {
             // what stands here now is not the frame last taken, and rows that look as in that
             // one lose their marks: without this they would keep the refused frame's
@@ -262,6 +266,9 @@ impl Screen {
             return None;
         }
         (self.last, self.caret) = (Some(buffer), caret);
+        if ring.texts.sent() {
+            self.link.0.with(|state| state.cells_full(screen_generation));
+        }
         for (_, stale) in self.stale.iter_mut().enumerate().filter(|&(of, _)| of != buffer) {
             stale.iter_mut().zip(marked).for_each(|(stale, &marked)| *stale |= marked);
         }

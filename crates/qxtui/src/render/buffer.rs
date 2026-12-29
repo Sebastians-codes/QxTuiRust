@@ -1,6 +1,6 @@
 //! The grid of cells widgets paint into, kept between frames.
 
-use super::lines::{self, Lines};
+use super::lines::{self, Lines, More};
 use super::renderer::PARALLEL_CELLS;
 use super::{CHARACTER, Cell, GROUND, Kind, Shape, Style, scan, width};
 use crate::{Color, Rect};
@@ -126,18 +126,18 @@ impl CellBuffer {
         Some(&mut self.cells[at])
     }
 
-    /// Row `y` of the buffer to write, the clip aside, marked as written; with it the colours
-    /// of its underlines, which count where a cell says it has one (none for most rows).
-    pub(crate) fn row_mut(&mut self, y: i32) -> (&mut [Cell], &mut [Color]) {
+    /// Row `y` of the buffer to write, the clip aside, marked as written; with it what is kept
+    /// beside its cells, which counts where a cell says so (none for most rows).
+    pub(crate) fn row_mut(&mut self, y: i32) -> (&mut [Cell], &mut [More]) {
         let Some(y) = usize::try_from(y).ok().filter(|&y| y < self.row_dirty.len()) else {
             return (&mut [], &mut []);
         };
         self.row_dirty[y] = true;
         let width = usize::try_from(self.width).unwrap_or(0);
         let row = y * width..(y + 1) * width;
-        let colors: &mut [Color] =
-            if self.lines.in_row(y) { &mut self.lines.colors[row.clone()] } else { &mut [] };
-        (&mut self.cells[row], colors)
+        let more: &mut [More] =
+            if self.lines.in_row(y) { &mut self.lines.more[row.clone()] } else { &mut [] };
+        (&mut self.cells[row], more)
     }
 
     /// The cells of rows `from..to` of the buffer to write, the clip aside; the rows are
@@ -197,12 +197,13 @@ impl CellBuffer {
         self.cells[row.clone()].copy_from_slice(&src.cells[row.clone()]);
         if src.lines.in_row(y) {
             self.lines.open(self.cells.len(), self.row_dirty.len());
-            self.lines.colors[row.clone()].copy_from_slice(&src.lines.colors[row.clone()]);
-            self.lines.marks[row.clone()].copy_from_slice(&src.lines.marks[row]);
+            self.lines.more[row.clone()].copy_from_slice(&src.lines.more[row.clone()]);
+            self.lines.adopt(&self.cells, row, &src.lines.links);
         }
         if let Some(lined) = self.lines.rows.get_mut(y) {
             *lined = src.lines.in_row(y);
         }
+        self.lines.settle(&self.cells);
     }
 
     /// Blanks the rows marked written and takes the marks away: as good as new, for a buffer
@@ -251,10 +252,9 @@ impl CellBuffer {
             if src.lines.in_row(row) {
                 self.lines.open(self.cells.len(), self.row_dirty.len());
                 self.lines.rows[row] = true;
-                self.lines.colors[at + x0..at + x1]
-                    .copy_from_slice(&src.lines.colors[from + x0..from + x1]);
-                self.lines.marks[at + x0..at + x1]
-                    .copy_from_slice(&src.lines.marks[from + x0..from + x1]);
+                self.lines.more[at + x0..at + x1]
+                    .copy_from_slice(&src.lines.more[from + x0..from + x1]);
+                self.lines.adopt(&self.cells, at + x0..at + x1, &src.lines.links);
             }
             if cuts_below_left {
                 self.blank(at + x0 - 1);
@@ -270,6 +270,7 @@ impl CellBuffer {
                 self.blank(at + x1 - 1);
             }
         }
+        self.lines.settle(&self.cells);
     }
 
     /// Moves the rows of a rect by `delta`: positive moves them up (the content scrolled
@@ -293,8 +294,7 @@ impl CellBuffer {
             self.row_dirty[to] = true;
             if self.lines.in_row(from) {
                 self.lines.rows[to] = true;
-                self.lines.colors.copy_within(start..start + len, to * width + x0);
-                self.lines.marks.copy_within(start..start + len, to * width + x0);
+                self.lines.more.copy_within(start..start + len, to * width + x0);
             }
         };
         if delta > 0 {
@@ -334,25 +334,42 @@ impl CellBuffer {
     /// (SGR 58), or with [`Color::DEFAULT`] the text's again. It goes with what is in the cells
     /// now: like a style it stays under text written later, while a fill takes it away.
     pub fn set_underline(&mut self, rect: Rect, color: Color) {
+        self.set_more(rect, !color.is_default(), |more| more.color = color);
+    }
+
+    /// Makes the cells of a rect, cut to the buffer and the clip, link to `address`: a click on
+    /// them opens it where the terminal can. An empty one takes a link away, and so does one that
+    /// is longer than 8192 bytes or has a control character in it. It goes with what is in the
+    /// cells now, as [`set_underline`](Self::set_underline) does.
+    pub fn set_link(&mut self, rect: Rect, address: &str) {
+        if self.paintable(rect).is_none() {
+            return;
+        }
+        let link = self.lines.links.number(address);
+        self.set_more(rect, link != 0, |more| more.link = link);
+        self.lines.settle(&self.cells);
+    }
+
+    /// Changes what is kept beside the cells of a rect. `adds`: there is something to keep
+    /// afterwards whatever was there before.
+    fn set_more(&mut self, rect: Rect, adds: bool, change: impl Fn(&mut More)) {
         let Some((columns, rows)) = self.paintable(rect) else { return };
-        if !color.is_default() {
+        if adds {
             self.lines.open(self.cells.len(), self.row_dirty.len());
         }
-        let open = !self.lines.rows.is_empty();
         for y in rows {
             self.row_dirty[y] = true;
+            if adds {
+                self.lines.rows[y] = true;
+            }
             let row = y * self.width as usize;
             for at in row + columns.start..row + columns.end {
-                if !open {
-                    self.cells[at].set_lined(false);
-                    continue;
-                }
-                let marks = lines::mark(&self.lines.marks, &self.cells[at], at);
-                let lined = !color.is_default() || marks != 0;
-                self.cells[at].set_lined(lined);
-                if lined {
-                    self.lines.rows[y] = true;
-                    (self.lines.colors[at], self.lines.marks[at]) = (color, marks);
+                let mut more = lines::more(&self.lines.more, &self.cells[at], at);
+                change(&mut more);
+                let kept = more != More::default();
+                self.cells[at].set_lined(kept);
+                if kept {
+                    self.lines.more[at] = more;
                 }
             }
         }
@@ -374,7 +391,7 @@ impl CellBuffer {
             }
             if self.lines.in_row(y) {
                 for at in y * width..(y + 1) * width {
-                    if lines::mark(&self.lines.marks, &self.cells[at], at) != 0 {
+                    if lines::mark(&self.lines.more, &self.cells[at], at) != 0 {
                         self.put_mark(y, at, 0);
                     }
                 }
@@ -395,7 +412,7 @@ impl CellBuffer {
         }
         for x in reach.x.max(0)..reach.right().min(self.width) {
             let at = y * self.width as usize + x as usize;
-            let kept = lines::mark(&self.lines.marks, &self.cells[at], at) & CHARACTER;
+            let kept = lines::mark(&self.lines.more, &self.cells[at], at) & CHARACTER;
             self.put_mark(y, at, GROUND | kept);
         }
     }
@@ -446,15 +463,16 @@ impl CellBuffer {
     fn put_mark(&mut self, y: usize, at: usize, marks: u8) {
         if marks != 0 {
             self.lines.open(self.cells.len(), self.row_dirty.len());
-        } else if lines::mark(&self.lines.marks, &self.cells[at], at) == 0 {
+        } else if lines::mark(&self.lines.more, &self.cells[at], at) == 0 {
             return;
         }
-        let color = lines::color(&self.lines.colors, &self.cells[at], at);
-        let lined = marks != 0 || !color.is_default();
+        let mut more = lines::more(&self.lines.more, &self.cells[at], at);
+        more.marks = marks;
+        let lined = more != More::default();
         self.cells[at].set_lined(lined);
         if lined {
             self.lines.rows[y] = true;
-            (self.lines.colors[at], self.lines.marks[at]) = (color, marks);
+            self.lines.more[at] = more;
         }
     }
 
@@ -464,7 +482,14 @@ impl CellBuffer {
             return 0;
         }
         let at = self.index(x, y);
-        lines::mark(&self.lines.marks, &self.cells[at], at)
+        lines::mark(&self.lines.more, &self.cells[at], at)
+    }
+
+    /// The address the cell at (x, y) links to: none outside the buffer.
+    pub fn link(&self, x: i32, y: i32) -> Option<&str> {
+        let at = self.in_bounds(x, y).then(|| self.index(x, y))?;
+        let link = lines::more(&self.lines.more, &self.cells[at], at).link;
+        self.lines.links.get(link).map(|link| &*link.address)
     }
 
     /// The colour of the underline at (x, y): the default where it is the text's own, and
@@ -474,7 +499,7 @@ impl CellBuffer {
             return Color::DEFAULT;
         }
         let at = self.index(x, y);
-        lines::color(&self.lines.colors, &self.cells[at], at)
+        lines::more(&self.lines.more, &self.cells[at], at).color
     }
 
     /// Writes text at (x, y), cut at the buffer's edges and the clip. Answers the cells written.
@@ -656,16 +681,14 @@ impl CellBuffer {
         if preserve {
             refit(&mut self.cells, old, (w, h), Cell::EMPTY);
             if !self.lines.rows.is_empty() {
-                refit(&mut self.lines.colors, old, (w, h), Color::DEFAULT);
-                refit(&mut self.lines.marks, old, (w, h), 0);
+                refit(&mut self.lines.more, old, (w, h), More::default());
                 self.lines.rows.resize(h, false);
             }
         } else {
             self.cells.truncate(w * h);
             blank_all(&mut self.cells);
             self.cells.resize(w * h, Cell::EMPTY);
-            self.lines.colors.clear();
-            self.lines.marks.clear();
+            self.lines.more.clear();
             self.lines.rows.clear();
         }
         self.width = width;

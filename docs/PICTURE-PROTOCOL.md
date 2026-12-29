@@ -277,7 +277,7 @@ ask again.
 | 16 | 8 | the frame last shown; 0: none |
 | 24 | 8 | when it was shown, in nanoseconds; 0: not known |
 | 32 | 4 | nanoseconds between two refreshes of the screen; 0: not known |
-| 36 | 4 | zero |
+| 36 | 4 | how long before a refresh a frame has to be there, in nanoseconds; 0: not known (T41) |
 
 **`Hidden`, 0x8007**, 16 bytes (`PACE`, or picture 0 for all): nobody sees it.
 
@@ -542,6 +542,11 @@ the part that draws (§3.1).
   sees it, also when it starts out that way. It goes on taking frames of a hidden screen and giving
   buffers back. A `Move` counts as coming into view: a new window that doesn't show the screen says
   so itself.
+- **T41.** `Next` may also say how long before the time in it the terminal takes the newest frame,
+  and so before each refresh after it: a frame that is there by then is shown at that refresh. It
+  is less than a refresh, and counted from when the terminal is called to draw, not from when it
+  did draw, which may be any time. A terminal that doesn't know says 0, as those did that came
+  before this rule. Without a time (0) it says nothing.
 - **P30.** After `Hidden` for picture 0 a program SHOULD NOT draw what only moves. What changed it
   writes at most four times a second, for a screen nobody looks at may still be read, by a search or
   another program. The last change MUST get out, also when nothing follows it, and at the next `Next`
@@ -551,6 +556,12 @@ the part that draws (§3.1).
   doesn't come would stop it. A refresh of 0 ends the one before, which may have been another
   screen's: the program keeps its own pace until it is told of one again. `Next` alone is no reason
   to draw (but for P30), nor to wake.
+- **P32.** Where the terminal says how long before a refresh it takes a frame (T41), a program MAY
+  begin its frames as late as they are still there by then, so that what the user does shows
+  sooner. How long its frames take, and the way to the terminal, are its own to allow for. Whether
+  it allowed enough shows by the frame that `Next` names. Where frames are missed however much it
+  allows, it SHOULD begin them at the refreshes for a while, as it does with 0: that leaves them
+  all the time there is.
 - **P23.** A program MUST NOT leave its connections open to the programs it starts (close-on-exec):
   the terminal would not see it end.
 
@@ -741,10 +752,9 @@ program                                     terminal
 
 ### A.8 Shapes (`SHAPES`)
 
-A shape changes how cells look, never which cells there are: the cells, runs and cursor are those
-of the same screen without shapes. The terminal paints, in this order: the screen's ground; the
-records, in their order; the grounds of the cells that are not marked and not of the default
-colour; the characters of the cells not marked for them.
+A shape changes how cells look, never which cells there are. The terminal paints, in this order:
+the screen's ground; the records, in their order; the grounds of the cells that are not marked and
+not of the default colour; the characters of the cells not marked for them.
 
 In the second plane, bit 26 says that a shape stands for the cell's ground, which is then not
 painted from the cell, and bit 27, only ever with 26, that one stands for its character too. A

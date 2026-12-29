@@ -435,6 +435,16 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Makes the `columns` cells from (x, y) on link to `address`, as
+    /// [`CellBuffer::set_link`] does.
+    pub fn link(&mut self, x: i32, y: i32, columns: i32, address: &str) {
+        let (x0, x1) = (x.max(0), self.rect.w.min(x.saturating_add(columns)));
+        if y >= 0 && y < self.rect.h && x0 < x1 {
+            let run = Rect::new(self.screen_x(x0), self.screen_y(y), x1 - x0, 1);
+            self.buf.set_link(run, address);
+        }
+    }
+
     fn screen_x(&self, x: i32) -> i32 {
         self.rect.x.saturating_add(x)
     }
@@ -500,7 +510,7 @@ pub(super) fn lay_grounds(
     grounds: Under,
 ) {
     // a line or a mark on a shape stands for no cells, those are still the shape's
-    let stands = |s: &Shape| s.kind != Kind::Ground && s.stands.or(s.blocks).is_some();
+    let stands = |s: &Shape| s.kind != Kind::Ground && s.stands.is_some();
     let stood = |list: &[Shape], x: i32, y: i32, ground: Color| {
         let above = list[merge_from..].iter().rev();
         let under = above.chain(list[..merge_from].iter().rev());

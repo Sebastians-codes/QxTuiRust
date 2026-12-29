@@ -101,7 +101,8 @@ one module (`core/canvas/parts.rs`), so an app's own widgets get the look by the
 parts: surface, pop-up, title bar, button, control, field, search, row, line, grip, scrollbar,
 sign (chevrons, check, radio, switch, close, plus, search), badge, count, chip, cap (a key), bar,
 tab, strip, disc, spin. `canvas.shape` stays for a shape of an app's own. The cells themselves stay
-exactly what the TUI would show, characters, colours and shadow included.
+exactly what the TUI would show, characters and colours included, but for a pop-up's shadow and
+what §0 lists.
 
 The shapes are plain: box, shadow, line, ground and **stroke** (two ends, a width, round ends). A
 tick or a chevron is two strokes, a grip's dot one. The terminal knows shapes only, no widgets.
@@ -189,15 +190,15 @@ record is always there, also for a pop-up that draws no frame, and hides what is
 see-through ground (`overlay = Some(Color::DEFAULT)`) it paints the pane's own ground anew, in
 place of what is below, as the cells do.
 
-**Shadows.** The library shades the cells as today (`darken`, `soft` with its `▌▀▘` in blank
-cells), so both looks have the same cells, and a copy at a takeover or crash still has a shadow. In
-the graphical look the shaded cells are bg-marked (ch too where `soft` put a half block), their
-grounds from before the shading are in the list as above, and the soft shadow shape is drawn over
-them and over lower shapes. Text under a shadow keeps its dimmer colour. A shadow reaches at most
-two columns sideways and one row down (today's reach); hyq cuts it there. On a default ground the
-graphical shadow shows where the TUI's can't. A pop-up casts it also where the theme has cell
-shadows off; a theme takes it away with a `shadow_strength` of 0. The list under a field casts none on
-the field: there the shadow is that of a smaller box, whose blur ends before it.
+**Shadows.** Where a pop-up's soft shadow is drawn, the library does not shade the cells: hyq
+would show the shaded ones in steps over it. So the two looks differ in those cells, and a copy at
+a takeover or crash has no shadow. The cells the shadow can be seen on, two columns to each side of
+the box and a row above and below (hyq cuts it there), are bg-marked and have their grounds in the
+list as above, and the shadow is drawn over them and over lower shapes. Text under it keeps its
+colour. On a default ground the graphical shadow shows where the TUI's can't. A pop-up casts it
+also where the theme has cell shadows off; a theme takes it away with a `shadow_strength` of 0,
+and then the cells are shaded as in the TUI. The list under a field casts none on the field: there the
+shadow is that of a smaller box, whose blur ends before it.
 
 **One case through.** A text field with a selection, in a modal, over a panel of ground P, the
 modal's shadow across a button (fill B) on that panel. M and F are the modal's and field's grounds, S

@@ -520,9 +520,10 @@ impl<A: App + 'static, S: 'static> AppHost<A, S> {
             limit = Some(limit.map_or(BLIND, |limit| limit.min(BLIND)));
         }
         view.paced = view.ui.frames_follow();
+        let beat = view.ui.until_beat(began);
         view.due = if !view.paced {
             limit.map(|limit| now.saturating_add(limit))
-        } else if let Some(left) = view.ui.until_beat(began) {
+        } else if let Some(left) = beat {
             Some(now.saturating_add(left))
         } else {
             Some(started.saturating_add(view.ui.frame_time()).max(now))

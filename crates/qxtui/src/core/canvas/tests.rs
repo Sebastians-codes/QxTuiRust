@@ -555,6 +555,22 @@ fn a_small_part_on_the_pages_ground_has_the_themes_laid_under_it_at_every_paint(
 }
 
 #[test]
+fn a_pop_up_over_the_mark_of_a_current_row_lays_no_ground_on_it() {
+    let theme = Theme::very_vague();
+    let page = Color::rgb(250, 250, 250);
+    let row = Rect::new(0, 0, 4, 1);
+    let mut b = CellBuffer::new(4, 1);
+    let mut list = shaped(&mut b, &theme, |c| {
+        c.fill_rect(row, page);
+        c.part(Part::Row(page), row, PartState { current: true, ..PartState::default() });
+    });
+    assert!(list.iter().any(|s| s.blocks.is_some() && s.stands.is_none()), "no mark");
+    let laid = list.len();
+    lay_grounds(&b, &mut list, None, laid, row, Under::default());
+    assert_eq!(list[laid..], []);
+}
+
+#[test]
 fn quiet_text_is_dim_where_the_raised_ground_has_come_up_to_its_colour() {
     let theme = Theme::very_vague();
     let mut b = CellBuffer::new(4, 1);
