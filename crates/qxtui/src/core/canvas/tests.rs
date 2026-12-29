@@ -389,7 +389,7 @@ fn every_state_of_a_part_has_the_same_shapes_so_that_each_can_fade_into_the_next
         Part::Tab(ground),
         Part::Line(ground, Color::DEFAULT),
         Part::Disc { ink: theme.text, ground },
-        Part::Strip { ink: theme.accent, ground, through: false },
+        Part::Strip { ink: theme.accent, ground },
         Part::Cap { ground, on: ground },
         Part::Scrollbar { ground, thumb: ground, from: 0, to: 8 },
     ];
@@ -612,7 +612,7 @@ fn a_small_part_needs_the_pages_ground_under_it_only_where_something_else_is() {
     let small = [
         Part::Spin { turn: 0, ink: theme.accent, ground },
         Part::Mark { sign: Sign::Close, ink: theme.dim, ground },
-        Part::Count(ground),
+        Part::Count { ground, tight: false, own: false },
         Part::Disc { ink: theme.text, ground },
     ];
     for part in small {
@@ -852,5 +852,46 @@ fn a_meter_of_one_colour_still_says_how_full_it_is() {
         let list = laid(part, Rect::new(0, 0, 8, 1), PartState::default(), &theme);
         let [_, track, done] = list[..] else { panic!("{list:?}") };
         assert_ne!(track.fill, done.fill);
+    }
+}
+
+#[test]
+fn a_tree_s_arrows_and_the_line_under_them_share_one_middle() {
+    let theme = Theme::very_vague();
+    let shapes = |part, area| {
+        let mut list = Vec::new();
+        let state = PartState::default();
+        parts::shapes(part, area, state, &theme, theme.panel_bg, |s| list.push(s));
+        list
+    };
+    let (ink, ground) = (theme.accent, Color::DEFAULT);
+    // in sixteenths of a cell from the row's start
+    let arrow = |open| {
+        let list = shapes(Part::Folder { open, ink, ground }, Rect::new(2, 0, 2, 1));
+        let ends = list.iter().flat_map(|s| [s.ends[0], s.ends[2]]);
+        let (low, high) = ends.fold((i16::MAX, 0), |(l, h), x| (l.min(x), h.max(x)));
+        2 * 16 + (low + high) / 2
+    };
+    let guide = shapes(Part::Guide { ink, ground }, Rect::new(0, 0, 4, 1));
+    let line = guide.iter().find(|s| s.fill_alpha > 0).expect("a line");
+    let [left, _, right, _] = line.inset.map(i32::from);
+    let middle = (line.area.x * 16 + left + line.area.right() * 16 - right) / 2;
+    assert_eq!([arrow(true), arrow(false)].map(i32::from), [middle; 2]);
+}
+
+#[test]
+fn a_count_takes_its_row_s_hue_and_keeps_off_the_row_s_edge() {
+    let theme = Theme::very_vague();
+    let pill = |current| {
+        let state = PartState { current, ..PartState::default() };
+        let part = Part::Count { ground: Color::DEFAULT, tight: false, own: false };
+        boxed(part, state, &theme, theme.panel_bg)
+    };
+    let [plain, current] = [false, true].map(pill);
+    assert_ne!(plain.fill, current.fill);
+    for pill in [plain, current] {
+        // twice as high as wide: a sixteenth down is two across
+        assert_eq!(pill.inset[2], 2 * pill.inset[1]);
+        assert_eq!(pill.radius, theme.shapes.control_radius);
     }
 }

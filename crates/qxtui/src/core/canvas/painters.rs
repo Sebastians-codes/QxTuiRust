@@ -1,7 +1,7 @@
 //! The painters of `render` on a widget's surface: the same cells as on the buffer, and where
 //! shapes are drawn the parts that go under them.
 
-use super::{Canvas, Part, PartState};
+use super::{Canvas, Part, PartState, parts};
 use crate::render::RingHistory;
 use crate::render::bar::Bar;
 use crate::render::sparkline::Sparkline;
@@ -87,7 +87,11 @@ impl Canvas<'_> {
             for (item, text) in side {
                 let wide = columns(&text);
                 if own(item.bg) {
-                    self.part(Part::Badge(item.bg), Rect::new(at, y, wide, 1), state);
+                    let part = match parts::is_count(text.chars()) {
+                        true => Part::Count { ground: item.bg, tight: false, own: true },
+                        false => Part::Badge(item.bg),
+                    };
+                    self.part(part, Rect::new(at, y, wide, 1), state);
                 }
                 at = at.saturating_add(wide);
             }

@@ -412,7 +412,7 @@ impl<A: App> Widget<A> for TabStrip {
             let bar = bar.clamp(0, columns - 1);
             let ink = theme.get(ThemeRole::Accent);
             if let Some(ground) = canvas.cell(bar, 0).map(|cell| cell.bg) {
-                let part = Part::Strip { ink, ground, through: false };
+                let part = Part::Strip { ink, ground };
                 canvas.part(part, Rect::new(bar, 0, 1, 1), PartState::default());
             }
             if let Some(cell) = canvas.cell(bar, 0) {
