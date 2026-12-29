@@ -522,6 +522,32 @@ fn a_scrollbars_thumb_lies_to_a_sixteenth_of_a_row_over_its_characters() {
 }
 
 #[test]
+fn the_strip_of_the_current_row_leaves_the_first_cell_to_the_row() {
+    let theme = Theme::very_vague();
+    let (accent, ground) = (theme.accent, theme.faint);
+    let current = PartState { current: true, ..PartState::default() };
+    for (first, mark) in [(" ", GROUND), ("▌", GROUND | CHARACTER)] {
+        let mut b = CellBuffer::new(4, 1);
+        shaped(&mut b, &theme, |c| {
+            c.part(Part::Row(ground), c.bounds(), current);
+            c.fill(ground);
+            c.text(0, 0, first, TextStyle { fg: accent, bg: ground, bold: false });
+        });
+        let marks: Vec<u8> = (0..4).map(|x| b.mark(x, 0)).collect();
+        assert_eq!(marks, [mark, GROUND, GROUND, GROUND], "{first}");
+    }
+    // nor does a badge there need a ground under it, as if the row did not have the cell
+    let list = shaped(&mut CellBuffer::new(4, 1), &theme, |c| {
+        c.fill(ground);
+        c.part(Part::Row(ground), c.bounds(), current);
+        c.part(Part::Badge(accent), Rect::new(0, 0, 2, 1), PartState::default());
+    });
+    let laid = |s: &&Shape| s.kind == Kind::Ground;
+    let row = list.iter().position(|s| s.stands == Some(ground)).expect("a row");
+    assert_eq!(list[row..].iter().find(laid), None, "{list:?}");
+}
+
+#[test]
 fn a_small_part_needs_the_pages_ground_under_it_only_where_something_else_is() {
     let theme = Theme::very_vague();
     let page = Color::rgb(250, 250, 250);

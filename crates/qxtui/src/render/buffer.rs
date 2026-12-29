@@ -455,6 +455,8 @@ impl CellBuffer {
                     GROUND | CHARACTER
                 }
                 () if shape.stands.is_some() && cell.bg == stands => GROUND,
+                // what stands for half blocks alone lies on a shape that decides for the rest
+                () if shape.stands.is_none() => continue,
                 () => 0,
             };
             self.put_mark(y, at, marks);

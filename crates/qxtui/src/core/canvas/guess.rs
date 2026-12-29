@@ -52,7 +52,7 @@ pub(crate) struct Known<'a> {
     /// What its cells of the terminal's own ground are seen as.
     pub plain: Color,
     /// What lies under all shapes.
-    pub under: Under,
+    pub(in crate::core) under: Under,
     /// The box of the overlay it is in, which has its surface already.
     pub outline: Option<Rect>,
     pub element: &'a dyn Fn(Point) -> u64,

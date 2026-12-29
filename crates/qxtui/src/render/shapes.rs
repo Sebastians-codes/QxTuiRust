@@ -118,9 +118,10 @@ impl Shape {
     }
 
     /// Whether it lies between the cells and what is under it: a ground, or what stands for
-    /// cells. A line or a mark on a shape stands for none, those are still the shape's.
+    /// cells. A line or a mark on a shape stands for none, or only for half blocks: the cells
+    /// are still the shape's.
     pub(crate) fn covers(&self) -> bool {
-        self.kind == Kind::Ground || self.stands.or(self.blocks).is_some()
+        self.kind == Kind::Ground || self.stands.is_some()
     }
 }
 
