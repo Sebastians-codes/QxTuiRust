@@ -237,7 +237,8 @@ fn a_panel_on_the_terminals_own_ground_takes_its_colours_from_what_that_looks_li
         Some("notes"),
         None,
     );
-    let [card, band] = list[..] else { panic!("{list:?}") };
+    let boxes: Vec<Shape> = list.into_iter().filter(|s| s.kind == Kind::Box).collect();
+    let [card, band] = boxes[..] else { panic!("{boxes:?}") };
     for shape in [card, band] {
         assert!(shape.fill_alpha == 255 && shape.fill.is_rgb(), "{shape:?}");
         assert!(shape.fill.luma() > terminal.luma(), "{shape:?}");
@@ -264,11 +265,11 @@ fn a_pop_up_on_the_terminals_own_ground_takes_its_hue_and_stands_for_its_cells()
     assert_eq!(boxed.stands, Some(ground));
 }
 
-/// The box a part is drawn as, the topmost of its shapes.
+/// The box a part is drawn as, the topmost of those that show.
 fn boxed(part: Part, state: PartState, theme: &Theme, terminal: Color) -> Shape {
     let mut list = Vec::new();
     parts::shapes(part, Rect::new(0, 0, 8, 1), state, theme, terminal, |s| list.push(s));
-    *list.iter().rfind(|s| s.kind == Kind::Box).unwrap()
+    *list.iter().rfind(|s| s.kind == Kind::Box && s.fill_alpha > 0).unwrap()
 }
 
 #[test]
@@ -359,4 +360,80 @@ fn a_hovered_row_takes_the_hue_of_a_themes_own_ground() {
     theme.panel_bg = Color::DEFAULT;
     let row = boxed(Part::Row(theme.faint), hover, &theme, Color::DEFAULT);
     assert_eq!(row.fill, theme.faint);
+}
+
+#[test]
+fn every_state_of_a_part_has_the_same_shapes_so_that_each_can_fade_into_the_next() {
+    let theme = Theme::very_vague();
+    let ground = Color::DEFAULT;
+    let states = [
+        PartState::default(),
+        PartState { hover: true, ..PartState::default() },
+        PartState { focus: true, ..PartState::default() },
+        PartState { pressed: true, ..PartState::default() },
+        PartState { current: true, ..PartState::default() },
+        PartState { disabled: true, ..PartState::default() },
+    ];
+    let parts = [
+        Part::Button { ground, main: false },
+        Part::Button { ground, main: true },
+        Part::Control(theme.accent),
+        Part::Field(ground),
+        Part::Row(ground),
+        Part::Trough(ground),
+        Part::Segment(ground),
+        Part::Mark { sign: Sign::Switch(false), ink: theme.text, ground },
+    ];
+    for part in parts {
+        let lists = states.map(|state| {
+            let mut list = Vec::new();
+            let area = Rect::new(0, 0, 8, 1);
+            parts::shapes(part, area, state, &theme, ground, |s| list.push((s.kind, s.area)));
+            list
+        });
+        assert!(lists.iter().all(|list| *list == lists[0]), "{part:?} {lists:?}");
+    }
+}
+
+#[test]
+fn every_button_of_a_look_is_the_same_box_whatever_its_cells_are_painted_with() {
+    let theme = Theme::very_vague();
+    let looks = [theme.faint, theme.panel_bg, theme.title].map(|ground| {
+        let part = Part::Button { ground, main: false };
+        let shape = boxed(part, PartState::default(), &theme, Color::DEFAULT);
+        (shape.fill, shape.fill_to, shape.line, shape.radius)
+    });
+    assert!(looks.iter().all(|look| *look == looks[0]), "{looks:?}");
+}
+
+#[test]
+fn a_switch_shows_one_of_its_two_knobs() {
+    let theme = Theme::very_vague();
+    for on in [false, true] {
+        let mut b = CellBuffer::new(5, 1);
+        let part = Part::Mark { sign: Sign::Switch(on), ink: theme.text, ground: Color::DEFAULT };
+        let list = shaped(&mut b, &theme, |c| c.part(part, c.bounds(), PartState::default()));
+        let [track, off, turned] = list[..] else { panic!("{list:?}") };
+        assert_eq!(track.area, Rect::new(0, 0, 5, 1));
+        assert_eq!((off.fill_alpha > 0, turned.fill_alpha > 0), (!on, on));
+        assert!(off.area.x < turned.area.x);
+    }
+}
+
+#[test]
+fn the_half_blocks_of_a_rounded_end_are_stood_for_by_the_part() {
+    let theme = Theme::very_vague();
+    let mut b = CellBuffer::new(5, 1);
+    let cap = theme.faint;
+    shaped(&mut b, &theme, |c| {
+        let part = Part::Button { ground: cap, main: false };
+        c.part(part, c.bounds(), PartState::default());
+        c.text(0, 0, "▐", TextStyle { fg: cap, ..TextStyle::default() });
+        c.text(1, 0, " a ", TextStyle { bg: cap, ..TextStyle::default() });
+        c.text(4, 0, "▌", TextStyle { fg: theme.accent, ..TextStyle::default() });
+    });
+    assert_eq!(b.mark(0, 0), GROUND | CHARACTER);
+    assert_eq!(b.mark(1, 0), GROUND);
+    // a half block of another ink says something of its own
+    assert_eq!(b.mark(4, 0), 0);
 }
