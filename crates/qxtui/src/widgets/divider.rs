@@ -1,6 +1,7 @@
 //! A line the user drags to size the widget beside it.
 
 use crate::core::canvas::Canvas;
+use crate::core::canvas::{Part, PartState};
 use crate::core::theme::ThemeRole;
 use crate::core::{App, Cx, Flags, Id, Node, Styled, Ui, View, Widget, WidgetId};
 use crate::render::TextStyle;
@@ -201,6 +202,15 @@ impl<A: App> Widget<A> for Divider {
         };
         let bg = self.background.map_or(Color::DEFAULT, |role| theme.get(role));
         let style = TextStyle { fg, bg, bold: false };
+        let held = self.drag.is_some();
+        let state = PartState {
+            hover: cx.hovered(),
+            pressed: held,
+            focus: cx.focused(),
+            ..Default::default()
+        };
+        canvas.part(Part::Line(bg, Color::DEFAULT), canvas.bounds(), state);
+        canvas.part(Part::Grip, canvas.bounds(), state);
         if self.stacked {
             for x in 0..canvas.width() {
                 canvas.text(x, 0, "─", style);

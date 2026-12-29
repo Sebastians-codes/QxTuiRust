@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::render::Cell;
+use crate::render::{Cell, Shape};
 use crate::terminal::pictures::tests::far::{Cards, Far, Fault, Manner, Zemes};
 use crate::terminal::pictures::tests::glass::Counts;
 use crate::testing::TerminalScreen;
@@ -114,6 +114,61 @@ impl Bench {
         let frame = (1..=self.drawn).rev().find(|&n| letter(n) == first && caret(n) == (x, y));
         frame.unwrap_or_else(|| panic!("{first} with the caret at {x}, {y}: nobody drew that"))
     }
+}
+
+#[test]
+fn a_shape_there_is_no_room_for_stands_for_no_cell() {
+    let mut b = Bench::new();
+    let place = b.place();
+    assert!(b.draw(place));
+    b.screen.ring.as_mut().unwrap().sheet.set_room(1);
+    let shape = |x| Shape {
+        area: Rect::new(x, 0, 2, 1),
+        stands: Some(Color::DEFAULT),
+        kind: crate::render::Kind::Line,
+        ..Shape::default()
+    };
+    b.cells.shapes_mut().extend([shape(0), shape(4)]);
+    b.cells.mark_all_dirty();
+    b.cells.mark_shapes();
+    assert_ne!(b.cells.mark(4, 0), 0);
+    let place = b.place();
+    let presenter = &b.far.presenter;
+    assert!(b.screen.share(place, &mut b.cells, b.screen.caret, None, presenter).is_some());
+    assert_eq!((b.cells.mark(0, 0) != 0, b.cells.mark(4, 0)), (true, 0));
+    let ring = b.screen.ring.as_ref().unwrap();
+    assert_eq!(ring.sheet.listed(ring.buffers[place.buffer].numbers()).0, 1);
+}
+
+#[test]
+fn shapes_alone_make_a_frame_and_every_buffer_it_goes_into_has_the_list() {
+    let mut b = Bench::new();
+    for _ in 0..3 {
+        let place = b.place();
+        assert!(b.draw(place));
+    }
+    let shape = |x| Shape { area: Rect::new(x, 0, 4, 2), key: 1, ..Shape::default() };
+    for x in [2, 3] {
+        b.cells.shapes_mut().clear();
+        b.cells.shapes_mut().push(shape(x));
+        let (place, last) = (b.place(), b.screen.frame);
+        let presenter = &b.far.presenter;
+        assert!(b.screen.share(place, &mut b.cells, b.screen.caret, None, presenter).is_some());
+        assert_eq!(b.screen.frame, last + 1, "a frame for the list alone");
+        let ring = b.screen.ring.as_ref().unwrap();
+        let (count, records) = ring.sheet.listed(ring.buffers[place.buffer].numbers());
+        assert_eq!((count, records), (1, &shape(x).words()[..]));
+    }
+    // the same list again is no frame, and the next buffer of other cells still gets it
+    let (place, last) = (b.place(), b.screen.frame);
+    let presenter = &b.far.presenter;
+    assert!(b.screen.share(place, &mut b.cells, b.screen.caret, None, presenter).is_some());
+    assert_eq!(b.screen.frame, last);
+    let place = b.place();
+    assert!(b.draw(place));
+    let ring = b.screen.ring.as_ref().unwrap();
+    assert_eq!(ring.sheet.listed(ring.buffers[place.buffer].numbers()).1, &shape(3).words()[..]);
+    assert_eq!(b.far.broken(), Vec::<String>::new());
 }
 
 #[test]

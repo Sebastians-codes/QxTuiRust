@@ -7,6 +7,7 @@
 
 mod model;
 
+use crate::core::canvas::{Part, PartState, Sign, lit};
 use std::any::Any;
 use std::hash::Hash;
 use std::time::Duration;
@@ -22,9 +23,6 @@ use crate::widgets::vscroll::{self, Grab, Scroll, Track};
 use crate::{Color, Point, Rect};
 use model::Model;
 pub use model::TreeItem;
-
-/// Dark ink on the accent and title backgrounds.
-const DARK: Color = Color::palette(232);
 
 /// How long a drag rests on a closed folder before it opens.
 const REST: Duration = Duration::from_millis(600);
@@ -72,6 +70,8 @@ pub struct TreeView<K> {
     grab: Option<Grab>,
     /// The row the last paint lit under the pointer.
     lit: Option<i32>,
+    /// The row the light was on before.
+    left: Option<i32>,
     /// The first row the last paint showed.
     painted_offset: i32,
     /// The last row's detail, kept for its room.
@@ -112,6 +112,7 @@ impl<K: Clone + Eq + Hash + 'static> TreeView<K> {
             collapse_to: None,
             grab: None,
             lit: None,
+            left: None,
             painted_offset: 0,
             detail_text: String::new(),
             show_scrollbar: true,
@@ -677,6 +678,7 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
         let total = i32::try_from(self.model.rows().len()).unwrap_or(i32::MAX);
         let content = (width - i32::from(self.show_scrollbar)).max(1);
         self.offset = self.offset.clamp(0, self.last_offset(height));
+        let scrolled = self.offset != self.painted_offset;
         canvas.scroll_hint(self.offset - self.painted_offset);
         self.painted_offset = self.offset;
         if total == 0
@@ -698,7 +700,21 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             _ => None,
         };
 
+        // the row under the pointer, softly lit
+        let lit_now = cx
+            .pointer()
+            .filter(|_| cx.hovered())
+            .and_then(|pointer| self.lit_by(cx.rect(), pointer));
+        // the row the light left stays in the list, so that a graphical look can fade it out
+        if scrolled {
+            self.left = None;
+        } else if lit_now != self.lit {
+            self.left = self.lit;
+        }
+        self.lit = lit_now;
         let shown = usize::try_from(height).unwrap_or(0);
+        // a rimmed row shows its own light: greyed cells would cover what stands for them
+        let mut band = lit_now;
         for (y, &index) in (0..).zip(self.model.rows().iter().skip(first).take(shown)) {
             let node = self.model.node(index);
             let depth = self.model.depth(index);
@@ -717,8 +733,12 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             // a drop target is as loud as the cursor's bar
             let drop_here = self.drop.as_ref() == Some(&node.key);
             let bar = bar || drop_here;
+            // in the graphical look the rim says where the keyboard is, on a dark row
+            let rimmed = bar && focused && !drop_here && canvas.has_shapes();
             let row_bg = if drop_here {
                 theme.get(ThemeRole::Title)
+            } else if rimmed {
+                Color::DEFAULT
             } else if bar {
                 bar_bg
             } else if selected {
@@ -726,6 +746,19 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             } else {
                 Color::DEFAULT
             };
+            let hover = self.lit == Some(y);
+            if hover && rimmed {
+                band = None;
+            }
+            // what the cells will have, the pointer's light included
+            let ground = if hover && !rimmed { lit(theme, row_bg) } else { row_bg };
+            // text on a solid bar is dark
+            let solid = bar && !rimmed;
+            let dark = canvas.ink_on(row_bg);
+            if current || hover || self.left == Some(y) || !row_bg.is_default() {
+                let state = PartState { hover, current: bar, focus: focused, ..Default::default() };
+                canvas.part(Part::Row(ground), Rect::new(0, y, content, 1), state);
+            }
             if !row_bg.is_default() {
                 canvas.fill_rect(Rect::new(0, y, content, 1), row_bg);
             }
@@ -743,18 +776,23 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             } else {
                 (node.glyph.as_deref().unwrap_or("·"), node.glyph_role.unwrap_or(ThemeRole::Faint))
             };
-            let fg = if bar {
-                DARK
+            let fg = if solid {
+                dark
             } else if selected && role == ThemeRole::Faint {
                 theme.get(ThemeRole::Dim)
             } else {
                 theme.get(role)
             };
+            if node.has_children() {
+                let sign = if node.expanded { Sign::ChevronDown } else { Sign::ChevronRight };
+                let part = Part::Mark { sign, ink: fg, ground };
+                canvas.part(part, Rect::new(indent, y, 1, 1), PartState::default());
+            }
             canvas.text(indent, y, glyph, TextStyle { fg, bg: row_bg, bold: false });
 
             let lifted = selected && !drop_here && dragged_from;
-            let fg = if bar {
-                DARK
+            let fg = if solid {
+                dark
             } else if lifted {
                 theme.get(ThemeRole::Dim)
             } else if selected {
@@ -776,18 +814,13 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             let style = TextStyle { fg, bg: row_bg, bold: current || selected && !lifted };
             canvas.text_fit(indent.saturating_add(2), y, room, &node.label, style);
             if detail_width > 0 {
-                let fg = if bar { DARK } else { theme.get(ThemeRole::Dim) };
+                let fg = if solid { dark } else { theme.get(ThemeRole::Dim) };
                 let style = TextStyle { fg, bg: row_bg, bold: false };
                 canvas.text(content.saturating_sub(detail_width), y, &self.detail_text, style);
             }
         }
 
-        // the row under the pointer, softly lit
-        self.lit = cx
-            .pointer()
-            .filter(|_| cx.hovered())
-            .and_then(|pointer| self.lit_by(cx.rect(), pointer));
-        if let Some(y) = self.lit {
+        if let Some(y) = band {
             canvas.hover_band(Rect::new(0, y, content, 1));
         }
 

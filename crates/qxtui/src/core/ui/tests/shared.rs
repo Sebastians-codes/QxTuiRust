@@ -11,11 +11,13 @@ use super::orders::Rng;
 use super::*;
 use crate::anim::Clock;
 use crate::core::{ContextMenu, MenuItem};
-use crate::render::{Caret, CaretShape, Style, TextStyle};
+use crate::render::{Caret, CaretShape, GROUND, Kind, Style, TextStyle};
+use crate::terminal::MouseKind;
 use crate::terminal::pictures::tests::far::{Cards, Far, Fault, Manner, Zemes};
 use crate::terminal::pictures::tests::glass::Counts;
 use crate::terminal::{HeadlessHandle, HeadlessTerminal};
 use crate::testing::ScreenCell;
+use crate::widgets::{TreeItem, TreeView};
 use crate::{Color, Point};
 
 mod steps;
@@ -606,4 +608,144 @@ fn buffers_for_cells_that_never_come_are_not_waited_for() {
     // the last cells, cut off, can look just as the new frame does
     play.until(|play| !play.far.shows_cells()).unwrap();
     play.rest().unwrap();
+}
+
+/// A box of the theme's control ground, two rows high.
+struct Raised;
+
+impl Styled for Raised {}
+
+impl Widget<Plain> for Raised {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, Plain>, canvas: &mut Canvas<'_>) {
+        let area = Rect::new(0, 0, 4, 2);
+        canvas.shape(Shape { area, fill_alpha: 255, ..Shape::default() });
+        canvas.text(0, 0, "ok", TextStyle::default());
+    }
+}
+
+#[test]
+fn shapes_are_laid_only_for_a_terminal_that_draws_them() {
+    for draws in [false, true] {
+        let mut play = Play::new(Zemes::Here, false);
+        if draws {
+            play.far.draws_shapes();
+        }
+        let root = play.ui.root(Container::column());
+        let raised = play.ui.add(root, Raised);
+        play.ui.style_mut(raised).unwrap().height = Some(2);
+        play.shares = true;
+        play.rest().unwrap();
+        let laid = play.ui.screen().shapes().to_vec();
+        assert_eq!(laid.len(), usize::from(draws), "{laid:?}");
+        if draws {
+            assert_eq!(laid[0].area, Rect::new(0, 0, 4, 2));
+            play.ui.allow_shapes(false);
+            play.turn().unwrap();
+            play.rest().unwrap();
+            assert!(play.ui.screen().shapes().is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_pop_up_lies_on_a_shadow_and_a_box_over_the_page_and_leaves_with_them() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_shapes();
+    let root = play.ui.root(Container::column());
+    let raised = play.ui.add(root, Raised);
+    play.ui.style_mut(raised).unwrap().height = Some(2);
+    play.shares = true;
+    play.rest().unwrap();
+    let items = vec![MenuItem::new("one", 1), MenuItem::new("two", 2)];
+    let menu = play.ui.open(ContextMenu::new(items, Point::new(1, 1)));
+    play.turn().unwrap();
+    play.rest().unwrap();
+    let screen = play.ui.overlays.shown().expect("composed");
+    let kinds: Vec<Kind> = screen.shapes().iter().map(|shape| shape.kind).collect();
+    // the button under it, the menu with its shadow, though the cells have none, and the
+    // menu's current row: raised, with its strip
+    let menu_shapes = [Kind::Shadow, Kind::Box, Kind::Shadow, Kind::Box, Kind::Box];
+    assert_eq!(kinds[0], Kind::Box, "{:?}", screen.shapes());
+    assert_eq!(kinds[1..], menu_shapes, "{:?}", screen.shapes());
+    let [_, shadow, boxed, ..] = screen.shapes() else { unreachable!() };
+    assert_eq!((shadow.area, boxed.radius), (boxed.area, play.ui.theme().shapes.popup_radius));
+    // the cells beside the box let the shadow show
+    let (right, under) = (boxed.area.right(), boxed.area.bottom());
+    assert_ne!(screen.mark(right, boxed.area.y + 1) & GROUND, 0);
+    assert_ne!(screen.mark(boxed.area.x + 1, under) & GROUND, 0);
+    assert_eq!(screen.mark(right + 3, boxed.area.y + 1), 0);
+    play.ui.close(menu);
+    play.turn().unwrap();
+    play.rest().unwrap();
+    assert_eq!(play.ui.screen().shapes().len(), 1);
+}
+
+/// A button as an app writes one: a ground of its own over all of it, and no part named.
+struct Plate;
+
+impl Styled for Plate {}
+
+impl Widget<Plain> for Plate {
+    type Event = ();
+
+    fn flags(&self) -> Flags {
+        Flags { focusable: true, clickable: true, ..Flags::default() }
+    }
+
+    fn paint(&mut self, _cx: &View<'_, Plain>, canvas: &mut Canvas<'_>) {
+        let bg = Color::rgb(60, 60, 70);
+        canvas.fill(bg);
+        canvas.text(1, 0, "go", TextStyle { bg, ..TextStyle::default() });
+    }
+}
+
+#[test]
+fn what_is_pressed_and_filled_with_one_ground_is_drawn_as_a_control() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_shapes();
+    let root = play.ui.root(Container::column());
+    let plate = play.ui.add(root, Plate);
+    play.ui.style_mut(plate).unwrap().height = Some(1);
+    play.shares = true;
+    play.rest().unwrap();
+    let screen = play.ui.screen();
+    let body = screen.shapes().iter().find(|s| s.stands == Some(Color::rgb(60, 60, 70)));
+    assert_eq!(body.map(|s| (s.kind, s.area.h)), Some((Kind::Box, 1)), "{:?}", screen.shapes());
+    assert_eq!((screen.mark(0, 0), screen.mark(2, 0)), (GROUND, GROUND));
+}
+
+#[test]
+fn the_row_the_pointer_leaves_stays_in_the_shapes_to_fade_out() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_shapes();
+    let root = play.ui.root(Container::column());
+    let tree = TreeItem::new("r", "r").child(TreeItem::new("a", "a"));
+    let tree = play.ui.add(root, TreeView::new(tree.child(TreeItem::new("b", "b"))).without_root());
+    play.ui.style_mut(tree).unwrap().height = Some(4);
+    play.shares = true;
+    play.rest().unwrap();
+    let mut over = |y| {
+        let event = MouseEvent {
+            x: 2,
+            y,
+            button: 3,
+            kind: MouseKind::Motion,
+            px: -1,
+            py: -1,
+            shift: false,
+            ctrl: false,
+            alt: false,
+        };
+        play.ui.dispatch_mouse(&mut Plain, &event);
+        play.turn().unwrap();
+        play.rest().unwrap();
+        // the tree's second row: its alpha and fade, if it is there
+        let row = play.ui.screen().shapes().iter().find(|s| (s.area.y, s.kind) == (1, Kind::Box));
+        row.map(|s| (s.fill_alpha, s.fade > 0))
+    };
+    assert_eq!(over(1), Some((255, true)));
+    assert_eq!(over(0), Some((0, true)));
+    assert_eq!(over(3), None, "only the row left last stays");
 }

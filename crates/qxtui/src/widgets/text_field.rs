@@ -2,6 +2,7 @@
 
 mod suggestions;
 
+use crate::core::canvas::{Part, PartState};
 pub use suggestions::Suggestion;
 use suggestions::{Ask, Suggest, SuggestionPopup};
 
@@ -19,10 +20,7 @@ use crate::render::{TextStyle, grapheme};
 use crate::terminal::keys::KeyEvent;
 use crate::terminal::{MouseEvent, MouseKind};
 use crate::widgets::line_edit::{Edit, LineEdit};
-use crate::{Color, Point, Rect, Size};
-
-/// Dark text on the accent background.
-const SELECTED_FG: Color = Color::palette(232);
+use crate::{Point, Rect, Size};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TextEvent {
@@ -327,11 +325,8 @@ impl TextField {
     fn paint_row(&mut self, canvas: &mut Canvas<'_>, y: i32, row: Range<usize>, caret: bool) {
         let bg = canvas.color(ThemeRole::Field);
         let style = TextStyle { fg: canvas.color(ThemeRole::Text), bg, ..TextStyle::default() };
-        let marked = TextStyle {
-            fg: SELECTED_FG,
-            bg: canvas.color(ThemeRole::Accent),
-            ..TextStyle::default()
-        };
+        let accent = canvas.color(ThemeRole::Accent);
+        let marked = TextStyle { fg: canvas.ink_on(accent), bg: accent, ..TextStyle::default() };
         canvas.text(1, y, shown(&self.edit, row.clone(), &mut self.masked), style);
 
         let selection = self.edit.selection();
@@ -371,7 +366,7 @@ impl TextField {
             None => " ",
         };
         if self.blink_on {
-            let style = TextStyle { fg: SELECTED_FG, bg: title, bold: true };
+            let style = TextStyle { fg: canvas.ink_on(title), bg: title, bold: true };
             canvas.text(x, y, under, style);
         } else if selection.is_none() {
             let fg = if hint.is_some() { canvas.color(ThemeRole::Dim) } else { title };
@@ -546,6 +541,8 @@ impl<A: App> Widget<A> for TextField {
         let width = inner(canvas.width());
         let height = canvas.height().max(1);
         let bg = canvas.color(ThemeRole::Field);
+        let state = PartState { focus: focused, hover: cx.hovered(), ..Default::default() };
+        canvas.part(Part::Field(bg), canvas.bounds(), state);
         canvas.fill(bg);
         let mut canvas = canvas.clipped(Rect::new(1, 0, width, height));
         if self.edit.text().is_empty()

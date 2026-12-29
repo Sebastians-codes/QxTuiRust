@@ -1,12 +1,14 @@
 //! A small notes app to try by hand what the library does so far. Everything lives in memory.
 //!
 //! `cargo run --release -p qxtui --example demo`
+//!
+//! In a terminal that draws shapes it has the graphical look; `-- --plain` keeps the text look.
 
 use std::collections::HashSet;
 use std::io;
 use std::time::Duration;
 
-use qxtui::core::canvas::Canvas;
+use qxtui::core::canvas::{Canvas, Part, PartState};
 use qxtui::core::theme::{ShadowStyle, Theme, ThemeRole};
 use qxtui::core::{
     App, ContextMenu, Cx, DragData, DropEffect, Flags, Id, MenuItem, OverlaySettings, Resizable,
@@ -671,13 +673,23 @@ impl Widget<Demo> for Button {
     fn paint(&mut self, cx: &View<'_, Demo>, canvas: &mut Canvas<'_>) {
         let theme = canvas.theme();
         let (mut fg, mut bg) = (theme.text, theme.panel_bg);
+        // dark on a lit button, also where the panel is the terminal's own ground, which as a
+        // text's colour would be the light one
+        let ink = if theme.panel_bg.is_default() { theme.overlay_ground() } else { theme.panel_bg };
         if cx.pressed() {
-            (fg, bg) = (theme.panel_bg, theme.warning);
+            (fg, bg) = (ink, theme.warning);
         } else if cx.focused() {
-            (fg, bg) = (theme.panel_bg, theme.accent);
+            (fg, bg) = (ink, theme.accent);
         } else if cx.hovered() {
-            (fg, bg) = (theme.panel_bg, theme.title);
+            (fg, bg) = (ink, theme.title);
         }
+        let state = PartState {
+            hover: cx.hovered(),
+            focus: cx.focused(),
+            pressed: cx.pressed(),
+            ..PartState::default()
+        };
+        canvas.part(Part::Control(bg), canvas.bounds(), state);
         canvas.fill(bg);
         canvas.text(1, 0, self.0, TextStyle { fg, bg, bold: true });
     }
@@ -883,6 +895,8 @@ fn build(ui: &mut Ui<Demo>) -> Demo {
 
 fn main() -> io::Result<()> {
     let mut ui = Ui::new(80, 24);
+    // the text look, to hold beside the graphical one
+    ui.allow_shapes(!std::env::args().any(|arg| arg == "--plain"));
     ui.connect(PosixTerminal::new()?)?;
     let mut app = build(&mut ui);
     ui.run(&mut app);

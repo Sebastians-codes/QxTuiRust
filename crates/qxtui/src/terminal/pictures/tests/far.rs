@@ -137,6 +137,8 @@ struct Store {
     /// Those that go onto its own screen before anything else is printed there.
     handed: Option<Sight>,
     counts: Counts,
+    /// Its Zemes says that it draws shapes.
+    shapes: bool,
     /// Rules the program broke.
     broken: Vec<String>,
 }
@@ -336,6 +338,11 @@ impl Far {
         }
     }
 
+    /// To be called before the app connects: its hello says so.
+    pub fn draws_shapes(&self) {
+        self.store().shapes = true;
+    }
+
     pub fn shows_cells(&self) -> bool {
         self.store().glass.is_some()
     }
@@ -533,7 +540,7 @@ impl Far {
 fn sequence(bytes: &[u8]) -> Option<usize> {
     assert_eq!(bytes[0], 0x1b);
     match bytes.get(1)? {
-        b'_' | b'P' => bytes.windows(2).position(|two| two == b"\x1b\\").map(|at| at + 2),
+        b'_' | b'P' | b']' => bytes.windows(2).position(|two| two == b"\x1b\\").map(|at| at + 2),
         b'[' => bytes[2..].iter().position(|b| (0x40..0x7f).contains(b)).map(|at| at + 3),
         other => panic!("unexpected escape {other}"),
     }
@@ -692,6 +699,7 @@ const FENCE: u32 = 2;
 const PACE: u32 = 4;
 const CELLS: u32 = 16;
 const ELSEWHERE: u32 = 32;
+const SHAPES: u32 = 64;
 
 impl Serving {
     fn hello(&self, elsewhere: bool) -> Vec<u8> {
@@ -704,6 +712,7 @@ impl Serving {
         let window = [WINDOW as u32, (WINDOW >> 32) as u32];
         let [kind, low, high] = if more & CARD == 0 { [0; 3] } else { [1, window[0], window[1]] };
         let more = if self.glass.is_some() { more | CELLS } else { more };
+        let more = if self.store.lock().unwrap().shapes { more | SHAPES } else { more };
         let body = [1, PACE | more, 1 << 28, 0, longest, longest, 64, kind, low, high, 0, 0];
         message(0x8001, 0, &body)
     }

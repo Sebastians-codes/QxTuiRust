@@ -2,6 +2,7 @@
 
 use std::cell::Cell as Kept;
 
+use crate::Rect;
 use crate::anim::Eased;
 use crate::core::canvas::Canvas;
 use crate::core::theme::{Theme, ThemeRole};
@@ -10,10 +11,6 @@ use crate::render::{TextStyle, grapheme, text, width};
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
 use crate::widgets::line_edit::{Edit, LineEdit};
 use crate::widgets::{card, extent};
-use crate::{Color, Rect};
-
-/// Dark text on the accent background.
-const CARET_FG: Color = Color::palette(232);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PickerEvent {
@@ -307,7 +304,7 @@ impl Picker {
                 canvas.text(x, y, tail, style);
             }
             let typed = extent(self.query.text(), true).min(b.w - 5);
-            let caret = TextStyle { fg: CARET_FG, bg: accent, bold: false };
+            let caret = TextStyle { fg: canvas.ink_on(accent), bg: accent, bold: false };
             canvas.text(b.x + 3 + typed, y, " ", caret);
             return;
         }
@@ -326,7 +323,7 @@ impl Picker {
             rest => &rest[..grapheme::first(rest)],
         };
         let x = b.x + 2 + self.query.columns(first..cursor);
-        canvas.text(x, y, under, TextStyle { fg: CARET_FG, bg: title, bold: true });
+        canvas.text(x, y, under, TextStyle { fg: canvas.ink_on(title), bg: title, bold: true });
     }
 }
 
@@ -480,7 +477,10 @@ impl<A: App> Widget<A> for Picker {
             let y = first_line + (row - self.top) as i32;
             let current = row == self.cursor;
             let theme = canvas.theme();
-            let colors = theme.row_colors(current, theme.text);
+            let mut colors = theme.row_colors(current, theme.text);
+            if current && !colors.bar {
+                colors.fg = canvas.ink_on(colors.bg);
+            }
             let style = TextStyle { fg: colors.fg, bg: colors.bg, bold: current };
             let lead = if colors.bar { Theme::ROW_BAR_GLYPH } else { " " };
             // by the widths: what is left of a box off screen is cut from each piece

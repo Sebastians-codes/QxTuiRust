@@ -1,6 +1,6 @@
 //! The widgets the library brings, and what they are built from.
 
-use crate::core::canvas::Canvas;
+use crate::core::canvas::{Canvas, Part, PartState};
 use crate::render::frame::BoxStyle;
 use crate::render::{Cell, width};
 use crate::{Color, Rect};
@@ -55,6 +55,11 @@ fn extent(text: &str, original: bool) -> i32 {
 fn card(canvas: &mut Canvas<'_>, b: Rect, title: &str, border: Color) {
     let theme = canvas.theme();
     let (text, panel, ink) = (theme.text, theme.panel_bg, theme.title);
+    // before the cells are filled: the box under the band is the overlay's own
+    if !title.is_empty() && b.h > 2 {
+        let band = Part::TitleBar(theme.overlay_ground());
+        canvas.part(band, b, PartState::default());
+    }
     for y in b.y..b.bottom() {
         for x in b.x..b.right() {
             if let Some(cell) = canvas.cell(x, y) {

@@ -187,6 +187,22 @@ fn a_resize_asks_for_the_cell_size_again_and_holds_reports_until_it_is_told() {
 }
 
 #[test]
+fn the_ground_is_asked_for_once_shapes_are_drawn_and_again_after_a_resize() {
+    const GROUND: &str = "\x1b]11;?";
+    let mut rig = Rig::plain();
+    rig.feed(WINDOW);
+    assert_eq!(rig.wrote(GROUND), 0, "cells alone have no use for it");
+    rig.ui.store.shaped = true;
+    assert_eq!(rig.wrote(GROUND), 1);
+    rig.turn();
+    assert_eq!(rig.wrote(GROUND), 1, "once");
+    // the window that came may have other colours than the server answered with before it
+    rig.term.resize(Size::new(64, 32));
+    rig.turn();
+    assert_eq!(rig.wrote(GROUND), 2);
+}
+
+#[test]
 fn a_resize_in_cells_holds_nothing_back() {
     let mut rig = Rig::plain();
     rig.term.resize(Size::new(64, 32));

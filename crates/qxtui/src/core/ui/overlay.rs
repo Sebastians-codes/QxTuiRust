@@ -1,9 +1,11 @@
 //! Overlays: widgets open over the screen, each painted into cells of its own and laid over
 //! what is below. Closing one needs no repaint of it.
 
+use super::shapes::{Gathered, Surface};
 use super::*;
 use crate::anim::Easing;
 use crate::core::theme::ShadowStyle;
+use crate::render::Shape;
 use crate::render::split::Split;
 use crate::{Color, Point};
 use std::sync::{Mutex, PoisonError};
@@ -182,6 +184,11 @@ struct Ghost {
     /// What of the screen stands on the overlays' ground.
     boxed: Rect,
     shadow: bool,
+    /// Whether it casts a shadow where shapes are drawn.
+    lifted: bool,
+    /// What the widgets had laid, and what tells its surface from another.
+    shapes: Vec<Shape>,
+    key: u16,
     closed: Duration,
     from: f32,
     reveal: f32,
@@ -286,6 +293,11 @@ impl Overlays {
     pub(super) fn take_relayout(&mut self) -> Option<usize> {
         let relayout = std::mem::take(&mut self.relayout);
         self.layers.first().filter(|_| relayout).map(|layer| layer.start)
+    }
+
+    /// Whether the widget at this place of the paint order is in an overlay.
+    pub(super) fn holds(&self, at: usize) -> bool {
+        self.layers.iter().any(|layer| (layer.start..layer.end).contains(&at))
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -669,7 +681,11 @@ impl<A: App> Ui<A> {
         let closed = self.timers.clock.now();
         // the ghost of a drag is all box
         let boxed = Rect::new(0, 0, self.size.w, self.size.h);
-        let ghost = Ghost { buf: layer.buf, rects, boxed, shadow, closed, from, reveal: from };
+        let (shapes, key) = (Vec::new(), layer.serial as u16);
+        let buf = layer.buf;
+        let lifted = true;
+        let ghost =
+            Ghost { buf, rects, boxed, shadow, lifted, shapes, key, closed, from, reveal: from };
         self.overlays.ghosts.push(ghost);
     }
 
@@ -692,6 +708,11 @@ impl<A: App> Ui<A> {
         let rects = animates.then(|| self.painted_rects(slot));
         let shadow = rects.as_ref().is_some_and(|rects| self.casts_shadow(slot, rects));
         let layer = self.overlays.layers.remove(at);
+        // its widgets are about to leave, and the ghost has their cells
+        let widgets = self.order.get(layer.start..layer.end).unwrap_or_default();
+        let shapes: Vec<Shape> =
+            widgets.iter().flat_map(|&i| self.store.slots[i as usize].shapes.clone()).collect();
+        let (key, lifted) = (layer.serial as u16, layer.what.shadow);
         let kind = layer.what.kind;
         let focus_before = layer.focus_before;
         // one that would give the keyboard into this hands it where this would have
@@ -709,6 +730,9 @@ impl<A: App> Ui<A> {
                 buf,
                 rects,
                 boxed,
+                lifted,
+                shapes,
+                key,
                 shadow,
                 closed: self.timers.clock.now(),
                 from,
@@ -934,7 +958,9 @@ impl<A: App> Ui<A> {
         }
         let soft = store.theme.shadow_style == ShadowStyle::Soft;
         let strips = soft && !overlays.settings.original_look;
-        let mut same = same;
+        // shapes lie under all of the screen: with them it is composed whole, every time
+        let shaped = store.shaped;
+        let mut same = same && !shaped;
         loop {
             let Ui { overlays, base, .. } = self;
             let back = overlays.back.as_mut().expect("made above");
@@ -942,7 +968,7 @@ impl<A: App> Ui<A> {
                 let redone = if same {
                     written
                 } else {
-                    !overlays.live || base.row_dirty()[y] || overlays.rows[y]
+                    shaped || !overlays.live || base.row_dirty()[y] || overlays.rows[y]
                 };
                 if redone {
                     back.copy_row(base, y);
@@ -964,13 +990,16 @@ impl<A: App> Ui<A> {
                 }
             } else {
                 self.overlays.rows.fill(false);
+                if shaped {
+                    self.begin_over_shapes();
+                }
                 self.lay_over(Rect::new(0, 0, self.size.w, self.size.h));
             }
             if !strips || !self.overlays.turn_strips(&mut changed) {
                 break;
             }
             // something passing over the screen is laid from all its cells, every time
-            same = !self.overlays.passing;
+            same = !self.overlays.passing && !shaped;
         }
         self.overlays.changed_rows = changed;
     }
@@ -1007,9 +1036,19 @@ impl<A: App> Ui<A> {
         back.set_clip(band);
         let theme = &self.store.theme;
         let ground = if original { Color::DEFAULT } else { theme.overlay_ground() };
+        let shaped = self.store.shaped && !original;
+        // a drawn shadow takes the cells' one's place, which would show under it in steps
+        let cast = !(shaped && theme.shapes.shadow_strength > 0);
         for ghost in &self.overlays.ghosts {
             for &rect in &ghost.rects {
-                let shade = ghost.shadow.then_some(Shade { theme, original, strip: None });
+                if shaped {
+                    let area = reveal(rect, ghost.reveal);
+                    let (shadow, key) = (ghost.lifted, ghost.key);
+                    self.shapes.surface(&back, Surface { area, shadow, ground, theme, key });
+                    self.shapes.layer(std::iter::once(&ghost.shapes[..]), area, ground);
+                }
+                let shade =
+                    (cast && ghost.shadow).then_some(Shade { theme, original, strip: None });
                 let on = Ground { color: ground, within: ghost.boxed };
                 lay(&mut back, &ghost.buf, reveal(rect, ghost.reveal), band, shade, on, &mut rows);
             }
@@ -1022,7 +1061,10 @@ impl<A: App> Ui<A> {
             if at == under.unwrap_or(self.overlays.len())
                 && let Some(layer) = &mut drag
             {
-                self.lay_drag(layer, &mut back, band, &mut rects, &mut rows);
+                let mut gathered = std::mem::take(&mut self.shapes);
+                let shapes = shaped.then_some(&mut gathered);
+                self.lay_drag(layer, &mut back, band, &mut rects, &mut rows, shapes);
+                self.shapes = gathered;
             }
             let Some(placed) = self.overlays.laid.get(at) else { break };
             let theme = &self.store.theme;
@@ -1030,10 +1072,27 @@ impl<A: App> Ui<A> {
                 let most = self.renderer.threads;
                 fade(&mut back, band, theme, &mut self.overlays.dim.0, most);
                 rows.fill(true);
+                if shaped {
+                    self.shapes.fade(theme.fade_into());
+                }
             }
             if let Some(rect) = placed.rect {
-                let Layer { buf, strip, .. } = &mut self.overlays.layers[at];
-                let shade = placed.shadow.then_some(Shade { theme, original, strip: Some(strip) });
+                let Layer { buf, strip, start, end, what, .. } = &mut self.overlays.layers[at];
+                let lifted = what.shadow;
+                if shaped {
+                    let key = placed.serial as u16;
+                    let (area, shadow) = (rect, lifted);
+                    // before the layer's cells are on the screen: what they cover is read
+                    self.shapes.surface(&back, Surface { area, shadow, ground, theme, key });
+                    let own = self.order.get(*start..*end).unwrap_or_default();
+                    let own = own.iter().map(|&i| &self.store.slots[i as usize].shapes[..]);
+                    self.shapes.layer(own, area, ground);
+                }
+                let shade = (cast && placed.shadow).then_some(Shade {
+                    theme,
+                    original,
+                    strip: Some(strip),
+                });
                 let on = Ground { color: ground, within: placed.within };
                 lay(&mut back, buf, rect, band, shade, on, &mut rows);
             }
@@ -1052,6 +1111,7 @@ impl<A: App> Ui<A> {
         band: Rect,
         rects: &mut Vec<Rect>,
         rows: &mut [bool],
+        mut shapes: Option<&mut Gathered>,
     ) {
         let Some(drag) = &self.store.drag else { return };
         rects.clear();
@@ -1061,9 +1121,16 @@ impl<A: App> Ui<A> {
         let theme = &self.store.theme;
         let color = if original { Color::DEFAULT } else { theme.overlay_ground() };
         for &rect in rects.iter() {
-            let shade = shadow.then_some(Shade { theme, original, strip: None });
+            let drawn = shapes.is_some() && theme.shapes.shadow_strength > 0;
+            let shade = (shadow && !drawn).then_some(Shade { theme, original, strip: None });
             let on = Ground { color, within: rect };
-            lay(back, &layer.buf, reveal(rect, layer.reveal), band, shade, on, rows);
+            let area = reveal(rect, layer.reveal);
+            if let Some(gathered) = &mut shapes {
+                let (ground, key) = (color, layer.serial as u16);
+                // what a drag carries is always off the page
+                gathered.surface(back, Surface { area, shadow: true, ground, theme, key });
+            }
+            lay(back, &layer.buf, area, band, shade, on, rows);
         }
     }
 }

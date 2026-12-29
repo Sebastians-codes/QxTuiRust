@@ -889,9 +889,10 @@ impl Finder {
             let current = row == self.cursor;
             let y = y0 + (row - self.top) as i32;
             let colors = theme.row_colors(current, text);
-            let (fg, row_bg) = (colors.fg, colors.bg);
-            // a filled row: dark text on the accent
+            let row_bg = colors.bg;
+            // a filled row: the accent, and text that can be read on it
             let solid = current && !colors.bar;
+            let fg = if solid { canvas.ink_on(row_bg) } else { colors.fg };
             let plain = TextStyle { fg, bg: row_bg, bold: false };
             if row_bg != bg {
                 for x in list.x..list.right() {

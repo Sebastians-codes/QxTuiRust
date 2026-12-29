@@ -1,5 +1,6 @@
 //! The widgets of one screen: who holds them, what they say, and the frames they are painted in.
 
+use crate::core::canvas::{PartState, Under, lay_grounds};
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
 use std::marker::PhantomData;
@@ -15,7 +16,9 @@ use crate::core::pictures::{Gallery, Looks};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::core::widget::{Cx, Erased, Flags, Node, Place, View, Widget};
 use crate::layout::{Content, Layout, NodeId, Style, take_out};
-use crate::render::{Cell, CellBuffer, RenderResult, Renderer, Style as CellStyle, TextStyle};
+use crate::render::{
+    Cell, CellBuffer, RenderResult, Renderer, Shape, Style as CellStyle, TextStyle,
+};
 use crate::terminal::{KeyEvent, MouseEvent, restore};
 use crate::{Color, Rect, Size};
 
@@ -32,6 +35,7 @@ mod overlay;
 mod resize;
 mod rest;
 mod run;
+mod shapes;
 mod time;
 mod tip;
 mod toast;
@@ -205,6 +209,8 @@ struct Slot<A: App> {
     painted_times: u64,
     /// Its last paint panicked.
     failed: bool,
+    /// What it laid under its cells at its last paint.
+    shapes: Vec<Shape>,
 }
 
 pub(crate) struct Store<A: App> {
@@ -230,6 +236,8 @@ pub(crate) struct Store<A: App> {
     pub(crate) overlays_at_top: bool,
     /// [`OverlaySettings::original_look`], likewise.
     pub(crate) original_look: bool,
+    /// Whether the widgets lay shapes under their cells.
+    pub(crate) shaped: bool,
     toasts: toast::Toasts<A>,
 }
 
@@ -352,6 +360,7 @@ pub struct Ui<A: App> {
     /// [`Ui::set_hardware_scroll`] was called: the terminal's name no longer decides it.
     hardware_scroll_set: bool,
     base: CellBuffer,
+    shapes: shapes::Gathered,
     renderer: Renderer,
     /// Counts whatever may have overwritten painted cells behind their widgets' backs.
     epoch: u64,
@@ -478,6 +487,7 @@ impl<A: App> Ui<A> {
                 pointer: None,
                 overlays_at_top: false,
                 original_look: false,
+                shaped: false,
                 toasts: toast::Toasts::default(),
             },
             layout: Layout::new(),
@@ -514,6 +524,7 @@ impl<A: App> Ui<A> {
             resized: false,
             hardware_scroll_set: false,
             base: CellBuffer::new(width, height),
+            shapes: shapes::Gathered::default(),
             renderer: Renderer::new(width, height),
             epoch: 0,
             pass: 0,
@@ -576,6 +587,7 @@ impl<A: App> Ui<A> {
                 slot.flags = LIVE | DIRTY;
                 slot.node = layout;
                 slot.resizable = Resizable::No;
+                slot.shapes.clear();
                 index
             }
             None => {
@@ -598,6 +610,7 @@ impl<A: App> Ui<A> {
                     off: false,
                     painted_times: 0,
                     failed: false,
+                    shapes: Vec::new(),
                 });
                 index
             }
@@ -1138,7 +1151,8 @@ impl<A: App> Ui<A> {
         self.layout.all_content_changed();
         // a shadow reaches rows that no widget paints
         self.overlays.lay_again();
-        if self.store.ground.is_some() {
+        // shapes read what lies behind them off the cells, where the old colours would stay
+        if self.store.ground.is_some() || self.store.shaped {
             self.lay_ground_again();
         } else {
             self.invalidate_all();
@@ -1154,8 +1168,10 @@ impl<A: App> Ui<A> {
     }
 
     /// A cell no widget paints again would keep the ground it was last given.
-    fn lay_ground_again(&mut self) {
+    pub(super) fn lay_ground_again(&mut self) {
         self.base.clear();
+        self.store.slots.iter_mut().for_each(|slot| slot.shapes.clear());
+        self.shapes.changed = true;
         self.overlays.lay_again();
         self.invalidate_all();
     }
@@ -1385,6 +1401,7 @@ impl<A: App> Ui<A> {
         self.tick_timers(app);
         self.drag_scroll_due(app);
         self.follow_pictures();
+        self.follow_shapes();
         self.rest_due(app);
         self.overlays.tick(self.timers.clock.now());
         if held {
@@ -1423,8 +1440,9 @@ impl<A: App> Ui<A> {
         if painted || laid_out || settled || changed {
             self.compose_layers();
         }
+        let reshaped = self.gather_shapes();
         let due = self.host.as_ref().is_some_and(|host| host.due());
-        if painted || laid_out || settled || changed || self.unsent || due {
+        if painted || laid_out || settled || changed || reshaped || self.unsent || due {
             let cells = self.overlays.composed().unwrap_or(&mut self.base);
             let sent = match &mut self.host {
                 Some(host) => host.show(&mut self.renderer, cells, out, now),
@@ -1494,6 +1512,7 @@ impl<A: App> Ui<A> {
     /// The paint order, the watchers and the dirty bits, from the tree as it now is.
     fn rebuild_order(&mut self) {
         self.tree_changed = false;
+        self.shapes.changed = true;
         self.order.clear();
         self.watchers.clear();
         self.stack.clear();
@@ -1674,6 +1693,9 @@ impl<A: App> Ui<A> {
             let area = rect.intersect(limit);
             let intact = slot.flags & HELD != 0 && slot.painted == (area, ui.epoch);
             let clip = if slot.parent == NONE { rect } else { area };
+            // where it had a shape the cells may still hold its own last paint, so what it
+            // laid then says what lies behind
+            let known = intact || slot.painted.0 == area;
             let layer = ui.layer_holding(id);
             let cells = match layer {
                 Some(layer) => {
@@ -1683,9 +1705,26 @@ impl<A: App> Ui<A> {
                 None => &mut ui.base,
             };
             let before = cells.set_clip(clip);
+            let ground = ui.store.ground.filter(|_| layer.is_none());
+            let theme_ground = ground.map_or(Color::DEFAULT, |role| ui.store.theme.get(role));
             let mut hint = None;
+            let terminal = ui.shapes.terminal;
+            let (old, new) = ui.shapes.lend(&mut ui.store.slots[i].shapes);
+            // one that is pressed and takes the keyboard may be a control by its looks alone
+            let mut control = None;
+            if ui.store.shaped {
+                let flags = widget.flags();
+                if flags.clickable && flags.focusable {
+                    lay_grounds(cells, new, known.then_some(old), 0, area, theme_ground);
+                    control = Some(new.len());
+                }
+            }
             let mut canvas = Canvas::new(cells, rect, clip, &ui.store.theme, &mut hint)
                 .with_pictures(ui.gallery.brush());
+            if ui.store.shaped {
+                let under = Under { terminal, theme: theme_ground };
+                canvas = canvas.with_shapes(new, known.then_some(old), under);
+            }
             let view =
                 View { app, store: &ui.store, slot: index, now, intact, watches: true.into() };
             canvas.overlaid = layer.is_some() && !ui.store.original_look;
@@ -1693,9 +1732,19 @@ impl<A: App> Ui<A> {
             if let Some(what) = &failed {
                 paint_error(&mut canvas, widget.name(), what);
             }
-            if let (None, Some(role)) = (layer, ui.store.ground) {
-                stand_on(cells, area, ui.store.theme.get(role));
+            if let Some(grounds) = control {
+                let (hover, focus) = (view.hovered(), view.focused());
+                let state = PartState { hover, focus, ..PartState::default() };
+                shapes::control(cells, new, grounds, area, state, &ui.store.theme, terminal);
             }
+            let ground = ground.map(|role| ui.store.theme.get(role));
+            if let Some(ground) = ground {
+                stand_on(cells, area, ground);
+            }
+            if off {
+                ui.shapes.dim(&ui.store.theme);
+            }
+            ui.shapes.keep(&mut ui.store.slots[i].shapes, ground);
             cells.set_clip(before);
             // a hint names rows of the screen, which an overlay's cells are not
             if let (None, Some((rect, delta))) = (layer, hint) {
@@ -1803,11 +1852,16 @@ fn next_bit(bits: &[u64], from: usize) -> Option<usize> {
     Some(word * 64 + current.trailing_zeros() as usize)
 }
 
+/// The colours of fills that say something, which a disabled widget doesn't.
+fn coloured(theme: &Theme) -> [Color; 4] {
+    [ThemeRole::Accent, ThemeRole::Success, ThemeRole::Warning, ThemeRole::Danger]
+        .map(|role| theme.get(role))
+}
+
 /// The disabled look, the same for every widget: what it painted, in the dim colour.
 fn dim(buf: &mut CellBuffer, area: Rect, theme: &Theme) {
     let (ink, faint) = (theme.get(ThemeRole::Dim), theme.get(ThemeRole::Faint));
-    let fills = [ThemeRole::Accent, ThemeRole::Success, ThemeRole::Warning, ThemeRole::Danger]
-        .map(|role| theme.get(role));
+    let fills = coloured(theme);
     let bright = crate::Color::palette(232);
     for y in area.y.max(0)..area.bottom().min(buf.height()) {
         for x in area.x.max(0)..area.right().min(buf.width()) {

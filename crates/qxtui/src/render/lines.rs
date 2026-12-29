@@ -1,5 +1,5 @@
 //! What cells have no room for, kept beside them: the colour of an underline that has one of
-//! its own, and the address a cell links to.
+//! its own, whether a shape stands for the cell, and the address a cell links to.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -19,6 +19,8 @@ const ROOM: usize = 1 << 20;
 pub(crate) struct More {
     /// Of the underline; the default for the text's own.
     pub color: Color,
+    /// [`GROUND`] and [`CHARACTER`].
+    pub marks: u8,
     /// Which of [`Links`] it leads to; 0 for none.
     pub link: u32,
 }
@@ -68,6 +70,17 @@ impl Lines {
             self.links.sweep(cells, &self.more);
         }
     }
+}
+
+/// A shape stands for the cell's ground, which is then not painted from the cell.
+pub const GROUND: u8 = 1;
+
+/// A shape stands for its character too; only ever with [`GROUND`].
+pub const CHARACTER: u8 = 2;
+
+/// The marks of `cell`, the one at `at` in the buffer that `all` are of.
+pub(super) fn mark(all: &[More], cell: &Cell, at: usize) -> u8 {
+    more(all, cell, at).marks
 }
 
 /// What is kept here of `cell`, the one at `at` in the buffer that `all` are of.

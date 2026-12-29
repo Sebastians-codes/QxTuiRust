@@ -160,6 +160,8 @@ pub struct Cells {
     off: bool,
     /// The terminal said hello and takes them.
     offered: bool,
+    /// The one frames go to draws shapes.
+    shapes: bool,
     over: Over,
     /// The last one asked for, on any connection.
     generation: u32,
@@ -260,6 +262,23 @@ impl State {
             self.cells.offered = true;
             self.cells_go_first(session);
         }
+    }
+
+    /// Whether the terminal frames go to draws shapes.
+    pub fn cells_shapes(&mut self, session: u32, drawn: bool) {
+        if self.is_link(session) && std::mem::replace(&mut self.cells.shapes, drawn) != drawn {
+            self.look_at_cells();
+        }
+    }
+
+    /// Whether what goes out from here on goes to a terminal that draws shapes.
+    pub fn cells_draw_shapes(&self) -> bool {
+        let cells = &self.cells;
+        cells.shapes
+            && cells.offered
+            && !cells.off
+            && !matches!(cells.refused, Refused::Always)
+            && !matches!(cells.over, Over::Lacking)
     }
 
     /// Frames go over the first connection: no other is there now.
@@ -558,7 +577,10 @@ impl State {
 fn ring(came: &message::Ring, size: Size, attached: &mut Vec<OwnedFd>) -> Option<Ring> {
     // the last is for texts that no cell has room for
     let store = attached.pop()?;
-    let sheet = Sheet::new(size, came.offset, came.stride)?;
+    let mut sheet = Sheet::new(size, came.offset, came.stride)?;
+    if came.records > 0 {
+        sheet = sheet.with_shapes(came.area, came.records)?;
+    }
     let len = sheet.needed() * 4;
     let good = came.kind == OF_CELLS
         && came.format == CELL

@@ -160,6 +160,85 @@ pub struct Theme {
     pub key_hints: KeyHintStyle,
     /// Colours set by name: a token kind's ([`TokenKind::role`]), or one of the app's own.
     pub custom: NamedColors,
+    /// How the graphical look draws, where the terminal has one.
+    pub shapes: ShapeLook,
+}
+
+/// The numbers of the graphical look (docs/GRAPHICS.md). Lengths are in quarter pixels, and
+/// strengths go to 255.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShapeLook {
+    pub control_radius: u8,
+    pub panel_radius: u8,
+    pub popup_radius: u8,
+    pub line_width: u8,
+    /// In whole pixels, unlike the other lengths.
+    pub shadow_blur: u8,
+    pub shadow_strength: u8,
+    /// How much lighter than its bottom the top of a panel or a pop-up is, as
+    /// [`Color::lifted`] counts.
+    pub gradient: u8,
+    /// The same for what is a row high: title bars and buttons.
+    pub bevel: u8,
+    /// How far a field is sunk into what it is on, towards black.
+    pub sink: u8,
+    /// How much of the accent is in the current row.
+    pub tint: u8,
+    pub lift: Lift,
+    /// The strength of the light around what has the focus, and in whole pixels how far it
+    /// reaches. The line round the part says where the focus is; the light only supports it.
+    pub glow: u8,
+    pub glow_blur: u8,
+    /// How long, in milliseconds, what hover leaves takes to fade out; 0: at once.
+    pub fade: u16,
+    /// The ground of a raised control. Unset: one that stands out from the panel's.
+    pub control: Option<Color>,
+    /// The colour of borders. Unset: the theme's.
+    pub edge: Option<Color>,
+}
+
+/// How far the neutrals of the look stand off what they lie on, as [`Color::lifted`] counts.
+/// Text loses contrast by each: with these, plain and dim text on the first theme read no worse
+/// anywhere than on the row the text look lights.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lift {
+    /// Off the terminal's ground, in a theme that leaves panels on it. One with a panel colour
+    /// of its own has that, and its own colours for pop-ups and borders.
+    pub panel: u8,
+    pub popup: u8,
+    pub edge: u8,
+    /// Off the panel or the pop-up they are in.
+    pub title: u8,
+    pub control: u8,
+    /// A row under the pointer, and a button there off its own colour.
+    pub hover: u8,
+}
+
+impl ShapeLook {
+    pub const STRONG: ShapeLook = ShapeLook {
+        control_radius: 24,
+        panel_radius: 44,
+        popup_radius: 48,
+        line_width: 4,
+        shadow_blur: 10,
+        shadow_strength: 230,
+        gradient: 3,
+        bevel: 5,
+        sink: 70,
+        tint: 14,
+        lift: Lift { panel: 1, popup: 3, edge: 38, title: 5, control: 5, hover: 9 },
+        glow: 55,
+        glow_blur: 6,
+        fade: 100,
+        control: None,
+        edge: None,
+    };
+}
+
+impl Default for ShapeLook {
+    fn default() -> Self {
+        Self::STRONG
+    }
 }
 
 const fn p(index: u8) -> Color {
@@ -377,6 +456,7 @@ impl Theme {
             current_row: RowMark::Fill,
             key_hints: KeyHintStyle::Text,
             custom: NamedColors::NONE,
+            shapes: ShapeLook::STRONG,
         }
     }
 

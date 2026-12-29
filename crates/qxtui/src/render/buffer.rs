@@ -2,7 +2,7 @@
 
 use super::lines::{self, Lines, More};
 use super::renderer::PARALLEL_CELLS;
-use super::{Cell, Style, scan, width};
+use super::{CHARACTER, Cell, GROUND, Kind, Shape, Style, scan, width};
 use crate::{Color, Rect};
 use std::ops::Range;
 
@@ -15,6 +15,8 @@ use std::ops::Range;
 pub struct CellBuffer {
     cells: Vec<Cell>,
     pub(super) lines: Lines,
+    /// What a terminal with `SHAPES` draws under the cells, in paint order.
+    shapes: Vec<Shape>,
     row_dirty: Vec<bool>,
     width: i32,
     height: i32,
@@ -46,6 +48,7 @@ impl CellBuffer {
         Self {
             cells: vec![Cell::EMPTY; width as usize * height as usize],
             lines: Lines::default(),
+            shapes: Vec::new(),
             row_dirty: vec![true; height as usize],
             width,
             height,
@@ -63,6 +66,15 @@ impl CellBuffer {
 
     pub fn height(&self) -> i32 {
         self.height
+    }
+
+    /// The shapes under these cells, in paint order.
+    pub fn shapes(&self) -> &[Shape] {
+        &self.shapes
+    }
+
+    pub fn shapes_mut(&mut self) -> &mut Vec<Shape> {
+        &mut self.shapes
     }
 
     /// Limits painting to `clip` (cut to the buffer) and answers the clip set before, to put
@@ -361,6 +373,127 @@ impl CellBuffer {
                 }
             }
         }
+    }
+
+    /// Cuts the list to the `most` a terminal has room for: what was cut stands for no cell, or
+    /// that one would be painted by nobody.
+    pub fn cut_shapes(&mut self, most: usize) {
+        if self.shapes.len() <= most {
+            return;
+        }
+        for at in most..self.shapes.len() {
+            let reach = self.shapes[at].spread();
+            (reach.y..reach.bottom()).for_each(|y| self.mark_row(y));
+        }
+        self.shapes.truncate(most);
+        self.mark_shapes();
+    }
+
+    /// Works out anew, for the rows marked as written, which cells the shapes stand for
+    /// ([`GROUND`], [`CHARACTER`]): from the list and what the cells now are, a later shape
+    /// deciding over an earlier one. A box stands for the grounds it says, and for the box
+    /// drawing characters on its outline, or with [`Shape::every`] for every character on
+    /// those grounds; a line for those in its area.
+    ///
+    /// [`GROUND`]: super::GROUND
+    /// [`CHARACTER`]: super::CHARACTER
+    pub fn mark_shapes(&mut self) {
+        let width = self.width as usize;
+        for y in 0..self.height as usize {
+            if !self.row_dirty[y] {
+                continue;
+            }
+            if self.lines.in_row(y) {
+                for at in y * width..(y + 1) * width {
+                    if lines::mark(&self.lines.more, &self.cells[at], at) != 0 {
+                        self.put_mark(y, at, 0);
+                    }
+                }
+            }
+            for n in 0..self.shapes.len() {
+                let shape = self.shapes[n];
+                self.mark_row_of(&shape, y);
+            }
+        }
+    }
+
+    /// A drawn shadow spreads round its box: the cells it reaches let it show. A box laid
+    /// over it decides for its own cells afterwards.
+    fn mark_shadowed(&mut self, shape: &Shape, y: usize) {
+        let reach = shape.spread();
+        if (y as i32) < reach.y || y as i32 >= reach.bottom() {
+            return;
+        }
+        for x in reach.x.max(0)..reach.right().min(self.width) {
+            let at = y * self.width as usize + x as usize;
+            let kept = lines::mark(&self.lines.more, &self.cells[at], at) & CHARACTER;
+            self.put_mark(y, at, GROUND | kept);
+        }
+    }
+
+    fn mark_row_of(&mut self, shape: &Shape, y: usize) {
+        match shape.kind {
+            // a glow has a colour of its own and lies under the cells; a drop shadow has none
+            Kind::Shadow if shape.fill.is_default() => return self.mark_shadowed(shape, y),
+            Kind::Shadow => return,
+            _ => {}
+        }
+        let Some(stands) = shape.stands else { return };
+        let area = shape.area;
+        let row = y as i32;
+        if row < area.y || row >= area.bottom() {
+            return;
+        }
+        let top = row == area.y && !shape.cut.top;
+        let bottom = row == area.bottom() - 1 && !shape.cut.bottom;
+        for x in area.x.max(0)..area.right().min(self.width) {
+            let at = y * self.width as usize + x as usize;
+            let cell = self.cells[at];
+            let outline = match shape.kind {
+                Kind::Line => true,
+                Kind::Box if shape.line_width > 0 => {
+                    top || bottom
+                        || (x == area.x && !shape.cut.left)
+                        || (x == area.right() - 1 && !shape.cut.right)
+                }
+                _ => false,
+            };
+            let drawn = outline && matches!(cell.ch(), '\u{2500}'..='\u{257F}');
+            let marks = match () {
+                // a stroke takes the character's place, on the ground it was laid for
+                () if shape.kind == Kind::Stroke && cell.bg == stands => GROUND | CHARACTER,
+                () if (drawn || shape.every) && cell.bg == stands => GROUND | CHARACTER,
+                () if drawn => GROUND | CHARACTER,
+                () if cell.bg == stands => GROUND,
+                () => 0,
+            };
+            self.put_mark(y, at, marks);
+        }
+    }
+
+    fn put_mark(&mut self, y: usize, at: usize, marks: u8) {
+        if marks != 0 {
+            self.lines.open(self.cells.len(), self.row_dirty.len());
+        } else if lines::mark(&self.lines.more, &self.cells[at], at) == 0 {
+            return;
+        }
+        let mut more = lines::more(&self.lines.more, &self.cells[at], at);
+        more.marks = marks;
+        let lined = more != More::default();
+        self.cells[at].set_lined(lined);
+        if lined {
+            self.lines.rows[y] = true;
+            self.lines.more[at] = more;
+        }
+    }
+
+    /// The marks of the cell at (x, y); none outside the buffer.
+    pub fn mark(&self, x: i32, y: i32) -> u8 {
+        if !self.in_bounds(x, y) {
+            return 0;
+        }
+        let at = self.index(x, y);
+        lines::mark(&self.lines.more, &self.cells[at], at)
     }
 
     /// The address the cell at (x, y) links to: none outside the buffer.
@@ -887,6 +1020,45 @@ mod tests {
         assert_eq!(rows(&b), "000000|122221|233332|333333|444444");
         b.move_rows(Rect::new(1, 1, 4, 3), -2);
         assert_eq!(rows(&b), "000000|122221|233332|322223|444444");
+    }
+
+    #[test]
+    fn shapes_mark_the_cells_that_show_what_they_stand_for() {
+        let (ground, chosen) = (Color::rgb(1, 1, 1), Color::rgb(2, 2, 2));
+        let mut b = CellBuffer::new(8, 4);
+        let blank = Cell::new(' ', Color::DEFAULT, ground);
+        b.fill_rect(Rect::new(0, 0, 8, 4), blank);
+        let on_ground = TextStyle { bg: ground, ..TextStyle::default() };
+        b.write_text(0, 0, "┌─ a ──┐", on_ground);
+        b.write_text(0, 1, "│", on_ground);
+        b.write_text(2, 1, "hi", TextStyle { bg: chosen, ..TextStyle::default() });
+        // a scrollbar over the border is no box drawing: it stays, on the box
+        b.write_text(7, 1, "⢸", on_ground);
+        let shape = Shape {
+            area: Rect::new(0, 0, 8, 3),
+            line_width: 4,
+            stands: Some(ground),
+            ..Shape::default()
+        };
+        b.shapes_mut().push(shape);
+        b.mark_shapes();
+        let marks = |b: &CellBuffer, y| -> Vec<u8> { (0..8).map(|x| b.mark(x, y)).collect() };
+        assert_eq!(marks(&b, 0), [3, 3, 1, 1, 1, 3, 3, 3]);
+        assert_eq!(marks(&b, 1), [3, 1, 0, 0, 1, 1, 1, 1]);
+        assert_eq!(marks(&b, 3), [0; 8]);
+        // one that stands for every character takes them all on its ground, wherever in its
+        // area: the chosen ones of another ground stay
+        b.shapes_mut()[0].every = true;
+        b.mark_row(1);
+        b.mark_shapes();
+        assert_eq!(marks(&b, 1), [3, 3, 0, 0, 3, 3, 3, 3]);
+        // the list gone, the marks go from the rows that are written again, and the colour of
+        // an underline stays
+        b.set_underline(Rect::new(1, 1, 1, 1), chosen);
+        b.shapes_mut().clear();
+        b.mark_row(1);
+        b.mark_shapes();
+        assert_eq!((marks(&b, 1), b.underline(1, 1)), (vec![0; 8], chosen));
     }
 
     #[test]
