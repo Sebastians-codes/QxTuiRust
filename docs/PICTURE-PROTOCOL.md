@@ -26,6 +26,7 @@ This text is enough to implement either side, together with the "Unicode placeho
 | `ENCODED` | takes a still picture as a PNG file (§5.5) | |
 | `CELLS` | takes a program's whole screen as cells (annex A) | |
 | `SHAPES` | draws boxes, shadows and lines under those cells (A.8) | |
+| `DRAW` | draws lines, discs and rings at any angle and size among those shapes (A.9) | |
 
 A terminal with only the needed part is a complete one. It needs no graphics card and no particular
 graphics library.
@@ -310,6 +311,7 @@ ask again.
 | 4 | `CELLS` | annex A |
 | 5 | `ELSEWHERE` | §3.1; from a terminal only |
 | 6 | `SHAPES` | A.8; only with `CELLS` |
+| 7 | `DRAW` | A.9; only with `SHAPES` |
 
 A feature is on when both `Hello`s have it (`ELSEWHERE`: when the terminal's has). Unknown bits are
 ignored. New things come as features and as fields at the end of a message. The version changes only
@@ -585,6 +587,9 @@ the program writes the next, and none to free), and one more descriptor than buf
 the last is the store of texts (A.4), and its size follows at offset 64, 8 bytes. With `SHAPES`
 two fields follow: at 72, 8 bytes, where the shape area lies in a buffer (A.8), behind the runs and
 a multiple of 4; at 80, 4 bytes, how many records it has room for, 1 to 4096, then 4 zero bytes.
+With `DRAW` two more follow: at 88, 8 bytes, where the drawing area lies in a buffer (A.9), behind
+the shape area and a multiple of 8; at 96, 4 bytes, its size in bytes, then 4 zero bytes. The
+message is 104 bytes then.
 All of it is memory as in §5.1.
 
 **`Frame`, 0x0006**, 64 bytes and 16 for each move. It takes the place of `Ready`.
@@ -769,7 +774,7 @@ the list with the one before, by key.
 | at | size | |
 |---|---|---|
 | 0 | 8 | column, row (i16), columns, rows (u16) |
-| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground, 5 stroke), flags, radius, line width, a byte each; radius and width in quarter pixels |
+| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground, 5 stroke; 6 drawing, laid out in A.9), flags, radius, line width, a byte each; radius and width in quarter pixels |
 | 12 | 4 | inset left, top, right, bottom, in sixteenths of a cell; stroke: its first end, x and y (i16) |
 | 16 | 12 | fill, line colour, second fill, encoded as a cell's colour; stroke: the third word is its other end, x and y (i16) |
 | 28 | 4 | box: the first column of the gap in its upper line and the gap's width (u16); shadow: blur in pixels and strength (u8), 2 zero bytes |
@@ -794,6 +799,109 @@ make a dot. Only what lies in the area is drawn, and an end may lie outside it.
 **Limits.** The terminal copies the list before it looks at it, clamps every number, cuts every
 shape to the screen, skips kinds it doesn't know, and draws no more once the areas of those drawn
 add up to eight screens.
+
+### A.9 Drawings (`DRAW`)
+
+A drawing is lines, discs and rings at any angle and size, in the program's own coordinates, which
+the terminal draws at the screen's pixels with smooth edges. What it is made of lies in the
+**drawing area** of a buffer; where it shows, and how it is seen, stands in a record of the shape
+list (A.8), kind 6. So it lies in the order of the list: over the records before it, under those
+after it, and under the grounds and characters of the cells. A cell over a drawing that is to let
+it show says that a shape stands for its ground (bit 26, A.8).
+
+**The record**, 40 bytes:
+
+| at | size | |
+|---|---|---|
+| 0 | 8 | column, row (i16), columns, rows (u16), as in every record |
+| 8 | 4 | kind 6, flags 0, the number of its header, 0 to 7, then 0; a byte each |
+| 12 | 8 | where the drawing's point (0, 0) lies, in **cells** right of and below the first corner of the record's rectangle: two f32 |
+| 20 | 4 | zoom: f32, units of the screen for one unit of the drawing |
+| 24 | 4 | tint: a colour, encoded as a cell's |
+| 28 | 4 | zero |
+| 32 | 4 | zero (u16), how far every mark's colour goes to the tint, 0 to 255, zero; a byte each but the first |
+| 36 | 4 | zero (u16), key (u16) |
+
+A **unit** of the screen is half a cell's width, across and down. So the point (x, y) of a drawing
+is shown x · zoom · w/2 + ox · w pixels right of the rectangle's first corner and
+y · zoom · w/2 + oy · h below it, with w and h the cell's size and (ox, oy) the record's numbers.
+A disc is round whatever the font. Only what lies in the rectangle is drawn. A program that cuts the
+rectangle at its left or top takes the cells cut away off ox and oy, and so does a terminal that
+cuts it at the screen's edge: nothing moves when a panel is cut.
+
+**The area** begins with 8 headers of 32 bytes, then holds point lists and mark lists wherever the
+program puts them.
+
+| at | size | a header |
+|---|---|---|
+| 0 | 4 | where its points are, in bytes from the area's start, a multiple of 8 |
+| 4 | 4 | how many points |
+| 8 | 4 | the version of that point list |
+| 12 | 4 | where its marks are, a multiple of 4 |
+| 16 | 4 | how many marks |
+| 20 | 4 | the version of that mark list |
+| 24 | 8 | zero |
+
+A **point** is x and y, f32: 8 bytes. A **mark** is 20 bytes; `a` and `b` are places in the point
+list of its header, from 0:
+
+| at | size | |
+|---|---|---|
+| 0 | 2 | `a` |
+| 2 | 2 | `b` |
+| 4 | 4 | colour, encoded as a cell's; the default is the screen's text colour |
+| 8 | 2 | size, in 1/16 unit |
+| 10 | 2 | extra, in 1/16 unit |
+| 12 | 2 | low, in 1/256 |
+| 14 | 2 | high, in 1/256; 65535: no upper bound |
+| 16 | 1 | kind: 1 line, 2 disc, 3 ring, 4 reserved for text |
+| 17 | 1 | alpha: 0 nothing, 255 solid |
+| 18 | 1 | soft: how far beyond its edge the colour fades to nothing, in 1/8 unit; 0: sharp |
+| 19 | 1 | zero |
+
+The **measure** of a mark, in units, is size · f + extra, where f is the zoom, but no more than high
+and then no less than low. With low and high 1 (256) it stays as it is however near one looks; with
+low 0 and no upper bound it grows with the drawing.
+
+- **Line:** from point `a` to point `b`, the measure wide, with round ends.
+- **Disc:** around point `a`, the measure its radius. `b` is zero.
+- **Ring:** a circle around point `a`, the measure its radius; `b` is the width of its line in
+  1/16 unit, which the zoom leaves alone.
+- **Text** (reserved): `a` is where it stands, colour and alpha are its own, and bytes 8 to 11 are
+  its place in the store (A.4). What the rest means is said when a terminal can draw it. Until then
+  a program sends none and a terminal skips it, as it does every kind it doesn't know.
+
+Marks are drawn in their order, each over those before, source over. A line or edge thinner than a
+pixel is drawn a pixel wide and fainter, so that it doesn't shimmer.
+
+**Sharing.** Headers may name the same lists: a second drawing with the same camera, for a ring that
+pulses, names the first one's points and has a few marks of its own, and pulsing it sends nothing of
+the big one. Records may name the same header.
+
+**Versions.** A list is known by where it lies and its version, and a mark list and a point list by
+themselves, not by the drawing that uses them. Within one generation a program MUST NOT use a version
+a second time for lists at one place that differ, in count or in any byte; headers that name the same
+place give the same count and version. A terminal copies a list only when it has none of that place
+and version, and forgets every copy at a new generation and at another program.
+
+**Writing.** Headers and lists are written between the two writes of the frame's number (P18), and
+every buffer holds all that its records need: a program may leave a list alone only where that
+buffer holds that version of it already. A change of a list alone is a frame, like a change of the
+shapes.
+
+**Limits.** The terminal copies what it reads before it looks at it, and:
+
+- skips a header whose lists don't lie wholly in the area, or that has over 32,768 points;
+- draws at most 8 records of kind 6, and at most 65,536 marks for them all together;
+- skips a record whose origin or zoom is not finite or whose zoom is not above 0;
+- skips a mark that names a point past its list, or one that is not finite;
+- cuts a measure, with soft added, to 512 logical pixels, and the width of a line or ring to 64;
+- counts what each mark would paint and draws no more, in the order of the records and marks, once
+  that adds up to **16 screens**: for a line, its length inside the rectangle times its width, soft
+  and two pixels counted on both sides; for a disc or ring, the square it lies in, cut to the
+  rectangle.
+
+A record of kind 6 is not counted in the eight screens of A.8: the 16 are its limit.
 
 ## Annex B. Other systems
 
