@@ -135,6 +135,7 @@ fn is_zero_width(cp: u32) -> bool {
         | 0x200B..=0x200D       // zero-width space and joiners
         | 0xFE00..=0xFE0F       // variation selectors (❤️'s FE0F)
         | 0x1F3FB..=0x1F3FF     // skin tones: they fold into the emoji before
+        | 0xE0020..=0xE007F     // tags: a region's flag spells its name with them
         | 0xE0100..=0xE01EF     // more variation selectors
         | 0xFEFF                // zero-width no-break
     )
@@ -178,6 +179,10 @@ pub fn of_text(text: &str) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{
+        buffer::{CellBuffer, TextStyle},
+        grapheme, text, wrap,
+    };
     use super::*;
 
     #[test]
@@ -207,6 +212,25 @@ mod tests {
         ] {
             assert_eq!(of_text(text), columns, "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_flag_spelled_with_tags_is_as_wide_as_its_black_flag() {
+        let scotland = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}";
+        assert_eq!(of_text(scotland), 2);
+        assert!(('\u{E0020}'..='\u{E007F}').all(|tag| of(tag) == 0));
+        assert_eq!((grapheme::first(scotland), grapheme::count(scotland)), (scotland.len(), 1));
+
+        // painted, wrapped and cut as the two columns it is
+        let mut buffer = CellBuffer::new(8, 1);
+        assert_eq!(buffer.write_text(0, 0, &format!("{scotland}|"), TextStyle::default()), 3);
+        assert_eq!(buffer.get(2, 0).map(|cell| cell.ch()), Some('|'));
+        assert_eq!(
+            wrap::wrap(&format!("ab{scotland}cd"), 4),
+            [format!("ab{scotland}"), "cd".into()]
+        );
+        assert_eq!(text::ellipsize(&format!("{scotland}abc"), 4), format!("{scotland}a…"));
+        assert_eq!(text::ellipsize(&format!("ab{scotland}c"), 4), "ab…");
     }
 
     #[test]

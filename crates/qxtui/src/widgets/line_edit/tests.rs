@@ -275,3 +275,13 @@ fn long_texts_wrap_as_they_would_a_character_at_a_time() {
         assert_eq!(field.rows(width as i32), expected, "{text:?} at {width}");
     }
 }
+
+#[test]
+fn the_cursor_steps_over_a_flag_spelled_with_tags() {
+    let wales = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0077}\u{E006C}\u{E0073}\u{E007F}";
+    let mut line = LineEdit::new(format!("a{wales}b"));
+    let after = 1 + wales.len();
+    assert_eq!((line.next(0), line.next(1)), (1, after));
+    line.move_to(after, false);
+    assert_eq!(line.columns(0..line.cursor()), 3);
+}
