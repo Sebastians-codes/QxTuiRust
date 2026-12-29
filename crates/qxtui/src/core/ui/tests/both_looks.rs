@@ -1,0 +1,181 @@
+//! One script of keys, the pointer, pastes and resizes, run on two apps, one laying shapes and
+//! one not. The graphical look may change what a terminal shows behind and between the cells,
+//! and nothing else.
+
+use std::fmt::Debug;
+
+use super::orders::Rng;
+use super::*;
+use crate::core::{ContextMenu, MenuItem};
+use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
+use crate::widgets::{Modal, Panel, PanelEvent, Split, TabStrip, TextField, TreeItem, TreeView};
+use crate::{Point, Size};
+
+#[derive(Default)]
+struct Heard(Vec<String>);
+
+impl App for Heard {
+    type Msg = String;
+
+    fn update(&mut self, _ui: &mut Ui<Self>, msg: String) {
+        self.0.push(msg);
+    }
+}
+
+fn say<E: Debug>(event: E) -> Option<String> {
+    Some(format!("{event:?}"))
+}
+
+struct Side {
+    ui: Ui<Heard>,
+    app: Heard,
+    ids: Vec<WidgetId>,
+    out: Vec<u8>,
+}
+
+impl Side {
+    fn new(shaped: bool) -> Self {
+        let mut ui = Ui::<Heard>::new(60, 18);
+        ui.shapes.assumed = shaped;
+        let root = ui.root(Container::column());
+        let tabs = ui.add(root, TabStrip::new(["one", "two", "three"]));
+        let split = ui.add(root, Split::new(0.4).grow(1.0));
+        let panel = ui.add(split, Panel::collapsible(Panel::new("notes")));
+        let leaf = |name: &str| TreeItem::new(name.to_string(), name);
+        let tree = leaf("root").child(leaf("a").child(leaf("x"))).child(leaf("b")).child(leaf("c"));
+        let tree = ui.add(panel, TreeView::new(tree).without_root().grow(1.0));
+        let right = ui.add(split, Container::column());
+        let field = ui.add(right, TextField::new());
+        let label = ui.add(right, Label::new("some plain text"));
+        ui.on(panel, say::<PanelEvent>);
+        ui.focus(tree);
+        let ids = vec![tabs.into(), split.into(), panel.into(), tree.into(), field.into()];
+        let ids = [ids, vec![right.into(), label.into()]].concat();
+        Self { ui, app: Heard::default(), ids, out: Vec::new() }
+    }
+
+    fn turn(&mut self) {
+        self.ui.turn(&mut self.app);
+        self.out.clear();
+        self.ui.frame(&mut self.app, &mut self.out);
+    }
+
+    /// Every cell and its underline, but not that the buffer keeps something about it, which
+    /// the shapes' marks alone may be.
+    fn cells(&self) -> Vec<impl PartialEq + use<>> {
+        let screen = self.ui.screen();
+        let cell = |x, y| {
+            let c = screen.get(x, y).unwrap();
+            let held = (c.ch(), c.pad_low(), c.is_pad(), c.place());
+            (held, c.fg, c.bg, c.style(), screen.underline(x, y))
+        };
+        (0..screen.height())
+            .flat_map(|y| (0..screen.width()).map(move |x| cell(x, y)))
+            .collect()
+    }
+
+    fn rects(&self) -> Vec<Rect> {
+        self.ids.iter().map(|&id| self.ui.rect(id)).collect()
+    }
+
+    fn hits(&mut self) -> Vec<Option<WidgetId>> {
+        let (width, height) = (self.ui.screen().width(), self.ui.screen().height());
+        let mut hits = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                hits.push(self.ui.widget_at(&self.app, x, y));
+            }
+        }
+        hits
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    Key(KeyEvent),
+    Mouse(MouseKind, i32, i32, i32),
+    Paste(&'static str),
+    Resize(i32, i32),
+    Menu(i32, i32),
+    Modal,
+}
+
+fn step(rng: &mut Rng, size: Size) -> Step {
+    let keys = [Key::Up, Key::Down, Key::Left, Key::Right, Key::Enter, Key::Escape, Key::Tab];
+    let mut at = |most: i32| rng.below(most as u64 + 2) as i32 - 1;
+    let (x, y) = (at(size.w), at(size.h));
+    match rng.below(20) {
+        0..=4 => Step::Key(KeyEvent::of(keys[rng.below(keys.len() as u64) as usize])),
+        5 => {
+            let mut key = KeyEvent::of(Key::Char);
+            key.ch = ['a', 'é', '界', ' '][rng.below(4) as usize];
+            Step::Key(key)
+        }
+        6..=9 => Step::Mouse(MouseKind::Motion, 3, x, y),
+        10..=11 => Step::Mouse(MouseKind::Press, 0, x, y),
+        12..=13 => Step::Mouse(MouseKind::Release, 0, x, y),
+        14 => Step::Mouse(MouseKind::Motion, 0, x, y),
+        15 => Step::Paste("two\nlines"),
+        16 => Step::Resize(rng.below(70) as i32 + 1, rng.below(22) as i32 + 1),
+        17 => Step::Menu(x, y),
+        18 => Step::Modal,
+        _ => Step::Mouse(MouseKind::Press, 2, x, y),
+    }
+}
+
+fn take(side: &mut Side, step: &Step) {
+    let Side { ui, app, .. } = side;
+    match *step {
+        Step::Key(key) => ui.dispatch_key(app, &key),
+        Step::Mouse(kind, button, x, y) => {
+            let (px, py, shift, ctrl, alt) = (-1, -1, false, false, false);
+            ui.dispatch_mouse(app, &MouseEvent { x, y, button, kind, px, py, shift, ctrl, alt });
+        }
+        Step::Paste(text) => {
+            ui.dispatch_paste(app, text);
+        }
+        Step::Resize(width, height) => ui.resize(width, height),
+        Step::Menu(x, y) => {
+            let items = vec![MenuItem::new("first", "1".into()), MenuItem::new("second", "2".into())];
+            ui.open(ContextMenu::new(items, Point::new(x, y)));
+        }
+        Step::Modal => {
+            ui.open(Modal::new("sure?"));
+        }
+    }
+    side.turn();
+}
+
+#[test]
+fn both_looks_show_and_do_the_same() {
+    let (mut shapes, mut seen) = (0, 0);
+    for seed in 0..150 {
+        let mut rng = Rng(seed);
+        let (mut plain, mut shaped) = (Side::new(false), Side::new(true));
+        plain.turn();
+        shaped.turn();
+        for at in 0..60 {
+            let next = step(&mut rng, Size::new(plain.ui.screen().width(), plain.ui.screen().height()));
+            take(&mut plain, &next);
+            take(&mut shaped, &next);
+            let here = format!("seed {seed}, step {at}: {next:?}");
+            assert!(plain.cells() == shaped.cells(), "cells, {here}");
+            assert_eq!(plain.ui.focused().is_some(), shaped.ui.focused().is_some(), "{here}");
+            let order = |side: &Side| side.ids.iter().position(|&id| side.ui.focused() == Some(id));
+            assert_eq!(order(&plain), order(&shaped), "focus, {here}");
+            assert_eq!(plain.rects(), shaped.rects(), "rects, {here}");
+            assert_eq!(plain.app.0, shaped.app.0, "messages, {here}");
+            let of = |side: &mut Side| {
+                let ids = side.ids.clone();
+                side.hits().into_iter().map(|hit| hit.map(|h| ids.iter().position(|&i| i == h)))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(of(&mut plain), of(&mut shaped), "hits, {here}");
+            assert!(plain.ui.screen().shapes().is_empty(), "{here}");
+            shapes += shaped.ui.screen().shapes().len();
+        }
+        seen += shaped.app.0.len();
+    }
+    // the script reaches what it is there to reach
+    assert!(shapes > 50_000 && seen > 20, "{shapes} shapes, {seen} messages");
+}

@@ -22,6 +22,9 @@ pub(super) struct Gathered {
     was_over: bool,
     /// [`Ui::allow_shapes`] said no.
     pub refused: bool,
+    /// A test's word that shapes are drawn, where there is no terminal to say it.
+    #[cfg(test)]
+    pub assumed: bool,
     /// The last key handed out.
     key: u16,
 }
@@ -154,6 +157,8 @@ impl<A: App> Ui<A> {
 
     pub(super) fn follow_shapes(&mut self) {
         let drawn = self.host.as_ref().is_some_and(|host| host.draws_shapes());
+        #[cfg(test)]
+        let drawn = drawn || self.shapes.assumed;
         self.set_shapes(drawn && !self.shapes.refused);
     }
 
