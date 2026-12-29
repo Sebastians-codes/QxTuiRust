@@ -522,21 +522,23 @@ fn a_scrollbars_thumb_lies_to_a_sixteenth_of_a_row_over_its_characters() {
 }
 
 #[test]
-fn a_small_part_on_the_pages_ground_has_the_themes_laid_under_it_at_every_paint() {
+fn a_small_part_needs_the_pages_ground_under_it_only_where_something_else_is() {
     let theme = Theme::very_vague();
     let page = Color::rgb(250, 250, 250);
     let under = Under { theme: page, ..Under::default() };
     let all = Rect::new(0, 0, 4, 1);
     let mut b = CellBuffer::new(4, 1);
     let ground = Color::DEFAULT;
-    let mut paint = |part, before: Option<&[Shape]>| {
+    let mut paint = |part, on: Option<Part>, before: Option<&[Shape]>| {
         let mut list = Vec::new();
         let mut hint = None;
-        Canvas::new(&mut b, all, all, &theme, &mut hint)
-            .with_shapes(&mut list, before, under)
-            .part(part, Rect::new(1, 0, 1, 1), PartState::default());
+        let mut canvas =
+            Canvas::new(&mut b, all, all, &theme, &mut hint).with_shapes(&mut list, before, under);
+        on.into_iter().for_each(|on| canvas.part(on, all, PartState::default()));
+        canvas.part(part, Rect::new(1, 0, 1, 1), PartState::default());
         list
     };
+    let other = Part::Badge(theme.accent);
     let small = [
         Part::Spin { turn: 0, ink: theme.accent, ground },
         Part::Mark { sign: Sign::Close, ink: theme.dim, ground },
@@ -544,13 +546,16 @@ fn a_small_part_on_the_pages_ground_has_the_themes_laid_under_it_at_every_paint(
         Part::Disc { ink: theme.text, ground },
     ];
     for part in small {
-        let first = paint(part, None);
-        assert_eq!((first[0].kind, first[0].fill), (Kind::Ground, page), "{part:?}");
-        assert!(first[1..].iter().all(|s| s.stands == Some(page)), "{part:?}");
-        // and after a paint that had none, too
-        for before in [&first[..], &first[1..]] {
-            assert_eq!(paint(part, Some(before)), first, "{part:?}");
-        }
+        // the page's lies under all shapes
+        let alone = paint(part, None, None);
+        assert!(alone.iter().all(|s| s.stands == Some(page)), "{part:?}: {alone:?}");
+        assert_eq!(paint(part, None, Some(&alone)), alone, "{part:?}");
+        // but not over what stands for another
+        let on = paint(part, Some(other), None);
+        let grounds: Vec<Color> =
+            on.iter().filter(|s| s.kind == Kind::Ground).map(|s| s.fill).collect();
+        assert_eq!(grounds, [page], "{part:?}: {on:?}");
+        assert_eq!(on[on.len() - alone.len()..], alone, "{part:?}");
     }
 }
 

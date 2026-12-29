@@ -10,7 +10,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 use super::parts::{self, Part, PartState, Sign};
-use super::{Theme, lit};
+use super::{Theme, Under, bare, lit};
 use crate::core::theme::ThemeRole;
 use crate::core::widget::Flags;
 use crate::render::frame::BoxStyle;
@@ -51,8 +51,8 @@ pub(crate) struct Known<'a> {
     pub behind: Option<Color>,
     /// What its cells of the terminal's own ground are seen as.
     pub plain: Color,
-    /// What the terminal's own ground looks like, where it has said.
-    pub terminal: Color,
+    /// What lies under all shapes.
+    pub under: Under,
     /// The box of the overlay it is in, which has its surface already.
     pub outline: Option<Rect>,
     pub element: &'a dyn Fn(Point) -> u64,
@@ -502,9 +502,10 @@ impl Guess<'_> {
         }
         let covers = |s: &&Shape| s.area.intersect(under) == under;
         let mut here = self.list.iter().rev().filter(covers).peekable();
-        // the overlay's box lies under all of it
+        // the overlay's box lies under all of it, or the page
         let boxed = self.known.outline.is_some() && behind == self.known.plain;
-        let stood = boxed && here.peek().is_none()
+        let stood = (boxed || behind == self.known.under.theme)
+            && bare(self.list, under.x, under.y)
             || here.peek().is_some_and(|s| s.kind == Kind::Ground && s.fill == behind)
             || here.find(|s| s.kind != Kind::Ground).is_some_and(|s| s.stands == Some(behind));
         if !stood && !behind.is_default() {
@@ -513,7 +514,7 @@ impl Guess<'_> {
             self.list.push(Shape { fill_alpha: 255, ..ground });
         }
         let state = PartState { disabled: self.known.state.disabled, ..state };
-        parts::shapes(part, at, state, self.theme, self.known.terminal, |mut shape| {
+        parts::shapes(part, at, state, self.theme, self.known.under.terminal, |mut shape| {
             with(&mut shape);
             self.list.extend(shape.clipped(shown));
         });
@@ -581,7 +582,7 @@ impl Guess<'_> {
         let own = if plain { self.known.plain } else { frame.ground };
         let own = (!plain || self.known.outline.is_some()).then_some(own);
         // a pop-up's may be shown off the terminal's
-        let own = own.map(|own| match parts::popup_ground(self.theme, self.known.terminal) {
+        let own = own.map(|own| match parts::popup_ground(self.theme, self.known.under.terminal) {
             Some((ground, shown)) if ground == own => shown,
             _ => own,
         });

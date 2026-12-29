@@ -10,9 +10,9 @@ use crate::core::canvas::{Part, PartState};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::core::{Flags, Id, Overlay};
 use crate::render::frame::BoxStyle;
-use crate::render::{Kind, Shape, TextStyle};
+use crate::render::{GROUND, Kind, Shape, TextStyle};
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
-use crate::widgets::{TextField, TreeItem, TreeView};
+use crate::widgets::{Label, TextField, TreeItem, TreeView};
 use crate::{Color, Point, Size};
 
 const RAISED: Color = Color::rgb(60, 60, 70);
@@ -320,6 +320,84 @@ fn it_is_found_again_when_the_page_is_painted_anew_and_on_any_ground() {
     page.ui.set_theme(theme);
     page.turn();
     assert_eq!(page.stands(RAISED, BUTTON), None, "on its own colour");
+}
+
+/// A bar with a ground of its own, which only a named one has a shape for.
+struct Bar {
+    named: bool,
+}
+
+impl Styled for Bar {}
+
+impl Widget<Quiet> for Bar {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, Quiet>, canvas: &mut Canvas<'_>) {
+        if self.named {
+            canvas.part(Part::Popup(MARKED), canvas.bounds(), PartState::default());
+        }
+        canvas.fill(MARKED);
+    }
+}
+
+#[test]
+fn a_button_on_a_ground_that_only_cells_have_casts_nothing() {
+    for named in [false, true] {
+        let mut page = Page::new(true);
+        let root = page.ui.root(Container::column());
+        let bar = page.ui.add(root, Bar { named }.width(20).height(3));
+        page.ui.add(bar, Container::row().height(1));
+        let row = page.ui.add(bar, Container::row().height(1));
+        page.ui.add(row, Container::row().width(1));
+        page.ui.add(row, Press::new(Way::ByHand).width(8));
+        page.turn();
+        let button = page.within(Rect::new(1, 1, 8, 1));
+        assert!(button.iter().any(|s| s.kind == Kind::Box), "{button:?}");
+        let casts = |s: &Shape| s.kind == Kind::Shadow && s.strength > 0;
+        assert_eq!(button.iter().any(casts), named, "{button:?}");
+    }
+}
+
+#[test]
+fn a_buttons_shadow_shows_all_round_it_on_the_ground_the_theme_gives_the_page() {
+    let light = Color::rgb(252, 252, 252);
+    for (way, ground) in [
+        (Way::ByHand, Some(ThemeRole::PanelBg)),
+        (Way::Named, Some(ThemeRole::PanelBg)),
+        (Way::ByHand, None),
+    ] {
+        let mut page = Page::new(true);
+        page.ui.set_ground(ground);
+        page.ui.set_theme(Theme { panel_bg: light, ..Theme::very_vague() });
+        let root = page.ui.root(Container::column());
+        page.ui.add(root, Label::new("a line over it").height(1));
+        let row = page.ui.add(root, Container::row().height(1));
+        page.ui.add(row, Label::new("left").width(4));
+        page.ui.add(row, Press::new(way).width(8));
+        let shows = |page: &Page| {
+            let screen = page.ui.screen();
+            let shown = |x: i32, y: i32| {
+                let see_through = screen.get(x, y).is_some_and(|cell| cell.bg.is_default());
+                see_through || screen.mark(x, y) & GROUND != 0
+            };
+            let round = |x: i32, y: i32| y != 1 || !(4..12).contains(&x);
+            let cells = (0..3).flat_map(|y| (2..14).map(move |x| (x, y)));
+            cells.filter(|&(x, y)| round(x, y)).all(|(x, y)| shown(x, y))
+        };
+        page.turn();
+        assert!(shows(&page), "at rest");
+        page.mouse(MouseKind::Motion, 5, 1);
+        assert!(shows(&page), "under the pointer");
+        let screen = page.ui.screen();
+        let (whole, first) = (Rect::new(0, 0, 40, 12), screen.shapes()[0]);
+        assert_eq!(first.page(whole), ground.map(|_| light));
+        let laid = screen.shapes().iter().filter(|s| s.kind == Kind::Ground).count();
+        assert_eq!(laid, usize::from(ground.is_some()), "once is enough");
+        page.ui.resize(50, 9);
+        page.turn();
+        let first = page.ui.screen().shapes()[0];
+        assert_eq!(first.page(Rect::new(0, 0, 50, 9)), ground.map(|_| light), "as large");
+    }
 }
 
 /// Two buttons and a lone count in one widget, in the greys of the theme.

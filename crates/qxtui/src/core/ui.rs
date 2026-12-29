@@ -1226,6 +1226,8 @@ impl<A: App> Ui<A> {
         let size = Size::new(width.max(1), height.max(1));
         if size != self.size {
             self.close_pointer_menus();
+            // the ground of the page is as large as the screen
+            self.shapes.changed = true;
         }
         self.size = size;
         // also for the size it has: the terminal may have lost cells on the way there
@@ -1789,7 +1791,7 @@ impl<A: App> Ui<A> {
                         Some(_) => theme.overlay_ground(),
                         None => theme_ground,
                     },
-                    terminal: under.terminal,
+                    under,
                     outline,
                     element: &element,
                     selects: &|| guarded::<A, _>(selected).unwrap_or(true),

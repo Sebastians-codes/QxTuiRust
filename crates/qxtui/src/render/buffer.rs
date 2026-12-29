@@ -400,11 +400,29 @@ impl CellBuffer {
         }
     }
 
+    /// The shadow or glow of a part shows round it on the cells that have only the page's
+    /// ground, where that lies under all shapes; cells without a ground let it show anyway.
+    fn mark_cast(&mut self, shape: &Shape, y: usize) {
+        let reach = shape.spread();
+        if shape.strength == 0 || (y as i32) < reach.y || y as i32 >= reach.bottom() {
+            return;
+        }
+        let whole = Rect::new(0, 0, self.width, self.height);
+        let Some(page) = self.shapes.first().and_then(|first| first.page(whole)) else { return };
+        for x in reach.x.max(0)..reach.right().min(self.width) {
+            let at = y * self.width as usize + x as usize;
+            if self.cells[at].bg == page {
+                let kept = lines::mark(&self.lines.marks, &self.cells[at], at) & CHARACTER;
+                self.put_mark(y, at, GROUND | kept);
+            }
+        }
+    }
+
     fn mark_row_of(&mut self, shape: &Shape, y: usize) {
         match shape.kind {
-            // a glow has a colour of its own and lies under the cells; a drop shadow has none
+            // a pop-up's has no colour of its own
             Kind::Shadow if shape.fill.is_default() => return self.mark_shadowed(shape, y),
-            Kind::Shadow => return,
+            Kind::Shadow => return self.mark_cast(shape, y),
             _ => {}
         }
         let Some(stands) = shape.stands.or(shape.blocks) else { return };

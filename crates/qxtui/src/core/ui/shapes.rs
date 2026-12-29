@@ -245,10 +245,20 @@ impl<A: App> Ui<A> {
         self.lay_ground_again();
     }
 
+    /// The ground the theme gives the page, for the bottom of the list: what lies on it needs
+    /// none laid of its own, and the cells round a raised part can let its shadow show.
+    fn page(&self) -> Option<Shape> {
+        let fill = self.store.theme.get(self.store.ground?);
+        let area = Rect::new(0, 0, self.size.w, self.size.h);
+        let kind = Kind::Ground;
+        (!fill.is_default()).then_some(Shape { kind, area, fill, ..Shape::default() })
+    }
+
     /// Starts the list of a screen with overlays with the shapes of the page.
     pub(super) fn begin_over_shapes(&mut self) {
         let mut over = std::mem::take(&mut self.shapes.over);
         over.clear();
+        over.extend(self.page());
         for (at, &index) in self.order.iter().enumerate() {
             let slot = &self.store.slots[index as usize];
             if !self.overlays.holds(at) && slot.flags & MOUNTED != 0 && !slot.rect.is_empty() {
@@ -263,6 +273,7 @@ impl<A: App> Ui<A> {
     pub(super) fn gather_shapes(&mut self) -> bool {
         let changed = std::mem::take(&mut self.shapes.changed);
         let over = self.overlays.composed().is_some();
+        let whole = Rect::new(0, 0, self.size.w, self.size.h);
         // the other buffer's marks are those of when it was last on the screen
         let other = std::mem::replace(&mut self.shapes.was_over, over) != over;
         if over {
@@ -270,7 +281,9 @@ impl<A: App> Ui<A> {
             self.shapes.changed = true;
             self.shapes.list.clone_from(&self.shapes.over);
         } else if changed {
+            let page = self.page();
             self.shapes.list.clear();
+            self.shapes.list.extend(page);
             for &index in &self.order {
                 let slot = &self.store.slots[index as usize];
                 if slot.flags & MOUNTED != 0 && !slot.rect.is_empty() {
@@ -278,12 +291,22 @@ impl<A: App> Ui<A> {
                 }
             }
         }
+        if over || changed {
+            // a page with nothing on it needs none of its ground
+            if let [lone] = self.shapes.list[..]
+                && lone.kind == Kind::Ground
+            {
+                self.shapes.list.clear();
+            }
+            hush(&mut self.shapes.list, whole);
+        }
         if self.shapes.still {
             self.shapes.list.iter_mut().for_each(|shape| shape.fade = 0);
         }
         // grounds are laid as the cells have them
         if let Some((own, shown)) = parts::popup_ground(&self.store.theme, self.shapes.terminal) {
             let grounds = self.shapes.list.iter_mut().filter(|s| s.kind == Kind::Ground);
+            let grounds = grounds.filter(|s| s.page(whole).is_none());
             grounds.filter(|s| s.fill == own).for_each(|s| s.fill = shown);
         }
         let list = &self.shapes.list;
@@ -301,6 +324,25 @@ impl<A: App> Ui<A> {
             screen.mark_shapes();
         }
         changed
+    }
+}
+
+/// Takes the shadow or glow from a part on a ground that only cells have. They cover it all
+/// round, so that it would show in the corners of the part and nowhere else.
+fn hush(list: &mut [Shape], whole: Rect) {
+    let page = list.first().and_then(|first| first.page(whole));
+    for at in 0..list.len() {
+        let cast = list[at];
+        if cast.kind != Kind::Shadow || cast.fill.is_default() || cast.strength == 0 {
+            continue;
+        }
+        let here = |s: &&Shape| s.area.contains(cast.area.x, cast.area.y) && s.covers();
+        let mut under = list[..at].iter().rev().filter(here);
+        let Some(ground) = under.next().filter(|s| s.kind == Kind::Ground) else { continue };
+        // the box it is in, as a panel's, may stand for the cells round it
+        if page != Some(ground.fill) && !under.any(|s| s.stands == Some(ground.fill)) {
+            list[at].strength = 0;
+        }
     }
 }
 

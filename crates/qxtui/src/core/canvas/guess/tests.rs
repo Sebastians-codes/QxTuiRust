@@ -2,7 +2,7 @@
 //! painted the way widgets of real programs paint it.
 
 use super::*;
-use crate::core::canvas::{Canvas, Under};
+use crate::core::canvas::Canvas;
 use crate::render::TextStyle;
 
 mod apps;
@@ -89,7 +89,7 @@ impl Look {
             acts: self.acts,
             behind,
             plain: Color::DEFAULT,
-            terminal: Color::DEFAULT,
+            under: Under::default(),
             outline: self.outline,
             element: &self.element,
             selects: &|| selects,

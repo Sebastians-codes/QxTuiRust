@@ -111,6 +111,17 @@ impl Shape {
         let a = self.area;
         Rect::new(a.x - 2, a.y - 1, a.w + 4, a.h + 2)
     }
+
+    /// The theme's ground, if this is what lies under the page: a ground on the `whole` screen.
+    pub(crate) fn page(&self, whole: Rect) -> Option<Color> {
+        (self.kind == Kind::Ground && self.area == whole).then_some(self.fill)
+    }
+
+    /// Whether it lies between the cells and what is under it: a ground, or what stands for
+    /// cells. A line or a mark on a shape stands for none, those are still the shape's.
+    pub(crate) fn covers(&self) -> bool {
+        self.kind == Kind::Ground || self.stands.or(self.blocks).is_some()
+    }
 }
 
 impl Default for Shape {
