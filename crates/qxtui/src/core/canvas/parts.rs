@@ -335,11 +335,15 @@ pub(crate) fn shapes(
             let fill = match () {
                 () if state.current && state.hover => hovered(theme.accent, lift.hover),
                 () if state.current => theme.accent,
-                // to be seen on a track and on a bar alike, the lighter of which this is above
+                // to be seen on a track and on a bar alike, it is lifted off the one that is itself
+                // further that way: the lighter in a dark theme, the darker in a light one
                 () => {
                     let bar = lift.title.saturating_add(look.gradient);
-                    let under = look.control.unwrap_or(base.lifted(lift.control.max(bar)));
-                    hovered(under, lift.hover)
+                    let panel = base.lifted(lift.control.max(bar));
+                    let luma = |color: Color| color.to_rgb().luma();
+                    let lighter = luma(panel) < 128;
+                    let further = |own: &Color| (luma(*own) > luma(panel)) == lighter;
+                    hovered(look.control.filter(further).unwrap_or(panel), lift.hover)
                 }
             };
             let mut piece = filled(area, fill);

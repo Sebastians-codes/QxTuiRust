@@ -820,9 +820,18 @@ fn every_button_shows_the_pointer_in_every_theme() {
             .max(apart(rest.fill_to.unwrap_or(rest.fill), lit.fill_to.unwrap_or(lit.fill)));
         assert!(found >= 9, "{found} {part:?}: {:?} then {:?}", rest.fill, lit.fill);
     }
-    // a choice and a menu's title are lit on the track or the bar they lie on
+    // a choice and a menu's title are lit on the track or the bar they lie on, also where a
+    // theme's own controls are darker or lighter than its bars
     let ground = Color::DEFAULT;
-    for theme in themes().iter().chain([&paper]) {
+    let own = |theme: &Theme, grey: u8| {
+        let mut theme = theme.clone();
+        theme.shapes.control = Some(Color::rgb(grey, grey, grey));
+        theme
+    };
+    let vague = Theme::very_vague();
+    let owned = [(&vague, 0), (&vague, 24), (&vague, 90), (&paper, 255), (&paper, 200)];
+    let owned = owned.map(|(theme, grey)| own(theme, grey));
+    for theme in themes().iter().chain([&paper]).chain(&owned) {
         let lit = laid(Part::Segment(ground), area, over, theme).pop().expect("a piece");
         for part in [Part::Trough(ground), Part::Bar(ground)] {
             let under = laid(part, area, PartState::default(), theme);
