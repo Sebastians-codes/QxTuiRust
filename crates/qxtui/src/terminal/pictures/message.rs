@@ -126,6 +126,8 @@ pub enum Said {
         /// Nanoseconds on the monotonic clock; 0: not known.
         at: u64,
         refresh: u32,
+        /// How long before a refresh a frame is taken to be shown at it; 0: not known.
+        lead: u32,
     },
     /// Picture 0: all of them.
     Hidden(u32),
@@ -203,9 +205,13 @@ pub fn read(m: &[u8], attached: usize) -> Option<Said> {
         0x8003 => Said::Refused { picture, generation, why: u32_at(m, 16) },
         0x8004 => Said::Gone { picture, generation },
         0x8005 => Said::Free { picture, generation, buffer: u32_at(m, 16), frame: u64_at(m, 24) },
-        0x8006 => {
-            Said::Next { picture, frame: u64_at(m, 16), at: u64_at(m, 24), refresh: u32_at(m, 32) }
-        }
+        0x8006 => Said::Next {
+            picture,
+            frame: u64_at(m, 16),
+            at: u64_at(m, 24),
+            refresh: u32_at(m, 32),
+            lead: u32_at(m, 36),
+        },
         0x8007 => Said::Hidden(picture),
         0x8008 => Said::Move,
         _ => Said::End(u32_at(m, 8)),
@@ -483,8 +489,8 @@ mod tests {
             ),
             (
                 0x8006,
-                vec![5, 0, 9, 1, 7, 0, 16, 0],
-                Said::Next { picture: 5, frame: 1 << 32 | 9, at: 7, refresh: 16 },
+                vec![5, 0, 9, 1, 7, 0, 16, 3],
+                Said::Next { picture: 5, frame: 1 << 32 | 9, at: 7, refresh: 16, lead: 3 },
             ),
             (0x8007, vec![5, 0], Said::Hidden(5)),
             (0x8009, vec![4, 3], Said::End(4)),

@@ -6,6 +6,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
+use super::beat::Timing;
 use super::told::{self, Told};
 use super::{App, Ui, next_bit};
 use crate::anim::Clock;
@@ -40,6 +41,7 @@ pub(super) struct Host {
     pub(super) pacer: Option<FramePacer>,
     /// What the terminal said of the next frame's time when the last turn ended.
     pub(super) pace: Pace,
+    timing: Timing,
     /// What the clock that doesn't jump showed when the `Ui`'s stood at 0, in nanoseconds.
     pub(super) zero: u64,
     /// No frame of a screen nobody sees goes out before this.
@@ -171,6 +173,7 @@ impl<A: App> Ui<A> {
             told: Told::default(),
             pacer: FramePacer::new(self.frame_rate),
             pace: Pace::Own,
+            timing: Timing::default(),
             zero: monotonic().saturating_sub(nanos(self.timers.clock.now())),
             unseen_until: Duration::ZERO,
             out: Vec::new(),
@@ -300,14 +303,20 @@ impl<A: App> Ui<A> {
         }
     }
 
-    /// How long a frame waits that follows one begun at `began`, where the screen's own beat is
-    /// known and followed.
-    pub(super) fn until_beat(&self, began: Duration) -> Option<Duration> {
-        let host = self.host.as_ref().filter(|_| self.follows_screen)?;
-        let Pace::Screen(beat) = host.pace else { return None };
+    /// How long the frame waits that follows the one begun at `began`, which has just ended,
+    /// where the screen's own beat is known and followed. For each frame, also the last.
+    pub(super) fn until_beat(&mut self, began: Duration) -> Option<Duration> {
+        let follows = self.follows_screen && self.frames_follow();
+        let now = self.timers.clock.now();
+        let host = self.host.as_mut()?;
+        let (true, Pace::Screen(beat)) = (follows, host.pace) else {
+            host.timing.stop();
+            return None;
+        };
         let on_its_clock = |time| host.zero.saturating_add(nanos(time));
-        let next = beat.after(on_its_clock(began));
-        Some(Duration::from_nanos(next.saturating_sub(on_its_clock(self.timers.clock.now()))))
+        let now = on_its_clock(now);
+        let next = host.timing.next(beat, on_its_clock(began), now);
+        Some(Duration::from_nanos(next.saturating_sub(now)))
     }
 
     /// The time from frame to frame at the app's own rate.

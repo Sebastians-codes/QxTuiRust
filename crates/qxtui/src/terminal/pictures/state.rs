@@ -707,9 +707,9 @@ impl State {
         }
     }
 
-    pub fn next(&mut self, id: u32, frame: u64, at: u64, refresh: u32) {
+    pub fn next(&mut self, id: u32, frame: u64, at: u64, refresh: u32, lead: u32) {
         if id == 0 {
-            return self.cells_next(at, refresh);
+            return self.cells_next(frame, at, refresh, lead);
         }
         let Some(p) = self.pictures.get_mut(&id).filter(|p| p.way == Way::Shared) else { return };
         p.hidden = false;

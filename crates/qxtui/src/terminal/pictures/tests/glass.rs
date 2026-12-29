@@ -40,6 +40,8 @@ pub struct Counts {
     pub kept: usize,
     /// Buffers found in the middle of a write.
     pub torn: usize,
+    /// The number of the last frame.
+    pub last: u64,
 }
 
 impl Counts {
@@ -50,6 +52,7 @@ impl Counts {
         self.moves += more.moves;
         self.same += more.same;
         self.lined += more.lined;
+        self.last = more.last.max(self.last);
         self.copied += more.copied;
         self.printed += more.printed;
         self.kept += more.kept;
@@ -253,6 +256,7 @@ impl Glass {
             return Err(format!("{what} after {}", self.frame));
         }
         let gap = std::mem::replace(&mut self.frame, number) + 1 != number;
+        self.counts.last = number;
         let buffer = buffer as usize;
         let ring = &self.rings[at];
         let Some(memory) = ring.buffers.get(buffer) else {
