@@ -191,11 +191,13 @@ equal to that or to what is behind it is no ground of its own.
 | sign | chevrons: first or last in a control's label, beside a blank; or first in a row that `click_element` calls an element. Tick boxes and radio signs `☐ ☑ [ ] [x] ( ) (•)`, before a blank and a text: in the same places, behind the row's bar or chevron, or first in a clickable widget one row high that does not capture the mouse | `›` between words, bullets, folds in an editor's gutter; the tasks of a note, which is clicked as one whole; `[x]` alone, which closes. `● ○` and `■ □` stay, also where they are the theme's `glyphs`: they say other things too (`■` is a stop button) |
 | thumb | the last column of the widget, of a frame in it or of its overlay's box. On a track of `│` in one ink, 3 rows or more together: one run of `█`, `▐`, `┃` or of the braille a thumb is made of, in one ink, partly filled in its first and last row alone. Without a track: such braille, 3 rows or more, or 2 rows or more of the others in the theme's accent, border, dim or faint, where the rest of the column is blank. The track becomes a line, the thumb has the cells' colour and its quarter rows | a chart has more of its kind to the left; the sides of boxes and tables end in corners and junctions; a ring round what has the keyboard has its other half; one row alone may mark that row |
 
-**Buttons have one look (§4), also those written by hand.** One in the accent is the main one. One in a
-grey is a button like any other: the look's own grey takes the place of the app's, if its text reads as
-well on that. The app's grey stays where it says something: when it differs between buttons of a widget,
-or has changed at rest or under the pointer since it was first seen, as that of a button turned on. One in
-a colour (a red "Delete") keeps it. The chosen segment keeps its colour too, as its text goes with it.
+**Buttons and fields have one look (§4), also those written by hand.** A button in the accent is the main
+one. One in a grey is a button like any other: the look's own grey takes the place of the app's, if its
+text reads as well on that. A field in a grey has the fill of the library's own field in the same way. The
+app's grey stays where it says something: when it differs between the buttons, or the fields at rest, of a
+widget, or has changed at rest or under the pointer (a field: with the keyboard) since it was first seen,
+as that of a button turned on. One in a colour (a red "Delete", a field with a mistake in it) keeps it.
+The chosen segment keeps its colour too, as its text goes with it.
 
 Half blocks `▐` before and `▌` behind a ground, in its colour, are its rounded ends and belong to it.
 Half blocks `▌` `▐` in the accent at both ends of a ground, or right beside it, say that it has the
@@ -223,10 +225,10 @@ switches guessing off for a widget. The library's own widgets set it: they name 
 **Selections, and a blinking caret.** A widget keeps the fields, controls and badges found at its last
 paint. While it keeps its size and such a place still has its ground, it stays what it was, caret on or
 off, focused or not. A new ground set apart is taken only if the widget has no `selected_text`; this is
-asked only when there is a new one.
+asked only when there is a new one. A change of theme forgets all of it, since every ground is another.
 
 **What lies behind.** A guess is known only after the cells are painted over. Inside the widget the
-ground behind is that of the cells beside it. At the widget's edge it is what was there before: only the
+ground behind is that of the cells beside it, read at every paint. At the widget's edge it is what was there before: only the
 rim is read before the paint, when it is painted afresh, and if it is not all one ground, nothing that
 is the whole widget is guessed.
 
@@ -246,7 +248,7 @@ expected, and beside them look-alikes that must lay nothing. `guess/tests/apps.r
 xidian's, Edi's and QxGit's own widgets paint: their buttons, forms, menus, lists, file tree and bars, and
 the editor, note, diff and graphs, which stay. Random cells: no panic, no cell changed, no shape outside
 the widget. `core/ui/tests/by_hand.rs` has whole screens: a button by hand looks as a named one whatever is
-done to it, and a random script on such widgets shows the same cells and does the same with shapes and
+done to it, a field as the library's, a page after a change of theme as one that never had another, and a random script on such widgets shows the same cells and does the same with shapes and
 without.
 
 ## 5. Pop-ups, scrolling, clipping, redrawing

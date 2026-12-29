@@ -581,7 +581,7 @@ impl Guess<'_> {
         // on the page's own ground it is filled as a named one is
         let plain = self.is_plain(frame.ground);
         let own = if plain { self.known.plain } else { frame.ground };
-        let own = Some(own).filter(|_| !plain || self.known.outline.is_some());
+        let own = (!plain || self.known.outline.is_some()).then_some(own);
         // a pop-up's may be shown off the terminal's
         let own = own.map(|own| match parts::popup_ground(self.theme, self.known.terminal) {
             Some((ground, shown)) if ground == own => shown,
@@ -844,7 +844,7 @@ impl Guess<'_> {
             let own = self.sheet.at(x, y).filter(|c| (c.fg, c.bg) == (first.fg, first.bg));
             let whole = own.and_then(|cell| match braille {
                 true => thumb(cell.ch()),
-                false => Some((0, 3)).filter(|_| cell.ch() == first.ch()),
+                false => (cell.ch() == first.ch()).then_some((0, 3)),
             });
             // it is partly there in its first and last row alone, and no end of a drawing
             whole.is_some_and(|(a, b)| (a == 0 || y == top) && (b == 3 || y == bottom - 1))
@@ -878,7 +878,7 @@ impl Guess<'_> {
         };
         let thumb = Rect::new(x, top, 1, bottom - top);
         let found = Scrollbar { track, ink, thumb, cut: [from, 3 - to], color: first.fg };
-        Some(found).filter(|_| proven && self.free(track))
+        (proven && self.free(track)).then_some(found)
     }
 
     /// Whether what stands in column `x` at `rows` is a thumb though it has no track: a few
@@ -1344,7 +1344,7 @@ impl Guess<'_> {
         self.lay_as(part, around, behind, state, |shape| {
             if shape.stands == Some(own) {
                 shape.stands = Some(ground);
-                shape.blocks = shape.blocks.or(Some(ground).filter(|_| around != area));
+                shape.blocks = shape.blocks.or((around != area).then_some(ground));
             }
         });
     }
