@@ -328,6 +328,27 @@ fn a_repaint_owed_behind_an_older_waiting_frame_is_not_lost() {
     assert!(frame.contains("steady"), "only a change: {frame:?}");
 }
 
+/// A test reads what was written right after the drain, however late a loaded machine lets
+/// the writer get to it.
+#[test]
+fn a_drain_on_a_virtual_clock_waits_for_a_writer_slower_than_its_limit() {
+    let (mut b, seen) = connected();
+    b.ui.drain();
+    seen.with(|seen| {
+        seen.calls.clear();
+        seen.shut = true;
+    });
+    b.ui.ask_mode(PASTE_ON);
+    let theirs = seen.clone();
+    let slow = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        theirs.with(|seen| seen.shut = false);
+    });
+    b.ui.drain();
+    assert_eq!(written(&seen.take()).as_bytes(), PASTE_ON);
+    slow.join().unwrap();
+}
+
 #[test]
 fn an_idle_app_sleeps_until_something_wakes_it() {
     let (mut b, _seen) = connected();

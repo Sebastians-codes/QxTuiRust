@@ -103,6 +103,7 @@ impl Rig {
     /// One whose clipboard is the terminal's alone.
     fn bare(probe: Selectable) -> Self {
         let mut ui = Ui::new(40, 10);
+        ui.set_clock(Clock::Virtual(Duration::ZERO));
         let probe = ui.root(probe);
         ui.focus(probe);
         let headless = HeadlessTerminal::new(Size { w: 40, h: 10 }).unwrap();
@@ -273,6 +274,7 @@ fn a_paste_and_the_pointer_reports_around_it_arrive_in_their_order() {
 #[test]
 fn a_mode_asked_for_before_the_terminal_is_there_is_asked_for_then() {
     let mut ui: Ui<Board> = Ui::new(4, 1);
+    ui.set_clock(Clock::Virtual(Duration::ZERO));
     ui.paste_into_inputs(true);
     let headless = HeadlessTerminal::new(Size { w: 4, h: 1 }).unwrap();
     let terminal = headless.handle();
