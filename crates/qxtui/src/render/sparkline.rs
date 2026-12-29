@@ -24,6 +24,22 @@ impl Default for Sparkline {
 }
 
 impl Sparkline {
+    /// How many columns of `width` have a sample, and the value of a full one; `None` where
+    /// there is none to draw.
+    pub(crate) fn samples(&self, width: i32, history: &RingHistory) -> Option<(i32, f32)> {
+        let n = history.len().min(usize::try_from(width).unwrap_or(0));
+        let max = if self.scale_max > 0.0 { self.scale_max } else { history.max(self.auto_floor) };
+        (n > 0).then_some((n as i32, max))
+    }
+
+    /// The sample of the `i`th of the `n` columns that have one.
+    pub(crate) fn value(&self, history: &RingHistory, n: i32, i: i32) -> f32 {
+        let len = history.len();
+        let last = (len - 1) as f32;
+        let index = (len - n as usize + i as usize) as f32 + self.phase;
+        history.at_interp(if index > last { last } else { index })
+    }
+
     /// Draws the samples that fit into `width` columns from (x, y), at the right of them.
     pub fn draw(
         &self,
@@ -34,20 +50,11 @@ impl Sparkline {
         width: i32,
         history: &RingHistory,
     ) {
-        let len = history.len();
-        let n = len.min(usize::try_from(width).unwrap_or(0));
-        if n == 0 {
-            return;
-        }
-        let max = if self.scale_max > 0.0 { self.scale_max } else { history.max(self.auto_floor) };
-        let start = x.saturating_add(width - n as i32);
+        let Some((n, max)) = self.samples(width, history) else { return };
+        let start = x.saturating_add(width - n);
         let style = TextStyle { fg: self.fg, ..TextStyle::default() };
-        let last = (len - 1) as f32;
-        let end = start.saturating_add(n as i32);
-        buf.write_cells(clip, y, start, end, |column| {
-            let i = (column - start) as usize;
-            let index = (len - n + i) as f32 + self.phase;
-            let value = history.at_interp(if index > last { last } else { index });
+        buf.write_cells(clip, y, start, start.saturating_add(n), |column| {
+            let value = self.value(history, n, column - start);
             let level = ((value / max * 7.999) as i32).clamp(0, 7);
             (LEVELS[level as usize], style)
         });
