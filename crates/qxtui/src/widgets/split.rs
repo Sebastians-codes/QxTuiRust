@@ -230,7 +230,7 @@ impl<A: App> Widget<A> for Split {
         let line = Rect::new(at.x - rect.x, at.y - rect.y, at.w, at.h);
         let (hover, pressed, focus) = (cx.hovered(), self.dragging, cx.focused());
         let state = PartState { hover, pressed, focus, ..PartState::default() };
-        canvas.part(Part::Line(Color::DEFAULT), line, state);
+        canvas.part(Part::Line(Color::DEFAULT, Color::DEFAULT), line, state);
         canvas.part(Part::Grip, line, state);
         let glyph = if self.stacked { "─" } else { "│" };
         for y in line.y..line.bottom() {

@@ -186,7 +186,7 @@ fn a_part_is_nothing_without_the_look_and_cut_to_the_widget_with_it() {
         Part::Control(theme.accent),
         Part::Field(Color::DEFAULT),
         Part::Row(Color::DEFAULT),
-        Part::Line(Color::DEFAULT),
+        Part::Line(Color::DEFAULT, Color::DEFAULT),
         Part::Grip,
         Part::Thumb,
         Part::Mark { sign: Sign::Switch(true), ink: theme.text, ground: Color::DEFAULT },

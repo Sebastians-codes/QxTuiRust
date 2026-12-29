@@ -22,8 +22,9 @@ pub enum Part {
     Field(Color),
     /// A row of a list or menu, on this ground.
     Row(Color),
-    /// A rule through the cells along their longer side, on this ground.
-    Line(Color),
+    /// A rule through the cells along their longer side, on this ground, in this ink where it
+    /// is not held: [`Color::DEFAULT`] for the edges' own.
+    Line(Color, Color),
     /// The dots in the middle of a rule that can be dragged; with the pointer on it, a pill.
     Grip,
     /// What is dragged along a track.
@@ -254,9 +255,13 @@ pub(crate) fn shapes(
                 push(strip);
             }
         }
-        Part::Line(ground) => {
+        Part::Line(ground, ink) => {
             let held = state.hover || state.pressed || state.focus;
-            let color = if held { theme.accent } else { edge };
+            let color = match () {
+                () if held => theme.accent,
+                () if ink.is_default() => edge,
+                () => ink,
+            };
             let width = look.line_width.saturating_mul(if held { 2 } else { 1 });
             let line = Shape { kind: Kind::Line, area, ..Shape::default() };
             let mut line = lined(line, color, width);
