@@ -276,7 +276,7 @@ impl<A: App> Widget<A> for ToastBox {
         }
         canvas.frame_clipped(b, &self.toast.frame, Some(edge), None, None);
         // the kind's colour, which the frame has where no shapes are drawn
-        let strip = Part::Strip { ink: edge, ground: panel, through: false };
+        let strip = Part::Strip { ink: edge, ground: panel };
         canvas.part(strip, Rect::new(b.x, b.y, 1, b.h), PartState::default());
         let spot = PartState { current: true, ..PartState::default() };
         let disc = Part::Disc { ink: edge, ground: panel };

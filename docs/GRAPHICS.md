@@ -101,8 +101,8 @@ A widget draws nothing of the graphical look itself. It names a **part**, where 
 nothing. How a part becomes shapes, cell marks and fades, with the theme's `ShapeLook`, is decided in
 one module (`core/canvas/parts.rs`), so an app's own widgets get the look by the same call. The
 parts: surface, pop-up, title bar, button, control, field, search, row, line, grip, scrollbar,
-sign (chevrons, check, radio, switch, close, plus, search), badge, count, chip, cap (a key), bar,
-tab, strip, disc, spin. `canvas.shape` stays for a shape of an app's own. The cells themselves stay
+sign (chevrons, check, radio, switch, close, plus, search), folder arrow, guide line, badge, count,
+chip, cap (a key), bar, tab, strip, disc, spin. `canvas.shape` stays for a shape of an app's own. The cells themselves stay
 exactly what the TUI would show, characters and colours included, but for a pop-up's shadow and
 what §0 lists.
 
@@ -146,7 +146,8 @@ What each widget and drawn element names. "Now" is what this step draws; "rest" 
 | pop-ups, drag ghost | pop-up, on a shadow | bg; ch on the border | what lies below dims with the cells | now |
 | text field | field | bg | glow and accent edge when focused | now |
 | tree rows | row | bg | current raised, hover fills and fades out | now |
-| tree chevrons | sign | bg, ch | | now |
+| tree chevrons, the line under a marked folder's | folder, guide | bg, ch | | now |
+| counts beside tree rows and in the status line | count | bg | its row's: current, hover | now |
 | an app's clickable, focusable widget with one ground | control | bg | hover, focus | now |
 | tree's marked-row bar, detail and drop row | strip, count, row | bg, ch | current, picked, dropped on | now |
 | scrollbar, everywhere | scrollbar: a round thumb in a round track, to a sixteenth of a row | bg, ch | hover | now |

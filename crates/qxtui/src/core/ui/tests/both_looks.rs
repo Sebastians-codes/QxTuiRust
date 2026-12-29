@@ -524,7 +524,7 @@ impl Widget<Heard> for Rounded {
         canvas.text(0, 0, "▐", ink(cap));
         canvas.text(1, 0, " go ", TextStyle { bg: cap, ..TextStyle::default() });
         canvas.text(5, 0, "▌", ink(cap));
-        let strip = Part::Strip { ink: accent, ground: Color::DEFAULT, through: false };
+        let strip = Part::Strip { ink: accent, ground: Color::DEFAULT };
         canvas.part(strip, Rect::new(0, 1, 1, 1), PartState::default());
         canvas.text(0, 1, "▌", ink(accent));
         let current = PartState { current: true, ..PartState::default() };

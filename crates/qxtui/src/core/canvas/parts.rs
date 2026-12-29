@@ -46,8 +46,15 @@ pub enum Part {
     Badge(Color),
     /// A round chip of this ground off the page, beside or under what is dragged.
     Chip(Color),
-    /// A count beside a name, a light pill on whatever this ground is.
-    Count(Color),
+    /// A count beside a name, in the hue of what it lies on. It takes the state of its row,
+    /// and its area is the digits with a column either side; `tight` where the first of those
+    /// is not free.
+    Count { ground: Color, tight: bool },
+    /// The arrow of a tree's folder, in the middle of its cell and the blank one after it.
+    Folder { open: bool, ink: Color, ground: Color },
+    /// The line under a marked folder's arrow. Its area starts where the text look has its
+    /// character and ends with the two columns the arrow is in the middle of.
+    Guide { ink: Color, ground: Color },
     /// A key of the keyboard: its cells have `ground`, and it lies on `on`.
     Cap { ground: Color, on: Color },
     /// What tabs or the titles of menus stand on, from edge to edge.
@@ -59,7 +66,7 @@ pub enum Part {
     Search(Color),
     /// An upright mark at the left of what it is about, a row or more: a short bar, or for
     /// what is only inside something marked a thin line that goes on in the next row.
-    Strip { ink: Color, ground: Color, through: bool },
+    Strip { ink: Color, ground: Color },
     /// A round spot in a light shade of `ink` behind a sign or an icon, while the state says
     /// the pointer is on it or it is the current one.
     Disc { ink: Color, ground: Color },
@@ -87,7 +94,9 @@ impl Part {
             | Self::Disc { ground, .. }
             | Self::Strip { ground, .. }
             | Self::Spin { ground, .. }
-            | Self::Count(ground)
+            | Self::Count { ground, .. }
+            | Self::Folder { ground, .. }
+            | Self::Guide { ground, .. }
             | Self::Meter { ground, .. }
             | Self::Plot(ground)
             | Self::TitleBar(ground) => Some(ground),
@@ -270,6 +279,30 @@ pub(crate) fn shapes(
         let shadow = cast(area, radius, theme, theme.accent, strength);
         Shape { blur: look.glow_blur, fade: look.fade, ..shadow }
     };
+    // what a row has for a colour, and whether it takes it from what is behind it
+    let row_fill = |ground: Color, state: PartState| {
+        let tints = [base, theme.overlay_ground()].map(|on| chosen_ground(on, theme.accent));
+        let tinted = state.current && tints.contains(&ground);
+        let greyed = [base, theme.overlay_ground()].iter().any(|&on| {
+            [HOVER_GREY, TRACK_GREY, LIT_GREY].iter().any(|&by| ground == grey_on(on, by))
+        });
+        let plain = plain(ground) || tinted || greyed;
+        // a tint or a grey is over the ground the list is on, as shown
+        let mixed = (tinted || greyed) && popup.is_some();
+        let base = behind(if mixed { theme.overlay_ground() } else { ground });
+        let fill = match () {
+            () if state.current && plain => {
+                toward(base, theme.accent, f32::from(look.tint) / 255.0)
+            }
+            () if plain => base.lifted(lift.hover),
+            // the grey a row on the page's own ground is lit with, of no hue of the page's
+            () if !panel.is_default() && ground == theme.faint => base.lifted(lift.hover),
+            // cells of a palette colour are not lit under the pointer
+            () if state.hover && !ground.is_rgb() => seen(ground).lifted(lift.hover),
+            () => seen(ground),
+        };
+        (fill, plain)
+    };
     match part {
         Part::Surface(line) => {
             let radius = look.panel_radius;
@@ -371,26 +404,7 @@ pub(crate) fn shapes(
         }
         Part::Row(ground) | Part::BareRow(ground) => {
             let radius = look.control_radius;
-            let tints = [base, theme.overlay_ground()].map(|on| chosen_ground(on, theme.accent));
-            let tinted = state.current && tints.contains(&ground);
-            let greyed = [base, theme.overlay_ground()].iter().any(|&on| {
-                [HOVER_GREY, TRACK_GREY, LIT_GREY].iter().any(|&by| ground == grey_on(on, by))
-            });
-            let plain = plain(ground) || tinted || greyed;
-            // a tint or a grey is over the ground the list is on, as shown
-            let mixed = (tinted || greyed) && popup.is_some();
-            let base = behind(if mixed { theme.overlay_ground() } else { ground });
-            let fill = match () {
-                () if state.current && plain => {
-                    toward(base, theme.accent, f32::from(look.tint) / 255.0)
-                }
-                () if plain => base.lifted(lift.hover),
-                // the grey a row on the page's own ground is lit with, of no hue of the page's
-                () if !panel.is_default() && ground == theme.faint => base.lifted(lift.hover),
-                // cells of a palette colour are not lit under the pointer
-                () if state.hover && !ground.is_rgb() => seen(ground).lifted(lift.hover),
-                () => seen(ground),
-            };
+            let (fill, plain) = row_fill(ground, state);
             let shade = if state.current { look.shadow_strength } else { 0 };
             push(Shape { fade: look.fade, ..cast(area, radius, theme, SHADE, shade) });
             let mut body = filled(area, fill);
@@ -456,11 +470,32 @@ pub(crate) fn shapes(
             (pill.radius, pill.stands) = (u8::MAX, Some(ground));
             push(pill);
         }
-        Part::Count(ground) => {
-            let mut pill = filled(area, theme.text);
-            (pill.fill_alpha, pill.radius, pill.inset) = (24, u8::MAX, [9, 3, 9, 3]);
-            pill.stands = Some(ground);
+        Part::Count { ground, tight } => {
+            let (mut under, plain) = row_fill(ground, state);
+            // a row at rest shows the page
+            if plain && !state.current && !state.hover {
+                under = behind(ground);
+            }
+            let fill = match state.current {
+                true if plain => toward(under, theme.accent, 0.14),
+                _ => under.lifted(lift.hover.saturating_mul(5) / 2),
+            };
+            let mut pill = filled(area, fill);
+            // as far from the row's end as from its top: a cell is twice as high as wide
+            (pill.radius, pill.inset) = (look.control_radius, [if tight { 0 } else { 4 }, 2, 4, 2]);
+            (pill.stands, pill.fade) = (Some(ground), look.fade);
             push(pill);
+        }
+        Part::Folder { open, ink, ground } => {
+            let sign = if open { Sign::ChevronDown } else { Sign::ChevronRight };
+            // as heavy as the bold name beside it
+            let width = look.line_width.saturating_add(4);
+            mark(sign, area, ink, ground, theme, &mut |mut shape| {
+                shape.line_width = width;
+                // halfway between a row's left edge and the name
+                (shape.ends[0], shape.ends[2]) = (shape.ends[0] + 2, shape.ends[2] + 2);
+                push(shape);
+            });
         }
         Part::Cap { ground, on } => {
             let own = match plain(on) {
@@ -502,15 +537,27 @@ pub(crate) fn shapes(
             };
             push(under);
         }
-        Part::Strip { ink, ground, through } => {
+        Part::Strip { ink, ground } => {
             let mut strip = filled(area, ink);
             let ends = if area.h > 1 { HALF } else { 4 };
-            (strip.radius, strip.inset) = match through {
-                true => (0, [5, 0, 9, 0]),
-                false => (6, [5, ends, 8, ends]),
-            };
+            (strip.radius, strip.inset) = (6, [5, ends, 8, ends]);
             (strip.stands, strip.every, strip.fade) = (Some(ground), true, look.fade);
             push(strip);
+        }
+        Part::Guide { ink, ground } => {
+            // the arrow's middle is between the last two columns, too far from the first
+            // for one record's inset
+            let line = |area, inset, alpha| {
+                let mut line = filled(area, ink);
+                (line.fill_alpha, line.inset) = (alpha, inset);
+                (line.stands, line.every, line.fade) = (Some(ground), true, look.fade);
+                line
+            };
+            if area.w > 2 {
+                push(line(Rect::new(area.x, area.y, 1, area.h), [0; 4], 0));
+            }
+            let under = Rect::new(area.right() - 2, area.y, 2, area.h);
+            push(line(under, [17, 0, 13, 0], 255));
         }
         Part::Disc { ink, ground } => {
             // round: a row is about as high as two columns are wide
