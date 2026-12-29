@@ -817,7 +817,7 @@ it show says that a shape stands for its ground (bit 26, A.8).
 | 8 | 4 | kind 6, flags 0, the number of its header, 0 to 7, then 0; a byte each |
 | 12 | 8 | where the drawing's point (0, 0) lies, in **cells** right of and below the first corner of the record's rectangle: two f32 |
 | 20 | 4 | zoom: f32, units of the screen for one unit of the drawing |
-| 24 | 4 | tint: a colour, encoded as a cell's |
+| 24 | 4 | tint: a colour, encoded as a cell's; the default is the screen's default background |
 | 28 | 4 | zero |
 | 32 | 4 | zero (u16), how far every mark's colour goes to the tint, 0 to 255, zero; a byte each but the first |
 | 36 | 4 | zero (u16), key (u16) |
@@ -830,7 +830,9 @@ rectangle at its left or top takes the cells cut away off ox and oy, and so does
 cuts it at the screen's edge: nothing moves when a panel is cut.
 
 **The area** begins with 8 headers of 32 bytes, then holds point lists and mark lists wherever the
-program puts them.
+program puts them. A terminal gives the area at least 1,573,120 bytes: the headers, one point list
+at its limit and marks at theirs (below). A program whose lists still don't fit, as two long point
+lists may not, sends the marks that do, in their order, with the points those name.
 
 | at | size | a header |
 |---|---|---|
