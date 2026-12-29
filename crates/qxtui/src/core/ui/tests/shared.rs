@@ -726,7 +726,10 @@ fn the_row_the_pointer_leaves_stays_in_the_shapes_to_fade_out() {
     play.ui.style_mut(tree).unwrap().height = Some(4);
     play.shares = true;
     play.rest().unwrap();
-    let mut over = |y| {
+    let mut over = |y, animate| {
+        let mut settings = play.ui.overlay_settings();
+        settings.animate = animate;
+        play.ui.set_overlay_settings(settings);
         let event = MouseEvent {
             x: 2,
             y,
@@ -745,7 +748,10 @@ fn the_row_the_pointer_leaves_stays_in_the_shapes_to_fade_out() {
         let row = play.ui.screen().shapes().iter().find(|s| (s.area.y, s.kind) == (1, Kind::Box));
         row.map(|s| (s.fill_alpha, s.fade > 0))
     };
-    assert_eq!(over(1), Some((255, true)));
-    assert_eq!(over(0), Some((0, true)));
-    assert_eq!(over(3), None, "only the row left last stays");
+    assert_eq!(over(1, true), Some((255, true)));
+    assert_eq!(over(0, true), Some((0, true)));
+    assert_eq!(over(3, true), None, "only the row left last stays");
+    assert_eq!(over(1, false), Some((255, false)), "motion off");
+    assert_eq!(over(0, false), Some((0, false)), "motion off");
+
 }

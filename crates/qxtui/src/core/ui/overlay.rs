@@ -514,6 +514,7 @@ impl<A: App> Ui<A> {
 
     pub fn set_overlay_settings(&mut self, settings: OverlaySettings) {
         self.overlays.settings = settings;
+        self.shapes.still = !settings.animate;
         self.store.overlays_at_top = settings.at_top;
         self.store.original_look = settings.original_look;
         self.overlays.lay_again();

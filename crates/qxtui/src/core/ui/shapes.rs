@@ -20,6 +20,8 @@ pub(super) struct Gathered {
     pub changed: bool,
     /// The last frame was of the screen with overlays.
     was_over: bool,
+    /// The app turned motion off: a change of state is there at once.
+    pub still: bool,
     /// [`Ui::allow_shapes`] said no.
     pub refused: bool,
     /// What the terminal's own ground looks like, once it has said.
@@ -57,6 +59,9 @@ impl Gathered {
         if let Some(ground) = ground {
             let stood = self.new.iter_mut().filter(|s| s.stands == Some(Color::DEFAULT));
             stood.for_each(|shape| shape.stands = Some(ground));
+        }
+        if self.still {
+            self.new.iter_mut().for_each(|shape| shape.fade = 0);
         }
         self.changed |= self.old != self.new;
         std::mem::swap(&mut self.new, kept);
