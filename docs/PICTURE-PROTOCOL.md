@@ -313,6 +313,7 @@ ask again.
 | 5 | `ELSEWHERE` | §3.1; from a terminal only |
 | 6 | `SHAPES` | A.8; only with `CELLS` |
 | 7 | `DRAW` | A.9; only with `SHAPES` |
+| 8 | `TEXT` | A.10; only with `SHAPES` |
 | 9 | `GLIDE` | A.8; only with `SHAPES` |
 
 A feature is on when both `Hello`s have it (`ELSEWHERE`: when the terminal's has). Unknown bits are
@@ -776,7 +777,7 @@ the list with the one before, by key.
 | at | size | |
 |---|---|---|
 | 0 | 8 | column, row (i16), columns, rows (u16) |
-| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground, 5 stroke; 6 drawing, laid out in A.9; 8 scroll area, laid out below), flags, radius, line width, a byte each; radius and width in quarter pixels |
+| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground, 5 stroke; 6 drawing, laid out in A.9; 7 text, A.10; 8 scroll area, laid out below), flags, radius, line width, a byte each; radius and width in quarter pixels |
 | 12 | 4 | inset left, top, right, bottom, in sixteenths of a cell; stroke: its first end, x and y (i16) |
 | 16 | 12 | fill, line colour, second fill, encoded as a cell's colour; stroke: the third word is its other end, x and y (i16) |
 | 28 | 4 | box: the first column of the gap in its upper line and the gap's width (u16); shadow: blur in pixels and strength (u8), 2 zero bytes |
@@ -905,7 +906,7 @@ list of its header, from 0:
 | 10 | 2 | extra, in 1/16 unit |
 | 12 | 2 | low, in 1/256 |
 | 14 | 2 | high, in 1/256; 65535: no upper bound |
-| 16 | 1 | kind: 1 line, 2 disc, 3 ring, 4 reserved for text |
+| 16 | 1 | kind: 1 line, 2 disc, 3 ring |
 | 17 | 1 | alpha: 0 nothing, 255 solid |
 | 18 | 1 | soft: how far beyond its edge the colour fades to nothing, in 1/8 unit; 0: sharp |
 | 19 | 1 | zero |
@@ -918,10 +919,6 @@ low 0 and no upper bound it grows with the drawing.
 - **Disc:** around point `a`, the measure its radius. `b` is zero.
 - **Ring:** a circle around point `a`, the measure its radius; `b` is the width of its line in
   1/16 unit, which the zoom leaves alone.
-- **Text** (reserved): `a` is where it stands, colour and alpha are its own, and bytes 8 to 11 are
-  its place in the store (A.4). What the rest means is said when a terminal can draw it. Until then
-  a program sends none and a terminal skips it, as it does every kind it doesn't know.
-
 Marks are drawn in their order, each over those before, source over. A line or edge thinner than a
 pixel is drawn a pixel wide and fainter, so that it doesn't shimmer.
 
@@ -953,6 +950,45 @@ shapes.
   rectangle.
 
 A record of kind 6 is not counted in the eight screens of A.8: the 16 are its limit.
+
+### A.10 Free text (`TEXT`)
+
+A line of text that stands at a place finer than the cells: a label beside a point of a drawing, a
+number at a chart's axis, a name in a diagram's box.
+
+**The cells have it too.** The program writes the text into the cells nearest to its place, as it
+would on any terminal, and marks those cells with bits 26 and 27: the terminal does not paint their
+ground or character, and paints the record's text instead. Copying, selecting, searching and
+whoever reads the screen go by the cells. Without the feature the program sends no such record and
+leaves the cells unmarked. Since bit 26 takes the cell's ground too, a program marks only cells
+whose ground is the screen's default or a shape's.
+
+**The record**, 40 bytes, kind 7:
+
+| at | size | |
+|---|---|---|
+| 0 | 8 | column, row (i16), columns, rows (u16): what the text is cut to |
+| 8 | 4 | kind 7, flags, 0, 0; a byte each. Flags: 0 the text begins at x, 1 its middle is at x, 2 it ends there; 4: bold |
+| 12 | 8 | x, y: f32, in **cells** right of and below the first corner of the rectangle; y is the top of the line |
+| 20 | 4 | the text's place in the store (A.4), in units of 8 bytes |
+| 24 | 4 | colour, encoded as a cell's; the default is the screen's text colour |
+| 28 | 6 | zero |
+| 34 | 1 | alpha: 0 nothing, 255 solid |
+| 35 | 3 | zero |
+| 38 | 2 | key |
+
+It is painted in the terminal's font, at the cells' size, one cell high, at the screen's pixels or
+finer, and in its turn in the list: over the records before it and under those after it. It is of
+the same frame as everything else in the list, so it keeps its place beside a drawing's point. A
+program that cuts the rectangle at its left or top takes the cells cut away off x and y, as for a
+drawing.
+Every character is as wide as the cells it takes on the grid, a wide one two, so a text is exactly
+its columns wide: the program centres it and looks for overlaps without asking.
+
+**Limits.** The terminal copies the record and then the string before it looks at them. It skips a
+record whose x or y is not finite, or whose text is empty, longer than 256 bytes, not UTF-8 or has a
+control character. It draws at most 1,024 records of kind 7, and no more once their texts add up to
+32,768 bytes. They are not counted in the eight screens of A.8.
 
 ## Annex B. Other systems
 
