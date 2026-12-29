@@ -752,10 +752,9 @@ program                                     terminal
 
 ### A.8 Shapes (`SHAPES`)
 
-A shape changes how cells look, never which cells there are: the cells, runs and cursor are those
-of the same screen without shapes. The terminal paints, in this order: the screen's ground; the
-records, in their order; the grounds of the cells that are not marked and not of the default
-colour; the characters of the cells not marked for them.
+A shape changes how cells look, never which cells there are. The terminal paints, in this order:
+the screen's ground; the records, in their order; the grounds of the cells that are not marked and
+not of the default colour; the characters of the cells not marked for them.
 
 In the second plane, bit 26 says that a shape stands for the cell's ground, which is then not
 painted from the cell, and bit 27, only ever with 26, that one stands for its character too. A
