@@ -824,3 +824,24 @@ fn a_dialog_button_looks_pressed_while_it_is_held() {
     point(&mut play, x, y, MouseKind::Release, 0);
     assert_eq!(button(&play), over);
 }
+
+#[test]
+fn a_repaint_lays_no_ground_over_the_widgets_own_shapes() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_shapes();
+    play.ui.root(Container::column());
+    let items = ["One", "Two"].map(|t| Setting::toggle(t, |_: &Plain| true, |_| 0)).into();
+    play.ui.open(SettingsView::new("Settings", vec![SettingsSection::new("All", items)]));
+    play.shares = true;
+    play.rest().unwrap();
+    // painted again, the cells still hold the switch's colour where its track is laid
+    play.handle.input(b"\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\");
+    play.turn().unwrap();
+    play.rest().unwrap();
+    let (x, y) = found(&play, "●");
+    point(&mut play, x, y, MouseKind::Motion, 3);
+    let shapes = play.ui.screen().shapes();
+    let here: Vec<&Shape> = shapes.iter().filter(|s| s.area.contains(x, y)).collect();
+    let track = here.iter().position(|s| s.area.w == 5 && s.area.h == 1).unwrap();
+    assert_ne!(here[track - 1].kind, Kind::Ground, "{here:?}");
+}

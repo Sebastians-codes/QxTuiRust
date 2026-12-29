@@ -475,11 +475,15 @@ pub(super) fn lay_grounds(
         here.peek().is_some_and(|s| s.kind == Kind::Ground && s.fill == ground)
             || here.find(|s| s.kind != Kind::Ground).is_some_and(|s| s.stands == Some(ground))
     };
-    let behind = |x: i32, y: i32| {
+    let behind = |list: &[Shape], x: i32, y: i32| {
         // where the widget's own shape lay, the cells hold what it painted there itself
         let holds = |s: &&Shape| s.area.contains(x, y);
         match before {
-            Some(before) if before.iter().filter(holds).any(|s| s.kind != Kind::Ground) => {
+            // one laid on a shape of this paint is on what the widget has painted since
+            Some(before)
+                if before.iter().filter(holds).any(|s| s.kind != Kind::Ground)
+                    && !list[merge_from..].iter().filter(holds).any(|s| s.kind != Kind::Ground) =>
+            {
                 // only what lies under them all was behind: a ground higher up is on a shape
                 let lowest = before.iter().find(holds).filter(|s| s.kind == Kind::Ground);
                 lowest.map_or(Color::DEFAULT, |s| s.fill)
@@ -493,7 +497,7 @@ pub(super) fn lay_grounds(
     };
     let first = list.len();
     let behind = |list: &[Shape], x: i32, y: i32| {
-        let ground = behind(x, y);
+        let ground = behind(list, x, y);
         if stood(list, x, y, ground) { Color::DEFAULT } else { ground }
     };
     for y in area.y..area.bottom() {
