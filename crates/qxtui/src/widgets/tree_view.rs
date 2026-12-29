@@ -68,6 +68,8 @@ pub struct TreeView<K> {
     collapse_to: Option<K>,
     /// The scrollbar's thumb, while the button holds it.
     grab: Option<Grab>,
+    /// The pointer was on the scrollbar at the last paint.
+    on_bar: bool,
     /// The row the last paint lit under the pointer.
     lit: Option<i32>,
     /// The row the light was on before.
@@ -111,6 +113,7 @@ impl<K: Clone + Eq + Hash + 'static> TreeView<K> {
             armed: None,
             collapse_to: None,
             grab: None,
+            on_bar: false,
             lit: None,
             left: None,
             painted_offset: 0,
@@ -378,6 +381,13 @@ impl<K: Clone + Eq + Hash + 'static> TreeView<K> {
             .then_some(y)
     }
 
+    /// Whether a pointer at `at` is on a scrollbar that shows.
+    fn over_bar(&self, rect: Rect, at: Point) -> bool {
+        let Scroll { visible, total, .. } = self.scroll(rect.h);
+        let bar = Rect::new(rect.right() - 1, rect.y, 1, rect.h);
+        self.show_scrollbar && total > visible && bar.contains(at.x, at.y)
+    }
+
     fn scroll(&self, height: i32) -> Scroll {
         let total = i32::try_from(self.model.rows().len()).unwrap_or(i32::MAX);
         Scroll { offset: self.offset, visible: height, total }
@@ -537,9 +547,10 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
     }
 
     fn mouse(&mut self, cx: &mut Cx<'_, A, TreeEvent<K>>, event: &MouseEvent) -> bool {
-        if event.kind == MouseKind::Motion
-            && self.lit_by(cx.ui.rect(), Point::new(event.x, event.y)) != self.lit
-        {
+        if event.kind == MouseKind::Motion && {
+            let (rect, at) = (cx.ui.rect(), Point::new(event.x, event.y));
+            self.lit_by(rect, at) != self.lit || self.over_bar(rect, at) != self.on_bar
+        } {
             cx.ui.repaint();
         }
         match event.kind {
@@ -577,7 +588,10 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
                 self.grab.is_some()
             }
             MouseKind::Release => {
-                self.grab = None;
+                // the graphical look has the bar in another colour while it is held
+                if self.grab.take().is_some() {
+                    cx.ui.repaint();
+                }
                 self.armed = None;
                 if let Some(key) = self.collapse_to.take()
                     && !event.is_lost_release()
@@ -712,6 +726,8 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             self.left = self.lit;
         }
         self.lit = lit_now;
+        let pointer = cx.pointer().filter(|_| cx.hovered());
+        self.on_bar = pointer.is_some_and(|at| self.over_bar(cx.rect(), at));
         let shown = usize::try_from(height).unwrap_or(0);
         for (y, &index) in (0..).zip(self.model.rows().iter().skip(first).take(shown)) {
             let node = self.model.node(index);
@@ -760,9 +776,15 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             let indent = depth.saturating_mul(2);
             // the edge marker sits left of the glyph; at depth 0 the glyph is in column 0, so
             // the fill and the accent name carry it alone
+            let strip = |canvas: &mut Canvas<'_>, through| {
+                let part = Part::Strip { ink: accent, ground, through };
+                canvas.part(part, Rect::new(0, y, 1, 1), PartState::default());
+            };
             if selected && !bar && depth > 0 {
+                strip(canvas, false);
                 canvas.text(0, y, "▌", TextStyle { fg: accent, bg: set_bg, bold: false });
             } else if implied && !bar {
+                strip(canvas, true);
                 canvas.text(0, y, "▏", TextStyle { fg: accent, ..TextStyle::default() });
             }
 
@@ -811,7 +833,10 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             if detail_width > 0 {
                 let fg = if solid { dark } else { theme.get(ThemeRole::Dim) };
                 let style = TextStyle { fg, bg: row_bg, bold: false };
-                canvas.text(content.saturating_sub(detail_width), y, &self.detail_text, style);
+                let at = content.saturating_sub(detail_width);
+                let pill = Rect::new(at.saturating_sub(1), y, detail_width.saturating_add(1), 1);
+                canvas.part(Part::Count(ground), pill, PartState::default());
+                canvas.text(at, y, &self.detail_text, style);
             }
         }
 
@@ -820,6 +845,11 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
         }
 
         if self.show_scrollbar {
+            let state = PartState {
+                hover: self.on_bar,
+                pressed: self.grab.is_some(),
+                ..PartState::default()
+            };
             let thumb = theme.get(if focused { ThemeRole::Accent } else { ThemeRole::Dim });
             vscroll::draw(
                 canvas,
@@ -829,6 +859,7 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
                 thumb,
                 theme.get(ThemeRole::Faint),
                 theme.scrollbar,
+                state,
             );
         }
     }

@@ -3,7 +3,7 @@
 use crate::core::pictures::{Brush, PictureId};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::render::frame::{self, BoxStyle};
-use crate::render::key_hints::{self, HintColors};
+use crate::render::key_hints::{self, HintColors, KeyHintStyle};
 use crate::render::{Cell, CellBuffer, Kind, Shape, Style, TextStyle, text, width, wrap};
 use crate::{Color, Rect, Size};
 
@@ -86,27 +86,22 @@ impl<'a> Canvas<'a> {
     /// Draws `part` of the graphical look at `area`, in the widget's cells: where there is no
     /// such look, nothing. As [`Canvas::shape`], to be called before the cells are painted.
     pub fn part(&mut self, part: Part, area: Rect, state: PartState) {
-        // a sign lies on what the widget paints, and lays its own ground below
-        let sign = matches!(part, Part::Mark { sign, .. } if !matches!(sign, Sign::Switch(_)));
-        let placed = match part {
-            Part::Mark { .. } if sign => self.placed(area),
-            _ => self.lay_under(area),
-        };
+        let on = part.lies_on();
+        let placed = if on.is_some() { self.placed(area) } else { self.lay_under(area) };
         let Some(at) = placed else { return };
         let visible = self.visible();
         let theme = self.theme;
-        // a sign keeps the ground it is on, which the widget may only be about to paint
-        if let Part::Mark { ground, .. } = part
-            && sign
-            && !ground.is_default()
-            && let Some(Laying { list, .. }) = &mut self.shapes
-            && let under = at.intersect(visible)
-            && !list.iter().any(|s| s.area.contains(under.x, under.y) && s.stands == Some(ground))
-        {
-            let kind = Kind::Ground;
-            list.push(Shape { kind, area: under, fill: ground, ..Shape::default() });
-        }
         let under = self.shapes.as_ref().map_or_else(Under::default, |laying| laying.under);
+        // it keeps the ground it is on, which the widget may only be about to paint
+        if let Some(ground) = on.map(|on| if on.is_default() { under.theme } else { on })
+            && !ground.is_default()
+            && ground != under.popup
+            && let Some(Laying { list, .. }) = &mut self.shapes
+            && let area = at.intersect(visible)
+            && !list.iter().any(|s| s.area.contains(area.x, area.y) && s.stands == Some(ground))
+        {
+            list.push(Shape { kind: Kind::Ground, area, fill: ground, ..Shape::default() });
+        }
         parts::shapes(part, at, state, theme, under.terminal, |mut shape| {
             // for the cells as they will be, so that what is laid next knows it
             if shape.stands == Some(Color::DEFAULT) && !under.theme.is_default() {
@@ -138,7 +133,7 @@ impl<'a> Canvas<'a> {
         let at = self.placed(area)?;
         let under = at.intersect(self.visible());
         let Laying { list, before, under: grounds } = self.shapes.as_mut()?;
-        lay_grounds(self.buf, list, *before, 0, under, grounds.theme);
+        lay_grounds(self.buf, list, *before, 0, under, *grounds);
         Some(at)
     }
 
@@ -343,6 +338,13 @@ impl<'a> Canvas<'a> {
         if y < 0 || y >= self.rect.h {
             return 0;
         }
+        if self.shapes.is_some() && self.theme.key_hints == KeyHintStyle::Caps {
+            let part = Part::Cap { ground: colors.cap_bg, on: colors.bg };
+            key_hints::places(hint, |at, columns| {
+                let area = Rect::new(x.saturating_add(at), y, columns, 1);
+                self.part(part, area, PartState::default());
+            });
+        }
         let (x, y) = (self.screen_x(x), self.screen_y(y));
         key_hints::draw(self.buf, self.clip, x, y, hint, self.theme.key_hints, colors)
     }
@@ -446,6 +448,9 @@ pub(super) struct Under {
     pub terminal: Color,
     /// The ground the theme gives cells that have none; [`Color::DEFAULT`]: it gives none.
     pub theme: Color,
+    /// The ground of the pop-up the widget is in, which has a box of its own under all of them;
+    /// [`Color::DEFAULT`]: it is in none.
+    pub popup: Color,
 }
 
 impl Laying<'_> {
@@ -463,36 +468,42 @@ pub(super) fn lay_grounds(
     before: Option<&[Shape]>,
     merge_from: usize,
     area: Rect,
-    theme_ground: Color,
+    grounds: Under,
 ) {
+    // a line or a mark on a shape stands for no cells, those are still the shape's
+    let stands = |s: &Shape| s.kind != Kind::Ground && s.stands.or(s.blocks).is_some();
     let stood = |list: &[Shape], x: i32, y: i32, ground: Color| {
         let above = list[merge_from..].iter().rev();
         let under = above.chain(list[..merge_from].iter().rev());
         let mut here = under.filter(|s| s.area.contains(x, y)).peekable();
         // this very ground may be the last thing laid there
         here.peek().is_some_and(|s| s.kind == Kind::Ground && s.fill == ground)
-            || here.find(|s| s.kind != Kind::Ground).is_some_and(|s| s.stands == Some(ground))
+            || here.find(|s| stands(s)).is_some_and(|s| s.stands == Some(ground))
     };
-    let behind = |x: i32, y: i32| {
-        // where the widget's own shape lay, the cells hold what it painted there itself
+    let behind = |list: &[Shape], x: i32, y: i32| {
+        // where the widget's own shape lay, the cells hold what it painted there itself: what
+        // is behind once this paint has a shape there too, and not before that
         let holds = |s: &&Shape| s.area.contains(x, y);
+        let again = || list.iter().filter(holds).any(stands);
         match before {
-            Some(before) if before.iter().filter(holds).any(|s| s.kind != Kind::Ground) => {
+            Some(before)
+                if !again() && before.iter().filter(holds).any(|s| s.kind != Kind::Ground) =>
+            {
                 // only what lies under them all was behind: a ground higher up is on a shape
                 let lowest = before.iter().find(holds).filter(|s| s.kind == Kind::Ground);
                 lowest.map_or(Color::DEFAULT, |s| s.fill)
             }
             _ => match buf.get(x, y) {
                 // the theme's ground goes onto the cells once the widget has painted
-                Some(cell) if cell.bg.is_default() => theme_ground,
+                Some(cell) if cell.bg.is_default() => grounds.theme,
                 cell => cell.map_or(Color::DEFAULT, |cell| cell.bg),
             },
         }
     };
     let first = list.len();
     let behind = |list: &[Shape], x: i32, y: i32| {
-        let ground = behind(x, y);
-        if stood(list, x, y, ground) { Color::DEFAULT } else { ground }
+        let ground = behind(list, x, y);
+        if ground == grounds.popup || stood(list, x, y, ground) { Color::DEFAULT } else { ground }
     };
     for y in area.y..area.bottom() {
         let mut x = area.x;

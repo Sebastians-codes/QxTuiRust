@@ -71,7 +71,8 @@ impl Overlay {
 /// How overlays look and move, the same for all of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OverlaySettings {
-    /// Off from the start.
+    /// Off from the start. Set to off, the graphical look's changes of colour do not fade
+    /// either; an app that has set nothing has those.
     pub animate: bool,
     pub entrance: Duration,
     pub exit: Duration,
@@ -516,6 +517,8 @@ impl<A: App> Ui<A> {
         self.overlays.settings = settings;
         self.store.overlays_at_top = settings.at_top;
         self.store.original_look = settings.original_look;
+        self.shapes.still = !settings.animate;
+        self.shapes.changed = true;
         self.overlays.lay_again();
         self.overlays.changed = true;
         self.needs_layout = true;

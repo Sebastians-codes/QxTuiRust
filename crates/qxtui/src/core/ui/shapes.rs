@@ -2,7 +2,7 @@
 //! paint, and a frame gathers them in paint order under its cells.
 
 use super::{App, MOUNTED, Ui};
-use crate::core::canvas::{Part, PartState, lay_grounds, parts};
+use crate::core::canvas::{Part, PartState, Under, lay_grounds, parts};
 use crate::core::theme::Theme;
 use crate::render::{CellBuffer, Kind, Shape};
 use crate::{Color, Rect};
@@ -22,6 +22,8 @@ pub(super) struct Gathered {
     was_over: bool,
     /// [`Ui::allow_shapes`] said no.
     pub refused: bool,
+    /// The app has animations off: whatever changes is there at once.
+    pub still: bool,
     /// What the terminal's own ground looks like, once it has said.
     pub terminal: Color,
     /// A test's word that shapes are drawn, where there is no terminal to say it.
@@ -85,7 +87,7 @@ impl Gathered {
         let reach = Rect::new(area.x, area.y, area.w + 2 * i32::from(shadow), area.h);
         let reach = Rect::new(reach.x, reach.y, reach.w, reach.h + i32::from(shadow));
         let from = self.over.len();
-        lay_grounds(cells, &mut self.over, None, from, reach.intersect(screen), Color::DEFAULT);
+        lay_grounds(cells, &mut self.over, None, from, reach.intersect(screen), Under::default());
         let part = Part::Popup(ground);
         parts::shapes(part, area, PartState::default(), theme, terminal, |mut shape| {
             if shape.kind == Kind::Shadow && !shadow {
@@ -226,6 +228,9 @@ impl<A: App> Ui<A> {
                     self.shapes.list.extend_from_slice(&slot.shapes);
                 }
             }
+        }
+        if self.shapes.still {
+            self.shapes.list.iter_mut().for_each(|shape| shape.fade = 0);
         }
         // grounds are laid as the cells have them
         if let Some((own, shown)) = parts::popup_ground(&self.store.theme, self.shapes.terminal) {

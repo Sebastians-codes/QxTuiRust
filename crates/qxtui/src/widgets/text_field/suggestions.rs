@@ -4,7 +4,7 @@ use std::any::Any;
 use std::fmt;
 
 use super::TextField;
-use crate::core::canvas::Canvas;
+use crate::core::canvas::{Canvas, Part, PartState};
 use crate::core::{App, Cx, Flags, Overlay, OverlayKind, View, Widget, WidgetId};
 use crate::render::text::ellipsized;
 use crate::render::{Cell, TextStyle, width};
@@ -204,13 +204,26 @@ impl<A: App> Widget<A> for SuggestionPopup {
         for (row, (i, item)) in items.iter().enumerate().skip(self.top).take(rows).enumerate() {
             let y = b.y + row as i32;
             let on = field.highlight() == Some(i);
-            let bg = if on { accent } else { panel };
+            // in the graphical look as the rows of every other list
+            let colors = theme.row_colors(on, text);
+            let shaped = canvas.has_shapes();
+            let bg = match () {
+                () if shaped => colors.bg,
+                () if on => accent,
+                () => panel,
+            };
+            let state = PartState { current: on, focus: true, ..PartState::default() };
+            canvas.part(Part::Row(bg), Rect::new(b.x, y, b.w, 1), state);
             for x in b.x..b.right() {
                 if let Some(cell) = canvas.cell(x, y) {
                     *cell = Cell::new(' ', Color::DEFAULT, bg);
                 }
             }
-            let fg = if on { canvas.ink_on(bg) } else { text };
+            let fg = match () {
+                () if !on => text,
+                () if shaped && colors.bar => colors.fg,
+                () => canvas.ink_on(bg),
+            };
             let style = TextStyle { fg, bg, bold: false };
             let (head, tail) = ellipsized(item.shown(), b.w - 2);
             let x = b.x + 1;

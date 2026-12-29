@@ -170,6 +170,18 @@ pub fn columns(hint: &str, style: KeyHintStyle) -> i32 {
     }
 }
 
+/// Hands `each` the columns of every cap, as [`draw`] places them: the first, from the
+/// shortcut's own, and how many.
+pub fn places(hint: &str, mut each: impl FnMut(i32, i32)) {
+    let mut taken = 0_i32;
+    caps(hint, &mut String::new(), |i, cap| {
+        let columns = width::of_text(cap);
+        taken = taken.saturating_add(i32::from(i > 0));
+        each(taken, columns);
+        taken = taken.saturating_add(columns);
+    });
+}
+
 /// Draws the shortcut from column `x`, as written or as a cap a step (Ctrl+K, then P); answers
 /// its width.
 pub fn draw(

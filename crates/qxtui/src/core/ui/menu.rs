@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::core::canvas::Canvas;
-use crate::core::canvas::{Part, PartState};
+use crate::core::canvas::{Part, PartState, Sign};
 use crate::core::widget::{Cx, View, Widget};
 use crate::render::frame::BoxStyle;
 use crate::render::key_hints::{self, HintColors};
@@ -429,10 +429,9 @@ impl<A: App> Widget<A> for ContextMenu<A> {
             if fill {
                 colors.fg = canvas.ink_on(colors.bg);
             }
-            if current {
-                let state = PartState { current, focus: true, ..PartState::default() };
-                canvas.part(Part::Row(colors.bg), across, state);
-            }
+            // all of them, so that the current one fades into the next
+            let state = PartState { current, focus: true, ..PartState::default() };
+            canvas.part(Part::Row(colors.bg), across, state);
             if fill {
                 for x in b.x + 1..b.right() - 1 {
                     if let Some(cell) = canvas.cell(x, y) {
@@ -449,6 +448,10 @@ impl<A: App> Widget<A> for ContextMenu<A> {
             let quiet = if fill { colors.fg } else { dim };
             if item.submenu.is_some() {
                 let arrow = TextStyle { fg: quiet, bg: colors.bg, bold: false };
+                let sign = Sign::ChevronRight;
+                let part = Part::Mark { sign, ink: quiet, ground: colors.bg };
+                let at = Rect::new(b.right() - 3, y, 1, 1);
+                canvas.part(part, at, PartState::default());
                 canvas.text(b.right() - 3, y, "›", arrow);
                 continue;
             }

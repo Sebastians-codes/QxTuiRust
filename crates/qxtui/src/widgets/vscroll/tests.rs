@@ -1,5 +1,5 @@
 use super::{Grab, Point, Scroll, Track, braille_band, draw};
-use crate::core::canvas::Canvas;
+use crate::core::canvas::{Canvas, PartState};
 use crate::core::theme::{ScrollbarStyle, Theme};
 use crate::render::{Cell, CellBuffer};
 use crate::{Color, Rect};
@@ -71,6 +71,7 @@ fn drawn(total: i32, style: ScrollbarStyle) -> CellBuffer {
         Color::palette(4),
         Color::palette(8),
         style,
+        PartState::default(),
     );
     buffer
 }

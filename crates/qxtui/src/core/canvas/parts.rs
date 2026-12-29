@@ -41,6 +41,46 @@ pub enum Part {
     Mark { sign: Sign, ink: Color, ground: Color },
     /// A count or a tag on a ground of its own.
     Badge(Color),
+    /// A count beside a name, a light pill on whatever this ground is.
+    Count(Color),
+    /// A key of the keyboard: its cells have `ground`, and it lies on `on`.
+    Cap { ground: Color, on: Color },
+    /// What tabs or the titles of menus stand on, from edge to edge.
+    Bar(Color),
+    /// One of the tabs on such a bar, on this ground: the current one is raised, with the
+    /// accent under it.
+    Tab(Color),
+    /// What opens a search from a bar: a field sunk into that, on this ground.
+    Search(Color),
+    /// An upright mark at the left of what it is about, a row or more: a short bar, or for
+    /// what is only inside something marked a thin line that goes on in the next row.
+    Strip { ink: Color, ground: Color, through: bool },
+    /// A round spot in a light shade of `ink` behind a sign or an icon, while the state says
+    /// the pointer is on it or it is the current one.
+    Disc { ink: Color, ground: Color },
+    /// Dots in a ring, the brightest `turn` of the way round, of 256.
+    Spin { turn: u8, ink: Color, ground: Color },
+    /// A whole scrollbar on its track, the thumb between two heights in sixteenths of a row
+    /// from its top. The cells of the track have `ground` and those of the thumb `thumb`.
+    Scrollbar { ground: Color, thumb: Color, from: i32, to: i32 },
+}
+
+impl Part {
+    /// The ground of what the widget itself paints, for a part that is a small thing on it.
+    /// The others lie on what is there already.
+    pub(super) fn lies_on(self) -> Option<Color> {
+        match self {
+            Self::Mark { sign: Sign::Switch(_), .. } => None,
+            Self::Mark { ground, .. }
+            | Self::Disc { ground, .. }
+            | Self::Strip { ground, .. }
+            | Self::Spin { ground, .. }
+            | Self::Count(ground)
+            | Self::TitleBar(ground) => Some(ground),
+            Self::Cap { on, .. } => Some(on),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +89,9 @@ pub enum Sign {
     ChevronDown,
     ChevronLeft,
     ChevronRight,
+    Close,
+    Plus,
+    Search,
     Check(bool),
     Radio(bool),
     /// Unlike the others not a character's stand-in: it takes all of its cells.
@@ -63,6 +106,9 @@ impl Sign {
             "▾" => Some(Self::ChevronDown),
             "‹" | "◂" => Some(Self::ChevronLeft),
             "›" | "▸" => Some(Self::ChevronRight),
+            "×" => Some(Self::Close),
+            "+" => Some(Self::Plus),
+            "⌕" => Some(Self::Search),
             _ => None,
         }
     }
@@ -153,6 +199,12 @@ pub(crate) fn shapes(
         Some((own, shown)) if ground == own => shown,
         _ => ground,
     };
+    // a ground that says nothing of its own, and what is behind it
+    let plain = |ground: Color| {
+        let page = ground.is_default() || ground == theme.panel_bg || ground == base;
+        page || popped(ground)
+    };
+    let behind = |ground| if popped(ground) { seen(ground) } else { base };
     // the glow round what the keyboard is at
     let glow = |area, radius| {
         let strength = if state.focus { look.glow } else { 0 };
@@ -193,7 +245,7 @@ pub(crate) fn shapes(
         }
         Part::Button { ground, main } => {
             // one in a pop-up takes its grey from the pop-up, as what is on the page does
-            let behind = if popped(ground) { seen(ground) } else { base };
+            let behind = behind(ground);
             let own = match main {
                 true => theme.accent,
                 false => look.control.unwrap_or(behind.lifted(lift.control)),
@@ -203,7 +255,7 @@ pub(crate) fn shapes(
         }
         Part::Control(ground) => {
             // one painted like the panel has to stand out from it all the same
-            let behind = if popped(ground) { seen(ground) } else { base };
+            let behind = behind(ground);
             let own = if ground.is_default() || ground == theme.panel_bg || popped(ground) {
                 look.control.unwrap_or(behind.lifted(lift.control))
             } else {
@@ -225,6 +277,10 @@ pub(crate) fn shapes(
                 () if state.current => theme.accent,
                 () => base.lifted(lift.control.saturating_add(lift.hover)),
             };
+            let fill = match state.current && state.hover {
+                true => fill.lifted(lift.hover),
+                false => fill,
+            };
             let mut piece = filled(area, fill);
             piece.fill_alpha = if state.current || state.hover { 255 } else { 0 };
             (piece.radius, piece.inset) = (u8::MAX, [2, 2, 2, 2]);
@@ -241,25 +297,20 @@ pub(crate) fn shapes(
                 () if stepped => seen(theme.overlay_ground()),
                 () => seen(ground),
             };
-            // as deep on a light ground, it would be a dark slab with its text hard to read
-            let sink = if own.to_rgb().luma() < 128 { look.sink } else { look.sink / 4 };
-            let sunk = toward(own, SHADE, f32::from(sink) / 255.0);
             push(glow(area, radius));
-            let line = if state.focus { theme.accent } else { edge };
-            let mut body = lined(filled(area, sunk), line, look.line_width);
-            (body.radius, body.stands, body.fade) = (radius, Some(ground), look.fade);
-            push(body);
+            push(field(area, state, theme, (own, edge), ground));
+        }
+        Part::Search(ground) => {
+            push(field(area, state, theme, (base.lifted(lift.title), edge), ground));
         }
         Part::Row(ground) => {
             let radius = look.control_radius;
-            let plain = ground.is_default() || ground == theme.panel_bg || ground == base;
-            let plain = plain || popped(ground);
-            let base = if popped(ground) { seen(ground) } else { base };
+            let (plain, base) = (plain(ground), behind(ground));
             let fill = match () {
                 () if state.current && plain => {
                     toward(base, theme.accent, f32::from(look.tint) / 255.0)
                 }
-                () if plain && state.hover => base.lifted(lift.hover),
+                () if plain => base.lifted(lift.hover),
                 // the grey a row on the page's own ground is lit with, of no hue of the page's
                 () if !panel.is_default() && ground == theme.faint => base.lifted(lift.hover),
                 () => seen(ground),
@@ -269,6 +320,10 @@ pub(crate) fn shapes(
             let mut body = filled(area, fill);
             (body.radius, body.stands) = (radius, Some(ground));
             body.fade = look.fade;
+            // one at rest lets what it is on show
+            if plain && !state.current && !state.hover {
+                body.fill_alpha = 0;
+            }
             let rim = toward(fill, theme.accent, 0.55);
             body = lined(body, rim, look.line_width);
             body.line_alpha = if state.current { 255 } else { 0 };
@@ -307,8 +362,7 @@ pub(crate) fn shapes(
             push(thumb);
         }
         Part::Mark { sign: Sign::Switch(on), ground, .. } => {
-            let behind = if popped(ground) { seen(ground) } else { base };
-            switch(area, on, state, theme, behind, ground, &mut push);
+            switch(area, on, state, theme, behind(ground), ground, &mut push);
         }
         Part::Mark { sign, ink, ground } => mark(sign, area, ink, ground, theme, &mut push),
         Part::Badge(ground) => {
@@ -316,7 +370,130 @@ pub(crate) fn shapes(
             (pill.radius, pill.stands) = (look.control_radius, Some(ground));
             push(pill);
         }
+        Part::Count(ground) => {
+            let mut pill = filled(area, theme.text);
+            (pill.fill_alpha, pill.radius, pill.inset) = (24, u8::MAX, [9, 3, 9, 3]);
+            pill.stands = Some(ground);
+            push(pill);
+        }
+        Part::Cap { ground, on } => {
+            let own = match plain(on) {
+                true => behind(on).lifted(lift.control.saturating_add(lift.hover)),
+                false => ground,
+            };
+            // the key's front shows below its top
+            let mut front = filled(area, toward(own, SHADE, 0.45));
+            (front.radius, front.inset, front.stands) = (18, [0, 4, 0, 1], Some(ground));
+            push(front);
+            let mut top = lined(shaded(area, own, look.bevel), edge, look.line_width);
+            (top.radius, top.inset, top.stands) = (18, [0, 1, 0, 3], Some(ground));
+            push(top);
+        }
+        Part::Bar(ground) => {
+            let mut bar = shaded(area, base.lifted(lift.title), look.gradient);
+            bar.stands = Some(ground);
+            push(bar);
+            let mut rule = filled(Rect::new(area.x, area.bottom() - 1, area.w, 1), edge);
+            rule.inset = [0, 15, 0, 0];
+            push(rule);
+        }
+        Part::Tab(ground) => {
+            let raised = lift.title.saturating_add(lift.control);
+            let strong = if state.current { lift.hover } else { 0 };
+            let own = base.lifted(raised.saturating_add(strong));
+            let shown = if state.current || state.hover { 255 } else { 0 };
+            let mut body = lined(shaded(area, own, look.bevel), edge, look.line_width);
+            (body.fill_alpha, body.radius, body.inset) = (shown, look.control_radius, [1, 2, 1, 0]);
+            body.line_alpha = if state.current { 255 } else { 0 };
+            (body.cut.bottom, body.stands, body.fade) = (true, Some(ground), look.fade);
+            push(body);
+            let mut under = filled(area, theme.accent);
+            (under.radius, under.inset, under.fade) = (u8::MAX, [8, 14, 8, 0], look.fade);
+            under.fill_alpha = match () {
+                () if !state.current => 0,
+                () if state.focus => 255,
+                () => 170,
+            };
+            push(under);
+        }
+        Part::Strip { ink, ground, through } => {
+            let mut strip = filled(area, ink);
+            let ends = if area.h > 1 { HALF } else { 4 };
+            (strip.radius, strip.inset) = match through {
+                true => (0, [5, 0, 9, 0]),
+                false => (6, [5, ends, 8, ends]),
+            };
+            (strip.stands, strip.every, strip.fade) = (Some(ground), true, look.fade);
+            push(strip);
+        }
+        Part::Disc { ink, ground } => {
+            // round: a row is about as high as two columns are wide
+            let spare = ((area.w.clamp(2, 1024) - 2) * HALF as i32).min(255) as u8;
+            let mut spot = filled(area, ink);
+            spot.fill_alpha = if state.hover || state.current { 56 } else { 0 };
+            (spot.radius, spot.inset) = (u8::MAX, [spare + 1, 1, spare + 1, 1]);
+            (spot.stands, spot.fade) = (Some(ground), look.fade);
+            push(spot);
+        }
+        Part::Spin { turn, ink, ground } => {
+            const DOTS: [[i16; 2]; 8] =
+                [[8, 5], [12, 6], [13, 8], [12, 10], [8, 11], [4, 10], [3, 8], [4, 6]];
+            for (at, [x, y]) in DOTS.into_iter().enumerate() {
+                let ends = [x, y, x, y];
+                let dot = Shape { kind: Kind::Stroke, area, ends, ..Shape::default() };
+                let mut dot = lined(dot, ink, 8);
+                // the further behind the head, the paler
+                let behind = turn.wrapping_sub(at as u8 * 32);
+                dot.line_alpha = (255 - behind).max(40);
+                (dot.stands, dot.fade) = (Some(ground), look.fade);
+                push(dot);
+            }
+        }
+        Part::Scrollbar { ground, thumb, from, to } => {
+            let mut track = filled(area, SHADE);
+            let deep = behind(ground).to_rgb().luma() < 128;
+            track.fill_alpha = if deep { look.sink } else { look.sink / 4 };
+            (track.radius, track.inset) = (u8::MAX, [4, 1, 4, 1]);
+            (track.stands, track.every) = (Some(ground), true);
+            push(track);
+            let (top, end) = (from.div_euclid(16), (to + 15).div_euclid(16));
+            // the cells the text look fills with the thumb's colour, from its first whole row
+            let first = (from + 15).div_euclid(16);
+            let rows =
+                |from: i32, to: i32| Rect::new(area.x, area.y + from, area.w, (to - from).max(1));
+            let stands = Some(thumb);
+            push(Shape { every: true, stands, ..filled(rows(first, end), Color::DEFAULT) });
+            let held = state.hover || state.pressed;
+            let mut piece = filled(rows(top, end), if held { theme.accent } else { theme.dim });
+            let ends = [from - top * 16, end * 16 - to].map(|by| by.clamp(0, 15) as u8);
+            (piece.radius, piece.inset) = (u8::MAX, [4, ends[0], 4, ends[1]]);
+            piece.fade = look.fade;
+            push(piece);
+        }
     }
+}
+
+/// What is typed into, sunk into `own`: darker.
+fn field(
+    area: Rect,
+    state: PartState,
+    theme: &Theme,
+    (own, edge): (Color, Color),
+    ground: Color,
+) -> Shape {
+    let look = &theme.shapes;
+    // as deep on a light ground, it would be a dark slab with its text hard to read
+    let sink = if own.to_rgb().luma() < 128 { look.sink } else { look.sink / 4 };
+    let line = match () {
+        () if state.focus => theme.accent,
+        () if state.hover => edge.lifted(look.lift.hover),
+        () => edge,
+    };
+    let sunk = toward(own, SHADE, f32::from(sink) / 255.0);
+    let sunk = if state.hover { sunk.lifted(look.lift.control) } else { sunk };
+    let mut body = lined(filled(area, sunk), line, look.line_width);
+    (body.radius, body.stands, body.fade) = (look.control_radius, Some(ground), look.fade);
+    body
 }
 
 /// The body every button and every pressable thing of an app's own has: the light round one the
@@ -457,6 +634,25 @@ fn mark(
             for [from, to] in [[[3, -3], [-3, 0]], [[-3, 0], [3, 3]]] {
                 push(stroke(from, to));
             }
+        }
+        Sign::Close => {
+            for [from, to] in [[[-4, -2], [4, 2]], [[-4, 2], [4, -2]]] {
+                push(stroke(from, to));
+            }
+        }
+        Sign::Plus => {
+            for [from, to] in [[[-6, 0], [6, 0]], [[0, -3], [0, 3]]] {
+                push(stroke(from, to));
+            }
+        }
+        Sign::Search => {
+            // the ring a little up and to the left of the middle, for the handle to have room
+            let mut ring = about(10, 5, Color::DEFAULT, ink);
+            ring.inset[0] = ring.inset[0].saturating_sub(1);
+            ring.inset[2] = ring.inset[2].saturating_add(1);
+            (ring.inset[3], ring.radius, ring.line_width) = (6, u8::MAX, width);
+            push(ring);
+            push(stroke([2, 1], [6, 3]));
         }
         Sign::Check(on) => {
             let mut boxed = about(20, 3, turned(on), if on { theme.accent } else { ink });

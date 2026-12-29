@@ -665,8 +665,9 @@ fn a_pop_up_lies_on_a_shadow_and_a_box_over_the_page_and_leaves_with_them() {
     let screen = play.ui.overlays.shown().expect("composed");
     let kinds: Vec<Kind> = screen.shapes().iter().map(|shape| shape.kind).collect();
     // the button under it, the menu with its shadow, though the cells have none, and the
-    // menu's current row: raised, with its strip
-    let menu_shapes = [Kind::Shadow, Kind::Box, Kind::Shadow, Kind::Box, Kind::Box];
+    // menu's rows, the current one raised with its strip and the other there to fade in
+    let row = [Kind::Shadow, Kind::Box, Kind::Box];
+    let menu_shapes = [&[Kind::Shadow, Kind::Box], &row[..], &row].concat();
     assert_eq!(kinds[0], Kind::Box, "{:?}", screen.shapes());
     assert_eq!(kinds[1..], menu_shapes, "{:?}", screen.shapes());
     let [_, shadow, boxed, ..] = screen.shapes() else { unreachable!() };
@@ -724,9 +725,11 @@ fn the_row_the_pointer_leaves_stays_in_the_shapes_to_fade_out() {
     let tree = TreeItem::new("r", "r").child(TreeItem::new("a", "a"));
     let tree = play.ui.add(root, TreeView::new(tree.child(TreeItem::new("b", "b"))).without_root());
     play.ui.style_mut(tree).unwrap().height = Some(4);
+    let settings = play.ui.overlay_settings();
+    play.ui.set_overlay_settings(OverlaySettings { animate: true, ..settings });
     play.shares = true;
     play.rest().unwrap();
-    let mut over = |y| {
+    let over = |play: &mut Play, y| {
         let event = MouseEvent {
             x: 2,
             y,
@@ -745,7 +748,12 @@ fn the_row_the_pointer_leaves_stays_in_the_shapes_to_fade_out() {
         let row = play.ui.screen().shapes().iter().find(|s| (s.area.y, s.kind) == (1, Kind::Box));
         row.map(|s| (s.fill_alpha, s.fade > 0))
     };
-    assert_eq!(over(1), Some((255, true)));
-    assert_eq!(over(0), Some((0, true)));
-    assert_eq!(over(3), None, "only the row left last stays");
+    assert_eq!(over(&mut play, 1), Some((255, true)));
+    assert_eq!(over(&mut play, 0), Some((0, true)));
+    assert_eq!(over(&mut play, 3), None, "only the row left last stays");
+    // an app with its animations off has the same shapes, and nothing fades
+    play.ui.set_overlay_settings(settings);
+    assert_eq!(over(&mut play, 1), Some((255, false)));
+    assert_eq!(over(&mut play, 0), Some((0, false)));
+    assert!(play.ui.screen().shapes().iter().all(|shape| shape.fade == 0));
 }
