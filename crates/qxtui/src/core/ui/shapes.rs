@@ -67,6 +67,8 @@ impl Gathered {
             if drawn && shape.kind != Kind::Line && shape.line != edge {
                 shape.line = ink;
             }
+            // every character has the dim ink, the half blocks too
+            shape.blocks = shape.blocks.map(|_| ink);
         }
     }
 
@@ -100,6 +102,7 @@ impl Gathered {
             (shape.fill, shape.line) = (faded(shape.fill), faded(shape.line));
             shape.fill_to = shape.fill_to.map(faded);
             shape.stands = shape.stands.map(faded);
+            shape.blocks = shape.blocks.map(faded);
         }
     }
 
