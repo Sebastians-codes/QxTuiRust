@@ -91,6 +91,17 @@ impl Bench {
         self.screen.share(place, &mut self.cells, caret, None, presenter).is_some()
     }
 
+    /// Leaves the next frame as it is in the middle of being written: its number taken away,
+    /// and some of it there.
+    fn half_draw(&mut self) {
+        let place = self.place();
+        let ring = self.screen.ring.as_mut().unwrap();
+        let buffer = &mut ring.buffers[place.buffer];
+        buffer.set_frame(0);
+        buffer.set_cursor(Some((9, 9)));
+        buffer.numbers_mut()[4..].iter_mut().step_by(5).for_each(|number| *number = 7);
+    }
+
     /// The frame on the terminal's own screen, whole and with its own caret.
     fn copied(&mut self) -> i32 {
         self.far.pump(&self.link);
@@ -112,14 +123,23 @@ fn a_frame_half_written_at_the_end_leaves_the_one_before_with_its_caret() {
         let place = b.place();
         assert!(b.draw(place));
     }
-    let place = b.place();
-    let ring = b.screen.ring.as_mut().unwrap();
-    let buffer = &mut ring.buffers[place.buffer];
-    buffer.set_frame(0);
-    buffer.set_cursor(Some((9, 9)));
-    buffer.numbers_mut()[4..].iter_mut().step_by(5).for_each(|number| *number = 7);
+    b.half_draw();
     b.link.close();
     assert_eq!(b.copied(), 5);
+}
+
+#[test]
+fn a_terminal_that_hangs_up_in_the_middle_of_a_frame_has_the_one_before() {
+    let mut b = Bench::new();
+    for _ in 0..5 {
+        let place = b.place();
+        assert!(b.draw(place));
+    }
+    b.half_draw();
+    b.far.fail(Fault::HangUp);
+    b.far.looked();
+    assert_eq!(b.copied(), 5);
+    assert_eq!(b.far.counts().torn, 1);
 }
 
 #[test]
@@ -160,7 +180,12 @@ fn a_buffer_whose_frame_nobody_took_is_written_again_the_next_time() {
 #[test]
 fn whoever_hangs_up_at_any_moment_has_a_whole_frame() {
     let mut all = Counts::default();
-    for round in 0..150 {
+    // How many hang-ups fall in the middle of a write is chance, and a busy machine has fewer
+    // of them: the rounds go on until enough did.
+    for round in 0..1500 {
+        if round >= 150 && all.torn > 10 {
+            break;
+        }
         let mut b = Bench::new();
         for _ in 0..=round % 4 {
             let place = b.place();
