@@ -759,4 +759,28 @@ fn every_button_shows_the_pointer_in_every_theme() {
             .max(apart(rest.fill_to.unwrap_or(rest.fill), lit.fill_to.unwrap_or(lit.fill)));
         assert!(found >= 9, "{found} {part:?}: {:?} then {:?}", rest.fill, lit.fill);
     }
+    // a choice and a menu's title are lit on the track or the bar they lie on
+    let ground = Color::DEFAULT;
+    for theme in themes().iter().chain([&paper]) {
+        let lit = laid(Part::Segment(ground), area, over, theme).pop().expect("a piece");
+        for part in [Part::Trough(ground), Part::Bar(ground)] {
+            let under = laid(part, area, PartState::default(), theme);
+            let under = under.first().expect("a ground");
+            for color in [under.fill, under.fill_to.unwrap_or(under.fill)] {
+                let found = apart(color, lit.fill);
+                assert!(found >= 10, "{found} {part:?}: {color:?} under {:?}", lit.fill);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_meter_of_one_colour_still_says_how_full_it_is() {
+    let ink = Color::rgb(200, 80, 80);
+    let part = Part::Meter { ground: Color::DEFAULT, empty: ink, fill: ink, filled: 32 };
+    for theme in themes() {
+        let list = laid(part, Rect::new(0, 0, 8, 1), PartState::default(), &theme);
+        let [_, track, done] = list[..] else { panic!("{list:?}") };
+        assert_ne!(track.fill, done.fill);
+    }
 }

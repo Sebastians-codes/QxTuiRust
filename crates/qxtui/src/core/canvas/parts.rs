@@ -333,12 +333,14 @@ pub(crate) fn shapes(
         }
         Part::Segment(ground) => {
             let fill = match () {
+                () if state.current && state.hover => hovered(theme.accent, lift.hover),
                 () if state.current => theme.accent,
-                () => base.lifted(lift.control.saturating_add(lift.hover)),
-            };
-            let fill = match state.current && state.hover {
-                true => hovered(fill, lift.hover),
-                false => fill,
+                // to be seen on a track and on a bar alike, the lighter of which this is above
+                () => {
+                    let bar = lift.title.saturating_add(look.gradient);
+                    let under = look.control.unwrap_or(base.lifted(lift.control.max(bar)));
+                    hovered(under, lift.hover)
+                }
             };
             let mut piece = filled(area, fill);
             piece.fill_alpha = if state.current || state.hover { 255 } else { 0 };
@@ -558,9 +560,11 @@ pub(crate) fn shapes(
             push(Shape { every: true, stands: Some(ground), ..filled(area, Color::DEFAULT) });
             let on = behind(ground);
             // the text look's empty cells are a quarter ink, which on a light ground is pale
+            let ink = if fill.is_default() { theme.accent } else { fill };
             let empty = match () {
                 () if empty.is_default() => edge,
-                () if on.to_rgb().luma() < 128 => empty,
+                // in the fill's own colour the track would look like more of it
+                () if on.to_rgb().luma() < 128 && empty != ink => empty,
                 () => toward(on, empty, 0.25),
             };
             let pill = |area, color| {
@@ -577,7 +581,7 @@ pub(crate) fn shapes(
             if sixteenths > 0 {
                 let columns = sixteenths.saturating_add(15) / 16;
                 let done = Rect::new(area.x, area.y, columns, 1);
-                let mut done = pill(done, if fill.is_default() { theme.accent } else { fill });
+                let mut done = pill(done, ink);
                 done.inset[2] = (columns.saturating_mul(16) - sixteenths).clamp(0, 15) as u8;
                 done.off = Some(theme.get(ThemeRole::Dim));
                 push(done);
