@@ -64,16 +64,15 @@ impl<'a> Canvas<'a> {
         ink_on(fill, self.has_shapes())
     }
 
-    /// A quiet `ink` as text on a panel or a pop-up can have it. Where shapes are drawn those
-    /// are raised off the page, and in a dark theme that may be up to its faint colour, on
-    /// which nothing in that could be read: the dim one then.
+    /// A quiet `ink` as text on a pop-up can have it. Where shapes are drawn that is raised off
+    /// the page, in a dark theme towards its faint colour: what stands out less there than on
+    /// the ground the cells have takes the dim one.
     pub fn raised_ink(&self, ink: Color) -> Color {
         let theme = self.theme;
         let Some(Laying { under, .. }) = &self.shapes else { return ink };
-        let raised = parts::popup_ground(theme, under.terminal);
-        let raised = raised.map_or(theme.overlay_ground(), |(_, shown)| shown);
-        let apart = (raised.to_rgb().luma() - ink.to_rgb().luma()).abs();
-        if apart < 12 && !ink.is_default() { theme.dim } else { ink }
+        let Some((own, shown)) = parts::popup_ground(theme, under.terminal) else { return ink };
+        let apart = |ground: Color| (ground.to_rgb().luma() - ink.to_rgb().luma()).abs();
+        if !ink.is_default() && apart(shown) < apart(own) { theme.dim } else { ink }
     }
 
     /// [`Theme::row_colors`], but where shapes are drawn the current row of every list looks

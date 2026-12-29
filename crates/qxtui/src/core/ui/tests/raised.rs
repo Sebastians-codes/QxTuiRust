@@ -1,0 +1,169 @@
+//! What lies off the page where shapes are drawn: what is dragged, a raised row with round
+//! chips that say how many there are and what a drop would do, and the list under a field.
+
+use super::*;
+use crate::core::theme::Theme;
+use crate::core::{DragData, DropEffect};
+use crate::render::{CHARACTER, GROUND, Kind, Shape};
+use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
+use crate::widgets::{Container, TextField, TreeEvent, TreeItem, TreeView};
+
+struct Told;
+
+impl App for Told {
+    type Msg = TreeEvent<&'static str>;
+
+    fn update(&mut self, _ui: &mut Ui<Self>, _msg: Self::Msg) {}
+}
+
+struct Desk {
+    app: Told,
+    ui: Ui<Told>,
+}
+
+impl Desk {
+    /// A folder, and in it two notes that can be dragged onto it, three at once as they say.
+    fn new(theme: Theme) -> Self {
+        let notes = ["seeds", "compost"].map(|name| TreeItem::new(name, name));
+        let folder = notes.into_iter().fold(TreeItem::new("garden", "garden"), TreeItem::child);
+        let tree = TreeView::new(folder)
+            .drag_source(|_: &Told, _: &[&str]| {
+                Some(DragData { payload: Box::new(()), label: "x".into(), count: 3, lift: None })
+            })
+            .accept_drop(|_: &Told, _, onto: Option<&&str>| match onto {
+                Some(&"garden") => DropEffect::Move,
+                _ => DropEffect::None,
+            });
+        let mut ui = Ui::new(40, 10);
+        ui.shapes.assumed = true;
+        ui.set_clock(Clock::Virtual(Duration::ZERO));
+        ui.set_theme(theme);
+        let settings = ui.overlay_settings();
+        ui.set_overlay_settings(OverlaySettings { animate: true, shadows: true, ..settings });
+        let tree = ui.root(tree);
+        ui.on(tree, Some);
+        let mut desk = Self { app: Told, ui };
+        desk.turn();
+        desk
+    }
+
+    fn turn(&mut self) {
+        self.ui.frame(&mut self.app, &mut Vec::new());
+    }
+
+    fn mouse(&mut self, kind: MouseKind, x: i32, y: i32) {
+        let (shift, ctrl, alt) = (false, false, false);
+        let event = MouseEvent { x, y, button: 0, kind, px: -1, py: -1, shift, ctrl, alt };
+        self.ui.dispatch_mouse(&mut self.app, &event);
+        self.turn();
+    }
+
+    /// Lets what opens or closes come to its end.
+    fn rest(&mut self) {
+        self.ui.clock_mut().advance(Duration::from_secs(2));
+        self.turn();
+    }
+
+    fn shapes(&self) -> &[Shape] {
+        self.ui.screen().shapes()
+    }
+
+    /// Where the dragged row lies: the first thing off the page.
+    fn carried(&self) -> Option<Rect> {
+        self.shapes().iter().find(|s| s.kind == Kind::Shadow && s.fill.is_default()).map(|s| s.area)
+    }
+}
+
+#[test]
+fn a_dragged_row_is_raised_with_round_chips_and_folds_away_as_that() {
+    let light = Theme { panel_bg: Color::rgb(251, 251, 252), ..Theme::very_vague() };
+    for theme in [Theme::very_vague(), light] {
+        let mut desk = Desk::new(theme.clone());
+        desk.mouse(MouseKind::Press, 4, 2);
+        assert_eq!(desk.carried(), None);
+        desk.mouse(MouseKind::Motion, 4, 4);
+        // far enough in that the mark left of it is on the screen
+        desk.mouse(MouseKind::Motion, 10, 0);
+        desk.rest();
+        let row = desk.carried().expect("a row off the page");
+        assert_eq!((row.x, row.y, row.h), (5, 0, 1));
+
+        let raised = desk.shapes().iter().find(|s| s.kind == Kind::Box && s.area == row);
+        assert_eq!(raised.unwrap().stands, Some(theme.overlay_ground()));
+        let chips = desk.shapes().iter().filter(|s| s.stands == Some(theme.accent));
+        let chips: Vec<Shape> = chips.copied().filter(|s| s.radius == u8::MAX).collect();
+        let [more, does] = chips[..] else { panic!("{chips:?}") };
+        assert_eq!((more.area.x, more.area.y, more.area.w), (row.right(), 0, 4));
+        assert_eq!((does.area.y, does.area.w), (1, 8));
+        let screen = desk.ui.screen();
+        for x in row.x..row.right() {
+            assert_ne!(screen.mark(x, 0) & GROUND, 0, "a square of the cells' at {x}");
+        }
+        // its mark is a shape too, in place of the half block
+        assert_eq!(screen.mark(row.x, 0), GROUND | CHARACTER);
+
+        desk.mouse(MouseKind::Motion, 4, 6);
+        desk.mouse(MouseKind::Release, 4, 6);
+        assert!(desk.carried().is_some(), "it folds away as what it was");
+        desk.rest();
+        assert_eq!(desk.carried(), None);
+    }
+}
+
+#[test]
+fn the_row_a_drag_would_drop_on_has_a_rim_and_no_ground_of_the_cells() {
+    let theme = Theme::very_vague();
+    let mut desk = Desk::new(theme.clone());
+    desk.mouse(MouseKind::Press, 4, 2);
+    desk.mouse(MouseKind::Motion, 4, 4);
+    let rimmed = |desk: &Desk| {
+        let on = |s: &&Shape| s.kind == Kind::Box && s.area.y == 0 && s.line_alpha == 255;
+        desk.shapes().iter().any(|s| on(&s) && s.area.w > 20)
+    };
+    assert!(!rimmed(&desk));
+    // the pointer at the end of the row, so that the dragged one covers little of it
+    desk.mouse(MouseKind::Motion, 34, 0);
+    assert!(rimmed(&desk), "{:?}", desk.shapes());
+    assert_ne!(desk.ui.screen().get(1, 0).unwrap().bg, theme.title);
+}
+
+#[test]
+fn the_list_of_a_field_casts_its_shadow_everywhere_but_on_the_field() {
+    let theme = Theme::very_vague();
+    // the list lies under the field, or over it where the screen ends; with one row or more
+    for (space, offered) in [(3, 1), (3, 4), (9, 1), (9, 4)] {
+        let mut ui = Ui::new(40, 10);
+        ui.shapes.assumed = true;
+        ui.set_theme(theme.clone());
+        let page = ui.root(Container::column());
+        let above = ui.add(page, Container::column());
+        ui.style_mut(above).unwrap().height = Some(space);
+        let offers = move |_: &Told, _: &str| (0..offered).map(|i| i.to_string().into()).collect();
+        let field = ui.add(page, TextField::new().suggest(offers));
+        ui.focus(field);
+        let mut desk = Desk { app: Told, ui };
+        desk.turn();
+        desk.ui.dispatch_key(&mut desk.app, &KeyEvent::of_char('a'));
+        desk.turn();
+        let field = desk.ui.rect(field);
+        let list = desk.shapes().iter().rfind(|s| s.kind == Kind::Shadow && s.fill.is_default());
+        let list = list.expect("a list with a shadow");
+        let (rows, [left, top, right, bottom]) = (list.area.h, list.inset);
+        assert_eq!((rows, left, right), (offered, 0, 0));
+        let (near, far) = if space == 3 { (top, bottom) } else { (bottom, top) };
+        assert_eq!(list.area.y, if space == 3 { field.bottom() } else { field.y - rows });
+        // there is something left to cast it, too
+        assert!(near >= 10 && i32::from(near) < rows * 16, "{near} of {rows} rows");
+        assert_eq!(far, 0);
+
+        // nor does the row that lies against the field, when it is the current one
+        let up = KeyEvent::of(if space == 3 { Key::Down } else { Key::Up });
+        desk.ui.dispatch_key(&mut desk.app, &up);
+        desk.turn();
+        let edge = if space == 3 { field.bottom() } else { field.y - 1 };
+        let own = |s: &&Shape| s.kind == Kind::Shadow && s.strength > 0 && s.area.h == 1;
+        let row = desk.shapes().iter().rfind(|s| own(s) && s.area.y == edge && s.fade > 0);
+        let row = row.expect("a raised row").inset;
+        assert_eq!(if space == 3 { row[1] } else { row[3] }, 10);
+    }
+}

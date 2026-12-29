@@ -781,6 +781,8 @@ mod loop_work;
 mod moves;
 #[cfg(test)]
 mod orders;
+#[cfg(test)]
+mod raised;
 mod remove_all;
 #[cfg(test)]
 mod shared;

@@ -568,16 +568,16 @@ fn pressable(
     };
     let glow = if state.focus { look.glow } else { 0 };
     let glow = cast(area, radius, theme, theme.accent, glow);
-    push(Shape { blur: look.glow_blur, fade: look.fade, ..glow });
+    // two side by side don't touch, and what lies round one starts at its line
+    let inset = [2, 0, 2, 0];
+    push(Shape { blur: look.glow_blur, fade: look.fade, inset, ..glow });
     let raised = !state.pressed && !state.disabled;
     let shade = if raised { look.shadow_strength } else { 0 };
-    push(Shape { fade: look.fade, ..cast(area, radius, theme, SHADE, shade) });
+    push(Shape { fade: look.fade, inset, ..cast(area, radius, theme, SHADE, shade) });
     let line = if state.focus { theme.accent } else { edge };
     let bevel = if raised { look.bevel } else { 0 };
     let mut body = lined(shaded(area, own, bevel), line, look.line_width);
-    (body.radius, body.fade) = (radius, look.fade);
-    // two side by side don't touch
-    body.inset = [2, 0, 2, 0];
+    (body.radius, body.fade, body.inset) = (radius, look.fade, inset);
     (body.stands, body.blocks) = (Some(ground), Some(ground));
     push(body);
 }

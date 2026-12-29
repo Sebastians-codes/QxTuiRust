@@ -1065,9 +1065,11 @@ impl<A: App> Ui<A> {
                     if let Some(carried) = ghost.carried {
                         self.shapes.carried(&back, (at, area), carried, theme, key);
                     } else {
-                        self.shapes.surface(&back, Surface { area, shadow, part, theme, key });
+                        let from = None;
+                        let surface = Surface { area, shadow, from, part, theme, key };
+                        self.shapes.surface(&back, surface);
                     }
-                    self.shapes.layer(std::iter::once(&ghost.shapes[..]), area, ground);
+                    self.shapes.layer(std::iter::once(&ghost.shapes[..]), area, ground, None);
                 }
                 let shade =
                     (cast && ghost.shadow).then_some(Shade { theme, original, strip: None });
@@ -1099,6 +1101,10 @@ impl<A: App> Ui<A> {
                 }
             }
             if let Some(rect) = placed.rect {
+                let hung = Some(&self.overlays.layers[at])
+                    .filter(|layer| layer.what.kind == OverlayKind::Suggestions)
+                    .and_then(|layer| layer.focus_before);
+                let from = hung.map(|field| self.rect(field));
                 let Layer { buf, strip, start, end, what, .. } = &mut self.overlays.layers[at];
                 let lifted = what.shadow;
                 if shaped {
@@ -1106,10 +1112,11 @@ impl<A: App> Ui<A> {
                     let (area, shadow) = (rect, lifted);
                     let theme = &self.store.theme;
                     // before the layer's cells are on the screen: what they cover is read
-                    self.shapes.surface(&back, Surface { area, shadow, part, theme, key });
+                    let surface = Surface { area, shadow, from, part, theme, key };
+                    self.shapes.surface(&back, surface);
                     let own = self.order.get(*start..*end).unwrap_or_default();
                     let own = own.iter().map(|&i| &self.store.slots[i as usize].shapes[..]);
-                    self.shapes.layer(own, area, ground);
+                    self.shapes.layer(own, area, ground, from);
                 }
                 let shade = (cast && placed.shadow).then_some(Shade {
                     theme,
