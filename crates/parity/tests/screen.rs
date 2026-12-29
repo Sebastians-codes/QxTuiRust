@@ -2243,6 +2243,158 @@ fn a_whole_app_shows_and_writes_what_the_csharp_one_does() {
     }
 }
 
+#[test]
+fn a_folder_under_a_resting_drag_opens_as_the_csharp_one_does() {
+    let mut oracle = Oracle::start();
+    let mut rng = Rng::new(0xd4a6);
+    for _ in 0..600 {
+        let (width, height) = (rng.range(8, 24), rng.range(6, 12));
+        let mut script = Script::new("screen");
+        script.push(format!("new {width} {height}"));
+        let (mut nodes, mut count, mut key) = (String::new(), 1, 1);
+        for _ in 0..rng.range(2, 5) {
+            let open = u8::from(rng.one_in(4));
+            nodes += &format!(r#" 1 {key} {open} -1 "" -1 "folder" """#);
+            (key, count) = (key + 1, count + 1);
+            for _ in 0..rng.range(0, 3) {
+                nodes += &format!(r#" 2 {key} 0 -1 "" -1 "file" """#);
+                (key, count) = (key + 1, count + 1);
+            }
+        }
+        script
+            .push(format!(r#"tree 1 0 -1 -1 1 1 0 1 0 0 "" {count} 0 0 1 -1 "" -1 "r" ""{nodes}"#));
+        script.push(r#"add 2 0 4 -1 2 0 0 0 0 -1 0 """#);
+        script.push("flags 2 70");
+        script.push("frame");
+        script.push("on 2 1 0 0 0");
+        script.push("frame");
+        let (mut x, mut y) = (1, 0);
+        for _ in 0..16 {
+            // mostly along a row, which goes on waiting; now and then onto another, or off
+            // the tree
+            match rng.below(6) {
+                0 => y = rng.below(height),
+                1 => y = (y + rng.range(-1, 2)).clamp(0, height - 1),
+                _ => x = rng.below(width - 1),
+            }
+            script.push(format!(
+                "input {}",
+                Script::quote(&format!("\x1b[<32;{};{}M", x + 1, y + 1))
+            ));
+            script.push("frame");
+            script.push(format!("tick {}", rng.pick(&[100, 250, 350, 599, 600, 700])));
+            script.push("frame");
+        }
+        script.push(format!("input {}", Script::quote(&format!("\x1b[<0;{};{}m", x + 1, y + 1))));
+        script.push("tick 700");
+        script.push("frame");
+        let mut want: Reply = oracle.ask(&script);
+        for bytes in want.iter_mut().skip(1).step_by(3) {
+            *bytes = unparked(std::mem::take(bytes));
+        }
+        assert_replies(&script, &want, &port(&script));
+    }
+}
+
+#[test]
+fn a_terminal_that_says_who_it_is_is_answered_as_the_csharp_one_answers_it() {
+    let mut oracle = Oracle::start();
+    let mut rng = Rng::new(0x1016);
+    for _ in 0..1500 {
+        let (width, height) = (rng.range(6, 30), rng.range(3, 12));
+        let mut script = Script::new("screen");
+        script.push(format!("new {width} {height}"));
+        let rows = rng.range(1, 200);
+        let mut tree =
+            format!(r#"tree 1 0 -1 -1 1 1 0 1 0 0 "" {} 0 0 1 -1 "" -1 "r" """#, rows + 1);
+        for key in 1..=rows {
+            tree += &format!(r#" 1 {key} 1 -1 "" -1 "row {}" """#, rng.below(100));
+        }
+        script.push(tree);
+        script.push("focus 1");
+        script.push("frame");
+        let name = *rng.pick(&[
+            "",
+            "hyq 0.1.0 (hyqx-compatible)",
+            "kitty(0.32)",
+            "foot(1.16.2)",
+            "alacritty 0.13",
+            "XTerm(388)",
+            "tmux 3.4",
+        ]);
+        let say = |script: &mut Script, bytes: String| {
+            script.push(format!("input {}", Script::quote(&bytes)));
+            script.push("frame");
+        };
+        // the name may come before the sizes or after the first drags
+        let early = rng.one_in(2);
+        if early && !name.is_empty() {
+            say(&mut script, format!("\x1bP>|{name}\x1b\\"));
+        }
+        let (cw, ch) = (rng.range(4, 24), rng.range(4, 40));
+        let sized = !rng.one_in(6);
+        if sized {
+            let (w, h) = (cw * width, ch * height);
+            say(
+                &mut script,
+                match rng.below(3) {
+                    0 => format!("\x1b[4;{h};{w}t"),
+                    _ => format!("\x1b[6;{ch};{cw}t"),
+                },
+            );
+        }
+        let status = *rng.pick(&[Some(1), Some(1), Some(1), Some(3), Some(0), Some(4), None]);
+        if let Some(status) = status.filter(|_| sized) {
+            say(&mut script, format!("\x1b[?1016;{status}$y"));
+        }
+        let pixels = sized && matches!(status, Some(1 | 3));
+        // where the pointer is, in the unit the terminal reports
+        let (unit_x, unit_y) = if pixels { (cw, ch) } else { (1, 1) };
+        let (most_x, most_y) = (width * unit_x, height * unit_y);
+        let bar = |rng: &mut Rng| (width - 1) * unit_x + rng.below(unit_x) + 1;
+        for step in 0..12 {
+            if !early && step == 6 && !name.is_empty() {
+                say(&mut script, format!("\x1bP>|{name}\x1b\\"));
+            }
+            match rng.below(6) {
+                0..3 => {
+                    let x = bar(&mut rng);
+                    let y = rng.below(most_y) + 1;
+                    say(&mut script, format!("\x1b[<0;{x};{y}M"));
+                    for _ in 0..rng.range(1, 5) {
+                        let y = (y + rng.range(-unit_y - 2, unit_y + 3)).clamp(1, most_y);
+                        let x = rng.below(most_x) + 1;
+                        say(&mut script, format!("\x1b[<32;{x};{y}M"));
+                    }
+                    say(&mut script, format!("\x1b[<0;{x};{y}m"));
+                    script.push("tick 600");
+                    script.push("frame");
+                }
+                3 => {
+                    let button = 64 + rng.below(2);
+                    let (x, y) = (rng.below(most_x) + 1, rng.below(most_y) + 1);
+                    say(&mut script, format!("\x1b[<{button};{x};{y}M"));
+                }
+                4 => {
+                    let (x, y) = (rng.below(most_x) + 1, rng.below(most_y) + 1);
+                    say(&mut script, format!("\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m"));
+                    script.push("tick 600");
+                    script.push("frame");
+                }
+                _ => {
+                    let key = *rng.pick(&["\x1b[A", "\x1b[B", "\x1b[5~", "\x1b[6~"]);
+                    say(&mut script, key.repeat(rng.range(1, 6) as usize));
+                }
+            }
+        }
+        let mut want: Reply = oracle.ask(&script);
+        for bytes in want.iter_mut().skip(1).step_by(3) {
+            *bytes = unparked(std::mem::take(bytes));
+        }
+        assert_replies(&script, &want, &port(&script));
+    }
+}
+
 /// The script's words for input, on top of [`Gen`]'s.
 impl Gen {
     fn control(&mut self) -> String {
@@ -2778,6 +2930,19 @@ impl Gen {
     }
 }
 
+/// `script` with every field a single line high.
+fn one_row_fields(script: &Script) -> Script {
+    let mut out = Script::new("screen");
+    for line in script.lines() {
+        let mut words: Vec<&str> = line.splitn(8, ' ').collect();
+        if words[0] == "field" {
+            words[6] = "0";
+        }
+        out.push(words.join(" "));
+    }
+    out
+}
+
 #[test]
 fn fields_and_trees_take_keys_and_mouse_as_the_csharp_ones_do() {
     let mut oracle = Oracle::start();
@@ -2849,6 +3014,13 @@ fn fields_and_trees_take_keys_and_mouse_as_the_csharp_ones_do() {
             }
         }
         script.push("frame");
+        // a field of more lines shows a text put in by call at the next layout pass there is,
+        // and the port's suggestion list, coming and going, makes passes of its own
+        // (DIVERGENCES, "A suggestion list is open only while there is one to see"): the two
+        // are not put on one screen
+        if g.made.iter().any(|m| m.suggests) {
+            script = one_row_fields(&script);
+        }
         let mut want: Reply = oracle.ask(&script);
         for bytes in want.iter_mut().skip(1).step_by(3) {
             *bytes = unparked(std::mem::take(bytes));

@@ -554,6 +554,35 @@ impl Gen {
         self.script.push(format!("opts {rep} {scroll} {erase} {clear} {relative}"));
     }
 
+    /// Runs of blanks that differ in the text colour and the lines they carry, with every
+    /// shortcut on and a block caret among them: what a terminal trusted by its name is sent.
+    fn blanks(seed: u64) -> Script {
+        let mut g = Gen { rng: Rng::new(seed), script: Script::new("render"), w: 0, h: 0 };
+        (g.w, g.h) = (g.rng.range(6, 40), g.rng.range(1, 6));
+        g.script.push(format!("new {} {} 0", g.w, g.h));
+        let scroll = g.rng.below(2);
+        g.script.push(format!("opts 1 {scroll} 1 1 0"));
+        for _ in 0..8 {
+            for _ in 0..g.rng.range(1, 5) {
+                let (x, y) = (g.rng.below(g.w), g.rng.below(g.h));
+                let width = if g.rng.one_in(2) { g.w } else { g.rng.range(1, 12) };
+                let (fg, bg) = (g.color(), *g.rng.pick(&[-1, -1, 4, 196]));
+                let line = *g.rng.pick(&[0, 0, 0, 1, 2, 4, 8, 32, 64, 128]);
+                let underline = if g.rng.one_in(4) { g.color() } else { -1 };
+                let ch = *g.rng.pick(&[" ", " ", " ", "a"]);
+                let cell = format!("c \"{ch}\" {fg} {bg} {underline} {line}");
+                g.script.push(format!("fill {x} {y} {width} 1 {cell}"));
+            }
+            if g.rng.one_in(2) {
+                let (x, y) = (g.rng.below(g.w), g.rng.below(g.h));
+                let shape = *g.rng.pick(&[0, 0, 0, 1, 2]);
+                g.script.push(format!("caret {x} {y} {shape} 0"));
+            }
+            g.script.push("render 0");
+        }
+        g.script
+    }
+
     fn scenario(seed: u64, size: Option<(i32, i32)>) -> Script {
         let mut g = Gen { rng: Rng::new(seed), script: Script::new("render"), w: 0, h: 0 };
         let big = size.is_some();
@@ -650,6 +679,17 @@ fn frames_are_the_same_bytes() {
         check(&mut oracle, &Gen::scenario(seed, None), cores, &mut taken);
     }
     assert!(taken.blanks > 100, "only {} blanks under a block caret", taken.blanks);
+}
+
+#[test]
+fn blank_runs_in_their_own_colours_are_the_same_bytes() {
+    let mut oracle = Oracle::start();
+    let cores = cores(&mut oracle);
+    let mut taken = Taken::default();
+    for seed in 0..2000 {
+        check(&mut oracle, &Gen::blanks(5000 + seed), cores, &mut taken);
+    }
+    assert!(taken.blanks > 500, "only {} blanks under a block caret", taken.blanks);
 }
 
 #[test]

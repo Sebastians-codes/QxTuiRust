@@ -26,6 +26,9 @@ pub(super) struct Mouse {
     right: Option<RightPress>,
     pub(super) resizing: Option<resize::Resize>,
     ctrl_wheel_until: Duration,
+    /// The last press was used up, and so is the release that goes with it: a menu chooses
+    /// on the release.
+    used_up: bool,
 }
 
 /// What the right button went down on: it resizes once the pointer leaves that cell, and
@@ -47,6 +50,7 @@ impl Default for Mouse {
             right: None,
             resizing: None,
             ctrl_wheel_until: Duration::ZERO,
+            used_up: false,
         }
     }
 }
@@ -70,8 +74,11 @@ impl<A: App> Ui<A> {
         }
         for layer in (0..self.overlays.len()).rev() {
             // an overlay whose own widget isn't there has nothing in it either
-            if self.hit_test(app, self.overlays.root(layer), x, y) {
+            if self.overlays.seen(layer) && self.hit_test(app, self.overlays.root(layer), x, y) {
                 return self.topmost(app, self.overlays.range(layer), x, y);
+            }
+            if self.overlay_of(self.overlays.root(layer)).kind == OverlayKind::Modal {
+                return None;
             }
         }
         let base = match self.overlays.len() {
@@ -160,8 +167,18 @@ impl<A: App> Ui<A> {
                 _ => {}
             }
         }
-        // a press beside a menu closes it and does nothing else
+        if kind == Press && event.button < EXTRA_BUTTONS {
+            self.mouse.used_up = false;
+        }
+        // a press beside a menu closes it and does nothing else, and one that came before a
+        // pop-up was on screen does nothing at all
         if kind == Press && self.press_outside(app, Point::new(event.x, event.y)) {
+            return;
+        }
+        if kind == Release
+            && event.button < EXTRA_BUTTONS
+            && std::mem::take(&mut self.mouse.used_up)
+        {
             return;
         }
         if kind == Motion {
@@ -313,19 +330,45 @@ impl<A: App> Ui<A> {
     /// shields those below.
     fn press_outside(&mut self, app: &mut A, at: Point) -> bool {
         for layer in (0..self.overlays.len()).rev() {
+            // nobody can have aimed at one that was never on screen
+            if let Some(used_up) = self.press_on_unseen(app, layer, at) {
+                if used_up {
+                    self.mouse.used_up = true;
+                    return true;
+                }
+                continue;
+            }
             let mut owns = self.owns(app, layer, at);
             let root = self.overlays.root(layer);
             let id = self.store.id(root);
             owns = owns || self.ask(app, id, &mut MenuAsk::Owns(at));
-            if !owns && self.overlay_of(root).outside_closes {
+            if !owns && self.overlay_of(root).closes_outside() {
                 self.remove(id);
                 return true;
             }
-            if owns {
+            if owns || self.overlay_of(root).kind == OverlayKind::Modal {
                 break;
             }
         }
         false
+    }
+
+    /// For a layer no frame has shown yet: whether the press is used up by it. A suggestion
+    /// list never takes one, which leaves a double click to the field it lies over.
+    fn press_on_unseen(&self, app: &A, layer: usize, at: Point) -> Option<bool> {
+        if self.overlays.seen(layer) {
+            return None;
+        }
+        let root = self.overlays.root(layer);
+        let what = self.overlay_of(root);
+        Some(match what.kind {
+            OverlayKind::Hint | OverlayKind::Suggestions => false,
+            kind => {
+                kind == OverlayKind::Modal
+                    || what.closes_outside()
+                    || self.box_of(app, root).is_none_or(|boxed| boxed.contains(at.x, at.y))
+            }
+        })
     }
 
     fn raises_on_press(&self, app: &A, id: WidgetId, x: i32, y: i32) -> bool {

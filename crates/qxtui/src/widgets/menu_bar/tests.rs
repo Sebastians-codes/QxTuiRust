@@ -395,3 +395,22 @@ fn a_key_before_the_menu_is_drawn_does_not_scroll_it() {
     desk.frames();
     assert!(desk.row(2).contains("New"), "{}", desk.row(2));
 }
+
+#[test]
+fn an_open_menu_follows_a_bar_that_layout_moves() {
+    let mut ui: Ui<Mine> = Ui::new(30, 12);
+    ui.set_clock(Clock::Virtual(Duration::ZERO));
+    let root = ui.root(Container::column());
+    ui.add(root, Container::column().grow(1.0));
+    let bar = ui.add(root, two());
+    ui.add(root, Container::column().height(6));
+    let mut desk = Desk { app: Mine::default(), ui, bar };
+    desk.frames();
+    desk.click(2, 5);
+    assert!(desk.row(6).contains('╭'), "{:?}", desk.row(6));
+
+    desk.ui.resize(30, 14);
+    desk.frames();
+
+    assert!(desk.row(8).contains('╭'), "{:?}", desk.row(8));
+}

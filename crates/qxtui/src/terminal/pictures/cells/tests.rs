@@ -91,6 +91,17 @@ impl Bench {
         self.screen.share(place, &mut self.cells, caret, None, presenter).is_some()
     }
 
+    /// Leaves the next frame as it is in the middle of being written: its number taken away,
+    /// and some of it there.
+    fn half_draw(&mut self) {
+        let place = self.place();
+        let ring = self.screen.ring.as_mut().unwrap();
+        let buffer = &mut ring.buffers[place.buffer];
+        buffer.set_frame(0);
+        buffer.set_cursor(Some((9, 9)));
+        buffer.numbers_mut()[4..].iter_mut().step_by(5).for_each(|number| *number = 7);
+    }
+
     /// The frame on the terminal's own screen, whole and with its own caret.
     fn copied(&mut self) -> i32 {
         self.far.pump(&self.link);
@@ -112,14 +123,23 @@ fn a_frame_half_written_at_the_end_leaves_the_one_before_with_its_caret() {
         let place = b.place();
         assert!(b.draw(place));
     }
-    let place = b.place();
-    let ring = b.screen.ring.as_mut().unwrap();
-    let buffer = &mut ring.buffers[place.buffer];
-    buffer.set_frame(0);
-    buffer.set_cursor(Some((9, 9)));
-    buffer.numbers_mut()[4..].iter_mut().step_by(5).for_each(|number| *number = 7);
+    b.half_draw();
     b.link.close();
     assert_eq!(b.copied(), 5);
+}
+
+#[test]
+fn a_terminal_that_hangs_up_in_the_middle_of_a_frame_has_the_one_before() {
+    let mut b = Bench::new();
+    for _ in 0..5 {
+        let place = b.place();
+        assert!(b.draw(place));
+    }
+    b.half_draw();
+    b.far.fail(Fault::HangUp);
+    b.far.looked();
+    assert_eq!(b.copied(), 5);
+    assert_eq!(b.far.counts().torn, 1);
 }
 
 #[test]
@@ -137,10 +157,35 @@ fn after_a_frame_nobody_was_told_of_all_is_printed() {
     assert_eq!(b.screen.way(LARGE), Way::Print { anew: true });
 }
 
+/// Nobody has noticed yet that the terminal is gone: the buffer of the frame it did not take
+/// is handed out again, for one that in part looks as the last one taken.
+#[test]
+fn a_buffer_whose_frame_nobody_took_is_written_again_the_next_time() {
+    let mut b = Bench::new();
+    let place = b.place();
+    assert!(b.draw(place));
+    let place = b.place();
+    b.far.fail(Fault::HangUp);
+    b.far.looked();
+    assert!(!b.draw(place), "nobody is there to take it");
+    // the first frame's letter again, with the caret elsewhere
+    let cell = Cell::new(letter(1), Color::DEFAULT, Color::DEFAULT);
+    b.cells.fill_rect(Rect::new(0, 0, LARGE.w, LARGE.h), cell);
+    let caret = Some(Caret::new(9, 9));
+    assert!(b.screen.share(place, &mut b.cells, caret, None, &b.far.presenter).is_none());
+    let ring = b.screen.ring.as_mut().unwrap();
+    assert!(ring.sheet.shows(ring.buffers[place.buffer].numbers_mut(), &b.cells));
+}
+
 #[test]
 fn whoever_hangs_up_at_any_moment_has_a_whole_frame() {
     let mut all = Counts::default();
-    for round in 0..150 {
+    // How many hang-ups fall in the middle of a write is chance, and a busy machine has fewer
+    // of them: the rounds go on until enough did.
+    for round in 0..1500 {
+        if round >= 150 && all.torn > 10 {
+            break;
+        }
         let mut b = Bench::new();
         for _ in 0..=round % 4 {
             let place = b.place();

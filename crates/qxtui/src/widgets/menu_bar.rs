@@ -380,6 +380,14 @@ impl<A: App> Widget<A> for MenuBar<A> {
         }
     }
 
+    fn resized(&mut self, cx: &mut Cx<'_, A, BarEvent>, from: Rect, to: Rect) {
+        let by = Point::new(to.x.saturating_sub(from.x), to.y.saturating_sub(from.y));
+        let Some(popup) = self.popup.filter(|_| by != Point::new(0, 0)) else { return };
+        if let Some(menu) = cx.ui.get_mut(popup.cast::<ContextMenu<A>>()) {
+            menu.move_by(by);
+        }
+    }
+
     fn detached(&mut self, _cx: &mut Cx<'_, A, BarEvent>) {
         // what it opened goes with it
         self.popup = None;

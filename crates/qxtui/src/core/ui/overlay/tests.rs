@@ -17,6 +17,8 @@ use crate::{Color, Point, Rect};
 #[derive(Default)]
 struct Shell {
     said: Vec<String>,
+    /// Every place the keyboard was said to have gone, in order.
+    keyboard: Vec<Option<WidgetId>>,
 }
 
 impl App for Shell {
@@ -24,6 +26,10 @@ impl App for Shell {
 
     fn update(&mut self, _ui: &mut Ui<Self>, msg: String) {
         self.said.push(msg);
+    }
+
+    fn focus_changed(&mut self, _ui: &mut Ui<Self>, to: Option<WidgetId>) {
+        self.keyboard.push(to);
     }
 
     fn on_key(&mut self, _ui: &mut Ui<Self>, key: &KeyEvent) {
@@ -89,7 +95,11 @@ impl Widget<Shell> for Floater {
     type Event = ();
 
     fn overlay(&self) -> Overlay {
-        Overlay { raises: !self.taken, ..Overlay::default() }
+        let kind = match self.taken {
+            true => OverlayKind::Suggestions,
+            false => OverlayKind::Window,
+        };
+        Overlay { kind, ..Overlay::default() }
     }
 
     fn overlay_box(&self, _cx: &View<'_, Shell>, _screen: Rect) -> Option<Rect> {
@@ -731,6 +741,7 @@ fn a_press_beside_the_box_closes_one_that_asks_for_it_and_goes_no_further() {
     let mut modal = Modal::new("m").line("x");
     modal.outside_closes = true;
     rig.open(modal);
+    rig.frame();
     rig.mouse(MouseKind::Press, 0, 1, 1);
     assert_eq!(rig.ui.overlay_count(), 0);
     rig.mouse(MouseKind::Release, 0, 1, 1);
@@ -824,6 +835,19 @@ fn an_overlay_that_keeps_its_place_is_not_raised_by_a_press() {
     assert_eq!(rig.top(), Some(under.into()));
 }
 
+#[test]
+fn a_press_on_a_menu_does_not_raise_it_over_what_was_opened_after_it() {
+    let (mut rig, _) = Rig::new(30, 8);
+    rig.menu(menu(vec![item("one"), item("two")], 0, 0));
+    let area = Rect::new(20, 2, 3, 2);
+    let over = rig.ui.open(Floater { area, taken: false, presses: Rc::default() });
+    rig.frame();
+
+    rig.mouse(MouseKind::Press, 0, 2, 1);
+
+    assert_eq!(rig.top(), Some(over.into()));
+}
+
 // ---- context menus --------------------------------------------------------------------
 
 fn item(label: &str) -> MenuItem<String> {
@@ -861,6 +885,44 @@ fn a_right_click_opens_the_menu_and_a_picked_row_is_said_once_it_is_gone() {
     rig.key(&KeyEvent::of(Key::Enter));
     assert_eq!(rig.said(), ["two"]);
     assert_eq!(rig.ui.overlay_count(), 0);
+}
+
+#[test]
+fn a_right_clicks_menu_goes_with_the_widget_it_is_for() {
+    let (mut rig, _) = Rig::new(40, 12);
+    let child = rig.ui.add(rig.under, Fill::new('c'));
+    rig.ui.style_mut(child).unwrap().grow = 1.0;
+    rig.ui.set_menu(child, |_, _| vec![item("one")]);
+    rig.frame();
+    rig.mouse(MouseKind::Press, 2, 5, 3);
+    rig.mouse(MouseKind::Release, 2, 5, 3);
+    assert_eq!(rig.ui.overlay_count(), 1);
+
+    rig.ui.remove(child);
+    rig.frame();
+
+    assert_eq!(rig.ui.overlay_count(), 0);
+}
+
+#[test]
+fn a_new_size_closes_a_right_clicks_menu_and_keeps_one_the_app_opened() {
+    let (mut rig, _) = Rig::new(40, 12);
+    rig.ui.set_menu(rig.under, |_, _| vec![item("one")]);
+    rig.mouse(MouseKind::Press, 2, 5, 3);
+    rig.mouse(MouseKind::Release, 2, 5, 3);
+    // the same size told again is no new one
+    rig.ui.resize(40, 12);
+    rig.frame();
+    assert_eq!(rig.ui.overlay_count(), 1);
+    rig.ui.resize(30, 10);
+    rig.frame();
+    assert_eq!(rig.ui.overlay_count(), 0);
+
+    let open = rig.menu(menu(vec![item("one")], 25, 8));
+    rig.ui.resize(20, 9);
+    rig.frame();
+    assert!(rig.ui.is_open(open));
+    assert!(rig.anywhere("one"));
 }
 
 #[test]
@@ -1198,10 +1260,16 @@ fn a_reattach_that_takes_a_hint_away_gives_the_keyboard_back() {
     rig.rest();
     assert_eq!(rig.ui.overlay_count(), 1);
     rig.ui.blur();
+    rig.frame();
+    rig.app.keyboard.clear();
 
     rig.ui.reattach();
 
     assert_eq!(rig.ui.focused(), Some(rig.under));
+    // the terminal is entered first and the app told after
+    assert!(rig.app.keyboard.is_empty());
+    rig.frame();
+    assert_eq!(rig.app.keyboard, [Some(rig.under)]);
 }
 
 #[test]
@@ -1624,35 +1692,41 @@ fn a_menu_shown_again_and_closed_before_a_frame_leaves_no_trace() {
 }
 
 #[test]
-fn a_press_beside_a_menu_shown_again_closes_it_before_a_frame_too() {
-    let (mut rig, base) = Rig::new(40, 12);
-    let open = rig.menu(menu(vec![item("one")], 2, 1));
-    rig.ui.hide(open);
-    rig.frame();
+fn a_press_before_a_menu_was_on_screen_chooses_and_closes_nothing() {
+    for (x, y) in [(35, 10), (4, 2)] {
+        let (mut rig, base) = Rig::new(40, 12);
+        let open = rig.menu(menu(vec![item("one")], 2, 1));
+        rig.ui.hide(open);
+        rig.frame();
 
-    rig.ui.show(open);
-    rig.click(35, 10);
+        rig.ui.show(open);
+        rig.click(x, y);
 
-    assert!(!rig.ui.is_open(open));
-    assert_eq!(base.clicks.get(), 0);
+        assert!(rig.ui.is_open(open), "({x}, {y})");
+        assert_eq!(base.clicks.get(), 0, "({x}, {y})");
+        assert!(rig.app.said.is_empty(), "({x}, {y})");
+        // once drawn it takes the next one
+        rig.frame();
+        rig.click(35, 10);
+        assert!(!rig.ui.is_open(open));
+    }
 }
 
 #[test]
-fn a_press_beside_a_modal_shown_again_closes_it_before_a_frame_too() {
+fn a_press_before_a_modal_was_on_screen_does_not_close_it() {
     let (mut rig, base) = Rig::new(40, 12);
     let mut modal = Modal::new("m").backdrop(Backdrop::Clear);
     modal.outside_closes = true;
     let open = rig.ui.open(modal);
-    rig.frame();
-    rig.ui.hide(open);
-    rig.frame();
 
-    rig.ui.show(open);
     rig.mouse(MouseKind::Press, 0, 1, 1);
     rig.mouse(MouseKind::Release, 0, 1, 1);
 
-    assert!(!rig.ui.is_open(open));
+    assert!(rig.ui.is_open(open));
     assert_eq!(base.clicks.get(), 0);
+    rig.frame();
+    rig.click(1, 1);
+    assert!(!rig.ui.is_open(open));
 }
 
 #[test]
@@ -1746,6 +1820,23 @@ fn a_pick_in_a_submenu_gives_the_keyboard_to_who_had_it_when_the_submenu_opened(
 
     assert_eq!(rig.said(), ["deep"]);
     assert_eq!(rig.ui.focused(), Some(later.into()));
+}
+
+#[test]
+fn the_keyboard_comes_back_whatever_order_pop_ups_close_in() {
+    let (mut rig, _) = Rig::new(40, 12);
+    rig.ui.focus(rig.under);
+    let first = rig.ui.open(crate::widgets::Prompt::new("one?", ""));
+    rig.frame();
+    let second = rig.ui.open(crate::widgets::Prompt::new("two?", ""));
+    rig.frame();
+
+    rig.ui.close(first);
+    rig.frame();
+    rig.ui.close(second);
+    rig.frame();
+
+    assert_eq!(rig.ui.focused(), Some(rig.under));
 }
 
 #[test]
@@ -2251,6 +2342,36 @@ fn a_soft_shadow_crossing_text_on_a_light_ground_is_tinted_whole() {
     assert_eq!(shaded(night, false), (('▀', night), ('▘', night), ('▌', night)));
 }
 
+// ---- kinds ----------------------------------------------------------------------------
+
+struct Note;
+
+impl Styled for Note {}
+
+impl Widget<Shell> for Note {
+    type Event = ();
+
+    fn overlay(&self) -> Overlay {
+        Overlay { kind: OverlayKind::Hint, animates: false, ..Overlay::default() }
+    }
+
+    fn overlay_box(&self, _cx: &View<'_, Shell>, _screen: Rect) -> Option<Rect> {
+        Some(Rect::new(0, 0, 4, 1))
+    }
+
+    fn hit_test(&self, _cx: &View<'_, Shell>, _x: i32, _y: i32) -> bool {
+        false
+    }
+
+    fn paint(&mut self, _cx: &View<'_, Shell>, canvas: &mut Canvas<'_>) {
+        for x in 0..4 {
+            if let Some(at) = canvas.cell(x, 0) {
+                *at = Cell::new('n', Color::DEFAULT, Color::DEFAULT);
+            }
+        }
+    }
+}
+
 /// A row of text on a light ground.
 struct Paper(&'static str);
 
@@ -2377,4 +2498,28 @@ fn what_lies_under_is_dimmed_alike_over_however_many_parts() {
     for parts in [2, 3, 8, 64] {
         assert!(dimmed(parts) == one, "{parts} parts");
     }
+}
+
+#[test]
+fn a_hint_stays_in_front_of_what_is_opened_and_raised_after_it() {
+    let (mut rig, _) = Rig::new(20, 6);
+    let note = rig.ui.open(Note);
+    let area = Rect::new(0, 0, 8, 2);
+    let below = rig.ui.open(Floater { area, taken: false, presses: Rc::default() });
+    rig.frame();
+    assert_eq!(rig.row(0), "nnnnooooTTTTTTTTTTTT");
+    assert_eq!(rig.top(), Some(note.into()));
+    rig.ui.bring_to_front(below);
+    assert_eq!(rig.top(), Some(note.into()));
+}
+
+#[test]
+fn a_press_beside_a_prompt_reaches_nothing() {
+    let (mut rig, base) = Rig::new(60, 20);
+    let prompt = rig.ui.open(crate::widgets::Prompt::new("sure?", ""));
+    rig.frame();
+    rig.click(1, 1);
+    assert!(rig.ui.is_open(prompt));
+    assert_eq!(base.clicks.get(), 0);
+    assert_eq!(rig.ui.widget_at(&rig.app, 1, 1), None);
 }
