@@ -68,8 +68,6 @@ impl CellBuffer {
         self.height
     }
 
-    /// Limits painting to `clip` (cut to the buffer) and answers the clip set before, to put
-    /// back afterwards. A width or height of `i32::MAX` is unlimited.
     /// The shapes under these cells, in paint order.
     pub fn shapes(&self) -> &[Shape] {
         &self.shapes
@@ -79,6 +77,8 @@ impl CellBuffer {
         &mut self.shapes
     }
 
+    /// Limits painting to `clip` (cut to the buffer) and answers the clip set before, to put
+    /// back afterwards. A width or height of `i32::MAX` is unlimited.
     pub fn set_clip(&mut self, clip: Rect) -> Rect {
         let span = |from: i32, to: i32| if to == i32::MAX { to } else { to - from };
         let old = Rect::new(self.cx0, self.cy0, span(self.cx0, self.cx1), span(self.cy0, self.cy1));
@@ -373,6 +373,20 @@ impl CellBuffer {
                 }
             }
         }
+    }
+
+    /// Cuts the list to the `most` a terminal has room for: what was cut stands for no cell, or
+    /// that one would be painted by nobody.
+    pub fn cut_shapes(&mut self, most: usize) {
+        if self.shapes.len() <= most {
+            return;
+        }
+        for at in most..self.shapes.len() {
+            let reach = self.shapes[at].spread();
+            (reach.y..reach.bottom()).for_each(|y| self.mark_row(y));
+        }
+        self.shapes.truncate(most);
+        self.mark_shapes();
     }
 
     /// Works out anew, for the rows marked as written, which cells the shapes stand for

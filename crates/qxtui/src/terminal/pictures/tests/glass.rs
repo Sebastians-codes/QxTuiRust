@@ -12,8 +12,8 @@ use crate::render::{Style, image, width};
 use crate::terminal::pictures::memory::Mapped;
 use crate::testing::ScreenCell;
 
-/// Bytes a cell has in each plane.
 const SHAPES_ROOM: u32 = 64;
+/// Bytes a cell has in each plane.
 const CELL: usize = 12;
 const MORE: usize = 8;
 /// Runs there is room for in a row.

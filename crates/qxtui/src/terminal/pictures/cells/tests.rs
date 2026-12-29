@@ -117,6 +117,30 @@ impl Bench {
 }
 
 #[test]
+fn a_shape_there_is_no_room_for_stands_for_no_cell() {
+    let mut b = Bench::new();
+    let place = b.place();
+    assert!(b.draw(place));
+    b.screen.ring.as_mut().unwrap().sheet.set_room(1);
+    let shape = |x| Shape {
+        area: Rect::new(x, 0, 2, 1),
+        stands: Some(Color::DEFAULT),
+        kind: crate::render::Kind::Line,
+        ..Shape::default()
+    };
+    b.cells.shapes_mut().extend([shape(0), shape(4)]);
+    b.cells.mark_all_dirty();
+    b.cells.mark_shapes();
+    assert_ne!(b.cells.mark(4, 0), 0);
+    let place = b.place();
+    let presenter = &b.far.presenter;
+    assert!(b.screen.share(place, &mut b.cells, b.screen.caret, None, presenter).is_some());
+    assert_eq!((b.cells.mark(0, 0) != 0, b.cells.mark(4, 0)), (true, 0));
+    let ring = b.screen.ring.as_ref().unwrap();
+    assert_eq!(ring.sheet.listed(ring.buffers[place.buffer].numbers()).0, 1);
+}
+
+#[test]
 fn shapes_alone_make_a_frame_and_every_buffer_it_goes_into_has_the_list() {
     let mut b = Bench::new();
     for _ in 0..3 {

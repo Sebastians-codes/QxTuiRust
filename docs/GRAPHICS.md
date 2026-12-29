@@ -32,8 +32,11 @@ the graphical look's own.
 **The test** (`both_looks`, in qxtui, headless): one script of keys, mouse, pastes and resizes is
 run on two apps, shapes off and on. After every step: the cell buffers are equal once bits 26 and
 27 of the second plane (§6) are masked off (and a cell's bit 31 with them where nothing else is
-left in that plane), the colours of one row of a focused tree aside: a solid bar in the text look, it
-is marked by a rim in the graphical one, so its cells are painted as what lies behind the tree; cursor and focused widget are equal; every widget has
+left in that plane), but for two exceptions. The colours of one row of a focused tree: a solid bar
+in the text look, it is marked by a rim in the graphical one, so its cells are painted as what lies
+behind the tree. And the cells a drawn pop-up shadow reaches, which the text look shades (§5):
+there only the characters are equal, a half block of the cell shadow aside. Some of the scripts run
+with cell shadows on. After every step, too: cursor and focused widget are equal; every widget has
 the same rect; a hit at every cell finds the same widget; the same messages came out. It runs over
 the demo and over one screen with every widget, as `every_way` does for pictures. Parity with C#
 is untouched: shapes are off there.

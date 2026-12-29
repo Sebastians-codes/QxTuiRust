@@ -179,6 +179,9 @@ impl Screen {
     ) -> Option<RenderResult> {
         let ring = self.ring.as_mut()?;
         let Place { buffer, whole } = place;
+        if ring.sheet.has_shapes() {
+            cells.cut_shapes(ring.sheet.room());
+        }
         if let Some(last) = self.last {
             // much of what is painted again looks as before: it needs no writing, and leaves the
             // other buffers as good as they were
