@@ -761,13 +761,17 @@ the list with the one before, by key.
 | 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground, 5 stroke), flags, radius, line width, a byte each; radius and width in quarter pixels |
 | 12 | 4 | inset left, top, right, bottom, in sixteenths of a cell; stroke: its first end, x and y (i16) |
 | 16 | 12 | fill, line colour, second fill, encoded as a cell's colour; stroke: the third word is its other end, x and y (i16) |
-| 28 | 4 | box: the first column of the gap in its upper line and the gap's width (u16); shadow: blur and strength (u16) |
+| 28 | 4 | box: the first column of the gap in its upper line and the gap's width (u16); shadow: blur in pixels and strength (u8), 2 zero bytes |
 | 32 | 4 | fade in milliseconds (u16), alpha of the fill, alpha of the line |
 | 36 | 4 | 1: the text fades too (u8), zero, key (u16) |
 
 Flags: 1, 2, 4 and 8 that the left, top, right or bottom side was cut away, where there is no
 corner and no line; 16 a strip in the line's colour down the left side; 32 the fill goes from the
 first colour at the top to the second at the bottom; 64 a line that runs down, not across.
+
+A record with a fade says where to go from what is shown, in that time, if the list before had a
+record of the same key, kind, place and size; any other is there at once. A terminal may leave out
+the fading of the text.
 
 A stroke goes straight from its first end to its other, in sixteenths of a cell from the area's
 first corner, in the line's colour and as wide as the line width, with round ends; two equal ends

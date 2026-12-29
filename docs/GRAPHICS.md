@@ -2,13 +2,13 @@
 
 Where the terminal has Zemes, a QxTui app is drawn with rounded boxes, thin borders and soft
 shadows; everywhere else it is the text interface it is today. The app is the same. This is a
-design; nothing of it is built. What is a guess is marked **guess**.
+design; the first step of §8 is built, the rest is not. What is a guess is marked **guess**.
 
 ## The look, as the user chose it
 
 The strong one of the two that were shown: title bars, grips on splits, gradients, raised buttons
 and a glow around what has the focus. It is on by default wherever Zemes runs, with
-`allow_shapes(false)` for an app and a setting in hyq to turn it off, and no widget or drawn element
+`allow_shapes(false)` for an app and hyq's setting `app-shapes = off` turns it off, and no widget or drawn element
 of the library keeps the text look. A theme may set the look (`ShapeLook`, §4), with defaults from
 its colours.
 
@@ -249,24 +249,20 @@ cannot be lost with a passed-over frame.
   record sent again unchanged leaves a running fade alone.
 - **Cut short**, it goes on from the colour it has: a new fade starts there; `fade` 0 (the mouse is
   back) jumps to the hover colour.
-- **Text with the box:** the record's flag *text too* makes the window fade the text colour of the
-  cells in the rect, from the colour it shows to the one the cells now have, in step with the box.
-  It needs no data: the window has both. So dark text on a light hover ground never stands on the
-  dark ground. Lines without a colour of their own follow the text.
-- A fade ends at once, at its target, when a character in its rect changes, a move takes its rows,
-  its record is gone, the grid changes size, the pane is hidden or another window takes it over.
-- **Scrolling under a resting mouse fades nothing:** the library gives a `fade` only when hover
-  left because the mouse moved. When content moved instead, it says 0.
-- **A shape that only hover shows** (a row's fill) stays in the list with alpha 0 after it is left.
-  The library drops it at that widget's first paint more than the fade time later. No timer and no
-  frame for it: left in the list, it shows nothing.
-- **Redrawn** is the shape's own rect, once a refresh while the fade runs; after the last step the
-  window asks for no further frame. (hyq's kept picture draws the first small change whole,
-  `kept.rs`; whether a fade starts with one such frame is to be measured.)
+- **Text with the box:** the record's flag *text too* asks the window to fade the text colour of the
+  cells in the rect as well. No part sets it, and hyq does not draw it yet.
+- A fade ends at once, at its target, when its record is gone or its place or size changes, or the
+  look is turned off.
+- **Scrolling under a resting mouse fades nothing:** a list that scrolled keeps no row the light
+  left.
+- **A shape that only hover shows** (a row's fill) stays in the list with alpha 0 after it is left,
+  until the light moves again. No timer and no frame for it: left in the list, it shows nothing.
+- **Redrawn:** the window draws once a refresh while a fade runs; after the last step it asks for no
+  further frame.
 
 A fade is not in the cells: copy, agents and `both_looks` see the target colours from the start,
-and the TUI look has no fade. hyq gets a test with a set clock: colours of box and text at 0, 50
-and 100 ms, and a fade cut short halfway.
+and the TUI look has no fade. hyq tests the colours at 0, 50 and 100 ms with a set clock, and a fade
+cut short halfway.
 
 ## 6. The protocol addition, and falling back
 
@@ -287,7 +283,7 @@ A feature bit `6 SHAPES`, meaningful only with `CELLS`; on when both `Hello`s ha
   second plane holds marks only. Marks in the cells are kept over marks in the list because a pop-up
   that overwrites cells then removes the marks under it by itself.
 
-A record, 40 bytes (**proposed**):
+A record, 40 bytes:
 
 | at | size | |
 |---|---|---|
