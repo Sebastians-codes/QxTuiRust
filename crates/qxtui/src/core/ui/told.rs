@@ -23,11 +23,15 @@ const PATIENCE: Duration = Duration::from_secs(2);
 /// Asks for the size of a cell and of the window in pixels.
 const SIZES: &[u8] = b"\x1b[16t\x1b[14t";
 
+/// Asks what the terminal's own ground looks like (OSC 11).
+const GROUND: &[u8] = b"\x1b]11;?\x1b\\";
+
 /// What has been done about the terminal that is there.
 #[derive(Default)]
 pub(super) struct Told {
     named: bool,
     asked: bool,
+    asked_ground: bool,
     /// It was told to report pixels.
     pixels: bool,
     /// The timer that ends the wait for an answer, while reports are dropped.
@@ -55,6 +59,12 @@ impl<A: App> Ui<A> {
             self.timers.cancel(wait);
         }
         let mut hold = false;
+        // only the graphical look has a use for the answer
+        if self.store.shaped && !host.told.asked_ground {
+            host.told.asked_ground = true;
+            host.presenter.submit_control(GROUND);
+        }
+        let ground = host.parser.background();
         if cell.w > 0 && cell.h > 0 {
             host.parser.app_units((cell.w, cell.h));
             if !host.told.asked {
@@ -88,6 +98,9 @@ impl<A: App> Ui<A> {
         }
         if hold {
             self.await_units();
+        }
+        if let Some(ground) = ground {
+            self.set_terminal_ground(ground);
         }
     }
 

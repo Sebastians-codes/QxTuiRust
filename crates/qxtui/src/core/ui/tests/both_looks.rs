@@ -6,10 +6,11 @@ use std::fmt::Debug;
 
 use super::orders::Rng;
 use super::*;
+use crate::core::theme::{Theme, ThemeRole};
 use crate::core::{ContextMenu, MenuItem};
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
 use crate::widgets::{Modal, Panel, PanelEvent, Split, TabStrip, TextField, TreeItem, TreeView};
-use crate::{Point, Size};
+use crate::{Color, Point, Size};
 
 #[derive(Default)]
 struct Heard(Vec<String>);
@@ -181,6 +182,20 @@ fn both_looks_show_and_do_the_same() {
     for seed in 0..150 {
         let mut rng = Rng(seed);
         let (mut plain, mut shaped) = (Side::new(false), Side::new(true));
+        // a third of them with a theme that paints its ground, a third on a terminal that has
+        // said what its own looks like
+        match seed % 3 {
+            1 => {
+                for side in [&mut plain, &mut shaped] {
+                    let mut theme = Theme::very_vague();
+                    theme.panel_bg = Color::rgb(30, 40, 50);
+                    side.ui.set_theme(theme);
+                    side.ui.set_ground(Some(ThemeRole::PanelBg));
+                }
+            }
+            2 => shaped.ui.set_terminal_ground(Color::rgb(20, 20, 30)),
+            _ => {}
+        }
         plain.turn();
         shaped.turn();
         for at in 0..60 {

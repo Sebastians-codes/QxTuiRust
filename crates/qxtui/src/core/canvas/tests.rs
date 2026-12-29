@@ -99,8 +99,11 @@ fn a_shape_lies_on_the_grounds_behind_it_and_keeps_them_when_painted_alone() {
     let button = Shape { area: Rect::new(0, 0, 6, 3), fill: red, ..Shape::default() };
     let mut paint = |list: &mut Vec<Shape>, before: Option<&[Shape]>| {
         let mut hint = None;
-        let mut c =
-            Canvas::new(&mut b, widget, widget, &theme, &mut hint).with_shapes(list, before);
+        let mut c = Canvas::new(&mut b, widget, widget, &theme, &mut hint).with_shapes(
+            list,
+            before,
+            Default::default(),
+        );
         c.shape(button);
         c.fill(red);
     };
@@ -131,7 +134,11 @@ fn without_shapes_there_are_none() {
 fn shaped(b: &mut CellBuffer, theme: &Theme, paint: impl FnOnce(&mut Canvas<'_>)) -> Vec<Shape> {
     let all = Rect::new(0, 0, b.width(), b.height());
     let mut list = Vec::new();
-    paint(&mut Canvas::new(b, all, all, theme, &mut None).with_shapes(&mut list, None));
+    paint(&mut Canvas::new(b, all, all, theme, &mut None).with_shapes(
+        &mut list,
+        None,
+        Default::default(),
+    ));
     b.shapes_mut().clone_from(&list);
     b.mark_all_dirty();
     b.mark_shapes();
@@ -197,4 +204,30 @@ fn a_part_is_nothing_without_the_look_and_cut_to_the_widget_with_it() {
         let screen = Rect::new(0, 0, 8, 3);
         assert!(list.iter().all(|s| s.area.intersect(screen) == s.area), "{part:?} {list:?}");
     }
+}
+
+#[test]
+fn a_panel_on_the_terminals_own_ground_takes_its_colours_from_what_that_looks_like() {
+    let theme = Theme::very_vague();
+    let terminal = Color::rgb(23, 23, 36);
+    let mut b = CellBuffer::new(20, 6);
+    let mut list = Vec::new();
+    let all = Rect::new(0, 0, 20, 6);
+    let mut hint = None;
+    let under = Under { terminal, ..Under::default() };
+    Canvas::new(&mut b, all, all, &theme, &mut hint).with_shapes(&mut list, None, under).frame(
+        all,
+        &BoxStyle::ROUNDED,
+        None,
+        Some("notes"),
+        None,
+    );
+    let [card, band] = list[..] else { panic!("{list:?}") };
+    for shape in [card, band] {
+        assert!(shape.fill_alpha == 255 && shape.fill.is_rgb(), "{shape:?}");
+        assert!(shape.fill.luma() > terminal.luma(), "{shape:?}");
+    }
+    assert!(band.fill.luma() > card.fill.luma());
+    // the band has the first row, and the card starts with it
+    assert_eq!((card.inset[1], band.inset[1]), (0, 0));
 }

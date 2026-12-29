@@ -22,6 +22,8 @@ pub(super) struct Gathered {
     was_over: bool,
     /// [`Ui::allow_shapes`] said no.
     pub refused: bool,
+    /// What the terminal's own ground looks like, once it has said.
+    pub terminal: Color,
     /// A test's word that shapes are drawn, where there is no terminal to say it.
     #[cfg(test)]
     pub assumed: bool,
@@ -75,6 +77,7 @@ impl Gathered {
     /// cover, the shadow and the box.
     pub fn surface(&mut self, cells: &CellBuffer, surface: Surface<'_>) {
         let Surface { area, shadow, ground, theme, key } = surface;
+        let terminal = self.terminal;
         let screen = Rect::new(0, 0, cells.width(), cells.height());
         let whole = area.w >= screen.w && area.h >= screen.h;
         let shadow = shadow && !whole && theme.shapes.shadow_strength > 0;
@@ -82,9 +85,9 @@ impl Gathered {
         let reach = Rect::new(area.x, area.y, area.w + 2 * i32::from(shadow), area.h);
         let reach = Rect::new(reach.x, reach.y, reach.w, reach.h + i32::from(shadow));
         let from = self.over.len();
-        lay_grounds(cells, &mut self.over, None, from, reach.intersect(screen));
+        lay_grounds(cells, &mut self.over, None, from, reach.intersect(screen), Color::DEFAULT);
         let part = Part::Popup(ground);
-        parts::shapes(part, area, PartState::default(), theme, |mut shape| {
+        parts::shapes(part, area, PartState::default(), theme, terminal, |mut shape| {
             if shape.kind == Kind::Shadow && !shadow {
                 return;
             }
@@ -124,6 +127,7 @@ pub(super) fn control(
     area: Rect,
     state: PartState,
     theme: &Theme,
+    terminal: Color,
 ) {
     let ground_at = |x, y| cells.get(x, y).map_or(Color::DEFAULT, |cell| cell.bg);
     let own = ground_at(area.x, area.y);
@@ -131,7 +135,7 @@ pub(super) fn control(
         && (area.y..area.bottom()).all(|y| (area.x..area.right()).all(|x| ground_at(x, y) == own));
     // one that laid more has said itself what it is
     if list.len() == grounds && filled {
-        parts::shapes(Part::Control(own), area, state, theme, |shape| {
+        parts::shapes(Part::Control(own), area, state, theme, terminal, |shape| {
             list.extend(shape.clipped(area));
         });
     } else if list.len() == grounds {
@@ -160,6 +164,17 @@ impl<A: App> Ui<A> {
         #[cfg(test)]
         let drawn = drawn || self.shapes.assumed;
         self.set_shapes(drawn && !self.shapes.refused);
+    }
+
+    /// What the terminal's own ground looks like, which shapes take their colours from where
+    /// the theme leaves it showing.
+    pub(super) fn set_terminal_ground(&mut self, ground: Color) {
+        if self.shapes.terminal != ground {
+            self.shapes.terminal = ground;
+            if self.store.shaped {
+                self.lay_ground_again();
+            }
+        }
     }
 
     /// Whether the widgets lay shapes from here on, as the terminal says.

@@ -78,6 +78,12 @@ fn toward(from: Color, to: Color, by: f32) -> Color {
     if from.is_rgb() && to.is_rgb() { from.mix(to, by) } else { from }
 }
 
+/// `ground` taken `by` of the way to white, or to black where it is light.
+fn off(ground: Color, by: f32) -> Color {
+    let far = if ground.luma() < 128 { Color::rgb(255, 255, 255) } else { SHADE };
+    ground.mix(far, by)
+}
+
 /// A box of `ground`, shaded from top to bottom, or with no fill on the terminal's own.
 fn filled(area: Rect, theme: &Theme, ground: Color) -> Shape {
     let (fill, fill_to) = theme.shapes.shades(ground);
@@ -101,14 +107,23 @@ pub(crate) fn shapes(
     area: Rect,
     state: PartState,
     theme: &Theme,
+    terminal: Color,
     mut push: impl FnMut(Shape),
 ) {
     let look = &theme.shapes;
-    let edge = look.edge.unwrap_or(theme.border);
-    // what a part on the terminal's own ground takes its colours from
-    let base = if theme.panel_bg.is_default() { theme.overlay_ground() } else { theme.panel_bg };
+    // a theme that leaves panels on the terminal's own ground has them a little off what that
+    // looks like, so that they show as panels
+    let derived = theme.panel_bg.is_default() && terminal.is_rgb();
+    let panel = if derived { off(terminal, 0.045) } else { theme.panel_bg };
+    let edge =
+        look.edge.unwrap_or_else(|| if derived { off(terminal, 0.17) } else { theme.border });
+    // what a part on the panel's ground takes its colours from
+    let base = if panel.is_default() { theme.overlay_ground() } else { panel };
     // the glow round what the keyboard is at
-    let glow = |area, radius| cast(area, radius, theme, theme.accent, look.glow);
+    let glow = |area, radius| {
+        let shadow = cast(area, radius, theme, theme.accent, look.glow);
+        Shape { blur: look.glow_blur, ..shadow }
+    };
     match part {
         Part::Surface(line) => {
             let radius = look.panel_radius;
@@ -116,7 +131,7 @@ pub(crate) fn shapes(
                 push(glow(area, radius));
             }
             let line = if line == theme.border { edge } else { line };
-            let mut card = lined(filled(area, theme, theme.panel_bg), line, look.line_width);
+            let mut card = lined(filled(area, theme, panel), line, look.line_width);
             (card.radius, card.inset) = (radius, [HALF; 4]);
             card.stands = Some(Color::DEFAULT);
             push(card);
@@ -131,15 +146,16 @@ pub(crate) fn shapes(
             push(boxed);
         }
         Part::TitleBar => {
-            let ground = toward(theme.panel_bg, theme.text, 0.08);
+            let ground = toward(panel, theme.text, 0.08);
             let mut band = filled(Rect::new(area.x, area.y, area.w, 1), theme, ground);
-            (band.radius, band.inset) = (look.panel_radius, [HALF, HALF, HALF, 0]);
+            (band.radius, band.inset) = (look.panel_radius, [HALF, 0, HALF, 0]);
             band.cut.bottom = true;
             push(band);
         }
         Part::Control(ground) => {
             let radius = look.control_radius;
-            let own = if ground.is_default() {
+            // one painted like the panel has to stand out from it all the same
+            let own = if ground.is_default() || ground == theme.panel_bg {
                 look.control.unwrap_or_else(|| toward(base, theme.text, 0.12))
             } else {
                 ground

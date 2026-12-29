@@ -539,7 +539,7 @@ impl Far {
 fn sequence(bytes: &[u8]) -> Option<usize> {
     assert_eq!(bytes[0], 0x1b);
     match bytes.get(1)? {
-        b'_' | b'P' => bytes.windows(2).position(|two| two == b"\x1b\\").map(|at| at + 2),
+        b'_' | b'P' | b']' => bytes.windows(2).position(|two| two == b"\x1b\\").map(|at| at + 2),
         b'[' => bytes[2..].iter().position(|b| (0x40..0x7f).contains(b)).map(|at| at + 3),
         other => panic!("unexpected escape {other}"),
     }

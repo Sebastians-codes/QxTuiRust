@@ -1,6 +1,6 @@
 //! The widgets of one screen: who holds them, what they say, and the frames they are painted in.
 
-use crate::core::canvas::{PartState, lay_grounds};
+use crate::core::canvas::{PartState, Under, lay_grounds};
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
 use std::marker::PhantomData;
@@ -1704,21 +1704,25 @@ impl<A: App> Ui<A> {
                 None => &mut ui.base,
             };
             let before = cells.set_clip(clip);
+            let ground = ui.store.ground.filter(|_| layer.is_none());
+            let theme_ground = ground.map_or(Color::DEFAULT, |role| ui.store.theme.get(role));
             let mut hint = None;
+            let terminal = ui.shapes.terminal;
             let (old, new) = ui.shapes.lend(&mut ui.store.slots[i].shapes);
             // one that is pressed and takes the keyboard may be a control by its looks alone
             let mut control = None;
             if ui.store.shaped {
                 let flags = widget.flags();
                 if flags.clickable && flags.focusable {
-                    lay_grounds(cells, new, known.then_some(old), 0, area);
+                    lay_grounds(cells, new, known.then_some(old), 0, area, theme_ground);
                     control = Some(new.len());
                 }
             }
             let mut canvas = Canvas::new(cells, rect, clip, &ui.store.theme, &mut hint)
                 .with_pictures(ui.gallery.brush());
             if ui.store.shaped {
-                canvas = canvas.with_shapes(new, known.then_some(old));
+                let under = Under { terminal, theme: theme_ground };
+                canvas = canvas.with_shapes(new, known.then_some(old), under);
             }
             let view =
                 View { app, store: &ui.store, slot: index, now, intact, watches: true.into() };
@@ -1730,13 +1734,12 @@ impl<A: App> Ui<A> {
             if let Some(grounds) = control {
                 let (hover, focus) = (view.hovered(), view.focused());
                 let state = PartState { hover, focus, ..PartState::default() };
-                shapes::control(cells, new, grounds, area, state, &ui.store.theme);
-            }
-            let ground = ui.store.ground.filter(|_| layer.is_none());
-            if let Some(role) = ground {
-                stand_on(cells, area, ui.store.theme.get(role));
+                shapes::control(cells, new, grounds, area, state, &ui.store.theme, terminal);
             }
             let ground = ground.map(|role| ui.store.theme.get(role));
+            if let Some(ground) = ground {
+                stand_on(cells, area, ground);
+            }
             ui.shapes.keep(&mut ui.store.slots[i].shapes, ground);
             cells.set_clip(before);
             // a hint names rows of the screen, which an overlay's cells are not
