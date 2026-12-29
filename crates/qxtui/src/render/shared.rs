@@ -139,6 +139,16 @@ impl Sheet {
         self.most > 0
     }
 
+    /// How many shapes there is room for.
+    pub fn room(&self) -> usize {
+        self.most
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_room(&mut self, most: usize) {
+        self.most = most;
+    }
+
     /// The list as it lies in `shown`: its count, and the records.
     #[cfg(test)]
     pub fn listed<'a>(&self, shown: &'a [u32]) -> (usize, &'a [u32]) {

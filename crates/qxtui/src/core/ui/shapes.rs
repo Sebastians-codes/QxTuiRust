@@ -3,7 +3,7 @@
 
 use super::{App, MOUNTED, Ui};
 use crate::core::canvas::{Part, PartState, Under, lay_grounds, parts};
-use crate::core::theme::Theme;
+use crate::core::theme::{Theme, ThemeRole};
 use crate::render::{CellBuffer, Kind, Shape};
 use crate::{Color, Rect};
 
@@ -44,6 +44,26 @@ impl Gathered {
 
     /// Gives the widget what it has laid. `ground` is what its cells of the terminal's own
     /// ground were given.
+    /// The disabled look of what was just laid, as `dim` gives it to the cells: coloured
+    /// fills and what stands for them go flat, signs take the dim ink.
+    pub fn dim(&mut self, theme: &Theme) {
+        let (ink, faint) = (theme.get(ThemeRole::Dim), theme.get(ThemeRole::Faint));
+        let fills = super::coloured(theme);
+        for shape in &mut self.new {
+            let flat = if shape.kind == Kind::Stroke { ink } else { faint };
+            let said = shape.stands.is_some_and(|ground| fills.contains(&ground));
+            if said {
+                shape.stands = Some(faint);
+            }
+            if (said && shape.kind != Kind::Stroke) || fills.contains(&shape.fill) {
+                (shape.fill, shape.fill_to) = (flat, None);
+            }
+            if fills.contains(&shape.line) {
+                shape.line = flat;
+            }
+        }
+    }
+
     pub fn keep(&mut self, kept: &mut Vec<Shape>, ground: Option<Color>) {
         // a shape is known again by its place among those of its kind of record
         for grounds in [false, true] {

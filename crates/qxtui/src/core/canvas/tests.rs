@@ -718,3 +718,19 @@ fn what_is_raised_off_its_ground_is_so_in_every_theme() {
         }
     }
 }
+
+#[test]
+fn a_stroke_for_no_ground_says_nothing_of_what_lies_under_it() {
+    let ground = Color::rgb(30, 40, 50);
+    let mut buf = CellBuffer::new(1, 3);
+    for y in 0..3 {
+        buf.write_text(0, y, "│", TextStyle { bg: ground, ..TextStyle::default() });
+    }
+    let area = Rect::new(0, 0, 1, 3);
+    let line = Shape { kind: Kind::Line, area, stands: Some(ground), ..Shape::default() };
+    // a grip's dot, drawn over the line that already says what is there
+    let dot = Shape { kind: Kind::Stroke, area: Rect::new(0, 1, 1, 1), ..Shape::default() };
+    let mut list = vec![line, dot];
+    lay_grounds(&buf, &mut list, None, 0, area, Under::default());
+    assert_eq!(list.len(), 2, "{list:?}");
+}

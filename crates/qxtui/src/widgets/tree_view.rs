@@ -731,6 +731,8 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
         let pointer = cx.pointer().filter(|_| cx.hovered());
         self.on_bar = pointer.is_some_and(|at| self.over_bar(cx.rect(), at));
         let shown = usize::try_from(height).unwrap_or(0);
+        // a rimmed row shows its own light: greyed cells would cover what stands for them
+        let mut band = lit_now;
         for (y, &index) in (0..).zip(self.model.rows().iter().skip(first).take(shown)) {
             let node = self.model.node(index);
             let depth = self.model.depth(index);
@@ -763,6 +765,9 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
                 Color::DEFAULT
             };
             let hover = self.lit == Some(y);
+            if hover && rimmed {
+                band = None;
+            }
             // what the cells will have, the pointer's light included
             let ground = if hover && !rimmed { lit(theme, row_bg) } else { row_bg };
             // text on a solid bar is dark
@@ -844,7 +849,7 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             }
         }
 
-        if let Some(y) = self.lit {
+        if let Some(y) = band {
             canvas.hover_band(Rect::new(0, y, content, 1));
         }
 

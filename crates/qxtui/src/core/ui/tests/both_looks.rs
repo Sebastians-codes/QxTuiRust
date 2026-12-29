@@ -1,8 +1,8 @@
 //! One script of keys, the pointer, pastes and resizes, run on two apps, one laying shapes and
 //! one not. The graphical look may change what a terminal shows behind and between the cells,
-//! and nothing else, but for two: the row of a focused tree or of a field's suggestions has a
-//! rim there instead of being a solid bar of the accent, and the selected tab is not underlined,
-//! it has a bar of its own.
+//! and nothing else, but for three: the row of a focused tree or of a field's suggestions has a
+//! rim there instead of being a solid bar of the accent; the selected tab is not underlined, it
+//! has a bar of its own; and the cells a drawn shadow reaches are not shaded.
 
 use std::fmt::Debug;
 
@@ -136,15 +136,23 @@ impl Side {
         cells.map(looks).collect()
     }
 
-    /// Whether two looks' cells are the same but for what the top of this file names.
-    fn same(&self, shaped: &Side) -> bool {
+    /// Whether two looks' cells are the same but for what the top of this file names. Where a
+    /// shadow is drawn, only the characters have to be, but for the half blocks of a cell shadow.
+    fn same(&self, shaped_side: &Side) -> bool {
         let accent = self.ui.theme().accent;
         let [tabs, tree, right] = [0, 3, 5].map(|at| self.ui.rect(self.ids[at]));
         let width = self.ui.screen().width() as usize;
-        let (plain, shaped) = (self.cells(), shaped.cells());
+        let (plain, shaped) = (self.cells(), shaped_side.cells());
         let mut solid = Vec::new();
+        let drawn = |s: &&Shape| s.kind == Kind::Shadow && s.fill.is_default();
+        let shadows: Vec<Rect> =
+            shaped_side.ui.screen().shapes().iter().filter(drawn).map(Shape::spread).collect();
         let like = plain.iter().zip(&shaped).enumerate().all(|(at, (a, b))| {
             let (x, y) = ((at % width) as i32, (at / width) as i32);
+            if shadows.iter().any(|reach| reach.contains(x, y)) {
+                let at = |side: &Side| side.ui.screen().get(x, y).unwrap().ch();
+                return a.0 == b.0 || at(shaped_side) == ' ' && matches!(at(self), '▀' | '▌' | '▘');
+            }
             // the colour of a blank shows in its underline alone
             let lost = a.3.0 != b.3.0 && a.0.0 == ' ';
             let mut coloured = (a.1 == b.1 || lost) && a.2 == b.2;
@@ -285,6 +293,13 @@ fn play(seed: u64) -> [usize; 3] {
         2 => shaped.ui.set_terminal_ground(Color::rgb(20, 20, 30)),
         _ => {}
     }
+    if seed % 5 < 2 {
+        for side in [&mut plain, &mut shaped] {
+            let mut settings = side.ui.overlay_settings();
+            settings.shadows = true;
+            side.ui.set_overlay_settings(settings);
+        }
+    }
     plain.turn();
     shaped.turn();
     let mut pointer = None;
@@ -301,6 +316,7 @@ fn play(seed: u64) -> [usize; 3] {
         let order = |side: &Side| side.ids.iter().position(|&id| side.ui.focused() == Some(id));
         assert_eq!(order(&plain), order(&shaped), "focus, {here}");
         assert_eq!(plain.rects(), shaped.rects(), "rects, {here}");
+        assert_eq!(plain.ui.renderer.caret, shaped.ui.renderer.caret, "caret, {here}");
         assert_eq!(plain.app.0, shaped.app.0, "messages, {here}");
         let of = |side: &mut Side| {
             let ids = side.ids.clone();
@@ -396,4 +412,63 @@ fn a_drawn_shadow_takes_the_cell_shadow_s_place_and_shows_all_round() {
     for shape in shapes.iter().filter(|s| s.kind == Kind::Ground) {
         assert_eq!(shape.fill, ground, "{:?}", shape.area);
     }
+}
+
+/// Grey lit onto the cells would cover the raised row that stands for them.
+#[test]
+fn the_pointer_on_the_focused_row_leaves_its_cells_to_the_shape() {
+    let mut side = Side::new(true);
+    // a layout may take one turn more to come to rest
+    side.turn();
+    side.turn();
+    let tree = side.ui.rect(side.ids[3]);
+    let cell = |side: &Side| {
+        let screen = side.ui.screen();
+        let at = (tree.right() - 2, tree.y);
+        (screen.get(at.0, at.1).unwrap().bg, screen.mark(at.0, at.1) & GROUND)
+    };
+    let before = cell(&side);
+    assert_eq!(before.1, GROUND, "the current row has its shape");
+    take(&mut side, &Step::Mouse(MouseKind::Motion, 3, tree.x + 1, tree.y));
+    assert_eq!(cell(&side), before);
+}
+
+/// A button an app paints itself: a fill of the accent and its word.
+struct Pressed;
+
+impl Widget<Heard> for Pressed {
+    type Event = ();
+
+    fn flags(&self) -> Flags {
+        Flags { focusable: true, clickable: true, ..Flags::default() }
+    }
+
+    fn paint(&mut self, cx: &View<'_, Heard>, canvas: &mut Canvas<'_>) {
+        let bg = cx.theme().get(ThemeRole::Accent);
+        let area = Rect::new(0, 0, cx.rect().w, cx.rect().h);
+        canvas.fill_rect(area, bg);
+        canvas.text(1, 0, "go", TextStyle { bg, ..TextStyle::default() });
+    }
+}
+
+/// A disabled control's cells go flat, and its box with them: a box that still stood for the
+/// colour would leave them to be painted over it.
+#[test]
+fn a_disabled_coloured_control_is_flat_in_its_box_too() {
+    let mut ui = Ui::<Heard>::new(20, 6);
+    ui.shapes.assumed = true;
+    let root = ui.root(Container::column());
+    let button = ui.add(root, Pressed);
+    ui.style_mut(button).unwrap().height = Some(1);
+    ui.set_enabled(button, false);
+    let mut side = Side { ui, app: Heard::default(), ids: Vec::new(), out: Vec::new() };
+    side.turn();
+    let at = side.ui.rect(button);
+    let screen = side.ui.screen();
+    let accent = side.ui.theme().get(ThemeRole::Accent);
+    let body = screen.shapes().iter().find(|s| s.kind == Kind::Box && s.stands.is_some());
+    let body = body.expect("a box");
+    assert_eq!(body.stands, Some(screen.get(at.x, at.y).unwrap().bg));
+    assert_ne!(body.fill, accent);
+    assert_eq!(screen.mark(at.x, at.y) & GROUND, GROUND);
 }
