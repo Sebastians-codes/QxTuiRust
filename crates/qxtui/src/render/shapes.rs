@@ -215,6 +215,14 @@ impl Shape {
             right: area.right() < whole.right(),
             bottom: area.bottom() < whole.bottom(),
         };
+        if let Some(to) = self.fill_to
+            && (cut.top || cut.bottom)
+        {
+            let gone = area.y - whole.y;
+            let top = cut.top.then_some(gone as f32);
+            let bottom = cut.bottom.then_some((gone + area.h) as f32);
+            (self.fill, self.fill_to) = self.faded_between(to, whole.h, top, bottom);
+        }
         for (side, cut) in self.inset.iter_mut().zip([cut.left, cut.top, cut.right, cut.bottom]) {
             if cut {
                 *side = 0;
@@ -236,6 +244,26 @@ impl Shape {
         self.seen.y -= (area.y - whole.y) as f32;
         (self.area, self.cut) = (area, self.cut.any_of(cut));
         Some(self)
+    }
+
+    /// The colours of its fill's run to `to` where a cut leaves it to begin and end, in rows
+    /// from the top of the `rows` it has whole; `None` for an edge that stays. So each row left
+    /// keeps the colour it had. A default colour has no value to take one from.
+    fn faded_between(
+        &self,
+        to: Color,
+        rows: i32,
+        top: Option<f32>,
+        bottom: Option<f32>,
+    ) -> (Color, Option<Color>) {
+        let from = self.fill;
+        let (first, last) =
+            (f32::from(self.inset[1]) / 16.0, rows as f32 - f32::from(self.inset[3]) / 16.0);
+        if from.is_default() || to.is_default() || last <= first {
+            return (from, Some(to));
+        }
+        let at = |y: f32| from.to_rgb().mix(to.to_rgb(), (y - first) / (last - first));
+        (top.map_or(from, at), Some(bottom.map_or(to, at)))
     }
 
     /// All its colours gone `t` of the way to `into`, on top of the tint it has.

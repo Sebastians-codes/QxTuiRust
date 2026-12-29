@@ -789,6 +789,10 @@ Flags: 1, 2, 4 and 8 that the left, top, right or bottom side was cut away, wher
 corner and no line; 16 a strip in the line's colour down the left side; 32 the fill goes from the
 first colour at the top to the second at the bottom; 64 a line that runs down, not across.
 
+A gradient runs over the box the record says, less its insets. A program that cuts such a box at
+the top or bottom gives the two colours the whole box has at the cuts, so what is left looks as
+it did.
+
 A record with a fade says where to go from what is shown, in that time, if the list before had a
 record of the same key, kind, place and size; any other is there at once. A terminal may leave out
 the fading of the text.

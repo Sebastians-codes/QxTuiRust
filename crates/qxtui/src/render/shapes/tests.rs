@@ -55,6 +55,48 @@ fn a_cut_shape_says_which_sides_it_lost_and_keeps_no_inset_there() {
     assert_eq!(shape.clipped(Rect::new(10, 0, 4, 4)), None);
 }
 
+/// The colour a terminal fills a gradient with at the middle of screen row `y`.
+fn colour_in(shape: &Shape, y: i32) -> [f32; 3] {
+    let [top, bottom] = [shape.inset[1], shape.inset[3]].map(|n| f32::from(n) / 16.0);
+    let first = shape.area.y as f32 + top;
+    let last = shape.area.bottom() as f32 - bottom;
+    let t = ((y as f32 + 0.5 - first) / (last - first)).clamp(0.0, 1.0);
+    let (from, to) = (shape.fill, shape.fill_to.expect("a gradient"));
+    let channel = |a: u8, b: u8| f32::from(a) + (f32::from(b) - f32::from(a)) * t;
+    [channel(from.r(), to.r()), channel(from.g(), to.g()), channel(from.b(), to.b())]
+}
+
+#[test]
+fn a_cut_cards_rows_keep_the_colours_they_have_in_the_whole_card() {
+    let card = Shape {
+        area: Rect::new(0, 4, 8, 9),
+        inset: [0, 4, 0, 8],
+        fill: Color::rgb(10, 200, 60),
+        fill_to: Some(Color::rgb(250, 20, 60)),
+        ..Shape::default()
+    };
+    let same = |piece: &Shape| {
+        for y in piece.area.y..piece.area.bottom() {
+            let (is, was) = (colour_in(piece, y), colour_in(&card, y));
+            let off = is.iter().zip(was).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(off <= 1.0, "row {y} of {:?}: {is:?} for {was:?}", piece.area);
+        }
+    };
+    // as scrolled out at the top, at the bottom and at both
+    for from in card.area.y..card.area.bottom() {
+        for to in from + 1..=card.area.bottom() {
+            let piece = card.clipped(Rect::new(0, from, 8, to - from)).expect("some of it");
+            same(&piece);
+            // cut again, as at the screen's edge after its area's
+            if to - from > 2 {
+                same(&piece.clipped(Rect::new(0, from + 1, 8, to - from - 2)).expect("some"));
+            }
+        }
+    }
+    let sides = card.clipped(Rect::new(2, 0, 3, 40)).expect("some of it");
+    assert_eq!((sides.fill, sides.fill_to), (card.fill, card.fill_to));
+}
+
 #[test]
 fn a_stroke_carries_its_ends_and_keeps_them_in_place_when_cut() {
     let area = Rect::new(2, 1, 3, 1);
