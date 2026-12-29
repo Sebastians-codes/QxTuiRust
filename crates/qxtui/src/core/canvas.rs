@@ -7,6 +7,7 @@ use crate::render::key_hints::{self, HintColors, KeyHintStyle};
 use crate::render::{Cell, CellBuffer, Kind, Shape, Style, TextStyle, text, width, wrap};
 use crate::{Color, Rect, Size};
 
+mod painters;
 pub(crate) mod parts;
 pub use parts::{Part, PartState, Sign};
 
@@ -109,7 +110,7 @@ impl<'a> Canvas<'a> {
         // what lies on the widget's own paint names its ground, and a piece lies on its track:
         // the cells there are of the paint before
         let on = part.lies_on();
-        let own = on.is_some() || matches!(part, Part::Segment(_));
+        let own = on.is_some() || matches!(part, Part::Segment(_) | Part::Column { .. });
         let placed = if own { self.placed(area) } else { self.lay_under(area) };
         let Some(at) = placed else { return };
         let visible = self.visible();

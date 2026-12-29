@@ -734,3 +734,29 @@ fn a_stroke_for_no_ground_says_nothing_of_what_lies_under_it() {
     lay_grounds(&buf, &mut list, None, 0, area, Under::default());
     assert_eq!(list.len(), 2, "{list:?}");
 }
+
+#[test]
+fn every_button_shows_the_pointer_in_every_theme() {
+    // a light theme's accent is deep, and lifting it barely moves it
+    let paper = Theme {
+        panel_bg: Color::rgb(0xfb, 0xfb, 0xfc),
+        overlay: None,
+        text: Color::rgb(0x20, 0x21, 0x24),
+        accent: Color::rgb(0x0b, 0x63, 0xce),
+        ..Theme::very_vague()
+    };
+    let apart = |a: Color, b: Color| {
+        let (a, b) = (a.to_rgb(), b.to_rgb());
+        a.r().abs_diff(b.r()).max(a.g().abs_diff(b.g())).max(a.b().abs_diff(b.b()))
+    };
+    let parts = [false, true].map(|main| Part::Button { ground: Color::DEFAULT, main });
+    let over = PartState { hover: true, ..PartState::default() };
+    let area = Rect::new(0, 0, 8, 1);
+    for (theme, part) in themes().iter().chain([&paper]).flat_map(|t| parts.map(|p| (t, p))) {
+        let body = |state| laid(part, area, state, theme).pop().expect("a body");
+        let (rest, lit) = (body(PartState::default()), body(over));
+        let found = apart(rest.fill, lit.fill)
+            .max(apart(rest.fill_to.unwrap_or(rest.fill), lit.fill_to.unwrap_or(lit.fill)));
+        assert!(found >= 9, "{found} {part:?}: {:?} then {:?}", rest.fill, lit.fill);
+    }
+}
