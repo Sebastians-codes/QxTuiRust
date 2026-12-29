@@ -366,7 +366,7 @@ that no corner or border appears at a cut. No clip shape.
 
 **Scrolling.** Shapes are in screen coordinates and are not moved by a `Frame`'s moves. The cells
 move as today; a shape that changed place is found in the list, one that didn't is drawn where it
-was.
+was. Where the terminal lets rows glide, the frame also says what of it scrolled (5.3).
 
 **Only what changed.** hyq takes damage from two places. Runs say which cells changed, as today.
 Shapes are **not** damaged by runs: hyq keeps a row's old line, not reading it again, when the row's
@@ -449,6 +449,37 @@ list: over what was laid before it, under what comes after it and under the text
   them is not drawn.
 - What an app paints over a drawing is not guessed at (4.1).
 
+### 5.3 What glides
+
+Two things move on the way to their new place where the terminal has the feature `GLIDE`: rows that
+scrolled, and a few marks. In both the app has its new state at once, as everywhere: the cells of
+the frame are those of the end, and are the same with and without `GLIDE`. The terminal alone draws
+the way there; the app sends one frame and does nothing more.
+
+**Rows.** A widget says in each paint which of its cells scroll and which row or line is the first
+of them: `canvas.scrolls(area, offset)`. The area holds the rows alone: what stays (a header, a
+frame, a scrollbar) lies outside. It is absolute, so a frame that is passed over loses nothing. The
+tree, picker, finder, settings, menu, suggestions and text field say it, and an app's own widget
+does with the same line. On a terminal of escape codes it is what tells the renderer to move lines
+instead of printing them.
+
+- Each area is a record of its own behind the shapes, kind 8, with a key that stays as long as the
+  widget and its place among the widget's areas do.
+- No area is sent where something lies over it, a pop-up or its shadow or another widget that is
+  not inside it: gliding rows would take it along. Of two that overlap, one in the other, the outer
+  one is sent.
+- The rows are there at once while a button is held that was pressed outside the area: the hand on
+  a scrollbar leads them.
+
+**Marks.** The bar of the current row, the front tab and the knob of a switch go from their old
+place to the new one. Their records carry flag 128 and a key of their role, which stays as they
+change their place. An app's own mark does the same with `Shape::glides`, a number of the widget's
+choice below 32768, in the time of its `fade`. A mark in rows that scroll rides with them.
+
+`ShapeLook::glide` is how long it takes (0: none); an app without animation
+(`OverlaySettings::animate`) sends neither areas nor flags. The demo's page of own widgets has both
+in its list of choices.
+
 ## 6. The protocol addition, and falling back
 
 A feature bit `6 SHAPES`, meaningful only with `CELLS`; on when both `Hello`s have it.
@@ -473,7 +504,7 @@ A record, 40 bytes:
 | at | size | |
 |---|---|---|
 | 0 | 8 | column, row (i16), columns, rows (u16) |
-| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground, 5 stroke, 6 drawing), flags, radius, line width (quarter pixels); docs/PICTURE-PROTOCOL.md A.8 has all of it |
+| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground, 5 stroke, 6 drawing, 8 what scrolls), flags, radius, line width (quarter pixels); docs/PICTURE-PROTOCOL.md A.8 has all of it |
 | 12 | 4 | inset left, top, right, bottom in sixteenths of a cell |
 | 16 | 12 | fill, line colour, encoded as a cell's colour; 4 zero bytes |
 | 28 | 4 | box: the title gap's first column and width; shadow: blur and strength |

@@ -149,9 +149,9 @@ fn a_drawing_is_a_shape_where_it_is_drawn_sharp_and_braille_elsewhere() {
     let widget = Rect::new(-2, -1, 12, 6);
     for (shapes, sharp) in [(false, false), (true, false), (true, true)] {
         let mut b = CellBuffer::new(8, 4);
-        let (mut list, mut drawings, mut hint) = (Vec::new(), Drawings::default(), None);
+        let (mut list, mut drawings) = (Vec::new(), Drawings::default());
         let screen = Rect::new(0, 0, 8, 4);
-        let mut c = Canvas::new(&mut b, widget, screen, &theme, &mut hint);
+        let mut c = Canvas::new(&mut b, widget, screen, &theme);
         if shapes {
             let sharp = sharp.then_some(Sharp { drawings: &mut drawings, row: 4.5 });
             c = c.with_shapes(&mut list, None, Under::default(), sharp);

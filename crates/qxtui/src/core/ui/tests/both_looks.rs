@@ -1,5 +1,5 @@
-//! One script of keys, the pointer, pastes and resizes, run on two apps, one laying shapes and
-//! one not. The graphical look may change what a terminal shows behind and between the cells,
+//! One script of keys, the pointer, pastes and resizes, run on three apps, one laying shapes,
+//! one laying those that glide too, and one laying none. The graphical look may change what a terminal shows behind and between the cells,
 //! and nothing else, but for four: the row of a focused tree or of a field's suggestions has a
 //! rim there instead of being a solid bar of the accent; the selected tab is not underlined, it
 //! has a bar of its own; the cells a drawn shadow reaches are not shaded; and a drawing's braille
@@ -14,7 +14,7 @@ use crate::core::canvas::{Part, PartState, Sign};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::core::ui::Clock;
 use crate::core::{ContextMenu, MenuItem, Toast};
-use crate::render::{CHARACTER, GROUND, Kind, Shape, Style};
+use crate::render::{CHARACTER, GROUND, Kind, Scrolled, Shape, Style};
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
 use crate::widgets::{
     BarButton, Divider, KeyEntry, KeyGuide, Menu, MenuBar, Modal, Panel, PanelEvent, Picker,
@@ -48,6 +48,13 @@ struct Side {
 }
 
 impl Side {
+    /// On a terminal that lets rows and marks glide.
+    fn gliding() -> Self {
+        let mut side = Self::new(true);
+        side.ui.shapes.assumed_glides = true;
+        side
+    }
+
     fn new(shaped: bool) -> Self {
         let mut ui = Ui::<Heard>::new(60, 18);
         ui.shapes.assumed = shaped;
@@ -287,26 +294,31 @@ fn take(side: &mut Side, step: &Step) {
 /// One script; answers how many shapes there were and how many of them drawings, how many
 /// messages and how many of them a drawing's, and how often what was kept was compared with a
 /// fresh paint.
-fn play(seed: u64) -> [usize; 5] {
-    let (mut shapes, mut drawn, mut compared) = (0, 0, 0);
+fn play(seed: u64) -> [usize; 7] {
+    let (mut shapes, mut drawn, mut compared, mut scrolled, mut marks) = (0, 0, 0, 0, 0);
     let mut rng = Rng(seed);
     let (mut plain, mut shaped) = (Side::new(false), Side::new(true));
+    let mut gliding = Side::gliding();
     // a third of them with a theme that paints its ground, a third on a terminal that has
     // said what its own looks like
     match seed % 3 {
         1 => {
-            for side in [&mut plain, &mut shaped] {
+            for side in [&mut plain, &mut shaped, &mut gliding] {
                 let mut theme = Theme::very_vague();
                 theme.panel_bg = Color::rgb(30, 40, 50);
                 side.ui.set_theme(theme);
                 side.ui.set_ground(Some(ThemeRole::PanelBg));
             }
         }
-        2 => shaped.ui.set_terminal_ground(Color::rgb(20, 20, 30)),
+        2 => {
+            for side in [&mut shaped, &mut gliding] {
+                side.ui.set_terminal_ground(Color::rgb(20, 20, 30));
+            }
+        }
         _ => {}
     }
     if seed % 5 < 2 {
-        for side in [&mut plain, &mut shaped] {
+        for side in [&mut plain, &mut shaped, &mut gliding] {
             let mut settings = side.ui.overlay_settings();
             settings.shadows = true;
             side.ui.set_overlay_settings(settings);
@@ -314,6 +326,7 @@ fn play(seed: u64) -> [usize; 5] {
     }
     plain.turn();
     shaped.turn();
+    gliding.turn();
     let mut pointer = None;
     for at in 0..60 {
         let next = step(&mut rng, Size::new(plain.ui.screen().width(), plain.ui.screen().height()));
@@ -322,6 +335,7 @@ fn play(seed: u64) -> [usize; 5] {
         }
         take(&mut plain, &next);
         take(&mut shaped, &next);
+        take(&mut gliding, &next);
         let here = format!("seed {seed}, step {at}: {next:?}");
         assert!(plain.same(&shaped), "cells, {here}");
         assert_eq!(plain.ui.focused().is_some(), shaped.ui.focused().is_some(), "{here}");
@@ -339,6 +353,26 @@ fn play(seed: u64) -> [usize; 5] {
         };
         assert_eq!(of(&mut plain), of(&mut shaped), "hits, {here}");
         assert!(plain.ui.screen().shapes().is_empty(), "{here}");
+        // what glides is said beside the same cells, which stand on the same shapes
+        assert!(shaped.cells() == gliding.cells(), "cells that glide, {here}");
+        assert!(shaped.laid().1 == gliding.laid().1, "marks that glide, {here}");
+        assert_eq!(shaped.rects(), gliding.rects(), "rects that glide, {here}");
+        assert_eq!(shaped.ui.renderer.caret, gliding.ui.renderer.caret, "caret, {here}");
+        assert_eq!(shaped.app.0, gliding.app.0, "messages, {here}");
+        assert_eq!(of(&mut shaped), of(&mut gliding), "hits, {here}");
+        assert!(shaped.ui.screen().scrolled().is_empty(), "{here}");
+        let (list, areas) = (gliding.ui.screen().shapes(), gliding.ui.screen().scrolled());
+        for (at, area) in areas.iter().enumerate() {
+            let meets = |other: &Scrolled| !other.area.intersect(area.area).is_empty();
+            assert!(!areas[..at].iter().any(meets), "{areas:?}, {here}");
+        }
+        for (at, mark) in list.iter().enumerate().filter(|(_, s)| s.glides.is_some()) {
+            let twice =
+                |s: &Shape| (s.kind, s.key, true) == (mark.kind, mark.key, s.glides.is_some());
+            assert!(!list[..at].iter().any(twice), "{mark:?}, {here}");
+            marks += 1;
+        }
+        scrolled += areas.len();
         let list = shaped.ui.screen().shapes();
         shapes += list.len();
         drawn += list.iter().filter(|s| s.kind == Kind::Drawing).count();
@@ -350,41 +384,47 @@ fn play(seed: u64) -> [usize; 5] {
             let seen_there = Step::Mouse(MouseKind::Motion, 3, x, y);
             take(&mut plain, &seen_there);
             take(&mut shaped, &seen_there);
-            let kept = shaped.laid();
+            take(&mut gliding, &seen_there);
+            let (kept, moving) = (shaped.laid(), gliding.laid());
             // the text look too may keep what a fresh paint would not: nothing to
             // compare with then
             let was = plain.text();
             plain.ui.invalidate_all();
             plain.turn();
             shaped.paint_afresh();
+            gliding.paint_afresh();
             if was == plain.text() {
                 let fresh = shaped.laid();
                 let odd = kept.0.iter().zip(&fresh.0).find(|(a, b)| a != b);
                 assert!(kept.0 == fresh.0, "list, {here}: {odd:x?}");
                 assert!(kept.1 == fresh.1, "marks, {here}");
+                let fresh = gliding.laid();
+                let odd = moving.0.iter().zip(&fresh.0).find(|(a, b)| a != b);
+                assert!(moving == fresh, "list that glides, {here}: {odd:x?}");
                 compared += 1;
             }
         }
     }
     let seen = &shaped.app.0;
     let pointed = seen.iter().filter(|message| message.starts_with('[')).count();
-    [shapes, drawn, seen.len(), pointed, compared]
+    [shapes, drawn, seen.len(), pointed, compared, scrolled, marks]
 }
 
 #[test]
 fn both_looks_show_and_do_the_same() {
-    let mut all = [0; 5];
+    let mut all = [0; 7];
     for seed in 0..150 {
         let counts = play(seed);
         all = std::array::from_fn(|at| all[at] + counts[at]);
     }
-    let [shapes, drawn, seen, pointed, compared] = all;
+    let [shapes, drawn, seen, pointed, compared, scrolled, marks] = all;
     // the script reaches what it is there to reach
     assert!(
         shapes > 50_000 && drawn > 5_000 && seen - pointed > 20 && pointed > 100 && compared > 500,
         "{shapes} shapes, {drawn} drawings, {seen} messages, {pointed} of a drawing, \
          {compared} compared"
     );
+    assert!(scrolled > 1_000 && marks > 1_000, "{scrolled} scrolled areas, {marks} marks");
 }
 
 /// A drawn shadow is soft on all sides: every cell it can reach lets it show and keeps its

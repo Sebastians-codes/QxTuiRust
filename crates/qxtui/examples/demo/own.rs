@@ -4,10 +4,10 @@
 
 use qxtui::core::canvas::Canvas;
 use qxtui::core::{App, Cx, Flags, Id, Styled, Ui, View, Widget};
-use qxtui::render::TextStyle;
+use qxtui::render::{Shape, TextStyle};
 use qxtui::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
 use qxtui::widgets::Container;
-use qxtui::{Color, Point, Size};
+use qxtui::{Color, Point, Rect, Size};
 
 /// A page of them, in `parent`.
 pub fn page<A: App>(ui: &mut Ui<A>, parent: Id<Container>) -> Id<Container> {
@@ -296,12 +296,14 @@ const CHOICES: [&str; 14] = [
 #[derive(Default)]
 struct Choices {
     ticked: [bool; CHOICES.len()],
+    /// The one clicked last, which has the mark.
+    last: Option<usize>,
     top: i32,
 }
 
 impl Choices {
     /// How far down it goes in `h` rows.
-    fn last(h: i32) -> i32 {
+    fn end(h: i32) -> i32 {
         (CHOICES.len() as i32 - h).max(0)
     }
 }
@@ -317,21 +319,40 @@ impl<A: App> Widget<A> for Choices {
 
     fn paint(&mut self, _cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
         let theme = canvas.theme();
-        let (text, dim, faint) = (theme.text, theme.dim, theme.faint);
+        let (text, dim, faint, accent) = (theme.text, theme.dim, theme.faint, theme.accent);
+        let glide = theme.shapes.glide;
         let Size { w, h } = canvas.size();
         canvas.fill(Color::DEFAULT);
-        self.top = self.top.clamp(0, Self::last(h));
+        self.top = self.top.clamp(0, Self::end(h));
+        // all but the scrollbar
+        canvas.scrolls(Rect::new(0, 0, w - 2, h), self.top);
+        if let Some(last) = self.last {
+            let y = last as i32 - self.top;
+            canvas.shape(Shape {
+                area: Rect::new(0, y, 1, 1),
+                inset: [2, 2, 10, 2],
+                radius: 2,
+                fill: accent,
+                // drawn instead of the cell's bar, where there are shapes
+                blocks: Some(accent),
+                // in this time it goes to its new place, where the terminal can
+                fade: glide,
+                glides: Some(1),
+                ..Shape::default()
+            });
+            canvas.text(0, y, "▎", plain(accent));
+        }
         let shown = CHOICES.iter().zip(self.ticked).skip(self.top as usize);
         for (y, (name, ticked)) in (0..h).zip(shown) {
             canvas.text(1, y, if ticked { "[x]" } else { "[ ]" }, plain(text));
             canvas.text(5, y, name, plain(text));
         }
-        let last = Self::last(h);
-        if last == 0 {
+        let end = Self::end(h);
+        if end == 0 {
             return;
         }
         let thumb = (h * h / CHOICES.len() as i32).max(1);
-        let from = (h - thumb) * self.top / last;
+        let from = (h - thumb) * self.top / end;
         for y in 0..h {
             let held = (from..from + thumb).contains(&y);
             let (cell, fg) = if held { ("█", dim) } else { ("│", faint) };
@@ -351,8 +372,10 @@ impl<A: App> Widget<A> for Choices {
     }
 
     fn click(&mut self, cx: &mut Cx<'_, A, ()>, at: Point) {
-        if let Some(ticked) = self.ticked.get_mut((self.top + at.y) as usize) {
+        let at = (self.top + at.y) as usize;
+        if let Some(ticked) = self.ticked.get_mut(at) {
             *ticked = !*ticked;
+            self.last = Some(at);
         }
         cx.ui.repaint();
     }

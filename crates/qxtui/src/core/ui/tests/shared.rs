@@ -13,10 +13,10 @@ use super::*;
 use crate::anim::Clock;
 use crate::core::{ContextMenu, MenuItem};
 use crate::render::{Caret, CaretShape, GROUND, Kind, Style, TextStyle};
-use crate::terminal::MouseKind;
 use crate::terminal::pictures::tests::far::{Cards, Far, Fault, Manner, Zemes};
 use crate::terminal::pictures::tests::glass::Counts;
 use crate::terminal::{HeadlessHandle, HeadlessTerminal};
+use crate::terminal::{Key, MouseKind};
 use crate::testing::ScreenCell;
 use crate::widgets::{Modal, Setting, SettingsSection, SettingsView, TreeItem, TreeView};
 use crate::{Color, Point};
@@ -962,4 +962,55 @@ fn a_terminal_that_draws_shapes_and_no_drawings_gets_braille() {
     assert!(play.ui.screen().shapes().iter().all(|shape| shape.kind != Kind::Drawing));
     assert!(dots(&play) > 10);
     assert!(play.far.shows_cells() && play.far.drawn().is_empty());
+}
+
+#[test]
+fn what_scrolls_is_told_only_to_a_terminal_that_lets_it_glide() {
+    let mut there = Vec::new();
+    for glides in [false, true] {
+        let mut play = Play::new(Zemes::Here, false);
+        play.far.draws_drawings();
+        if glides {
+            play.far.lets_glide();
+        }
+        // without animation nothing glides
+        let settings = play.ui.overlay_settings();
+        play.ui.set_overlay_settings(OverlaySettings { animate: true, ..settings });
+        let root = play.ui.root(Container::row());
+        let rows = (1..40).map(|n| TreeItem::new(n, format!("row {n}")));
+        let rows = rows.fold(TreeItem::new(0, "root"), TreeItem::child);
+        let tree = play.ui.add(root, TreeView::new(rows).without_root().grow(1.0));
+        play.ui.add(root, Web::new().width(12));
+        play.ui.focus(tree);
+        play.shares = true;
+        play.rest().unwrap();
+        for row in [0, 5, 30, 38, 2] {
+            while play.ui.get(tree).unwrap().selected() != Some(&(row + 1)) {
+                let down = play.ui.get(tree).unwrap().selected().is_none_or(|&at| at <= row);
+                let key = KeyEvent::of(if down { Key::Down } else { Key::Up });
+                play.ui.dispatch_key(&mut Plain, &key);
+            }
+            play.turn().unwrap();
+            play.rest().unwrap();
+            assert_eq!(play.far.drawn().len(), 2, "the drawing beside it stays");
+            let records = play.far.gliding();
+            let of = |kind: u32| records.iter().filter(move |r| r[2] & 0xFF == kind);
+            let areas: Vec<i32> = of(8).map(|r| r[3] as i32).collect();
+            let marks: Vec<u32> = of(1).map(|r| r[9] >> 16).collect();
+            if glides {
+                let offset = play.ui.screen().scrolled()[0].offset;
+                assert_eq!(areas, [offset], "{records:x?}");
+                there.push((offset, marks));
+            } else {
+                assert!(records.is_empty(), "{records:x?}");
+            }
+        }
+        // cells that go another way take it all along
+        play.allow(false);
+        play.shares = false;
+        play.rest().unwrap();
+        assert!(play.ui.screen().scrolled().is_empty());
+    }
+    assert!(there.iter().any(|(offset, _)| *offset > 20), "{there:?}");
+    assert!(there.iter().all(|(_, marks)| !marks.is_empty() && *marks == there[0].1), "{there:?}");
 }

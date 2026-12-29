@@ -131,6 +131,8 @@ pub struct Glass {
     /// Those of the last frame, and the lists of the generation that `lists` names.
     pub drawn: Vec<Drawn>,
     lists: (u32, Lists),
+    /// The records of what scrolls and of the marks that glide, in the last frame.
+    pub gliding: Vec<[u32; 10]>,
     pub counts: Counts,
 }
 
@@ -184,6 +186,17 @@ impl Ring {
             });
         }
         Ok(drawn)
+    }
+
+    /// The records of a buffer that say what glides: of kind 8, or with flag 128.
+    fn gliding(&self, numbers: &[u32]) -> Vec<[u32; 10]> {
+        if self.area == 0 {
+            return Vec::new();
+        }
+        let count = numbers[self.area / 4] as usize;
+        let records = numbers[self.area / 4 + 2..][..count * 10].as_chunks().0;
+        let glides = |record: &&[u32; 10]| record[2] & 0xFF == 8 || record[2] >> 15 & 1 != 0;
+        records.iter().filter(glides).copied().collect()
     }
 
     /// What the numbers of a buffer stand for.
@@ -406,6 +419,7 @@ impl Glass {
         }
         let drawn = ring.drawn(&numbers, &mut self.lists.1);
         self.drawn = drawn.map_err(|wrong| format!("{what} has {wrong}"))?;
+        self.gliding = ring.gliding(&numbers);
 
         let mut free = std::mem::take(&mut self.kept);
         // (one that comes late holds no buffer: the program may be writing to it already)

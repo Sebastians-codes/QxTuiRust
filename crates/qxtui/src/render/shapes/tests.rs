@@ -110,3 +110,24 @@ fn a_tint_on_a_tint_is_what_the_two_come_to_one_after_the_other() {
     shape.tint(ink, 1.0);
     assert_eq!((shape.fill, shape.fill_alpha), (ink, 255));
 }
+
+#[test]
+fn a_shape_that_glides_says_so_and_changes_in_nothing_else() {
+    for kind in [Kind::Box, Kind::Shadow, Kind::Line, Kind::Ground, Kind::Stroke] {
+        let shape = Shape { kind, area: Rect::new(1, 2, 3, 4), key: 9, ..Shape::default() };
+        let mut words = Shape { glides: Some(4), ..shape }.words();
+        assert_eq!(words[2] >> 8 & 0x80, 0x80, "{kind:?}");
+        words[2] &= !0x8000;
+        assert_eq!(words, shape.words(), "{kind:?}");
+    }
+}
+
+#[test]
+fn what_scrolls_lies_as_the_protocol_has_it() {
+    let area = Rect::new(-1, 2, 30, 7);
+    let scrolled = Scrolled { area, key: 0x1234, offset: -2, time: 90, at_once: false };
+    let words = [0x0002_FFFF, 0x0007_001E, 8, -2_i32 as u32, 0, 0, 0, 0, 90, 0x1234_0000];
+    assert_eq!(scrolled.words(), words);
+    let at_once = Scrolled { at_once: true, ..scrolled }.words();
+    assert_eq!(at_once[2], 0x0108);
+}

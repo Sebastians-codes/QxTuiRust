@@ -142,6 +142,9 @@ struct Store {
     /// And drawings among them, and those that it shows.
     draws: bool,
     drawn: Vec<Drawn>,
+    /// It says that rows and marks glide there.
+    glides: bool,
+    gliding: Vec<[u32; 10]>,
     /// Rules the program broke.
     broken: Vec<String>,
 }
@@ -350,6 +353,17 @@ impl Far {
     pub fn draws_drawings(&self) {
         self.draws_shapes();
         self.store().draws = true;
+    }
+
+    /// The same, of rows and marks that glide.
+    pub fn lets_glide(&self) {
+        self.draws_shapes();
+        self.store().glides = true;
+    }
+
+    /// The records of what glides in the last frame.
+    pub fn gliding(&self) -> Vec<[u32; 10]> {
+        self.store().gliding.clone()
     }
 
     /// The drawings of the last frame.
@@ -715,6 +729,7 @@ const CELLS: u32 = 16;
 const ELSEWHERE: u32 = 32;
 const SHAPES: u32 = 64;
 const DRAW: u32 = 128;
+const GLIDE: u32 = 512;
 
 impl Serving {
     fn hello(&self, elsewhere: bool) -> Vec<u8> {
@@ -730,6 +745,7 @@ impl Serving {
         let store = self.store.lock().unwrap();
         let more = if store.shapes { more | SHAPES } else { more };
         let more = if store.draws { more | DRAW } else { more };
+        let more = if store.glides { more | GLIDE } else { more };
         let body = [1, PACE | more, 1 << 28, 0, longest, longest, 64, kind, low, high, 0, 0];
         message(0x8001, 0, &body)
     }
@@ -805,6 +821,7 @@ impl Serving {
             let mut store = self.store.lock().unwrap();
             (store.glass, store.counts) = (glass.shows(), glass.counts);
             store.drawn.clone_from(&glass.drawn);
+            store.gliding.clone_from(&glass.gliding);
         }
     }
 

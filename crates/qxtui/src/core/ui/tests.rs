@@ -776,6 +776,8 @@ mod by_hand;
 mod clipboard;
 #[cfg(test)]
 mod drawings;
+#[cfg(test)]
+mod gliding;
 mod held;
 mod host;
 #[cfg(test)]

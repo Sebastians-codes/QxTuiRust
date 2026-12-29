@@ -17,7 +17,7 @@ use qxtui::geom::Size;
 use qxtui::render::CellBuffer;
 use qxtui::render::drawing::{Camera, Mark, Marks, Measure, Points};
 use qxtui::render::status_line::{StatusItem, StatusLine};
-use qxtui::terminal::{HeadlessTerminal, KeyEvent, Terminal, Waker};
+use qxtui::terminal::{HeadlessTerminal, Key, KeyEvent, Terminal, Waker};
 use qxtui::text::syntax::{SyntaxLines, for_name};
 use qxtui::widgets::{
     BarButton, Container, Finder, FinderItem, FinderPreview, Label, Menu, MenuBar, Modal, Picker,
@@ -438,7 +438,8 @@ fn whole_frames_of_a_drawing_in_braille_are_drawn_without_allocating() {
 const DRAWN: u32 = 1_573_120;
 
 /// Talks with an app as a terminal does that takes the screen from shared memory
-/// (docs/PICTURE-PROTOCOL.md, annex A), and with it shapes and drawings if it `draws`. Tells of
+/// (docs/PICTURE-PROTOCOL.md, annex A), and with it shapes, drawings and what glides if it
+/// `draws`. Tells of
 /// every frame once its buffer is free again: how many marks its first drawing has.
 fn take_cells(listener: &OwnedFd, frames: &Sender<u32>, draws: bool) {
     let app = rustix::net::accept(listener).unwrap();
@@ -468,7 +469,7 @@ fn take_cells(listener: &OwnedFd, frames: &Sender<u32>, draws: bool) {
         match words.collect::<Vec<_>>()[..] {
             [] => return,
             [_, 0x0001, ..] => {
-                let features = 4 | 16 | if draws { 64 | 128 } else { 0 };
+                let features = 4 | 16 | if draws { 64 | 128 | 512 } else { 0 };
                 say(0x8001, &[1, features, 1 << 28, 0, 4096, 4096, 64, 0, 0, 0, 0, 0], &[])
             }
             [_, 0x0005, generation, w, h, ..] => {
@@ -533,6 +534,10 @@ fn allocated_for_shared_frames(draws: bool) -> u64 {
     if let Some(web) = web {
         ui.style_mut(web).unwrap().grow = 1.0;
     }
+    let rows = (1..40).map(|n| TreeItem::new(n, format!("row {n}")));
+    let rows = rows.fold(TreeItem::new(0, "root"), TreeItem::child);
+    let tree = ui.add(root, TreeView::new(rows).without_root().height(4));
+    ui.focus(tree);
     let screen = HeadlessTerminal::new(Size { w: 60, h: 10 }).unwrap();
     let term = screen.handle();
     ui.connect(screen).unwrap();
@@ -546,6 +551,8 @@ fn allocated_for_shared_frames(draws: bool) -> u64 {
     for i in 0..120 {
         ui.get_mut(strip).unwrap().set_selected(i % 20);
         ui.invalidate(linked);
+        // its rows scroll, and the mark of the current one goes along
+        ui.dispatch_key(&mut app, &KeyEvent::of(if i / 30 % 2 == 0 { Key::Down } else { Key::Up }));
         web.into_iter().for_each(|web| ui.invalidate(web));
         // the first ones make what the later ones use
         made *= u64::from(i > 20);

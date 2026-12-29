@@ -465,7 +465,7 @@ fn each_drawing_has_the_number_of_its_header_and_one_too_many_is_no_shape() {
     let drawing = Shape { area: Rect::new(0, 0, 6, 2), kind: Kind::Drawing, ..Shape::default() };
     let boxed = Shape { kind: Kind::Box, ..drawing };
     let list = [&[boxed, drawing, boxed][..], &[drawing; 9]].concat();
-    shaped.put_shapes(&list, &mut buffer);
+    shaped.put_shapes(&list, &[], &mut buffer);
     let (count, records) = shaped.listed(&buffer);
     assert_eq!(count, 12);
     let numbers: Vec<_> = records.chunks(10).map(|r| (r[2] & 0xFF, r[2] >> 16 & 0xFF)).collect();
@@ -477,4 +477,24 @@ fn each_drawing_has_the_number_of_its_header_and_one_too_many_is_no_shape() {
     let of_drawings: Vec<_> = numbers.iter().filter(|n| n.0 == 6).map(|n| n.1).collect();
     assert_eq!(of_drawings, [0, 1, 2, 3, 4, 5, 6, 7]);
     assert_eq!(records[10 * 10..], [0; 20]);
+}
+
+#[test]
+fn what_scrolls_lies_behind_the_shapes_and_is_cut_first() {
+    let plain = sheet(6, 2);
+    let shaped = plain.with_shapes((plain.needed() as u64 * 4 + 8) & !7, 32).unwrap();
+    let mut buffer = vec![0; shaped.needed()];
+    let area = Rect::new(0, 0, 6, 2);
+    let boxed = Shape { area, ..Shape::default() };
+    let areas = [1, 2].map(|key| Scrolled { area, key, offset: 7, ..Scrolled::default() });
+    for (shapes, count) in [(0, 2), (3, 5), (30, 32), (31, 32), (32, 32), (40, 32)] {
+        shaped.put_shapes(&vec![boxed; shapes], &areas, &mut buffer);
+        let (listed, records) = shaped.listed(&buffer);
+        assert_eq!(listed, count);
+        let (records, _) = records.as_chunks::<10>();
+        let shapes = shapes.min(count);
+        assert!(records[..shapes].iter().all(|r| *r == boxed.words()), "{shapes} shapes");
+        let rest = areas.iter().map(Scrolled::words).take(count - shapes);
+        assert!(records[shapes..].iter().copied().eq(rest), "{shapes} shapes");
+    }
 }
