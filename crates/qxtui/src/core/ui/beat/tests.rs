@@ -73,6 +73,14 @@ impl Run {
         self.beat.taken_from(self.ended) - self.ended
     }
 
+    /// One that something else asks for `after` the last, unless the next is due by then. How
+    /// long after it the next begins.
+    fn asked_for(&mut self, after: u64) -> u64 {
+        self.begins = self.begins.min(self.ended + after);
+        self.frame(0, MS / 5);
+        self.begins - self.ended
+    }
+
     /// One frame, and whether the next begins at a refresh whatever it takes.
     fn rests_after(&mut self, takes: u64) -> bool {
         self.frame(0, takes);
@@ -355,6 +363,41 @@ fn a_frame_nobody_planned_is_followed_by_one_at_least_half_a_refresh_later() {
             run.frame(0, MS);
             let after = run.begins - run.ended + MARGIN + MS;
             assert!((refresh / 2..refresh * 3 / 2).contains(&after), "{n}: {after}");
+        }
+    }
+}
+
+#[test]
+fn frames_before_their_time_do_not_put_off_the_next() {
+    for refresh in [HZ60, HZ144] {
+        for (every, count) in [(MS, 10), (MS, 1000), (4 * MS, 1000), (refresh / 2, 1000)] {
+            for mut run in [Run::settled(refresh, LEAD), Run::resting(refresh)] {
+                let rests = run.timing.resting > 0;
+                run.way = 0;
+                for n in 0..count.min(REST[0] as usize - 20) {
+                    let next = run.asked_for(every);
+                    assert!(next <= refresh * 3 / 2, "{refresh} {every} {rests} {n}: {next}");
+                    // nor is there one more for each of them
+                    let least = if rests { refresh / 2 - MS / 5 } else { refresh / 2 - 2 * MS };
+                    assert!(next >= least, "{refresh} {every} {rests} {n}: {next}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn frames_before_their_time_are_not_taken_for_missed_refreshes() {
+    for refresh in [HZ60, HZ144] {
+        for count in [1, 2, 5] {
+            let mut run = Run::settled(refresh, LEAD);
+            for n in 0..5000 {
+                if n % 4 == 0 {
+                    (0..count).for_each(|_| _ = run.asked_for(MS / 2));
+                }
+                run.frame(0, MS);
+                assert_eq!((run.timing.margin, run.timing.against), (MARGIN, 0), "{count} {n}");
+            }
         }
     }
 }

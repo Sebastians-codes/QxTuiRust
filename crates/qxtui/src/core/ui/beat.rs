@@ -88,7 +88,10 @@ impl Timing {
             return beat.after(began);
         }
         let half = beat.refresh / 2;
-        let plan = self.plan.take();
+        // one that was over before the planned one was to begin is another, which something else
+        // asked for: as after any that wasn't planned, the next is reckoned from now, and what
+        // the terminal hasn't shown says nothing of the margin
+        let plan = self.plan.take().filter(|plan| plan.begins <= now);
         let from = plan.as_ref().map_or(began, |plan| plan.begins.min(began));
         let took = now.saturating_sub(from);
         self.count(took);
@@ -112,9 +115,13 @@ impl Timing {
         }
         // half a refresh: what misses one even so doesn't do so for want of time
         self.margin = self.margin.min(half).max(MARGIN);
-        // a frame each time, also after one that came too late for its own
-        let before = plan.as_ref().map_or(now, |plan| plan.taken);
-        let taken = beat.taken_from(before.saturating_add(half).max(now));
+        let from = match &plan {
+            // a frame each time, also after one that came too late for its own
+            Some(plan) => plan.taken.saturating_add(half),
+            None if self.resting > 0 => beat.after(began),
+            None => now.saturating_add(half),
+        };
+        let taken = beat.taken_from(from.max(now));
         // one longer than a refresh misses the next whenever it begins
         let longest = self.longest[0].max(self.longest[1]).min(beat.refresh);
         let ahead = if self.resting > 0 { beat.ahead() } else { longest + self.margin };

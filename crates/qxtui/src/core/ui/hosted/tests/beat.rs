@@ -24,10 +24,16 @@ struct Moving {
     label: Option<Id<Label>>,
     /// Each step, and when it came.
     steps: Vec<(Duration, f32)>,
+    /// When it heard keys.
+    keys: Vec<Duration>,
 }
 
 impl App for Moving {
     type Msg = f32;
+
+    fn on_key(&mut self, ui: &mut Ui<Self>, _key: &KeyEvent) {
+        self.keys.push(ui.clock_mut().now());
+    }
 
     fn update(&mut self, ui: &mut Ui<Self>, at: f32) {
         self.steps.push((ui.clock_mut().now(), at));
@@ -174,7 +180,7 @@ impl Stage {
         let terminal_of_app = HeadlessTerminal::new(SIZE).unwrap();
         let handle = terminal_of_app.handle();
         handle.input(b"\x1bP>|foot(1.2)\x1b\\");
-        let app = Moving { label: Some(label), steps: Vec::new() };
+        let app = Moving { label: Some(label), steps: Vec::new(), keys: Vec::new() };
         let id = self.host.add(ui, app, terminal_of_app).unwrap();
         let far = terminal(zemes);
         self.panes.push(Pane {
@@ -377,6 +383,30 @@ fn frames_begin_at_the_refreshes_again_where_beginning_late_is_no_use() {
     stage.keeps(0, HZ144, true);
     stage.on(frames(1600));
     stage.keeps(0, HZ144, false);
+}
+
+#[test]
+fn work_between_the_frames_puts_off_neither_them_nor_the_keys() {
+    for (refresh, lead) in [HZ60, HZ144].into_iter().flat_map(|hz| [(hz, 700_000), (hz, 0)]) {
+        let mut stage = Stage::new(Zemes::Elsewhere, Some(refresh));
+        stage.panes[0].lead = lead;
+        stage.forever(0);
+        stage.on(100 * MS);
+        for _ in 0..100 {
+            stage.host.sender().post(|_| ());
+            stage.on(MS);
+        }
+        let (typed, before) = (stage.now(), stage.steps(0).len());
+        stage.panes[0].handle.input(b"x");
+        stage.on(100 * MS);
+        let most = Duration::from_nanos(u64::from(refresh) * 3 / 2);
+        let heard = stage.view(0).1.keys[0] - typed;
+        assert!(heard <= most, "{refresh} {lead}: {heard:?}");
+        let spaces = stage.spaces(0, before);
+        // but for what the margin shrinks by
+        let even = |&space: &u64| space.abs_diff(refresh.into()) <= 2_000;
+        assert!(spaces.iter().all(even), "{lead}: {spaces:?}");
+    }
 }
 
 #[test]
