@@ -1,7 +1,7 @@
 //! The parts the graphical look is made of: a widget names one, where it is and what state it
 //! is in, and how it becomes shapes is decided here and nowhere else.
 
-use crate::core::theme::Theme;
+use crate::core::theme::{Theme, ThemeRole};
 use crate::render::{Kind, Shape};
 use crate::{Color, Rect};
 
@@ -68,6 +68,13 @@ pub enum Part {
     /// A whole scrollbar on its track, the thumb between two heights in sixteenths of a row
     /// from its top. The cells of the track have `ground` and those of the thumb `thumb`.
     Scrollbar { ground: Color, thumb: Color, from: i32, to: i32 },
+    /// A slim rounded track on this ground, filled from the left for `filled` sixteenths of a
+    /// column, in place of the characters.
+    Meter { ground: Color, empty: Color, fill: Color, filled: i32 },
+    /// What [`Part::Column`]s take the place of the characters of, on this ground.
+    Plot(Color),
+    /// A column from the foot of its cell, `height` sixteenths high.
+    Column { ink: Color, height: u8 },
 }
 
 impl Part {
@@ -81,6 +88,8 @@ impl Part {
             | Self::Strip { ground, .. }
             | Self::Spin { ground, .. }
             | Self::Count(ground)
+            | Self::Meter { ground, .. }
+            | Self::Plot(ground)
             | Self::TitleBar(ground) => Some(ground),
             Self::Cap { on, .. } => Some(on),
             _ => None,
@@ -162,6 +171,19 @@ pub(crate) fn grey_on(ground: Color, by: f32) -> Color {
 /// need not have a colour cells could. The terminal's own on either side leaves it as it is.
 fn toward(from: Color, to: Color, by: f32) -> Color {
     if from.is_default() || to.is_default() { from } else { from.to_rgb().mix(to.to_rgb(), by) }
+}
+
+/// What a pressable thing of `own` has under the pointer: lifted as the look says, and further
+/// where that would not be seen, as on a saturated accent.
+fn hovered(own: Color, by: u8) -> Color {
+    const SEEN: u8 = 10;
+    let apart = |a: Color, b: Color| {
+        let (a, b) = (a.to_rgb(), b.to_rgb());
+        a.r().abs_diff(b.r()).max(a.g().abs_diff(b.g())).max(a.b().abs_diff(b.b()))
+    };
+    let seen = |lit: &Color| apart(*lit, own) >= SEEN;
+    let steps = [1, 2, 4, 8].map(|times| own.lifted(by.saturating_mul(times)));
+    steps.into_iter().find(seen).unwrap_or(steps[3])
 }
 
 /// A box of `ground`, or with no fill on the terminal's own.
@@ -311,12 +333,14 @@ pub(crate) fn shapes(
         }
         Part::Segment(ground) => {
             let fill = match () {
+                () if state.current && state.hover => hovered(theme.accent, lift.hover),
                 () if state.current => theme.accent,
-                () => base.lifted(lift.control.saturating_add(lift.hover)),
-            };
-            let fill = match state.current && state.hover {
-                true => fill.lifted(lift.hover),
-                false => fill,
+                // to be seen on a track and on a bar alike, the lighter of which this is above
+                () => {
+                    let bar = lift.title.saturating_add(look.gradient);
+                    let under = look.control.unwrap_or(base.lifted(lift.control.max(bar)));
+                    hovered(under, lift.hover)
+                }
             };
             let mut piece = filled(area, fill);
             piece.fill_alpha = if state.current || state.hover { 255 } else { 0 };
@@ -532,6 +556,47 @@ pub(crate) fn shapes(
             piece.fade = look.fade;
             push(piece);
         }
+        Part::Meter { ground, empty, fill, filled: sixteenths } => {
+            push(Shape { every: true, stands: Some(ground), ..filled(area, Color::DEFAULT) });
+            let on = behind(ground);
+            // the text look's empty cells are a quarter ink, which on a light ground is pale
+            let ink = if fill.is_default() { theme.accent } else { fill };
+            let empty = match () {
+                () if empty.is_default() => edge,
+                // in the fill's own colour the track would look like more of it
+                () if on.to_rgb().luma() < 128 && empty != ink => empty,
+                () => toward(on, empty, 0.25),
+            };
+            let pill = |area, color| {
+                let mut pill = filled(area, color);
+                (pill.radius, pill.inset) = (u8::MAX, [0, 5, 0, 5]);
+                pill
+            };
+            // an empty track in the edges' colour says nothing that could go dim
+            let pale = match () {
+                () if on.to_rgb().luma() < 128 => theme.faint,
+                () => toward(on, theme.faint, 0.25),
+            };
+            push(Shape { off: (empty != edge).then_some(pale), ..pill(area, empty) });
+            if sixteenths > 0 {
+                let columns = sixteenths.saturating_add(15) / 16;
+                let done = Rect::new(area.x, area.y, columns, 1);
+                let mut done = pill(done, ink);
+                done.inset[2] = (columns.saturating_mul(16) - sixteenths).clamp(0, 15) as u8;
+                done.off = Some(theme.get(ThemeRole::Dim));
+                push(done);
+            }
+        }
+        Part::Plot(ground) => {
+            push(Shape { every: true, stands: Some(ground), ..filled(area, Color::DEFAULT) });
+        }
+        Part::Column { ink, height } => {
+            let mut column = filled(area, if ink.is_default() { theme.accent } else { ink });
+            (column.radius, column.inset) = (8, [2, 16 - height.min(16), 2, 0]);
+            column.cut.bottom = true;
+            column.off = Some(theme.get(ThemeRole::Dim));
+            push(column);
+        }
     }
 }
 
@@ -574,7 +639,7 @@ fn pressable(
     let own = match () {
         () if state.disabled => toward(own, behind, 0.5),
         () if state.pressed => toward(own, SHADE, 0.25),
-        () if state.hover => own.lifted(look.lift.hover),
+        () if state.hover => hovered(own, look.lift.hover),
         () => own,
     };
     let glow = if state.focus { look.glow } else { 0 };
@@ -613,7 +678,7 @@ fn switch(
     let off = behind.lifted(look.lift.control.saturating_add(look.lift.hover.saturating_mul(2)));
     let knob = |track: Color| if track.to_rgb().luma() < 140 { KNOB } else { DARK_KNOB };
     let fill = if on { theme.accent } else { off };
-    let fill = if state.hover { fill.lifted(look.lift.hover) } else { fill };
+    let fill = if state.hover { hovered(fill, look.lift.hover) } else { fill };
     let mut track = lined(filled(area, fill), edge, look.line_width);
     track.line_alpha = if on { 0 } else { 255 };
     (track.radius, track.inset, track.fade) = (u8::MAX, [0, 2, 0, 2], look.fade);

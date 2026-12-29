@@ -2,9 +2,11 @@
 //! chips that say how many there are and what a drop would do, and the list under a field.
 
 use super::*;
-use crate::core::theme::Theme;
+use crate::core::theme::{Theme, ThemeRole};
 use crate::core::{DragData, DropEffect};
-use crate::render::{CHARACTER, GROUND, Kind, Shape};
+use crate::render::bar::Bar;
+use crate::render::sparkline::Sparkline;
+use crate::render::{CHARACTER, GROUND, Kind, RingHistory, Shape};
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
 use crate::widgets::{Container, TextField, TreeEvent, TreeItem, TreeView};
 
@@ -168,5 +170,54 @@ fn the_list_of_a_field_casts_its_shadow_everywhere_but_on_the_field() {
         let row = desk.shapes().iter().rfind(|s| own(s) && s.area.y == edge && s.fade > 0);
         let row = row.expect("a raised row").inset;
         assert_eq!(if space == 3 { row[1] } else { row[3] }, 10);
+    }
+}
+
+struct Painters;
+
+impl Styled for Painters {}
+
+/// A bar in the theme's colour, one in its own and a sparkline in its own, on rows 0 to 2.
+impl Widget<Told> for Painters {
+    type Event = ();
+
+    fn paint(&mut self, cx: &View<'_, Told>, canvas: &mut Canvas<'_>) {
+        let theme = cx.theme();
+        let bar = Bar { fg: theme.accent, empty_fg: theme.faint, ..Bar::default() };
+        canvas.bar(&bar, 0, 0, 10, 0.5);
+        let own = Color::rgb(255, 0, 200);
+        canvas.bar(&Bar { fg: own, empty_fg: own, ..bar }, 0, 1, 10, 0.5);
+        let mut history = RingHistory::new(2);
+        history.push(1.0);
+        canvas.sparkline(&Sparkline { fg: own, ..Sparkline::default() }, 0, 2, 2, &history);
+    }
+}
+
+#[test]
+fn disabled_bars_and_sparklines_go_dim_and_still_say_how_full() {
+    let rgb = |c: u32| Color::rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
+    let paper = [
+        0xc4c7cc, 0x202124, 0x2b2d31, 0x62666d, 0xd6d8dc, 0x0b63ce, 0x1a7f37, 0x9a6700, 0xc5221f,
+        0xfbfbfc,
+    ];
+    for theme in [Theme::very_vague(), Theme::new(paper.map(rgb), None)] {
+        let mut ui = Ui::<Told>::new(20, 4);
+        ui.shapes.assumed = true;
+        ui.set_theme(theme.clone());
+        let painters = ui.root(Painters);
+        ui.set_enabled(painters, false);
+        ui.frame(&mut Told, &mut Vec::new());
+        let drawn = |y| {
+            let of = |s: &&Shape| s.area.y == y && s.fill_alpha > 0;
+            ui.screen().shapes().iter().filter(of).map(|s| s.fill).collect::<Vec<_>>()
+        };
+        let dim = theme.get(ThemeRole::Dim);
+        for y in [0, 1] {
+            let [track, fill] = drawn(y)[..] else { panic!("{:?}", drawn(y)) };
+            assert_eq!(fill, dim, "row {y}");
+            assert_ne!(track, fill, "row {y}");
+            assert_ne!(track, Color::rgb(255, 0, 200), "row {y}");
+        }
+        assert_eq!(drawn(2), [dim]);
     }
 }

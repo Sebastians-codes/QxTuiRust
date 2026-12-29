@@ -170,11 +170,19 @@ What each widget and drawn element names. "Now" is what this step draws; "rest" 
 | what is dragged | pop-up with its strip, chips for the count and what a drop would do | bg, ch | folds away | now |
 | scroll hints | sign | bg, ch | | now |
 | selection, caret | none: hyq paints them over the shapes | - | | |
-| spinner | spin: a ring of dots, drawn anew at each of its steps | bg, ch | turns; still with motion off | now |
+| spinner | spin: a ring of dots, drawn anew at each of its steps | bg, ch | turns, with motion off too | now |
+| `canvas.bar` | meter: a slim rounded track and its fill, to a sixteenth of a column | bg, ch | | now |
+| `canvas.sparkline` | a column for each sample, round at its top, as high as the value to a sixteenth of a row; a record a sample, so screens full of them can reach the list's 4096 (section 6), and the columns cut there show blank | bg, ch | | now |
+| `canvas.status_line` | bar, and a badge for each piece on a ground of its own; a line in a colour of its own keeps its cells | bg | | now |
+| `canvas.key_hint` | cap, where the theme has key hints as caps | bg | | now |
 | label, braille graphs, pictures, plain text | none: text only | - | | |
 
 A menu bar's icons are characters the app gives. `‹ › ▴ ▾ + ⌕` can be drawn from strokes and a
 box; every other one (`▣ ◫ ⚙ ♪` and whatever else) stays its character.
+
+**A button shows the pointer in every theme.** Where lifting its colour by the look's `hover` would
+move no channel by 10 of 255, as on a light theme's deep accent, it is lifted two, four or eight times
+as far.
 
 **An app's own `paint(canvas)` keeps working**, unchanged. What it draws with `canvas.frame` gets
 a surface. What it writes by hand and names no part for is recognised where that is certain (§4.1),
