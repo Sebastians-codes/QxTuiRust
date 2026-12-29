@@ -70,6 +70,9 @@ pub struct TreeView<K> {
     grab: Option<Grab>,
     /// The pointer was on the scrollbar at the last paint.
     on_bar: bool,
+    /// Whether the folder arrows were last painted as shapes, which reach into the column
+    /// after their own.
+    drawn: bool,
     /// The row the last paint lit under the pointer.
     lit: Option<i32>,
     /// The row the light was on before.
@@ -114,6 +117,7 @@ impl<K: Clone + Eq + Hash + 'static> TreeView<K> {
             collapse_to: None,
             grab: None,
             on_bar: false,
+            drawn: false,
             lit: None,
             left: None,
             painted_offset: 0,
@@ -605,11 +609,12 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
         }
     }
 
-    /// A click on a node's own mark opens or closes it.
+    /// A click on a node's own mark, as far as it is seen, opens or closes it.
     fn click(&mut self, cx: &mut Cx<'_, A, TreeEvent<K>>, at: Point) {
         let width = cx.ui.rect().w;
         if let Some(node) = self.node_in_row(at, width)
-            && at.x == self.model.depth(node).saturating_mul(2)
+            && let own = self.model.depth(node).saturating_mul(2)
+            && (at.x == own || (self.drawn && at.x == own.saturating_add(1)))
         {
             self.toggle(cx, node);
         }
@@ -733,6 +738,7 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
         let shown = usize::try_from(height).unwrap_or(0);
         // a rimmed row shows its own light: greyed cells would cover what stands for them
         let mut band = lit_now;
+        self.drawn = canvas.has_shapes();
         for (y, &index) in (0..).zip(self.model.rows().iter().skip(first).take(shown)) {
             let node = self.model.node(index);
             let depth = self.model.depth(index);
@@ -850,7 +856,7 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
                 let free = i32::from(!tight);
                 let pill = Rect::new(at - free, y, detail_width + free, 1);
                 let state = PartState { current: bar, hover, ..Default::default() };
-                canvas.part(Part::Count { ground, tight }, pill, state);
+                canvas.part(Part::Count { ground, tight, own: false }, pill, state);
                 canvas.text(at, y, &self.detail_text, style);
             }
         }

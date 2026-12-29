@@ -49,7 +49,8 @@ pub enum Part {
     /// A count beside a name, in the hue of what it lies on. It takes the state of its row,
     /// and its area is the digits with a column either side; `tight` where the first of those
     /// is not free.
-    Count { ground: Color, tight: bool },
+    /// Where the ground is the count's `own` colour, not a row's, it keeps that colour.
+    Count { ground: Color, tight: bool, own: bool },
     /// The arrow of a tree's folder, in the middle of its cell and the blank one after it.
     Folder { open: bool, ink: Color, ground: Color },
     /// The line under a marked folder's arrow. Its area starts where the text look has its
@@ -94,7 +95,7 @@ impl Part {
             | Self::Disc { ground, .. }
             | Self::Strip { ground, .. }
             | Self::Spin { ground, .. }
-            | Self::Count { ground, .. }
+            | Self::Count { ground, own: false, .. }
             | Self::Folder { ground, .. }
             | Self::Guide { ground, .. }
             | Self::Meter { ground, .. }
@@ -470,7 +471,13 @@ pub(crate) fn shapes(
             (pill.radius, pill.stands) = (u8::MAX, Some(ground));
             push(pill);
         }
-        Part::Count { ground, tight } => {
+        Part::Count { ground, own: true, .. } => {
+            let mut pill = lined(filled(area, seen(ground)), edge, look.line_width);
+            (pill.radius, pill.inset) = (look.control_radius, [4, 2, 4, 2]);
+            pill.stands = Some(ground);
+            push(pill);
+        }
+        Part::Count { ground, tight, .. } => {
             let (mut under, plain) = row_fill(ground, state);
             // a row at rest shows the page
             if plain && !state.current && !state.hover {

@@ -87,10 +87,15 @@ impl Canvas<'_> {
             for (item, text) in side {
                 let wide = columns(&text);
                 if own(item.bg) {
+                    // a count's shape is narrower than its cells: only digits with room
+                    // round them take it
                     let digits = text.trim();
-                    let count = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+                    let count = !digits.is_empty()
+                        && digits.bytes().all(|b| b.is_ascii_digit())
+                        && text.starts_with(' ')
+                        && text.ends_with(' ');
                     let part = match count {
-                        true => Part::Count { ground: item.bg, tight: false },
+                        true => Part::Count { ground: item.bg, tight: false, own: true },
                         false => Part::Badge(item.bg),
                     };
                     self.part(part, Rect::new(at, y, wide, 1), state);

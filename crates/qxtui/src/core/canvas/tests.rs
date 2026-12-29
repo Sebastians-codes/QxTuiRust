@@ -554,7 +554,7 @@ fn a_small_part_on_the_pages_ground_has_the_themes_laid_under_it_at_every_paint(
     let small = [
         Part::Spin { turn: 0, ink: theme.accent, ground },
         Part::Mark { sign: Sign::Close, ink: theme.dim, ground },
-        Part::Count { ground, tight: false },
+        Part::Count { ground, tight: false, own: false },
         Part::Disc { ink: theme.text, ground },
     ];
     for part in small {
@@ -814,7 +814,7 @@ fn a_count_takes_its_row_s_hue_and_keeps_off_the_row_s_edge() {
     let theme = Theme::very_vague();
     let pill = |current| {
         let state = PartState { current, ..PartState::default() };
-        let part = Part::Count { ground: Color::DEFAULT, tight: false };
+        let part = Part::Count { ground: Color::DEFAULT, tight: false, own: false };
         boxed(part, state, &theme, theme.panel_bg)
     };
     let [plain, current] = [false, true].map(pill);

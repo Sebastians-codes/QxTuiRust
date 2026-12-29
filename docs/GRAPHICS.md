@@ -37,6 +37,11 @@ between cells. Some colours and marks of cells may differ, where a shape says th
   on the text look's; then it is the theme's dim (`Canvas::raised_ink`).
 - The selected tab has no underline of cells: the tab's own accent line stands there.
 
+One exception to "never what hits it": a tree's folder arrow. Drawn, it stands clear of the row's
+rim and so reaches into the blank column after its own, and a click there opens or closes the folder
+as one on its own column does: who clicks the arrow they see must hit it. In the text look, and on a
+row without an arrow, that column selects.
+
 This is decided. Hover counts at once in both looks; only its fading out (§5.1) is
 the graphical look's own.
 

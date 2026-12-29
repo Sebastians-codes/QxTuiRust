@@ -88,3 +88,20 @@ fn a_status_line_is_a_bar_with_badges_and_a_coloured_one_stays_cells() {
     let (_, list) = paint(Color::palette(4));
     assert!(!list.iter().any(|s| s.area.w == 12 && s.kind != Kind::Ground));
 }
+
+#[test]
+fn a_status_line_s_count_is_its_own_colour_and_only_digits_with_room_are_one() {
+    let theme = Theme::NIGHT;
+    let shape = |text: &str| {
+        let item = StatusItem { bg: theme.accent, ..StatusItem::new(text) };
+        let line = StatusLine { left: &[item], ..StatusLine::default() };
+        let (_, list) = painted(true, |c| _ = c.status_line(&line, 0, 0, 12));
+        *list.iter().rfind(|s| s.kind == Kind::Box).expect("a box")
+    };
+    let [count, text] = [" 3 ", " x "].map(shape);
+    assert_eq!((count.fill, count.radius), (text.fill, text.radius));
+    assert_ne!(count.inset, text.inset);
+    for bare in ["3", " 3", "3 "] {
+        assert_eq!(shape(bare).inset, text.inset, "{bare:?}");
+    }
+}
