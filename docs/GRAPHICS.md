@@ -135,7 +135,7 @@ What each widget and drawn element names. "Now" is what this step draws; "rest" 
 | scrollbar | thumb in a track | bg, ch | hover | rest |
 | menu bar titles and icons | row, control, sign | bg, ch | hover, open | rest |
 | tab strip | control (current tab), line, sign (×) | bg, ch | current, hover | rest |
-| modal's chips and close, Settings' buttons | button, the main one filled with the accent; row (close) | bg | main, hover, pressed, focus, disabled | now |
+| modal's chips and close, Settings' buttons | button, the main one filled with the accent; row (close) | bg | main, hover, pressed, focus, disabled; Settings acts on the press itself, so its buttons are never held | now |
 | prompt | field (the pop-up is there already) | bg | focus | now |
 | picker, finder, suggestion list | field, row, line | bg | current, hover | rest |
 | settings | row (a setting is a card), field (search, lists), trough and segment (choice, stepper), thumb, sign (switch, chevrons), line | bg, ch | current, hover, disabled | now |

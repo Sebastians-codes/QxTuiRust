@@ -83,12 +83,28 @@ pub struct PartState {
 /// Shadows of parts that stand on the page, told from a pop-up's by having a colour.
 const SHADE: Color = Color::rgb(0, 0, 0);
 const HALF: u8 = 8;
+/// A switch's knob: the light one on a track it shows on, the dark one on a light track.
 const KNOB: Color = Color::rgb(246, 246, 248);
+const DARK_KNOB: Color = Color::rgb(64, 64, 72);
 
 /// The cells' colour a widget in the text look gives what the keys act on, over `ground`: a
 /// [`Part::Row`] that is current knows it and takes its own light tint there.
 pub(crate) fn chosen_ground(ground: Color, accent: Color) -> Color {
     ground.faded(accent, 0.16)
+}
+
+/// The greys a widget in the text look lights cells with: the entry under the pointer, what a
+/// control stands on, and that under the pointer. A [`Part::Row`] on one takes its own colour
+/// from the page's ground instead, which keeps the page's hue.
+pub(crate) const HOVER_GREY: f32 = 0.06;
+pub(crate) const TRACK_GREY: f32 = 0.16;
+pub(crate) const LIT_GREY: f32 = 0.30;
+
+/// `ground` taken `by` of the way to white where it is dark, else to black.
+pub(crate) fn grey_on(ground: Color, by: f32) -> Color {
+    let dark = ground.to_rgb().luma() < 128;
+    let away = if dark { Color::rgb(255, 255, 255) } else { Color::rgb(0, 0, 0) };
+    ground.faded(away, by)
 }
 
 /// `from` taken `by` of the way to `to`, where both are colours that can be mixed.
@@ -265,11 +281,14 @@ pub(crate) fn shapes(
             let plain = plain || popped(ground);
             let tints = [base, theme.overlay_ground()].map(|on| chosen_ground(on, theme.accent));
             let tinted = state.current && tints.contains(&ground);
-            let plain = plain || tinted;
+            let greyed = [base, theme.overlay_ground()].iter().any(|&on| {
+                [HOVER_GREY, TRACK_GREY, LIT_GREY].iter().any(|&by| ground == grey_on(on, by))
+            });
+            let plain = plain || tinted || greyed;
             let base = match () {
                 () if popped(ground) => seen(ground),
                 // the tint is over the ground the list is on, as shown
-                () if tinted && popup.is_some() => seen(theme.overlay_ground()),
+                () if (tinted || greyed) && popup.is_some() => seen(theme.overlay_ground()),
                 () => base,
             };
             let fill = match () {
@@ -296,13 +315,13 @@ pub(crate) fn shapes(
             body.line_alpha = if state.current { 255 } else { 0 };
             // the strip that says which, in the cells' first column
             let accent = if state.disabled { theme.dim } else { theme.accent };
-            body.blocks = state.current.then_some(accent);
             push(body);
             let strip = Rect::new(area.x, area.y, 1, area.h);
             let mut strip = filled(strip, Color::DEFAULT);
             (strip.fill, strip.radius, strip.fade) = (accent, 6, look.fade);
             strip.fill_alpha = if state.current { 255 } else { 0 };
             strip.inset = [5, 4, 8, 4];
+            strip.blocks = state.current.then_some(accent);
             push(strip);
         }
         Part::Line(ground, ink) => {
@@ -385,8 +404,13 @@ fn switch(
     ground: Color,
     push: &mut impl FnMut(Shape),
 ) {
+    // a knob at each end
+    if area.w < 2 {
+        return;
+    }
     let look = &theme.shapes;
     let off = behind.lifted(look.lift.control.saturating_add(look.lift.hover));
+    let knob = |track: Color| if track.to_rgb().luma() < 140 { KNOB } else { DARK_KNOB };
     let fill = if on { theme.accent } else { off };
     let fill = if state.hover { fill.lifted(look.lift.hover) } else { fill };
     let mut track = lined(filled(area, fill), look.edge.unwrap_or(theme.border), look.line_width);
@@ -395,7 +419,9 @@ fn switch(
     (track.stands, track.blocks, track.every) = (Some(ground), Some(ground), true);
     push(track);
     for (turned, x) in [(false, area.x), (true, area.right() - 2)] {
-        let mut dot = filled(Rect::new(x, area.y, 2, area.h), KNOB);
+        // by its own end's track, so that it keeps its colour as it fades
+        let color = knob(if turned { theme.accent } else { off });
+        let mut dot = filled(Rect::new(x, area.y, 2, area.h), color);
         dot.fill_alpha = if turned == on { 255 } else { 0 };
         (dot.radius, dot.inset, dot.fade) = (u8::MAX, [6, 3, 6, 3], look.fade);
         push(dot);
