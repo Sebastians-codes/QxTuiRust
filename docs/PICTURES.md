@@ -308,10 +308,13 @@ modifier, and counts what it gives out: 256 MiB a pane (a 4K ring of three is 95
 The danger moves to the program, which takes the window's buffer into *its* driver. So where the
 window is on another card, or doesn't say on which, the program **tries the first ring on a throwaway
 device** (P13; `crates/zemes-card` shows how): the trial lost that device and the real one went on
-working. That took a second; a good buffer passes in 1 to 2 ms, but NVIDIA's driver takes 0.2 to
-0.3 s to make and end the device, and the whole program stands still meanwhile. On the window's own
-card there is nothing to guard against, for the driver made these buffers itself: they are taken in
-at once, and an error there ends in memory all the same.
+working. That took a second; a good buffer passes in 1 to 2 ms, but NVIDIA's driver takes about
+0.08 s to make and end the device when alone on the machine, 0.2 to 0.3 s beside a game, and the
+whole program stands still meanwhile. On the window's own card there is as a rule nothing to guard
+against, for the driver made these buffers itself: they are taken in at once, and an error there
+ends in memory all the same. The exception: two Vulkan drivers can serve one AMD card (radv and
+amdvlk) under the same render node, so window and program may each use another. An error still falls
+back to memory then, but a lost device would not be caught.
 
 What else could come in from outside, and what stops it:
 
