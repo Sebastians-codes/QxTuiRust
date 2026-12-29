@@ -4,19 +4,22 @@ Where the terminal has Zemes, a QxTui app is drawn with rounded boxes, thin bord
 shadows; everywhere else it is the text interface it is today. The app is the same. This is a
 design; nothing of it is built. What is a guess is marked **guess**.
 
-## For the user to decide
+## The look, as the user chose it
 
-1. **On by default where the terminal can?** Recommended: yes, with `allow_shapes(false)` for an
-   app and a setting in hyq to turn it off.
-2. **How strong a look?** Recommended: as in the picture: small radii, one soft shadow under
-   pop-ups, no gradients, the theme's own colours. The gain is modest, because nothing moves off
-   the cell grid: buttons, fields, rows, pills and pop-ups get better, running text does not.
-3. **May a theme set the graphical look (radius, shadow, control ground)?** Recommended: yes, all
-   with defaults derived from the colours it has, so no theme has to change.
+The strong one of the two that were shown: title bars, grips on splits, gradients, raised buttons
+and a glow around what has the focus. It is on by default wherever Zemes runs, with
+`allow_shapes(false)` for an app and a setting in hyq to turn it off, and no widget or drawn element
+of the library keeps the text look. A theme may set the look (`ShapeLook`, §4), with defaults from
+its colours.
 
-Pictures: `demo-both.png` (today above, shapes below, same content), in
-`~/.cache/hyq/scratch/qxtui/worker3/gfx1/`, drawn by a script, not by any of the code. It shows the
-end of the table in §4 (chevrons and pills too), not the first step.
+**A selected row** is as raised as the rest, but its ground is no lighter than the ground behind it:
+tinted towards the accent at that luminance or below, a rim in the accent, the accent strip and a
+drop shadow set it off. So dim text on it (a count, a hint) has at least the contrast it has on the
+selected row of the text look; the text's colours are the cells'. In the demo's theme: dim #686875
+on #1f171b, 3.20 to 1, against 3.19 to 1 on the pop-up's #19191e today.
+
+Pictures: `gui-work.png` and `gui-popups.png` (today, the softer look, the chosen one), in
+`~/.cache/hyq/scratch/qxtui/worker3/gfx2/`, drawn by a script, not by any of the code.
 
 ## 0. The rule: both looks behave the same
 
