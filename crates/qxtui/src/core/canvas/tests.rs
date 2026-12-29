@@ -437,3 +437,33 @@ fn the_half_blocks_of_a_rounded_end_are_stood_for_by_the_part() {
     // a half block of another ink says something of its own
     assert_eq!(b.mark(4, 0), 0);
 }
+
+#[test]
+fn a_switchs_knob_shows_on_its_track_in_every_theme() {
+    let light = Theme {
+        panel_bg: Color::rgb(245, 245, 245),
+        text: Color::rgb(30, 30, 30),
+        accent: Color::rgb(0, 90, 180),
+        ..Theme::very_vague()
+    };
+    let themes = [Theme::very_vague(), Theme::NIGHT, Theme::NIGHT_RGB, Theme::MONO, light];
+    // as far apart as two colours are, by the measure for reading
+    let contrast = |a: Color, b: Color| {
+        let light = |c: Color| {
+            let c = c.to_rgb();
+            let channel = |v: u8| (f32::from(v) / 255.0).powf(2.2);
+            0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b()) + 0.05
+        };
+        light(a).max(light(b)) / light(a).min(light(b))
+    };
+    for (theme, on) in themes.iter().flat_map(|theme| [(theme, false), (theme, true)]) {
+        let part = Part::Mark { sign: Sign::Switch(on), ink: theme.text, ground: Color::DEFAULT };
+        let mut list = Vec::new();
+        let area = Rect::new(0, 0, 5, 1);
+        parts::shapes(part, area, PartState::default(), theme, Color::DEFAULT, |s| list.push(s));
+        let [track, off, turned] = list[..] else { panic!("{list:?}") };
+        let knob = if on { turned } else { off };
+        let found = contrast(knob.fill, track.fill);
+        assert!(found >= 2.0, "{found} on {on}: {knob:?} {track:?}");
+    }
+}

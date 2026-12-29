@@ -17,7 +17,7 @@ use crate::terminal::pictures::tests::far::{Cards, Far, Fault, Manner, Zemes};
 use crate::terminal::pictures::tests::glass::Counts;
 use crate::terminal::{HeadlessHandle, HeadlessTerminal};
 use crate::testing::ScreenCell;
-use crate::widgets::{TreeItem, TreeView};
+use crate::widgets::{Modal, Setting, SettingsSection, SettingsView, TreeItem, TreeView};
 use crate::{Color, Point};
 
 mod steps;
@@ -756,4 +756,74 @@ fn the_row_the_pointer_leaves_stays_in_the_shapes_to_fade_out() {
     assert_eq!(over(&mut play, 1), Some((255, false)));
     assert_eq!(over(&mut play, 0), Some((0, false)));
     assert!(play.ui.screen().shapes().iter().all(|shape| shape.fade == 0));
+}
+
+/// The cell `text` starts at on the screen.
+fn found(play: &Play, text: &str) -> (i32, i32) {
+    let screen = play.ui.screen();
+    let row =
+        |y| (0..SCREEN.w).map(|x| screen.get(x, y).map_or(' ', |c| c.ch())).collect::<String>();
+    (0..SCREEN.h)
+        .find_map(|y| row(y).find(text).map(|at| (row(y)[..at].chars().count() as i32, y)))
+        .unwrap()
+}
+
+/// The pointer at a cell of the screen, the button down or up there.
+fn point(play: &mut Play, x: i32, y: i32, kind: MouseKind, button: i32) {
+    let event =
+        MouseEvent { x, y, button, kind, px: -1, py: -1, shift: false, ctrl: false, alt: false };
+    play.ui.dispatch_mouse(&mut Plain, &event);
+    play.turn().unwrap();
+    // a click keeps the app's clock running
+    if kind == MouseKind::Motion {
+        play.rest().unwrap();
+    }
+}
+
+#[test]
+fn a_hovered_settings_row_keeps_the_hue_of_the_terminals_own_ground() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_shapes();
+    play.ui.root(Container::column());
+    let items = ["One", "Two"].map(|t| Setting::toggle(t, |_: &Plain| true, |_| 0)).into();
+    play.ui.open(SettingsView::new("Settings", vec![SettingsSection::new("All", items)]));
+    play.shares = true;
+    play.rest().unwrap();
+    play.handle.input(b"\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\");
+    play.turn().unwrap();
+    play.rest().unwrap();
+    let (x, two) = found(&play, "Two");
+    let card = |play: &Play| {
+        let shapes = play.ui.screen().shapes();
+        let on = |s: &&Shape| s.kind == Kind::Box && s.area.contains(x, two) && s.fill_alpha > 0;
+        shapes.iter().rfind(on).unwrap().fill
+    };
+    let rest = card(&play);
+    point(&mut play, x, two, MouseKind::Motion, 3);
+    let over = card(&play);
+    assert_ne!(over, rest, "the pointer lights the row");
+    assert!(over.b() - over.r() >= 10 && over.r() == over.g(), "{over:?}");
+}
+
+#[test]
+fn a_dialog_button_looks_pressed_while_it_is_held() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_shapes();
+    play.ui.root(Container::column());
+    play.ui.open(Modal::new("Ask").chip("ok").chip("cancel"));
+    play.shares = true;
+    play.rest().unwrap();
+    let (x, y) = found(&play, "cancel");
+    let button = |play: &Play| {
+        let shapes = play.ui.screen().shapes();
+        let on = |s: &&Shape| s.kind == Kind::Box && s.area.contains(x, y) && s.fill_alpha > 0;
+        shapes.iter().rfind(on).unwrap().fill
+    };
+    point(&mut play, x, y, MouseKind::Motion, 3);
+    let over = button(&play);
+    point(&mut play, x, y, MouseKind::Press, 0);
+    let held = button(&play);
+    assert!(held.luma() < over.luma(), "{held:?} {over:?}");
+    point(&mut play, x, y, MouseKind::Release, 0);
+    assert_eq!(button(&play), over);
 }

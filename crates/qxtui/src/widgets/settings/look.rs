@@ -4,7 +4,7 @@
 
 use std::fmt::Write as _;
 
-use crate::core::canvas::parts::chosen_ground;
+use crate::core::canvas::parts::{HOVER_GREY, LIT_GREY, TRACK_GREY, chosen_ground, grey_on};
 use crate::core::canvas::{Canvas, Part, PartState, Sign};
 use crate::core::theme::ThemeRole;
 use crate::core::{App, View};
@@ -45,8 +45,6 @@ impl Colors {
         let panel = canvas.color(ThemeRole::PanelBg);
         let ground = if panel.is_default() { theme.overlay_ground() } else { panel };
         let accent = canvas.color(ThemeRole::Accent);
-        let dark = ground.to_rgb().luma() < 128;
-        let away = if dark { Color::rgb(255, 255, 255) } else { Color::rgb(0, 0, 0) };
         let bright = accent.to_rgb().luma() >= 128;
         Self {
             ground,
@@ -57,11 +55,11 @@ impl Colors {
             ink: Color::palette(if bright { 232 } else { 231 }),
             border: canvas.color(ThemeRole::Border),
             danger: canvas.color(ThemeRole::Danger),
-            hover: ground.faded(away, 0.06),
+            hover: grey_on(ground, HOVER_GREY),
             chosen: chosen_ground(ground, accent),
             field: theme.overlay_field(),
-            track: ground.faded(away, 0.16),
-            lit: ground.faded(away, 0.30),
+            track: grey_on(ground, TRACK_GREY),
+            lit: grey_on(ground, LIT_GREY),
         }
     }
 }
