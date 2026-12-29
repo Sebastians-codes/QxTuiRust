@@ -18,7 +18,7 @@ use crate::anim::AnimId;
 use crate::core::canvas::Canvas;
 use crate::core::jobs::{self, Cancel};
 use crate::core::theme::{Theme, ThemeRole};
-use crate::core::{App, Cx, Overlay, Sender, View, Widget};
+use crate::core::{App, Cx, Overlay, OverlayKind, Sender, View, Widget};
 use crate::render::{Style, TextStyle, grapheme, text, width};
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
 use crate::text::{fuzzy, syntax};
@@ -1182,7 +1182,7 @@ where
     type Event = FinderEvent;
 
     fn overlay(&self) -> Overlay {
-        Overlay { outside_closes: true, takes_paste: true, ..Overlay::default() }
+        Overlay { kind: OverlayKind::List, takes_paste: true, ..Overlay::default() }
     }
 
     fn overlay_box(&self, cx: &View<'_, A>, screen: Rect) -> Option<Rect> {

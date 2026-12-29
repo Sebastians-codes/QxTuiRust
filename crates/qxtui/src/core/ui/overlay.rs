@@ -8,40 +8,61 @@ use crate::render::split::Split;
 use crate::{Color, Point};
 use std::sync::{Mutex, PoisonError};
 
+/// What a pop-up is, which fixes how the pointer and the keys treat it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OverlayKind {
+    /// A floating window: a press beside it reaches what is under it, one in it brings it to
+    /// the front.
+    #[default]
+    Window,
+    /// Nothing below it takes the pointer while it is open.
+    Modal,
+    /// A menu or a picker: a press beside it closes it and does nothing else.
+    List,
+    /// What an input offers while it is typed in, part of its opener: opened or closed, it
+    /// leaves what the pointer is over as it is.
+    Suggestions,
+    /// Only shows: it stays above the other overlays, takes no keys and changes nothing
+    /// else.
+    Hint,
+}
+
 /// What a widget is while it is open over the screen; it says so through [`Widget::overlay`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Overlay {
+    pub kind: OverlayKind,
     /// Nothing below is painted while it is open: it hides or dims the whole screen.
     pub blocks_base: bool,
     /// What lies below it, beside its box, is faded and stays in sight.
     pub dims: bool,
-    /// A press beside its box closes it and does nothing else.
+    /// A press beside its box closes it and does nothing else, as it does for a
+    /// [`OverlayKind::List`] without being asked.
     pub outside_closes: bool,
     /// It casts a shadow, where the app has shadows on.
     pub shadow: bool,
     /// It grows open and folds shut, where the app has animations on.
     pub animates: bool,
-    /// A press in it brings it in front of the other overlays.
-    pub raises: bool,
     /// Pastes for [`Ui::paste_into_focused`] go to it, though the keyboard is elsewhere.
     pub takes_paste: bool,
-    /// Opened or closed, it leaves what the pointer is over as it is: for a list that is part
-    /// of its opener more than a thing of its own.
-    pub keeps_hover: bool,
 }
 
 impl Default for Overlay {
     fn default() -> Self {
         Self {
+            kind: OverlayKind::Window,
             blocks_base: false,
             dims: false,
             outside_closes: false,
             shadow: true,
             animates: true,
-            raises: true,
             takes_paste: false,
-            keeps_hover: false,
         }
+    }
+}
+
+impl Overlay {
+    pub(super) fn closes_outside(self) -> bool {
+        self.outside_closes || self.kind == OverlayKind::List
     }
 }
 
@@ -271,6 +292,20 @@ impl Overlays {
         self.layers.is_empty()
     }
 
+    /// Where a layer of this kind goes to be in front: below the hints, unless it is one.
+    fn front_of(&self, kind: OverlayKind) -> usize {
+        let hint = |layer: &Layer| layer.what.kind == OverlayKind::Hint;
+        match kind {
+            OverlayKind::Hint => self.layers.len(),
+            _ => self.layers.iter().position(hint).unwrap_or(self.layers.len()),
+        }
+    }
+
+    /// Whether a frame has shown the layer.
+    pub(super) fn seen(&self, layer: usize) -> bool {
+        self.layers[layer].arranged
+    }
+
     pub(super) fn len(&self) -> usize {
         self.layers.len()
     }
@@ -483,14 +518,15 @@ impl<A: App> Ui<A> {
     /// refuse.
     pub(super) fn raise(&mut self, id: WidgetId, pressed: bool) {
         let Some(layer) = self.layer_holding(id) else { return };
-        let top = layer + 1 == self.overlays.len();
+        let kind = self.overlay_of(self.overlays.root(layer)).kind;
+        let top = (layer + 1..self.overlays.front_of(kind)).all(|at| self.opened_from(at, layer));
         // a drag's ghost counts as one more: what is raised past it stays in front, but a
         // press puts it back on top
         let over_drag = (!pressed && self.dragging).then_some(self.drag_serial);
         if top && (over_drag.is_none() || self.overlays.layers[layer].over_drag == over_drag) {
             return;
         }
-        if pressed && !self.overlay_of(self.overlays.root(layer)).raises {
+        if pressed && !matches!(kind, OverlayKind::Window | OverlayKind::Modal) {
             return;
         }
         if pressed {
@@ -498,11 +534,37 @@ impl<A: App> Ui<A> {
                 layer.over_drag = None;
             }
         }
-        let mut raised = self.overlays.layers.remove(layer);
-        raised.over_drag = over_drag.or(raised.over_drag.filter(|_| !pressed));
-        self.overlays.layers.push(raised);
+        // its lists stay over it: one left behind would be open where nobody sees it
+        let lists: Vec<usize> =
+            (layer + 1..self.overlays.len()).filter(|&at| self.opened_from(at, layer)).collect();
+        let mut moved: Vec<Layer> =
+            lists.iter().rev().map(|&at| self.overlays.layers.remove(at)).collect();
+        moved.push(self.overlays.layers.remove(layer));
+        moved.reverse();
+        let over_drag = over_drag.or(moved[0].over_drag.filter(|_| !pressed));
+        for layer in &mut moved {
+            layer.over_drag = over_drag;
+        }
+        let at = self.overlays.front_of(moved[0].what.kind);
+        self.overlays.layers.splice(at..at, moved);
         self.tree_changed = true;
         self.overlays.changed = true;
+    }
+
+    /// Whether the layer `at` is a list opened from `base`, or from such a list.
+    fn opened_from(&self, mut at: usize, base: usize) -> bool {
+        loop {
+            let layer = &self.overlays.layers[at];
+            if !matches!(layer.what.kind, OverlayKind::List | OverlayKind::Suggestions) {
+                return false;
+            }
+            match layer.owner.and_then(|owner| self.layer_holding(owner)) {
+                Some(from) if from == base => return true,
+                // only downwards, so this ends
+                Some(from) if from < at => at = from,
+                _ => return false,
+            }
+        }
     }
 
     /// The layer the widget is in; `None` in the base.
@@ -534,7 +596,16 @@ impl<A: App> Ui<A> {
         let animates = self.overlays.settings.animate && what.animates;
         let buf = self.overlays.blank(size);
         self.overlays.layers_opened += 1;
-        self.overlays.layers.push(Layer {
+        // a suggestion list opens for the field with the keyboard, and lies just over that:
+        // what was opened over the field since stays over its list
+        let at = match what.kind {
+            OverlayKind::Suggestions => {
+                let held = self.focused().and_then(|id| self.layer_holding(id));
+                held.map_or(0, |layer| layer + 1)
+            }
+            kind => self.overlays.front_of(kind),
+        };
+        let layer = Layer {
             serial: self.overlays.layers_opened,
             written: Vec::new(),
             strip: Strip::default(),
@@ -551,11 +622,12 @@ impl<A: App> Ui<A> {
             start: 0,
             end: 0,
             over_drag: self.dragging.then_some(self.drag_serial),
-        });
+        };
+        self.overlays.layers.insert(at, layer);
         self.mount(index);
         self.overlays.changed = true;
-        // a tooltip is about what is hovered: showing one is no reason to forget it
-        if !self.is_tip(index) && !self.overlay_of(index).keeps_hover {
+        // a hint is about what is hovered: showing one is no reason to forget it
+        if !matches!(what.kind, OverlayKind::Suggestions | OverlayKind::Hint) {
             self.reset_hover();
         }
     }
@@ -611,13 +683,23 @@ impl<A: App> Ui<A> {
     /// the keyboard when it opened.
     pub(super) fn drop_layer(&mut self, slot: u32) -> Option<Option<WidgetId>> {
         let at = self.overlays.layer_of(slot)?;
-        let animates = self.overlays.settings.animate && self.overlay_of(slot).animates;
+        // a suggestion list comes and goes with what is typed: folding it shut would leave a
+        // box that offers nothing
+        let animates = self.overlays.settings.animate && {
+            let what = self.overlay_of(slot);
+            what.animates && what.kind != OverlayKind::Suggestions
+        };
         let rects = animates.then(|| self.painted_rects(slot));
         let shadow = rects.as_ref().is_some_and(|rects| self.casts_shadow(slot, rects));
-        let is_tip = self.is_tip(slot);
         let layer = self.overlays.layers.remove(at);
-        let keeps_hover = layer.what.keeps_hover;
+        let kind = layer.what.kind;
         let focus_before = layer.focus_before;
+        // one that would give the keyboard into this hands it where this would have
+        for other in &mut self.overlays.layers {
+            if other.focus_before.is_some_and(|id| self.store.within(id, slot)) {
+                other.focus_before = focus_before;
+            }
+        }
         let from = if layer.opened.is_some() { layer.reveal } else { 1.0 };
         let boxed = layer.boxed.unwrap_or(Rect::new(0, 0, self.size.w, self.size.h));
         let buf = layer.into_buf();
@@ -636,10 +718,14 @@ impl<A: App> Ui<A> {
             self.overlays.keep(buf);
         }
         self.overlays.changed = true;
-        if !is_tip && !keeps_hover {
+        if !matches!(kind, OverlayKind::Suggestions | OverlayKind::Hint) {
             self.reset_hover();
         }
-        Some(focus_before)
+        // the keyboard was never its own: it is for its input, and may have left that
+        match kind {
+            OverlayKind::Suggestions => Some(None),
+            _ => Some(focus_before),
+        }
     }
 
     /// Closes what widgets that are gone had opened, and with `left`, what it and the
@@ -662,6 +748,17 @@ impl<A: App> Ui<A> {
             });
             let Some(root) = orphan else { return };
             self.remove(root);
+        }
+    }
+
+    pub(super) fn close_pointer_menus(&mut self) {
+        loop {
+            let mut open = (0..self.overlays.len()).map(|at| self.store.id(self.overlays.root(at)));
+            let menu = open.find(|&id| {
+                self.get(id.cast::<ContextMenu<A>>()).is_some_and(ContextMenu::at_pointer)
+            });
+            let Some(menu) = menu else { return };
+            self.close(menu);
         }
     }
 

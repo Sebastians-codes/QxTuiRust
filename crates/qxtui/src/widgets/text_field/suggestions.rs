@@ -5,7 +5,7 @@ use std::fmt;
 
 use super::TextField;
 use crate::core::canvas::Canvas;
-use crate::core::{App, Cx, Flags, Overlay, View, Widget, WidgetId};
+use crate::core::{App, Cx, Flags, Overlay, OverlayKind, View, Widget, WidgetId};
 use crate::render::text::ellipsized;
 use crate::render::{Cell, TextStyle, width};
 use crate::terminal::{Key, KeyEvent};
@@ -91,8 +91,8 @@ pub(super) enum Ask {
 /// The most suggestions shown at once.
 const MAX_ROWS: usize = 8;
 
-/// The list under a field. It stays open, and is nothing while the field is unfocused or has
-/// no suggestions; as an overlay it has keys before Tab moves the focus, so Tab completes.
+/// The list under a field, open while the field has the keyboard and something to offer; as an
+/// overlay it has keys before Tab moves the focus, so Tab completes.
 #[derive(Debug)]
 pub(super) struct SuggestionPopup {
     field: WidgetId,
@@ -101,8 +101,12 @@ pub(super) struct SuggestionPopup {
 }
 
 impl SuggestionPopup {
-    pub fn new(field: WidgetId) -> Self {
-        Self { field, top: 0 }
+    pub fn new(field: WidgetId, top: usize) -> Self {
+        Self { field, top }
+    }
+
+    pub fn top(&self) -> usize {
+        self.top
     }
 
     /// The field, while it has a list to show.
@@ -136,7 +140,7 @@ impl<A: App> Widget<A> for SuggestionPopup {
     }
 
     fn overlay(&self) -> Overlay {
-        Overlay { keeps_hover: true, ..Overlay::default() }
+        Overlay { kind: OverlayKind::Suggestions, ..Overlay::default() }
     }
 
     fn overlay_box(&self, cx: &View<'_, A>, screen: Rect) -> Option<Rect> {

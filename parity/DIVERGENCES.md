@@ -103,13 +103,6 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   an overlay no longer, where the C# would hold it as both. Tests: `core/ui/tests/moves.rs`.
   Asked for by the overseer.
 
-- **A list closes with the field that leaves** (`Widgets/TextField.cs`, `SuggestionPopup`). The
-  original keeps one list for as long as the field lives, so a field moved or removed and put
-  back still has it. The port closes it with the field and opens another when the field comes
-  back with something to offer: that one comes in again, lies on top of the other overlays and
-  takes the hover anew. The text field scripts let the list settle before they move such a field
-  (`crates/parity/tests/screen.rs`).
-  Test: `a_field_that_returns_has_its_list_with_it`. Agreed by the overseer.
 - **No press past the screen** (`Widgets/TextField.cs`, `SuggestionPopup.HitTest`). The original
   takes a press on the part of a list that hangs past the screen's edge; the port only answers
   for what is on screen. The scripts keep the pointer on screen where a field suggests
@@ -122,10 +115,11 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   Test: `a_removed_field_takes_its_edit_menu_along_where_the_csharp_one_pastes_into_it`.
   Agreed by the overseer.
 
-- **A spinner nobody sees has no timer** (`Widgets/Spinner.cs`). The original's turns, and wakes
-  the app, for as long as it is in the tree. The port's stops while it is off the screen,
-  collapsed, detached or under an overlay that hides it, and goes on where it stood: once back,
-  it shows another step than the original's. Tests:
+- **A spinner out of sight rests** (`Widgets/Spinner.cs`). The original's turns, and wakes the
+  app, for as long as it is in the tree. The port's stops while it is off the screen, collapsed,
+  detached, or on the page under an overlay that blocks it, and goes on where it stood: once
+  back, it shows another step than the original's. Inside a pop-up that another one covers it
+  keeps its timer. Tests:
   `one_pushed_off_the_screen_has_no_timer_until_it_is_back`,
   `spinners_that_leave_the_screen_and_come_back_stand_where_the_csharp_ones_stand`
   (`crates/parity/tests/spinner.rs`). Agreed by the overseer.
@@ -528,15 +522,15 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   pressed for good. The port clears both. The input scripts leave out only the `attach` of
   such a widget, or of one with such a widget under it, and clear the two when they hide an
   overlay (`parity/oracle/Screens.cs`). Test:
-  `a_widget_taken_out_under_the_pointer_comes_back_neither_hovered_nor_pressed`. Agreed by the
-  overseer.
+  `a_widget_taken_out_under_the_pointer_comes_back_neither_hovered_nor_pressed`,
+  `what_was_under_the_pointer_in_a_hidden_overlay_comes_back_unmarked`. Agreed by the overseer.
 - **The keyboard is told of after the terminal** (`Core/App.cs`, `Reattach`). Taking away a
   shown hint gives the keyboard back to what had it when the hint came up, if nothing has it
   now. The original tells the app at once, before it has entered the terminal again; the port
   hands on what widgets say after the call has returned, so the app hears of it after the
   terminal was entered. The screen is the same. Two seeds of the tough modal scripts show it,
   and nothing else of theirs differs. Test:
-  `a_reattach_that_takes_a_hint_away_gives_the_keyboard_back`. Not yet agreed by the overseer.
+  `a_reattach_that_takes_a_hint_away_gives_the_keyboard_back`. Agreed by the overseer.
 - **Closed before it was drawn** (`Core/ContextMenuPopup.cs`, `MenuRect`, a C# bug). With
   animated overlays, one closed before its first frame folds shut from a box worked out against
   an empty screen: a menu's is one cell in the top left corner, blanked for a frame. The port
@@ -545,8 +539,8 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   Test: `a_popup_closed_before_it_was_drawn_leaves_no_trace`. Agreed by the overseer.
 - **Not there until it is drawn** (`Core/App.cs`, `TopMostAt`, a C# bug). An overlay gets its
   rect in the first frame after it is pushed. A mouse event read before that frame passes it by,
-  so a press reaches whatever lies under a modal that has just opened. The port's overlays have
-  the screen's size from the moment they open, and one shown again after it was hidden is as
+  so a press reaches whatever lies under a modal that has just opened. The port's overlays block
+  from the moment they open (a press then is used up, see below), and one shown again after it was hidden is as
   new. The overlay scripts draw a frame after every input, and before an input or a timer
   reaches an overlay just put up (`crates/parity/tests/screen.rs`). A held drag passes it by
   too: when a beat of its scrolling is due in that first frame, or it is let go before it, the
@@ -557,7 +551,6 @@ Pinned by `half_a_wide_character_takes_its_own_column`,
   fitted.
   Tests: `a_modal_blocks_the_mouse_before_it_is_first_drawn`,
   `a_key_before_the_menu_is_drawn_does_not_scroll_it`,
-  `a_press_beside_a_modal_shown_again_closes_it_before_a_frame_too`,
   `a_held_drag_reaches_nothing_under_a_modal_before_its_first_frame`,
   `a_held_drag_raises_no_older_window_over_one_that_just_opened`. Agreed by the overseer.
 - **Hidden while opening** (`Core/App.cs`, `PushOverlay`, a C# bug). An overlay taken away
@@ -652,12 +645,65 @@ look byte for byte; each difference is pinned by a test in `core/ui/overlay/test
   selection to the node pressed. The scripts lose releases only where one node is selected at
   most. Tests: `a_lost_release_is_no_click`, `a_lost_release_narrows_no_selection`.
 
-- **No box until drawn.** An overlay shown again has no box until a frame draws it, so a press
-  before that is beside it; the C# keeps the box it had. The same holds for a field's list that
-  lies over the field itself: a second click before a frame is the field's, not a pick. The finder
-  scripts draw a frame after `show`, the field scripts after every input where a field suggests.
-  Tests: `a_press_beside_a_menu_shown_again_closes_it_before_a_frame_too`,
-  `a_list_over_its_field_takes_a_second_click_only_once_drawn`. Agreed by the overseer.
+- **A press before a pop-up is on screen is used up** (`Core/App.cs`, `OnMouse`). Nobody can
+  have aimed at what no frame has shown, so a press that reaches such a pop-up, on it or beside
+  one that closes then, chooses and closes nothing, and its release goes with it. The C# goes by
+  what it has: a menu opened by a key takes the pick of a click already on its way. A
+  suggestion list lying over its own field leaves the press to the field, so a double click
+  still selects a word. The stand-in (`parity/oracle/Screens.cs`, `TooEarly`) swallows the same
+  press. Tests: `a_press_before_a_menu_was_on_screen_chooses_and_closes_nothing`,
+  `a_press_before_a_modal_was_on_screen_does_not_close_it`,
+  `a_list_over_its_field_takes_a_second_click_only_once_drawn`,
+  `a_double_click_selects_a_word_under_a_list_not_yet_drawn`. Agreed by the overseer.
+
+- **A right click's menu goes with its widget and with its screen** (`Core/App.cs`,
+  `OpenContextMenu`, a C# bug). It stays open after the widget it is for has left, and keeps the
+  pointer's cell on a screen of another size. The port closes it then; a menu the app or a menu
+  bar opened has an anchor and is placed again, a bar's going along when layout moves the bar
+  (`an_open_menu_follows_a_bar_that_layout_moves`). The stand-in (`parity/oracle/Screens.cs`,
+  `Resize`) closes the same menus. Tests:
+  `a_right_clicks_menu_goes_with_the_widget_it_is_for`,
+  `a_new_size_closes_a_right_clicks_menu_and_keeps_one_the_app_opened`. Agreed by the overseer.
+
+- **The keyboard comes back whatever order pop-ups close in** (`Core/App.cs`, `PopOverlay`, a C#
+  bug). Each overlay gives the keyboard back to who had it when it opened, so one that closes
+  under another takes that note with it, and the keyboard ends up nowhere. The port hands the
+  note on. The stand-in (`parity/oracle/Screens.cs`, `HandOn`) does the same. Test:
+  `the_keyboard_comes_back_whatever_order_pop_ups_close_in`. Agreed by the overseer.
+
+- **A prompt is a modal** (`Widgets/Prompt.cs`, a C# bug). It takes every key, and a press
+  beside it still reaches the screen under it. The port lets none past. Under it, as under any
+  modal, a press closes nothing. The stand-in (`parity/oracle/Screens.cs`, `Shielded`) swallows
+  the same events. Test: `a_press_beside_a_prompt_reaches_nothing`. Agreed by the overseer.
+- **A suggestion list is open only while there is one to see** (`Widgets/TextField.cs`,
+  `SuggestionPopup`, a C# bug). The original pushes one list and never takes it down: hidden, it
+  stays on top of what is opened later, and a field moved or removed still has it. The port
+  closes it when there is nothing to show, the keyboard leaves or the field does, and opens
+  another that lies just over its field, never over a menu or window above that. A window
+  raised by a press or by call takes the lists and menus opened from it along (the oracle moves the
+  original's the same way, so that the parity scripts can raise windows). It opens
+  scrolled where it was. It goes at once, also where overlays fold shut: what folds is what was
+  on screen, and a list with nothing left to offer would fold an empty box. Opening and closing
+  it are layout passes of the port's own, and a field of more lines shows a text put in by call
+  at the next pass, so the text field scripts put no such field beside a suggesting one
+  (`crates/parity/tests/screen.rs`, `one_row_fields`).
+  Tests: `a_list_is_open_only_while_it_has_something_to_show`,
+  `a_list_goes_at_once_with_its_field_where_overlays_fold_shut`,
+  `a_list_closes_when_the_keyboard_leaves_and_opens_when_it_is_back`,
+  `a_press_in_a_window_leaves_its_own_list_over_it`,
+  `a_window_brought_to_the_front_takes_its_list_and_menu_along`,
+  `a_list_that_comes_with_the_keyboard_lies_under_what_was_opened_over_its_field`,
+  `a_field_that_returns_has_its_list_with_it`, `a_list_opens_again_scrolled_as_it_was_left`.
+  Agreed by the overseer.
+- **Only windows are raised** (`Core/App.cs`, `RaiseOnInteract`, a C# bug). A press on a menu,
+  picker or finder brings it over what was opened after it, such as its own submenu. The port
+  raises windows and modals only; the scripts tell the original's lists the same
+  (`RaisesOnInteract`). Test: `a_press_on_a_menu_does_not_raise_it_over_what_was_opened_after_it`.
+  Agreed by the overseer.
+- **A hint stays in front and changes nothing** (`Core/App.cs`, `PushOverlay`, a C# bug). What
+  opens after a tooltip lies over it. The port's hint is always in front, takes no key and no
+  press, and leaves the hover alone. Test:
+  `a_hint_stays_in_front_of_what_is_opened_and_raised_after_it`. Agreed by the overseer.
 
 - **A panel folded before it was laid out opens again** (`Widgets/Panel.cs`, `ApplyCollapse`, a
   C# bug). With no size in its style there is none to remember, and opening leaves the rail's

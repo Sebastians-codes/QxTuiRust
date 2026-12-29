@@ -3,13 +3,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use super::{TextEvent, TextField};
-use crate::Color;
 use crate::anim::Clock;
 use crate::core::theme::ThemeRole;
-use crate::core::{App, Id, Styled, Ui, View, Widget};
+use crate::core::{App, ContextMenu, Id, MenuItem, OverlaySettings, Styled, Ui, View, Widget};
 use crate::terminal::keys::{Key, KeyEvent};
 use crate::terminal::{MouseEvent, MouseKind};
-use crate::widgets::{Canvas, Container, Suggestion};
+use crate::widgets::{Backdrop, Canvas, Container, Modal, Suggestion};
+use crate::{Color, Point};
 
 #[derive(Default)]
 struct Mine {
@@ -627,6 +627,59 @@ fn a_list_over_its_field_takes_a_second_click_only_once_drawn() {
 }
 
 #[test]
+fn a_double_click_selects_a_word_under_a_list_not_yet_drawn() {
+    let offer = |_: &Mine, _: &str| vec![Suggestion::from("ab")];
+    let mut field = TextField::new().suggest(offer);
+    field.set_text("one two");
+    let mut desk = Desk::new(field, 20, 2);
+    for kind in [MouseKind::Press, MouseKind::Release, MouseKind::Press, MouseKind::Release] {
+        desk.undrawn(kind, 0, 7, 1);
+    }
+    assert_eq!(desk.view().selected_text(), Some("two"));
+}
+
+#[test]
+fn a_list_opens_again_scrolled_as_it_was_left() {
+    let offer = |_: &Mine, _: &str| (0..12).map(|i| Suggestion::from(format!("s{i}"))).collect();
+    let mut desk = Desk::in_a_column(TextField::new().suggest(offer));
+    let parent = desk.ui.parent(desk.field).unwrap();
+    let other = desk.ui.add(parent, TextField::new().height(1));
+    desk.types("s");
+    for (key, times) in [(Key::Down, 9), (Key::Up, 3)] {
+        for _ in 0..times {
+            desk.key(KeyEvent::of(key));
+        }
+    }
+    let listed = |desk: &Desk| (0..10).map(|y| desk.row(y)).collect::<Vec<_>>();
+    let before = listed(&desk);
+    assert!(before.iter().any(|row| row.contains("s2")), "{before:?}");
+
+    desk.ui.focus(other);
+    desk.frame();
+    desk.ui.focus(desk.field);
+    desk.frame();
+
+    assert_eq!(listed(&desk), before);
+}
+
+#[test]
+fn a_list_goes_at_once_with_its_field_where_overlays_fold_shut() {
+    let offer = |_: &Mine, _: &str| vec![Suggestion::from("apple")];
+    let mut desk = Desk::in_a_column(TextField::new().suggest(offer));
+    desk.ui.set_overlay_settings(OverlaySettings { animate: true, ..desk.ui.overlay_settings() });
+    desk.types("a");
+    desk.ui.clock_mut().advance(Duration::from_secs(1));
+    desk.frame();
+    assert!(desk.row(1).contains("apple"));
+
+    desk.ui.remove(desk.field);
+    desk.frame();
+
+    assert!((0..10).all(|y| desk.row(y).trim().is_empty()));
+    assert!(!desk.ui.animating());
+}
+
+#[test]
 fn a_field_moved_about_between_two_frames_has_one_list_or_none() {
     let offer = |_: &Mine, _: &str| vec![Suggestion::from("apple")];
     let mut desk = Desk::in_a_column(TextField::new().suggest(offer));
@@ -680,10 +733,126 @@ fn only_a_field_s_first_list_takes_the_hover() {
     desk.ui.detach(desk.field);
     desk.ui.attach(root, desk.field);
     desk.frame();
+    desk.ui.focus(desk.field);
+    desk.frame();
     // the list is back with the field
     assert_eq!(desk.ui.overlay_count(), 1);
-    desk.ui.focus(desk.field);
     desk.types("p");
     // the field came back below the button, which has its row
     assert_eq!(desk.ui.screen().get(1, 1).unwrap().bg, lit);
+}
+
+#[test]
+fn a_list_is_open_only_while_it_has_something_to_show() {
+    let offer = |_: &Mine, text: &str| match text {
+        "a" => vec![Suggestion::from("apple")],
+        _ => Vec::new(),
+    };
+    let mut desk = Desk::in_a_column(TextField::new().suggest(offer));
+    desk.types("a");
+    assert_eq!(desk.ui.overlay_count(), 1);
+    desk.types("b");
+    assert_eq!(desk.ui.overlay_count(), 0);
+    desk.ui.blur();
+    desk.frame();
+    assert_eq!(desk.ui.focused(), None);
+}
+
+#[test]
+fn a_list_closes_when_the_keyboard_leaves_and_opens_when_it_is_back() {
+    let offer = |_: &Mine, _: &str| vec![Suggestion::from("apple")];
+    let mut desk = Desk::in_a_column(TextField::new().suggest(offer));
+    desk.types("a");
+    desk.ui.blur();
+    desk.frame();
+    assert_eq!((desk.ui.overlay_count(), desk.ui.focused()), (0, None));
+    desk.ui.focus(desk.field);
+    desk.frame();
+    assert_eq!(desk.ui.overlay_count(), 1);
+}
+
+#[test]
+fn a_list_that_comes_with_the_keyboard_lies_under_what_was_opened_over_its_field() {
+    let offer = |_: &Mine, _: &str| vec![Suggestion::from("apple")];
+    let mut desk = Desk::in_a_column(TextField::new().suggest(offer));
+    desk.types("a");
+    desk.ui.blur();
+    desk.frame();
+    let items = vec![MenuItem::new("copy", TextEvent::Changed(String::new()))];
+    desk.ui.open(ContextMenu::new(items, Point::new(0, 0)));
+    desk.frame();
+    let menu = [desk.row(1), desk.row(2), desk.row(3)];
+    // the app moves the keyboard back under the open menu
+    desk.ui.focus(desk.field);
+    desk.frame();
+    assert_eq!(desk.ui.overlay_count(), 2);
+    assert_eq!([desk.row(1), desk.row(2), desk.row(3)], menu);
+}
+
+impl Desk {
+    /// A field with one thing to offer, typed into, in a window over an empty screen.
+    fn in_a_window(backdrop: Backdrop) -> (Self, Id<Modal<Mine>>) {
+        let mut ui: Ui<Mine> = Ui::new(40, 12);
+        ui.set_clock(Clock::Virtual(Duration::ZERO));
+        ui.root(Container::column());
+        let mut window = Modal::new("window").backdrop(backdrop).line("above");
+        window.body_rows = 1;
+        window.force_height = Some(9);
+        window.offset.y = -1;
+        let window = ui.open(window);
+        let offer = |_: &Mine, _: &str| vec![Suggestion::from("apple")];
+        let field = ui.add(window, TextField::new().suggest(offer));
+        ui.on(field, Some);
+        ui.focus(field);
+        let mut desk = Self { app: Mine::default(), ui, field };
+        desk.frame();
+        desk.types("a");
+        (desk, window)
+    }
+
+    /// Where `text` is first on the screen.
+    fn find(&self, text: &str) -> Option<(i32, i32)> {
+        (0..self.ui.screen().height()).find_map(|y| {
+            let row = self.row(y);
+            row.find(text).map(|at| (row[..at].chars().count() as i32, y))
+        })
+    }
+}
+
+#[test]
+fn a_press_in_a_window_leaves_its_own_list_over_it() {
+    for backdrop in [Backdrop::None, Backdrop::Dim] {
+        for on_the_field in [true, false] {
+            let (mut desk, _) = Desk::in_a_window(backdrop);
+            let shown = desk.find("apple").unwrap();
+            let (x, y) = if on_the_field {
+                let field = desk.ui.rect(desk.field);
+                (field.x + 3, field.y)
+            } else {
+                desk.find("window").unwrap()
+            };
+
+            desk.click(0, x, y);
+
+            assert_eq!(desk.find("apple"), Some(shown), "{backdrop:?} {on_the_field}");
+            desk.key(KeyEvent::of(Key::Down));
+            desk.key(KeyEvent::of(Key::Enter));
+            assert_eq!(desk.submitted(), ["apple"]);
+        }
+    }
+}
+
+#[test]
+fn a_window_brought_to_the_front_takes_its_list_and_menu_along() {
+    let (mut desk, window) = Desk::in_a_window(Backdrop::None);
+    desk.ui.bring_to_front(window);
+    desk.frame();
+    assert!(desk.find("apple").is_some());
+
+    let field = desk.ui.rect(desk.field);
+    desk.click(2, field.x, field.y);
+    let menu = desk.find("select all").unwrap();
+    desk.ui.bring_to_front(window);
+    desk.frame();
+    assert_eq!(desk.find("select all"), Some(menu));
 }

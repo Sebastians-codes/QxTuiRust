@@ -3,7 +3,7 @@
 use crate::Rect;
 use crate::core::WidgetId;
 use crate::core::canvas::Canvas;
-use crate::core::{App, Cx, Id, Overlay, View, Widget};
+use crate::core::{App, Cx, Id, Overlay, OverlayKind, View, Widget};
 use crate::terminal::{Key, KeyEvent};
 use crate::widgets::{TextEvent, TextField, card, extent};
 
@@ -77,7 +77,7 @@ impl<A: App> Widget<A> for Prompt {
     type Event = PromptEvent;
 
     fn overlay(&self) -> Overlay {
-        Overlay::default()
+        Overlay { kind: OverlayKind::Modal, ..Overlay::default() }
     }
 
     fn overlay_box(&self, cx: &View<'_, A>, screen: Rect) -> Option<Rect> {
