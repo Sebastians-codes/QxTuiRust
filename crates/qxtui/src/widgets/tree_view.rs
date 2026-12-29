@@ -73,6 +73,8 @@ pub struct TreeView<K> {
     grab: Option<Grab>,
     /// The row the last paint lit under the pointer.
     lit: Option<i32>,
+    /// The row the light was on before.
+    left: Option<i32>,
     /// The first row the last paint showed.
     painted_offset: i32,
     /// The last row's detail, kept for its room.
@@ -113,6 +115,7 @@ impl<K: Clone + Eq + Hash + 'static> TreeView<K> {
             collapse_to: None,
             grab: None,
             lit: None,
+            left: None,
             painted_offset: 0,
             detail_text: String::new(),
             show_scrollbar: true,
@@ -678,6 +681,7 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
         let total = i32::try_from(self.model.rows().len()).unwrap_or(i32::MAX);
         let content = (width - i32::from(self.show_scrollbar)).max(1);
         self.offset = self.offset.clamp(0, self.last_offset(height));
+        let scrolled = self.offset != self.painted_offset;
         canvas.scroll_hint(self.offset - self.painted_offset);
         self.painted_offset = self.offset;
         if total == 0
@@ -700,10 +704,17 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
         };
 
         // the row under the pointer, softly lit
-        self.lit = cx
+        let lit_now = cx
             .pointer()
             .filter(|_| cx.hovered())
             .and_then(|pointer| self.lit_by(cx.rect(), pointer));
+        // the row the light left stays in the list, so that a graphical look can fade it out
+        if scrolled {
+            self.left = None;
+        } else if lit_now != self.lit {
+            self.left = self.lit;
+        }
+        self.lit = lit_now;
         let shown = usize::try_from(height).unwrap_or(0);
         for (y, &index) in (0..).zip(self.model.rows().iter().skip(first).take(shown)) {
             let node = self.model.node(index);
@@ -735,7 +746,7 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             let hover = self.lit == Some(y);
             // what the cells will have, the pointer's light included
             let ground = if hover { lit(theme, row_bg) } else { row_bg };
-            if current || hover || !row_bg.is_default() {
+            if current || hover || self.left == Some(y) || !row_bg.is_default() {
                 let state = PartState { hover, current: bar, focus: focused, ..Default::default() };
                 canvas.part(Part::Row(ground), Rect::new(0, y, content, 1), state);
             }

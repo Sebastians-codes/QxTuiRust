@@ -12,10 +12,12 @@ use super::*;
 use crate::anim::Clock;
 use crate::core::{ContextMenu, MenuItem};
 use crate::render::{Caret, CaretShape, GROUND, Kind, Style, TextStyle};
+use crate::terminal::MouseKind;
 use crate::terminal::pictures::tests::far::{Cards, Far, Fault, Manner, Zemes};
 use crate::terminal::pictures::tests::glass::Counts;
 use crate::terminal::{HeadlessHandle, HeadlessTerminal};
 use crate::testing::ScreenCell;
+use crate::widgets::{TreeItem, TreeView};
 use crate::{Color, Point};
 
 mod steps;
@@ -712,4 +714,38 @@ fn what_is_pressed_and_filled_with_one_ground_is_drawn_as_a_control() {
     let body = screen.shapes().iter().find(|s| s.stands == Some(Color::rgb(60, 60, 70)));
     assert_eq!(body.map(|s| (s.kind, s.area.h)), Some((Kind::Box, 1)), "{:?}", screen.shapes());
     assert_eq!((screen.mark(0, 0), screen.mark(2, 0)), (GROUND, GROUND));
+}
+
+#[test]
+fn the_row_the_pointer_leaves_stays_in_the_shapes_to_fade_out() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_shapes();
+    let root = play.ui.root(Container::column());
+    let tree = TreeItem::new("r", "r").child(TreeItem::new("a", "a"));
+    let tree = play.ui.add(root, TreeView::new(tree.child(TreeItem::new("b", "b"))).without_root());
+    play.ui.style_mut(tree).unwrap().height = Some(4);
+    play.shares = true;
+    play.rest().unwrap();
+    let mut over = |y| {
+        let event = MouseEvent {
+            x: 2,
+            y,
+            button: 3,
+            kind: MouseKind::Motion,
+            px: -1,
+            py: -1,
+            shift: false,
+            ctrl: false,
+            alt: false,
+        };
+        play.ui.dispatch_mouse(&mut Plain, &event);
+        play.turn().unwrap();
+        play.rest().unwrap();
+        // the tree's second row: its alpha and fade, if it is there
+        let row = play.ui.screen().shapes().iter().find(|s| (s.area.y, s.kind) == (1, Kind::Box));
+        row.map(|s| (s.fill_alpha, s.fade > 0))
+    };
+    assert_eq!(over(1), Some((255, true)));
+    assert_eq!(over(0), Some((0, true)));
+    assert_eq!(over(3), None, "only the row left last stays");
 }
