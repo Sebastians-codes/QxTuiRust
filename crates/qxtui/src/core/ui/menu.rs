@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::core::canvas::Canvas;
+use crate::core::canvas::{Part, PartState};
 use crate::core::widget::{Cx, View, Widget};
 use crate::render::frame::BoxStyle;
 use crate::render::key_hints::{self, HintColors};
@@ -407,7 +408,9 @@ impl<A: App> Widget<A> for ContextMenu<A> {
         let shown = self.items.iter().enumerate().skip(self.scroll).take(rows);
         for (row, (i, item)) in shown.enumerate() {
             let y = b.y + 1 + row as i32;
+            let across = Rect::new(b.x + 1, y, b.w - 2, 1);
             if item.separator {
+                canvas.part(Part::Line(panel), across, PartState::default());
                 let rule = TextStyle { fg: border, bg: panel, bold: false };
                 canvas.text(b.x, y, "├", rule);
                 for x in b.x + 1..b.right() - 1 {
@@ -422,6 +425,10 @@ impl<A: App> Widget<A> for ContextMenu<A> {
             let colors = cx.theme().row_colors(current, if item.enabled { text } else { faint });
             // the whole row is the fill, not just its label and its hint
             let fill = current && !colors.bar;
+            if current {
+                let state = PartState { current, focus: true, ..PartState::default() };
+                canvas.part(Part::Row(colors.bg), across, state);
+            }
             if fill {
                 for x in b.x + 1..b.right() - 1 {
                     if let Some(cell) = canvas.cell(x, y) {

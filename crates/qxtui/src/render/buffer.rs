@@ -396,13 +396,17 @@ impl CellBuffer {
             let at = y * self.width as usize + x as usize;
             // the half blocks of a soft cell shadow are what the shape stands for
             let block = matches!(self.cells[at].ch(), '▀' | '▌' | '▘');
-            self.put_mark(y, at, if block { GROUND | CHARACTER } else { GROUND });
+            let kept = lines::mark(&self.lines.marks, &self.cells[at], at) & CHARACTER;
+            self.put_mark(y, at, if block { GROUND | CHARACTER } else { GROUND | kept });
         }
     }
 
     fn mark_row_of(&mut self, shape: &Shape, y: usize) {
-        if shape.kind == Kind::Shadow {
-            return self.mark_shadowed(shape, y);
+        match shape.kind {
+            // a glow has a colour of its own and lies under the cells; a drop shadow has none
+            Kind::Shadow if shape.fill.is_default() => return self.mark_shadowed(shape, y),
+            Kind::Shadow => return,
+            _ => {}
         }
         let Some(stands) = shape.stands else { return };
         let area = shape.area;
@@ -426,6 +430,8 @@ impl CellBuffer {
             };
             let drawn = outline && matches!(cell.ch(), '\u{2500}'..='\u{257F}');
             let marks = match () {
+                // a stroke takes the character's place, on the ground it was laid for
+                () if shape.kind == Kind::Stroke && cell.bg == stands => GROUND | CHARACTER,
                 () if drawn => GROUND | CHARACTER,
                 () if cell.bg == stands => GROUND,
                 () => 0,

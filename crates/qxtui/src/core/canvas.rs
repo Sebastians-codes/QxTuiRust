@@ -7,6 +7,9 @@ use crate::render::key_hints::{self, HintColors};
 use crate::render::{Cell, CellBuffer, Kind, Shape, Style, TextStyle, text, width, wrap};
 use crate::{Color, Rect, Size};
 
+pub(crate) mod parts;
+pub use parts::{Part, PartState, Sign};
+
 /// (0, 0) is the widget's top left cell wherever it stands on screen, and nothing drawn here
 /// lands outside the widget. The cell buffer's own clip applies too.
 pub struct Canvas<'a> {
@@ -56,20 +59,56 @@ impl<'a> Canvas<'a> {
 
     /// Lays a shape under the widget's cells, its area in the widget's cells. To be called
     /// before those cells are painted: what lies behind them is read now.
-    pub fn shape(&mut self, mut shape: Shape) {
-        if self.shapes.is_none() {
-            return;
+    pub fn shape(&mut self, shape: Shape) {
+        if let Some(at) = self.lay_under(shape.area) {
+            self.push_shape(Shape { area: at, ..shape }, self.visible());
         }
-        let at = shape.area;
-        shape.area = Rect::new(self.screen_x(at.x), self.screen_y(at.y), at.w, at.h);
+    }
+
+    /// Draws `part` of the graphical look at `area`, in the widget's cells: where there is no
+    /// such look, nothing. As [`Canvas::shape`], to be called before the cells are painted.
+    pub fn part(&mut self, part: Part, area: Rect, state: PartState) {
+        let Some(at) = self.lay_under(area) else { return };
+        let visible = self.visible();
+        let theme = self.theme;
+        // a sign keeps the ground it is on, which the widget may only be about to paint
+        if let Part::Mark { ground, .. } = part
+            && !ground.is_default()
+            && let Some(Laying { list, .. }) = &mut self.shapes
+            && let under = at.intersect(visible)
+            && !list.iter().any(|s| s.area.contains(under.x, under.y) && s.stands == Some(ground))
+        {
+            let kind = Kind::Ground;
+            list.push(Shape { kind, area: under, fill: ground, ..Shape::default() });
+        }
+        parts::shapes(part, at, state, theme, |shape| self.push_shape(shape, visible));
+    }
+
+    /// The part of the screen the widget may write.
+    fn visible(&self) -> Rect {
         let own = Rect::new(self.rect.x, self.rect.y, self.rect.w, self.rect.h);
         let screen = Rect::new(0, 0, self.buf.width(), self.buf.height());
-        let Some(shape) = shape.clipped(own.intersect(self.clip).intersect(screen)) else {
-            return;
-        };
-        let Some(Laying { list, before }) = &mut self.shapes else { return };
-        lay_grounds(self.buf, list, *before, 0, shape.area);
-        list.push(shape);
+        own.intersect(self.clip).intersect(screen)
+    }
+
+    /// Before a shape is laid at `area`: the grounds it will lie on. Answers the area on the
+    /// screen, where shapes are drawn and some of it shows.
+    fn lay_under(&mut self, area: Rect) -> Option<Rect> {
+        let visible = self.visible();
+        let at = Rect::new(self.screen_x(area.x), self.screen_y(area.y), area.w, area.h);
+        let Laying { list, before } = self.shapes.as_mut()?;
+        let under = at.intersect(visible);
+        if under.is_empty() {
+            return None;
+        }
+        lay_grounds(self.buf, list, *before, 0, under);
+        Some(at)
+    }
+
+    fn push_shape(&mut self, shape: Shape, visible: Rect) {
+        if let Some(Laying { list, .. }) = &mut self.shapes {
+            list.extend(shape.clipped(visible));
+        }
     }
 
     pub(super) fn with_pictures(mut self, brush: Option<Brush<'a>>) -> Self {
@@ -224,6 +263,15 @@ impl<'a> Canvas<'a> {
             && x.saturating_add(w) <= self.rect.w
             && y.saturating_add(h) <= self.rect.h;
         if inside {
+            if self.shapes.is_some() {
+                let line = border.unwrap_or(self.theme.border);
+                let focus = line == self.theme.accent;
+                let state = PartState { focus, ..PartState::default() };
+                self.part(Part::Surface(line), area, state);
+                if title.is_some() && area.h > 2 {
+                    self.part(Part::TitleBar, area, state);
+                }
+            }
             self.frame_clipped(area, style, border, title, title_fg);
         }
     }
@@ -287,18 +335,11 @@ impl<'a> Canvas<'a> {
     /// Softly lights the cells of `area`: a backdrop on the plain ones, and those with a colour
     /// of their own a step toward the text's, so that the colour shows through.
     pub fn hover_band(&mut self, area: Rect) {
-        const LIFT: f32 = 0.1;
-        let bg = self.color(ThemeRole::Faint);
-        let text = self.color(ThemeRole::Text);
-        let toward = if text.is_rgb() { text } else { Color::rgb(255, 255, 255) };
         for y in area.y.max(0)..area.bottom().min(self.rect.h) {
             for x in area.x.max(0)..area.right().min(self.rect.w) {
+                let theme = self.theme;
                 if let Some(cell) = self.cell(x, y) {
-                    if cell.bg.is_default() {
-                        cell.bg = bg;
-                    } else if cell.bg.is_rgb() {
-                        cell.bg = cell.bg.mix(toward, LIFT);
-                    }
+                    cell.bg = lit(theme, cell.bg);
                 }
             }
         }
@@ -329,6 +370,20 @@ impl<'a> Canvas<'a> {
 
     fn screen_y(&self, y: i32) -> i32 {
         self.rect.y.saturating_add(y)
+    }
+}
+
+/// What [`Canvas::hover_band`] makes of a cell's ground.
+pub(crate) fn lit(theme: &Theme, ground: Color) -> Color {
+    const LIFT: f32 = 0.1;
+    let text = theme.get(ThemeRole::Text);
+    let toward = if text.is_rgb() { text } else { Color::rgb(255, 255, 255) };
+    if ground.is_default() {
+        theme.get(ThemeRole::Faint)
+    } else if ground.is_rgb() {
+        ground.mix(toward, LIFT)
+    } else {
+        ground
     }
 }
 

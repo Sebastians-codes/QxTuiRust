@@ -2,6 +2,7 @@
 
 mod suggestions;
 
+use crate::core::canvas::{Part, PartState};
 pub use suggestions::Suggestion;
 use suggestions::{Ask, Suggest, SuggestionPopup};
 
@@ -546,6 +547,8 @@ impl<A: App> Widget<A> for TextField {
         let width = inner(canvas.width());
         let height = canvas.height().max(1);
         let bg = canvas.color(ThemeRole::Field);
+        let state = PartState { focus: focused, hover: cx.hovered(), ..Default::default() };
+        canvas.part(Part::Field(bg), canvas.bounds(), state);
         canvas.fill(bg);
         let mut canvas = canvas.clipped(Rect::new(1, 0, width, height));
         if self.edit.text().is_empty()

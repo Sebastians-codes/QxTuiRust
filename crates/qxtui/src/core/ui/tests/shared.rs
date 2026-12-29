@@ -662,9 +662,12 @@ fn a_pop_up_lies_on_a_shadow_and_a_box_over_the_page_and_leaves_with_them() {
     play.rest().unwrap();
     let screen = play.ui.overlays.shown().expect("composed");
     let kinds: Vec<Kind> = screen.shapes().iter().map(|shape| shape.kind).collect();
-    // the button under it, and the menu with its shadow, though the cells have none
-    assert_eq!(kinds, [Kind::Box, Kind::Shadow, Kind::Box], "{:?}", screen.shapes());
-    let [_, shadow, boxed] = screen.shapes() else { unreachable!() };
+    // the button under it, the menu with its shadow, though the cells have none, and the
+    // menu's current row: raised, with its strip
+    let menu_shapes = [Kind::Shadow, Kind::Box, Kind::Shadow, Kind::Box, Kind::Box];
+    assert_eq!(kinds[0], Kind::Box, "{:?}", screen.shapes());
+    assert_eq!(kinds[1..], menu_shapes, "{:?}", screen.shapes());
+    let [_, shadow, boxed, ..] = screen.shapes() else { unreachable!() };
     assert_eq!((shadow.area, boxed.radius), (boxed.area, play.ui.theme().shapes.popup_radius));
     // the cells beside the box let the shadow show
     let (right, under) = (boxed.area.right(), boxed.area.bottom());

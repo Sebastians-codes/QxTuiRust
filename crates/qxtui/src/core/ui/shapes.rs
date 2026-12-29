@@ -2,8 +2,8 @@
 //! paint, and a frame gathers them in paint order under its cells.
 
 use super::{App, MOUNTED, Ui};
-use crate::core::canvas::lay_grounds;
-use crate::core::theme::ShapeLook;
+use crate::core::canvas::{Part, PartState, lay_grounds, parts};
+use crate::core::theme::Theme;
 use crate::render::{CellBuffer, Kind, Shape};
 use crate::{Color, Rect};
 
@@ -71,29 +71,27 @@ impl Gathered {
     /// The surface of what is to be laid over `cells` at `area`: the grounds it and its shadow
     /// cover, the shadow and the box.
     pub fn surface(&mut self, cells: &CellBuffer, surface: Surface<'_>) {
-        let Surface { area, shadow, ground, look, key } = surface;
+        let Surface { area, shadow, ground, theme, key } = surface;
         let screen = Rect::new(0, 0, cells.width(), cells.height());
         let whole = area.w >= screen.w && area.h >= screen.h;
-        let shadow = shadow && !whole && look.shadow_strength > 0;
+        let shadow = shadow && !whole && theme.shapes.shadow_strength > 0;
         // two columns to the side and one row down: the cell shadow's reach
         let reach = Rect::new(area.x, area.y, area.w + 2 * i32::from(shadow), area.h);
         let reach = Rect::new(reach.x, reach.y, reach.w, reach.h + i32::from(shadow));
         let from = self.over.len();
         lay_grounds(cells, &mut self.over, None, from, reach.intersect(screen));
-        let radius = if whole { 0 } else { look.popup_radius };
-        let key = key | 0x8000;
-        let (blur, strength) = (look.shadow_blur, look.shadow_strength);
-        let kind = Kind::Shadow;
-        let cast = Shape { kind, area, radius, blur, strength, key, ..Shape::default() };
-        if shadow && let Some(cast) = cast.clipped(screen) {
-            self.over.push(cast);
-        }
-        let (fill, fill_to) = look.shades(ground);
-        let boxed = Shape { area, radius, fill, fill_to, fill_alpha: 255, key, ..Shape::default() };
-        if let Some(mut boxed) = boxed.clipped(screen) {
-            boxed.stands = Some(ground);
-            self.over.push(boxed);
-        }
+        let part = Part::Popup(ground);
+        parts::shapes(part, area, PartState::default(), theme, |mut shape| {
+            if shape.kind == Kind::Shadow && !shadow {
+                return;
+            }
+            // one over the whole screen has no corners and no edge to show
+            if whole {
+                (shape.radius, shape.line_width) = (0, 0);
+            }
+            shape.key = key | 0x8000;
+            self.over.extend(shape.clipped(screen));
+        });
     }
 
     /// The shapes of an overlay's widgets, over its surface.
@@ -114,12 +112,36 @@ impl Gathered {
     }
 }
 
+/// What a widget that can be pressed and filled its rect with one ground of its own is drawn as,
+/// where it named no part itself. `grounds` is how many of `list` were laid for it to lie on.
+pub(super) fn control(
+    cells: &CellBuffer,
+    list: &mut Vec<Shape>,
+    grounds: usize,
+    area: Rect,
+    state: PartState,
+    theme: &Theme,
+) {
+    let ground_at = |x, y| cells.get(x, y).map_or(Color::DEFAULT, |cell| cell.bg);
+    let own = ground_at(area.x, area.y);
+    let filled = !own.is_default()
+        && (area.y..area.bottom()).all(|y| (area.x..area.right()).all(|x| ground_at(x, y) == own));
+    // one that laid more has said itself what it is
+    if list.len() == grounds && filled {
+        parts::shapes(Part::Control(own), area, state, theme, |shape| {
+            list.extend(shape.clipped(area));
+        });
+    } else if list.len() == grounds {
+        list.clear();
+    }
+}
+
 /// What [`Gathered::surface`] lays.
 pub(super) struct Surface<'a> {
     pub area: Rect,
     pub shadow: bool,
     pub ground: Color,
-    pub look: &'a ShapeLook,
+    pub theme: &'a Theme,
     pub key: u16,
 }
 

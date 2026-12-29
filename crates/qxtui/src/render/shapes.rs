@@ -21,6 +21,8 @@ pub enum Kind {
     Line,
     /// A flat rectangle: what lies behind the shapes over it.
     Ground,
+    /// A straight stroke with round ends from one point to another, for marks like a tick.
+    Stroke,
 }
 
 /// Which sides of a shape were cut off by its widget's edge: no corner and no line is drawn
@@ -66,6 +68,9 @@ pub struct Shape {
     pub inset: [u8; 4],
     pub radius: u8,
     pub line_width: u8,
+    /// A stroke's two ends, x and y of each in sixteenths of a cell from the area's first
+    /// corner; outside the area where that was cut.
+    pub ends: [i16; 4],
     pub fill: Color,
     pub fill_alpha: u8,
     /// With this, the fill goes from `fill` at the top to it at the bottom.
@@ -100,6 +105,7 @@ impl Default for Shape {
             inset: [0; 4],
             radius: 0,
             line_width: 0,
+            ends: [0; 4],
             fill: Color::DEFAULT,
             fill_alpha: 255,
             fill_to: None,
@@ -143,6 +149,12 @@ impl Shape {
             let open = columns.saturating_sub(gone.saturating_sub(first));
             self.gap = (first.saturating_sub(gone), open);
         }
+        // the ends stay where they are on the screen
+        let gone = [area.x - whole.x, area.y - whole.y].map(|cells| cells.saturating_mul(16));
+        for (end, gone) in self.ends.iter_mut().zip(gone.iter().cycle()) {
+            *end = i32::from(*end).saturating_sub(*gone).clamp(i16::MIN.into(), i16::MAX.into())
+                as i16;
+        }
         (self.area, self.cut) = (area, self.cut.any_of(cut));
         Some(self)
     }
@@ -158,6 +170,7 @@ impl Shape {
             Kind::Shadow => 2,
             Kind::Line => 3,
             Kind::Ground => 4,
+            Kind::Stroke => 5,
         };
         let mut flags = self.cut.bits();
         if self.strip {
@@ -170,6 +183,8 @@ impl Shape {
             flags |= UPRIGHT;
         }
         let [left, top, right, bottom] = self.inset;
+        let [x, y, to_x, to_y] = self.ends.map(|end| end as u16);
+        let stroke = self.kind == Kind::Stroke;
         let extra = match self.kind {
             Kind::Shadow => four(self.blur, self.strength, 0, 0),
             _ => pair(self.gap.0, self.gap.1),
@@ -178,10 +193,13 @@ impl Shape {
             pair(short(self.area.x), short(self.area.y)),
             pair(long(self.area.w), long(self.area.h)),
             four(kind, flags as u8, self.radius, self.line_width),
-            four(left, top, right, bottom),
+            if stroke { pair(x, y) } else { four(left, top, right, bottom) },
             self.fill.raw() as u32,
             self.line.raw() as u32,
-            self.fill_to.map_or(0, |color| color.raw() as u32),
+            match () {
+                () if stroke => pair(to_x, to_y),
+                () => self.fill_to.map_or(0, |color| color.raw() as u32),
+            },
             extra,
             u32::from(self.fade)
                 | u32::from(self.fill_alpha) << 16

@@ -1032,8 +1032,8 @@ impl<A: App> Ui<A> {
             for &rect in &ghost.rects {
                 if shaped {
                     let area = reveal(rect, ghost.reveal);
-                    let (shadow, look, key) = (ghost.lifted, &theme.shapes, ghost.key);
-                    self.shapes.surface(&back, Surface { area, shadow, ground, look, key });
+                    let (shadow, key) = (ghost.lifted, ghost.key);
+                    self.shapes.surface(&back, Surface { area, shadow, ground, theme, key });
                     self.shapes.layer(std::iter::once(&ghost.shapes[..]), area, ground);
                 }
                 let shade = ghost.shadow.then_some(Shade { theme, original, strip: None });
@@ -1068,10 +1068,10 @@ impl<A: App> Ui<A> {
                 let Layer { buf, strip, start, end, what, .. } = &mut self.overlays.layers[at];
                 let lifted = what.shadow;
                 if shaped {
-                    let (look, key) = (&theme.shapes, placed.serial as u16);
+                    let key = placed.serial as u16;
                     let (area, shadow) = (rect, lifted);
                     // before the layer's cells are on the screen: what they cover is read
-                    self.shapes.surface(&back, Surface { area, shadow, ground, look, key });
+                    self.shapes.surface(&back, Surface { area, shadow, ground, theme, key });
                     let own = self.order.get(*start..*end).unwrap_or_default();
                     let own = own.iter().map(|&i| &self.store.slots[i as usize].shapes[..]);
                     self.shapes.layer(own, area, ground);
@@ -1109,9 +1109,9 @@ impl<A: App> Ui<A> {
             let on = Ground { color, within: rect };
             let area = reveal(rect, layer.reveal);
             if let Some(gathered) = &mut shapes {
-                let (ground, look, key) = (color, &theme.shapes, layer.serial as u16);
+                let (ground, key) = (color, layer.serial as u16);
                 // what a drag carries is always off the page
-                gathered.surface(back, Surface { area, shadow: true, ground, look, key });
+                gathered.surface(back, Surface { area, shadow: true, ground, theme, key });
             }
             lay(back, &layer.buf, area, band, shade, on, rows);
         }

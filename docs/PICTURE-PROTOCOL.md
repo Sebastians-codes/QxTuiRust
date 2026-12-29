@@ -758,9 +758,9 @@ the list with the one before, by key.
 | at | size | |
 |---|---|---|
 | 0 | 8 | column, row (i16), columns, rows (u16) |
-| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground), flags, radius, line width, a byte each; radius and width in quarter pixels |
-| 12 | 4 | inset left, top, right, bottom, in sixteenths of a cell |
-| 16 | 12 | fill, line colour, second fill, encoded as a cell's colour |
+| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground, 5 stroke), flags, radius, line width, a byte each; radius and width in quarter pixels |
+| 12 | 4 | inset left, top, right, bottom, in sixteenths of a cell; stroke: its first end, x and y (i16) |
+| 16 | 12 | fill, line colour, second fill, encoded as a cell's colour; stroke: the third word is its other end, x and y (i16) |
 | 28 | 4 | box: the first column of the gap in its upper line and the gap's width (u16); shadow: blur and strength (u16) |
 | 32 | 4 | fade in milliseconds (u16), alpha of the fill, alpha of the line |
 | 36 | 4 | 1: the text fades too (u8), zero, key (u16) |
@@ -768,6 +768,10 @@ the list with the one before, by key.
 Flags: 1, 2, 4 and 8 that the left, top, right or bottom side was cut away, where there is no
 corner and no line; 16 a strip in the line's colour down the left side; 32 the fill goes from the
 first colour at the top to the second at the bottom; 64 a line that runs down, not across.
+
+A stroke goes straight from its first end to its other, in sixteenths of a cell from the area's
+first corner, in the line's colour and as wide as the line width, with round ends; two equal ends
+make a dot. Only what lies in the area is drawn, and an end may lie outside it.
 
 **Limits.** The terminal copies the list before it looks at it, clamps every number, cuts every
 shape to the screen, skips kinds it doesn't know, and draws no more once the areas of those drawn

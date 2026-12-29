@@ -7,6 +7,7 @@
 
 mod model;
 
+use crate::core::canvas::{Part, PartState, Sign, lit};
 use std::any::Any;
 use std::hash::Hash;
 use std::time::Duration;
@@ -698,6 +699,11 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             _ => None,
         };
 
+        // the row under the pointer, softly lit
+        self.lit = cx
+            .pointer()
+            .filter(|_| cx.hovered())
+            .and_then(|pointer| self.lit_by(cx.rect(), pointer));
         let shown = usize::try_from(height).unwrap_or(0);
         for (y, &index) in (0..).zip(self.model.rows().iter().skip(first).take(shown)) {
             let node = self.model.node(index);
@@ -726,6 +732,13 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             } else {
                 Color::DEFAULT
             };
+            let hover = self.lit == Some(y);
+            // what the cells will have, the pointer's light included
+            let ground = if hover { lit(theme, row_bg) } else { row_bg };
+            if current || hover || !row_bg.is_default() {
+                let state = PartState { hover, current: bar, focus: focused, ..Default::default() };
+                canvas.part(Part::Row(ground), Rect::new(0, y, content, 1), state);
+            }
             if !row_bg.is_default() {
                 canvas.fill_rect(Rect::new(0, y, content, 1), row_bg);
             }
@@ -750,6 +763,11 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             } else {
                 theme.get(role)
             };
+            if node.has_children() {
+                let sign = if node.expanded { Sign::ChevronDown } else { Sign::ChevronRight };
+                let part = Part::Mark { sign, ink: fg, ground };
+                canvas.part(part, Rect::new(indent, y, 1, 1), PartState::default());
+            }
             canvas.text(indent, y, glyph, TextStyle { fg, bg: row_bg, bold: false });
 
             let lifted = selected && !drop_here && dragged_from;
@@ -782,11 +800,6 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             }
         }
 
-        // the row under the pointer, softly lit
-        self.lit = cx
-            .pointer()
-            .filter(|_| cx.hovered())
-            .and_then(|pointer| self.lit_by(cx.rect(), pointer));
         if let Some(y) = self.lit {
             canvas.hover_band(Rect::new(0, y, content, 1));
         }

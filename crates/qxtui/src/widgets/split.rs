@@ -1,6 +1,8 @@
 //! Two panes with a line between them that the user drags.
 
+use crate::Color;
 use crate::core::canvas::Canvas;
+use crate::core::canvas::{Part, PartState};
 use crate::core::{App, Cx, Flags, Id, Node, Place, Styled, Ui, View, Widget, WidgetId};
 use crate::layout::{Align, Direction, Style};
 use crate::render::TextStyle;
@@ -226,6 +228,10 @@ impl<A: App> Widget<A> for Split {
         let style = TextStyle { fg, ..TextStyle::default() };
         let at = self.line;
         let line = Rect::new(at.x - rect.x, at.y - rect.y, at.w, at.h);
+        let (hover, pressed, focus) = (cx.hovered(), self.dragging, cx.focused());
+        let state = PartState { hover, pressed, focus, ..PartState::default() };
+        canvas.part(Part::Line(Color::DEFAULT), line, state);
+        canvas.part(Part::Grip, line, state);
         let glyph = if self.stacked { "─" } else { "│" };
         for y in line.y..line.bottom() {
             for x in line.x..line.right() {

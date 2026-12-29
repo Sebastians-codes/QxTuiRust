@@ -1,5 +1,6 @@
 //! The widgets of one screen: who holds them, what they say, and the frames they are painted in.
 
+use crate::core::canvas::{PartState, lay_grounds};
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
 use std::marker::PhantomData;
@@ -1692,6 +1693,15 @@ impl<A: App> Ui<A> {
             let before = cells.set_clip(clip);
             let mut hint = None;
             let (old, new) = ui.shapes.lend(&mut ui.store.slots[i].shapes);
+            // one that is pressed and takes the keyboard may be a control by its looks alone
+            let mut control = None;
+            if ui.store.shaped {
+                let flags = widget.flags();
+                if flags.clickable && flags.focusable {
+                    lay_grounds(cells, new, intact.then_some(old), 0, area);
+                    control = Some(new.len());
+                }
+            }
             let mut canvas = Canvas::new(cells, rect, clip, &ui.store.theme, &mut hint)
                 .with_pictures(ui.gallery.brush());
             if ui.store.shaped {
@@ -1703,6 +1713,11 @@ impl<A: App> Ui<A> {
             let failed = guarded::<A, ()>(|| widget.paint(&view, &mut canvas)).err();
             if let Some(what) = &failed {
                 paint_error(&mut canvas, widget.name(), what);
+            }
+            if let Some(grounds) = control {
+                let (hover, focus) = (view.hovered(), view.focused());
+                let state = PartState { hover, focus, ..PartState::default() };
+                shapes::control(cells, new, grounds, area, state, &ui.store.theme);
             }
             let ground = ui.store.ground.filter(|_| layer.is_none());
             if let Some(role) = ground {
