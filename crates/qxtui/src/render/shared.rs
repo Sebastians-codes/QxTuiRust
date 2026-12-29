@@ -18,6 +18,9 @@ const BLOCK: usize = 64;
 /// Cells of the app's own screen compared at a time.
 const TOGETHER: usize = 16;
 
+/// Where a cell's marks lie in the second number of the second plane.
+const MARKS: u32 = 26;
+
 /// A cell as the terminal reads it: the text's colour, the background, the character with its
 /// look.
 type Shown = [u32; 3];
@@ -114,8 +117,10 @@ impl Sheet {
             for (x, to) in more.iter_mut().enumerate() {
                 // a wide character's right half is underlined as its left one is
                 let x = x - usize::from(is_right_half(row, x));
-                let color = lines::color(&from.lines.colors, &row[x], y * self.width + x);
-                *to = [color.raw() as u32, 0];
+                let at = y * self.width + x;
+                let color = lines::color(&from.lines.colors, &row[x], at);
+                let marks = lines::mark(&from.lines.marks, &row[x], at);
+                *to = [color.raw() as u32, u32::from(marks) << MARKS];
             }
         }
     }

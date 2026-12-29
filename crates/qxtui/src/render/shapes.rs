@@ -1,0 +1,191 @@
+//! What the terminal is to draw between and behind the cells where it can: rounded boxes,
+//! shadows, lines and flat grounds, as records of forty bytes in cell units (docs/GRAPHICS.md
+//! §6). The cells stay the whole text interface; a record only says how some of them look.
+
+use crate::{Color, Rect};
+
+/// Most records a screen can hold.
+pub const MOST: usize = 4096;
+
+/// Numbers of four bytes in a record.
+pub const WORDS: usize = 10;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    /// A rounded rectangle, filled and with a line round it.
+    #[default]
+    Box,
+    /// A soft shadow of `fill` around the rectangle.
+    Shadow,
+    /// A line through the middle of the cells, along their longer side.
+    Line,
+    /// A flat rectangle: what lies behind the shapes over it.
+    Ground,
+}
+
+/// Which sides of a shape were cut off by its widget's edge: no corner and no line is drawn
+/// there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cut {
+    pub left: bool,
+    pub top: bool,
+    pub right: bool,
+    pub bottom: bool,
+}
+
+impl Cut {
+    fn bits(self) -> u32 {
+        u32::from(self.left)
+            | u32::from(self.top) << 1
+            | u32::from(self.right) << 2
+            | u32::from(self.bottom) << 3
+    }
+
+    fn any_of(self, other: Cut) -> Cut {
+        Cut {
+            left: self.left || other.left,
+            top: self.top || other.top,
+            right: self.right || other.right,
+            bottom: self.bottom || other.bottom,
+        }
+    }
+}
+
+const STRIP: u32 = 1 << 4;
+const GRADIENT: u32 = 1 << 5;
+const UPRIGHT: u32 = 1 << 6;
+
+/// One record. Lengths across cells are sixteenths of a cell, radius and line width quarters
+/// of a logical pixel, which the terminal scales; so none of it depends on the font.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shape {
+    pub kind: Kind,
+    pub area: Rect,
+    pub cut: Cut,
+    /// How far inside its cells it lies: left, top, right, bottom.
+    pub inset: [u8; 4],
+    pub radius: u8,
+    pub line_width: u8,
+    pub fill: Color,
+    pub fill_alpha: u8,
+    /// With this, the fill goes from `fill` at the top to it at the bottom.
+    pub fill_to: Option<Color>,
+    pub line: Color,
+    pub line_alpha: u8,
+    /// The line's left side as a strip of `line`, as wide as it says, instead of a line round.
+    pub strip: bool,
+    /// Columns of the top line left open for a title: the first, counted from the left edge,
+    /// and how many.
+    pub gap: (u16, u16),
+    /// A shadow's blur in logical pixels and its strength.
+    pub blur: u8,
+    pub strength: u8,
+    /// Milliseconds the terminal takes to get from what it shows to this record.
+    pub fade: u16,
+    /// The text of the cells under it fades with it.
+    pub text_too: bool,
+    /// Says which shape of the list before this one is: unique in a list.
+    pub key: u16,
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        Self {
+            kind: Kind::Box,
+            area: Rect::new(0, 0, 0, 0),
+            cut: Cut::default(),
+            inset: [0; 4],
+            radius: 0,
+            line_width: 0,
+            fill: Color::DEFAULT,
+            fill_alpha: 255,
+            fill_to: None,
+            line: Color::DEFAULT,
+            line_alpha: 0,
+            strip: false,
+            gap: (0, 0),
+            blur: 0,
+            strength: 0,
+            fade: 0,
+            text_too: false,
+            key: 0,
+        }
+    }
+}
+
+impl Shape {
+    /// The part of it inside `clip`, with the sides cut there marked; `None` when nothing is
+    /// left. Insets and the gap stay with the sides they belong to.
+    pub fn clipped(mut self, clip: Rect) -> Option<Self> {
+        let whole = self.area;
+        let area = whole.intersect(clip);
+        if area.is_empty() {
+            return None;
+        }
+        let cut = Cut {
+            left: area.x > whole.x,
+            top: area.y > whole.y,
+            right: area.right() < whole.right(),
+            bottom: area.bottom() < whole.bottom(),
+        };
+        for (side, cut) in self.inset.iter_mut().zip([cut.left, cut.top, cut.right, cut.bottom]) {
+            if cut {
+                *side = 0;
+            }
+        }
+        if cut.left {
+            let gone = (area.x - whole.x).clamp(0, i32::from(u16::MAX)) as u16;
+            let (first, columns) = self.gap;
+            let open = columns.saturating_sub(gone.saturating_sub(first));
+            self.gap = (first.saturating_sub(gone), open);
+        }
+        (self.area, self.cut) = (area, self.cut.any_of(cut));
+        Some(self)
+    }
+
+    /// The record as it lies in memory.
+    pub fn words(&self) -> [u32; WORDS] {
+        let short = |n: i32| n.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as u16;
+        let long = |n: i32| n.clamp(0, i32::from(u16::MAX)) as u16;
+        let pair = |a: u16, b: u16| u32::from(a) | u32::from(b) << 16;
+        let four = |a: u8, b: u8, c: u8, d: u8| u32::from_le_bytes([a, b, c, d]);
+        let kind = match self.kind {
+            Kind::Box => 1,
+            Kind::Shadow => 2,
+            Kind::Line => 3,
+            Kind::Ground => 4,
+        };
+        let mut flags = self.cut.bits();
+        if self.strip {
+            flags |= STRIP;
+        }
+        if self.fill_to.is_some() {
+            flags |= GRADIENT;
+        }
+        if self.kind == Kind::Line && self.area.h > self.area.w {
+            flags |= UPRIGHT;
+        }
+        let [left, top, right, bottom] = self.inset;
+        let extra = match self.kind {
+            Kind::Shadow => four(self.blur, self.strength, 0, 0),
+            _ => pair(self.gap.0, self.gap.1),
+        };
+        [
+            pair(short(self.area.x), short(self.area.y)),
+            pair(long(self.area.w), long(self.area.h)),
+            four(kind, flags as u8, self.radius, self.line_width),
+            four(left, top, right, bottom),
+            self.fill.raw() as u32,
+            self.line.raw() as u32,
+            self.fill_to.map_or(0, |color| color.raw() as u32),
+            extra,
+            u32::from(self.fade)
+                | u32::from(self.fill_alpha) << 16
+                | u32::from(self.line_alpha) << 24,
+            u32::from(self.text_too) | u32::from(self.key) << 16,
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests;

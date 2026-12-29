@@ -185,7 +185,8 @@ impl CellBuffer {
         self.cells[row.clone()].copy_from_slice(&src.cells[row.clone()]);
         if src.lines.in_row(y) {
             self.lines.open(self.cells.len(), self.row_dirty.len());
-            self.lines.colors[row.clone()].copy_from_slice(&src.lines.colors[row]);
+            self.lines.colors[row.clone()].copy_from_slice(&src.lines.colors[row.clone()]);
+            self.lines.marks[row.clone()].copy_from_slice(&src.lines.marks[row]);
         }
         if let Some(lined) = self.lines.rows.get_mut(y) {
             *lined = src.lines.in_row(y);
@@ -240,6 +241,8 @@ impl CellBuffer {
                 self.lines.rows[row] = true;
                 self.lines.colors[at + x0..at + x1]
                     .copy_from_slice(&src.lines.colors[from + x0..from + x1]);
+                self.lines.marks[at + x0..at + x1]
+                    .copy_from_slice(&src.lines.marks[from + x0..from + x1]);
             }
             if cuts_below_left {
                 self.blank(at + x0 - 1);
@@ -279,6 +282,7 @@ impl CellBuffer {
             if self.lines.in_row(from) {
                 self.lines.rows[to] = true;
                 self.lines.colors.copy_within(start..start + len, to * width + x0);
+                self.lines.marks.copy_within(start..start + len, to * width + x0);
             }
         };
         if delta > 0 {
@@ -319,20 +323,61 @@ impl CellBuffer {
     /// now: like a style it stays under text written later, while a fill takes it away.
     pub fn set_underline(&mut self, rect: Rect, color: Color) {
         let Some((columns, rows)) = self.paintable(rect) else { return };
-        let lined = !color.is_default();
-        if lined {
+        if !color.is_default() {
             self.lines.open(self.cells.len(), self.row_dirty.len());
         }
+        let open = !self.lines.rows.is_empty();
         for y in rows {
             self.row_dirty[y] = true;
             let row = y * self.width as usize;
-            let cells = row + columns.start..row + columns.end;
-            self.cells[cells.clone()].iter_mut().for_each(|cell| cell.set_lined(lined));
-            if lined {
-                self.lines.rows[y] = true;
-                self.lines.colors[cells].fill(color);
+            for at in row + columns.start..row + columns.end {
+                if !open {
+                    self.cells[at].set_lined(false);
+                    continue;
+                }
+                let marks = lines::mark(&self.lines.marks, &self.cells[at], at);
+                let lined = !color.is_default() || marks != 0;
+                self.cells[at].set_lined(lined);
+                if lined {
+                    self.lines.rows[y] = true;
+                    (self.lines.colors[at], self.lines.marks[at]) = (color, marks);
+                }
             }
         }
+    }
+
+    /// Says which of the cell at (x, y) a shape stands for ([`GROUND`], [`CHARACTER`]), where
+    /// the clip lets it be written. Like an underline's colour they stay
+    /// under text written later and go with a fill.
+    ///
+    /// [`GROUND`]: super::GROUND
+    /// [`CHARACTER`]: super::CHARACTER
+    pub fn set_mark(&mut self, x: i32, y: i32, marks: u8) {
+        let Some((columns, rows)) = self.paintable(Rect::new(x, y, 1, 1)) else { return };
+        if marks != 0 {
+            self.lines.open(self.cells.len(), self.row_dirty.len());
+        }
+        if self.lines.rows.is_empty() {
+            return;
+        }
+        let at = rows.start * self.width as usize + columns.start;
+        let color = lines::color(&self.lines.colors, &self.cells[at], at);
+        let lined = marks != 0 || !color.is_default();
+        self.cells[at].set_lined(lined);
+        if lined {
+            self.lines.rows[rows.start] = true;
+            (self.lines.colors[at], self.lines.marks[at]) = (color, marks);
+        }
+        self.row_dirty[rows.start] = true;
+    }
+
+    /// The marks of the cell at (x, y); none outside the buffer.
+    pub fn mark(&self, x: i32, y: i32) -> u8 {
+        if !self.in_bounds(x, y) {
+            return 0;
+        }
+        let at = self.index(x, y);
+        lines::mark(&self.lines.marks, &self.cells[at], at)
     }
 
     /// The colour of the underline at (x, y): the default where it is the text's own, and
@@ -525,6 +570,7 @@ impl CellBuffer {
             refit(&mut self.cells, old, (w, h), Cell::EMPTY);
             if !self.lines.rows.is_empty() {
                 refit(&mut self.lines.colors, old, (w, h), Color::DEFAULT);
+                refit(&mut self.lines.marks, old, (w, h), 0);
                 self.lines.rows.resize(h, false);
             }
         } else {
@@ -532,6 +578,7 @@ impl CellBuffer {
             blank_all(&mut self.cells);
             self.cells.resize(w * h, Cell::EMPTY);
             self.lines.colors.clear();
+            self.lines.marks.clear();
             self.lines.rows.clear();
         }
         self.width = width;
@@ -692,6 +739,7 @@ fn paint_attributes(cell: &mut Cell, style: TextStyle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::{CHARACTER, GROUND};
 
     fn fg(fg: u8) -> TextStyle {
         TextStyle { fg: Color::palette(fg), ..TextStyle::default() }
@@ -852,6 +900,31 @@ mod tests {
         assert_eq!(rows(&b), "000000|122221|233332|333333|444444");
         b.move_rows(Rect::new(1, 1, 4, 3), -2);
         assert_eq!(rows(&b), "000000|122221|233332|322223|444444");
+    }
+
+    #[test]
+    fn a_cells_marks_go_where_the_cell_goes_and_go_with_a_new_cell() {
+        let mut b = CellBuffer::new(6, 3);
+        let red = Color::rgb(255, 0, 0);
+        b.set_underline(Rect::new(1, 0, 1, 1), red);
+        b.set_mark(1, 0, GROUND | CHARACTER);
+        b.set_mark(2, 0, GROUND);
+        assert_eq!((b.mark(1, 0), b.underline(1, 0), b.mark(2, 0)), (3, red, GROUND));
+        // another colour, or none, for the line leaves them
+        b.set_underline(Rect::new(1, 0, 1, 1), Color::DEFAULT);
+        assert_eq!((b.mark(1, 0), b.underline(1, 0)), (3, Color::DEFAULT));
+        b.move_rows(Rect::new(0, 0, 6, 3), -1);
+        assert_eq!(b.mark(1, 1), 3);
+        let mut over = CellBuffer::new(6, 3);
+        over.blit_from(&b, Rect::new(0, 1, 6, 1));
+        assert_eq!(over.mark(1, 1), 3);
+        b.resize(8, 3, true);
+        assert_eq!(b.mark(2, 1), GROUND);
+        // a label is written over its button's box after the box has marked the cells
+        b.write_text(2, 1, "x", fg(7));
+        assert_eq!(b.mark(2, 1), GROUND);
+        b.fill_rect(Rect::new(1, 1, 2, 1), Cell::EMPTY);
+        assert_eq!((b.mark(1, 1), b.mark(2, 1)), (0, 0));
     }
 
     #[test]
