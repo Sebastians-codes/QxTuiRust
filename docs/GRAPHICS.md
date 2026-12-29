@@ -25,7 +25,8 @@ Pictures: `gui-work.png` and `gui-popups.png` (today, the softer look, the chose
 
 Whole cells, one layout, the same keys, mouse and text. A shape changes how cells look, never where
 a widget is, what hits it, or what can be selected. No pixel coordinates, no text sizes, no motion
-between cells. This is decided. Hover counts at once in both looks; only its fading out (§5.1) is
+between cells. One colour of text may differ: on a solid fill too dark for the text look's black it
+is white where shapes are drawn (`Canvas::ink_on`). This is decided. Hover counts at once in both looks; only its fading out (§5.1) is
 the graphical look's own.
 
 **The test** (`both_looks`, in qxtui, headless): one script of keys, mouse, pastes and resizes is
