@@ -241,6 +241,10 @@ fn within(area: Rect, screen: Rect) -> Rect {
 impl<A: App> Widget<A> for ToastBox {
     type Event = ();
 
+    fn flags(&self) -> Flags {
+        Flags { as_painted: true, ..Flags::default() }
+    }
+
     fn overlay(&self) -> Overlay {
         Overlay { kind: OverlayKind::Hint, ..Overlay::default() }
     }

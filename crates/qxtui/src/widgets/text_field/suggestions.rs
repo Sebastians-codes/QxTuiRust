@@ -136,7 +136,7 @@ impl<A: App> Widget<A> for SuggestionPopup {
     type Event = ();
 
     fn flags(&self) -> Flags {
-        Flags { clickable: true, ..Flags::default() }
+        Flags { clickable: true, as_painted: true, ..Flags::default() }
     }
 
     fn overlay(&self) -> Overlay {

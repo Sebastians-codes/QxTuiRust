@@ -1,6 +1,5 @@
 //! The widgets of one screen: who holds them, what they say, and the frames they are painted in.
 
-use crate::core::canvas::{PartState, lay_grounds};
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
 use std::marker::PhantomData;
@@ -9,7 +8,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use crate::anim::{Clock, Scheduler};
-use crate::core::canvas::Canvas;
+use crate::core::canvas::guess::{self, Known, Memory};
+use crate::core::canvas::{Canvas, PartState};
 use crate::core::jobs::message;
 use crate::core::keyboard::KeyboardState;
 use crate::core::pictures::{Gallery, Looks};
@@ -20,7 +20,7 @@ use crate::render::{
     Cell, CellBuffer, RenderResult, Renderer, Shape, Style as CellStyle, TextStyle,
 };
 use crate::terminal::{KeyEvent, MouseEvent, restore};
-use crate::{Color, Rect, Size};
+use crate::{Color, Point, Rect, Size};
 
 mod clipboard;
 mod drag;
@@ -210,6 +210,12 @@ struct Slot<A: App> {
     failed: bool,
     /// What it laid under its cells at its last paint.
     shapes: Vec<Shape>,
+    /// The one ground there was round its edge before it painted there, and the one its last
+    /// paint left.
+    behind: Option<Color>,
+    left: Option<Color>,
+    /// What was recognised in its cells and has to be known at its next paint.
+    memory: Option<Box<Memory>>,
 }
 
 pub(crate) struct Store<A: App> {
@@ -237,6 +243,8 @@ pub(crate) struct Store<A: App> {
     pub(crate) original_look: bool,
     /// Whether the widgets lay shapes under their cells.
     pub(crate) shaped: bool,
+    /// Counts what the user does other than move the pointer.
+    acts: u32,
     toasts: toast::Toasts<A>,
 }
 
@@ -487,6 +495,7 @@ impl<A: App> Ui<A> {
                 overlays_at_top: false,
                 original_look: false,
                 shaped: false,
+                acts: 0,
                 toasts: toast::Toasts::default(),
             },
             layout: Layout::new(),
@@ -610,6 +619,9 @@ impl<A: App> Ui<A> {
                     painted_times: 0,
                     failed: false,
                     shapes: Vec::new(),
+                    behind: None,
+                    left: None,
+                    memory: None,
                 });
                 index
             }
@@ -1699,14 +1711,19 @@ impl<A: App> Ui<A> {
             };
             let before = cells.set_clip(clip);
             let mut hint = None;
-            let (old, new) = ui.shapes.lend(&mut ui.store.slots[i].shapes);
-            // one that is pressed and takes the keyboard may be a control by its looks alone
-            let mut control = None;
-            if ui.store.shaped {
-                let flags = widget.flags();
-                if flags.clickable && flags.focusable {
-                    lay_grounds(cells, new, intact.then_some(old), 0, area);
-                    control = Some(new.len());
+            let (old, new, scratch) = ui.shapes.lend(&mut ui.store.slots[i].shapes);
+            // an overlay with the original look lays no shapes
+            let guesses = ui.store.shaped && !(layer.is_some() && ui.store.original_look);
+            let flags = guesses.then(|| widget.flags()).filter(|flags| !flags.as_painted);
+            let mut memory = None;
+            if flags.is_some() {
+                let slot = &mut ui.store.slots[i];
+                memory = slot.memory.take();
+                if !intact {
+                    let rim = guess::rim(cells, area);
+                    // where nothing painted since, it is the widget's own
+                    let own = rim.is_some() && rim == slot.left && slot.painted.0 == area;
+                    slot.behind = if own { slot.behind } else { rim };
                 }
             }
             let mut canvas = Canvas::new(cells, rect, clip, &ui.store.theme, &mut hint)
@@ -1721,17 +1738,46 @@ impl<A: App> Ui<A> {
             if let Some(what) = &failed {
                 paint_error(&mut canvas, widget.name(), what);
             }
-            if let Some(grounds) = control {
-                let (hover, focus) = (view.hovered(), view.focused());
-                let state = PartState { hover, focus, ..PartState::default() };
-                shapes::control(cells, new, grounds, area, state, &ui.store.theme);
+            let theme = &ui.store.theme;
+            let ground = ui.store.ground.filter(|_| layer.is_none()).map(|role| theme.get(role));
+            if let Some(ground) = ground {
+                stand_on(cells, area, ground);
+                shapes::stand_on(new, ground);
             }
-            let ground = ui.store.ground.filter(|_| layer.is_none());
-            if let Some(role) = ground {
-                stand_on(cells, area, ui.store.theme.get(role));
+            if let Some(flags) = flags.filter(|_| failed.is_none()) {
+                let state = PartState {
+                    hover: view.hovered(),
+                    focus: view.focused(),
+                    pressed: view.pressed(),
+                    disabled: off,
+                    ..PartState::default()
+                };
+                let widget = &*widget;
+                let element = |at| guarded::<A, _>(|| widget.click_element(&view, at)).unwrap_or(0);
+                let selected = || widget.selected_text(&view).is_some_and(|text| !text.is_empty());
+                let known = Known {
+                    flags,
+                    state,
+                    pointer: ui
+                        .store
+                        .pointer
+                        .map(|at| Point::new(at.x.wrapping_sub(rect.x), at.y.wrapping_sub(rect.y))),
+                    held: ui.store.pressed.is_some(),
+                    acts: ui.store.acts,
+                    behind: ui.store.slots[i].behind,
+                    plain: match layer {
+                        Some(_) => theme.overlay_ground(),
+                        None => ground.unwrap_or_default(),
+                    },
+                    outline: layer.and_then(|layer| ui.overlays.boxed(layer)),
+                    element: &element,
+                    selects: &|| guarded::<A, _>(selected).unwrap_or(true),
+                };
+                guess::guess(cells, (rect, area), theme, &known, &mut memory, scratch, new);
             }
-            let ground = ground.map(|role| ui.store.theme.get(role));
-            ui.shapes.keep(&mut ui.store.slots[i].shapes, ground);
+            let slot = &mut ui.store.slots[i];
+            slot.memory = memory;
+            ui.shapes.keep(&mut slot.shapes);
             cells.set_clip(before);
             // a hint names rows of the screen, which an overlay's cells are not
             if let (None, Some((rect, delta))) = (layer, hint) {
@@ -1739,6 +1785,9 @@ impl<A: App> Ui<A> {
             }
             if off {
                 dim(cells, area, &ui.store.theme);
+            }
+            if flags.is_some() {
+                ui.store.slots[i].left = guess::rim(cells, area);
             }
             ui.gallery.painted_by(id, intact);
             Some((area, off, failed))

@@ -1,0 +1,1165 @@
+//! What a widget that names no part has painted, recognised from its finished cells and from
+//! what the library knows of it (docs/GRAPHICS.md §4.1).
+//!
+//! Characters and colours alone prove little, as a text may hold any of them. Each guess
+//! rests on something a text cannot know: the widget's own size, room left on both sides, or
+//! what the widget answers about its cells. Where that is missing the cells stay as they are.
+
+use std::cell::Cell as Slot;
+
+use super::parts::{self, Part, PartState, Sign};
+use super::{Theme, lit};
+use crate::core::widget::Flags;
+use crate::render::frame::BoxStyle;
+use crate::render::{Cell, CellBuffer, Kind, Shape};
+use crate::{Color, Point, Rect, Size};
+
+/// More grounds than this in one row are a picture.
+const MOST_RUNS: usize = 64;
+/// More than this of one kind in a widget are a chart or a drawing.
+const MOST_FOUND: usize = 64;
+/// Rows of the highest button, field or list row.
+const TALL: i32 = 3;
+/// A widget placed further out than this is not looked at: it has no size to measure by.
+const FAR: i32 = 1 << 20;
+
+const STYLES: [BoxStyle; 4] =
+    [BoxStyle::SINGLE, BoxStyle::ROUNDED, BoxStyle::DOUBLE, BoxStyle::HEAVY];
+
+/// What the library knows of a widget besides its cells.
+pub(crate) struct Known<'a> {
+    pub flags: Flags,
+    /// Of the widget as a whole.
+    pub state: PartState,
+    /// Where on it the pointer is, from its top left.
+    pub pointer: Option<Point>,
+    /// A button is held.
+    pub held: bool,
+    /// How many keys, presses and turns of the wheel there have been: while it stays, the
+    /// pointer has only moved.
+    pub acts: u32,
+    /// The one ground there was all round its edge before it painted.
+    pub behind: Option<Color>,
+    /// What its cells of the terminal's own ground are seen as.
+    pub plain: Color,
+    /// The box of the overlay it is in, which has its surface already.
+    pub outline: Option<Rect>,
+    pub element: &'a dyn Fn(Point) -> u64,
+    /// Whether it has text selected.
+    pub selects: &'a dyn Fn() -> bool,
+}
+
+/// What a widget keeps from one paint to the next.
+#[derive(Debug, Default)]
+pub(crate) struct Memory {
+    size: Size,
+    places: Vec<Place>,
+    /// The wide ground that was last on the pointer's row, and [`Known::acts`] then.
+    band: Option<(Rect, u32)>,
+    /// Such a ground went with the pointer from row to row: these are rows of a list.
+    list: bool,
+    /// The ground of a list's current row, as last seen away from the pointer.
+    current: Option<Color>,
+}
+
+/// Something that stays what it was taken for while it is there, whatever a caret or a
+/// selection does to its cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Place {
+    kind: Placed,
+    area: Rect,
+    ground: Color,
+    behind: Color,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Placed {
+    Field,
+    Control,
+    Badge,
+}
+
+/// Cells side by side on one ground.
+#[derive(Clone, Copy)]
+struct Run {
+    x: i32,
+    end: i32,
+    ground: Color,
+    /// The block it is a row of.
+    block: usize,
+}
+
+/// Runs below one another with the same ground and ends.
+#[derive(Clone, Copy, Debug)]
+struct Block {
+    area: Rect,
+    ground: Color,
+}
+
+/// A closed frame of box characters.
+#[derive(Clone, Copy, Debug)]
+struct Frame {
+    area: Rect,
+    ink: Color,
+    ground: Color,
+    title: bool,
+    /// Text in the bottom edge, with the blanks around it.
+    note: Option<Rect>,
+}
+
+impl Frame {
+    fn inside(&self) -> Rect {
+        let Rect { x, y, w, h } = self.area;
+        Rect::new(x + 1, y + 1, w - 2, h - 2)
+    }
+}
+
+/// A ground across a list, and why it is a row of one.
+#[derive(Clone, Copy)]
+struct Band {
+    area: Rect,
+    ground: Color,
+    behind: Color,
+    /// With the bar that says it is the current one.
+    bar: bool,
+    on: bool,
+}
+
+/// Lists kept for their capacity.
+#[derive(Default)]
+pub(crate) struct Scratch {
+    runs: Vec<Run>,
+    /// Where the runs of each row begin.
+    rows: Vec<usize>,
+    blocks: Vec<Block>,
+    corners: Vec<Point>,
+    frames: Vec<Frame>,
+    bands: Vec<Band>,
+    places: Vec<Place>,
+}
+
+/// The one ground all round the edge of `area`, before a widget paints there.
+pub(crate) fn rim(cells: &CellBuffer, area: Rect) -> Option<Color> {
+    let ground = |x, y| cells.get(x, y).map(|cell| cell.bg);
+    let first = ground(area.x, area.y)?;
+    let across = |y| (area.x..area.right()).all(|x| ground(x, y) == Some(first));
+    let down = |x| (area.y..area.bottom()).all(|y| ground(x, y) == Some(first));
+    let all = across(area.y) && across(area.bottom() - 1) && down(area.x) && down(area.right() - 1);
+    all.then_some(first)
+}
+
+/// Appends to `list`, which holds what the widget laid itself, the shapes of what it painted
+/// at `rect`, of which `area` shows.
+pub(crate) fn guess(
+    cells: &CellBuffer,
+    (rect, area): (Rect, Rect),
+    theme: &Theme,
+    known: &Known<'_>,
+    memory: &mut Option<Box<Memory>>,
+    scratch: &mut Scratch,
+    list: &mut Vec<Shape>,
+) {
+    let near = |n: i32| (-FAR..FAR).contains(&n);
+    if area.is_empty() || ![rect.x, rect.y, rect.w, rect.h].into_iter().all(near) {
+        return;
+    }
+    let sheet = Sheet {
+        cells: cells.cells(),
+        stride: cells.width() as usize,
+        origin: Point::new(rect.x, rect.y),
+        shown: Rect::new(area.x - rect.x, area.y - rect.y, area.w, area.h),
+        size: Size::new(rect.w, rect.h),
+        plain: known.plain,
+    };
+    let kept = memory.as_deref_mut();
+    let mut before = std::mem::take(&mut scratch.places);
+    before.clear();
+    if let Some(kept) = kept {
+        if kept.size == sheet.size {
+            before.append(&mut kept.places);
+        }
+        kept.places.clear();
+    }
+    let named = list.len();
+    let selects = Slot::new(None);
+    let mut guess = Guess { sheet, theme, known, list, named, selects, base: Color::DEFAULT };
+    let uprights = guess.sheet.scan(scratch);
+    guess.base = scratch.blocks.iter().max_by_key(|b| b.area.w * b.area.h).unwrap().ground;
+    guess.frames(scratch);
+    guess.lines(&scratch.frames, uprights);
+    guess.rows(scratch, memory);
+    guess.places(scratch, &before);
+    guess.signs(scratch);
+    if !scratch.places.is_empty() || !before.is_empty() {
+        let kept = memory.get_or_insert_default();
+        kept.size = guess.sheet.size;
+        kept.places.append(&mut scratch.places);
+    }
+    before.clear();
+    scratch.places = before;
+}
+
+/// A widget's cells, counted from its top left.
+struct Sheet<'a> {
+    cells: &'a [Cell],
+    stride: usize,
+    origin: Point,
+    /// What of the widget can be read.
+    shown: Rect,
+    size: Size,
+    plain: Color,
+}
+
+impl Sheet<'_> {
+    fn bounds(&self) -> Rect {
+        Rect::new(0, 0, self.size.w, self.size.h)
+    }
+
+    fn at(&self, x: i32, y: i32) -> Option<&Cell> {
+        if !self.shown.contains(x, y) {
+            return None;
+        }
+        let (x, y) = ((self.origin.x + x) as usize, (self.origin.y + y) as usize);
+        self.cells.get(y * self.stride + x)
+    }
+
+    fn row(&self, y: i32) -> &[Cell] {
+        let from = (self.origin.y + y) as usize * self.stride;
+        let from = from + (self.origin.x + self.shown.x) as usize;
+        &self.cells[from..from + self.shown.w as usize]
+    }
+
+    fn ch(&self, x: i32, y: i32) -> char {
+        self.at(x, y).map_or('\0', Cell::ch)
+    }
+
+    fn ground(&self, x: i32, y: i32) -> Option<Color> {
+        self.at(x, y).map(|cell| cell.bg)
+    }
+
+    fn blank(&self, x: i32, y: i32) -> bool {
+        self.at(x, y).is_some_and(Cell::is_blank)
+    }
+
+    /// Whether two grounds look the same.
+    fn alike(&self, a: Color, b: Color) -> bool {
+        let seen = |ground: Color| if ground.is_default() { self.plain } else { ground };
+        seen(a) == seen(b)
+    }
+
+    /// Whether the cell is there and on a ground that looks unlike `ground`.
+    fn unlike(&self, x: i32, y: i32, ground: Color) -> bool {
+        self.ground(x, y).is_some_and(|other| !self.alike(other, ground))
+    }
+
+    /// One look at every cell: the grounds, and where a frame may begin. Answers how many
+    /// upright lines there are.
+    fn scan(&self, into: &mut Scratch) -> usize {
+        let Scratch { runs, rows, blocks, corners, .. } = into;
+        runs.clear();
+        rows.clear();
+        blocks.clear();
+        corners.clear();
+        let mut uprights = 0;
+        for y in self.shown.y..self.shown.bottom() {
+            let first = runs.len();
+            rows.push(first);
+            let row = self.row(y);
+            let mut ground = row[0].bg;
+            let mut from = 0;
+            for (at, cell) in row.iter().enumerate() {
+                if cell.bg != ground {
+                    let (x, end) = (self.shown.x + from as i32, self.shown.x + at as i32);
+                    runs.push(Run { x, end, ground, block: usize::MAX });
+                    (ground, from) = (cell.bg, at);
+                }
+                if cell.is_box_drawing() {
+                    match cell.ch() {
+                        '│' => uprights += 1,
+                        '┌' | '╭' | '╔' | '┏' if corners.len() < MOST_FOUND => {
+                            corners.push(Point::new(self.shown.x + at as i32, y));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let x = self.shown.x + from as i32;
+            runs.push(Run { x, end: self.shown.right(), ground, block: usize::MAX });
+            if runs.len() - first > MOST_RUNS {
+                runs.truncate(first);
+            }
+            let above = if rows.len() > 1 { rows[rows.len() - 2] } else { first };
+            join(&mut runs[above..], first - above, y, blocks);
+        }
+        rows.push(runs.len());
+        if blocks.is_empty() {
+            blocks.push(Block { area: Rect::default(), ground: Color::DEFAULT });
+        }
+        uprights
+    }
+}
+
+/// Gives each run of row `y`, those from `first` on, the block it goes on or begins.
+fn join(runs: &mut [Run], first: usize, y: i32, blocks: &mut Vec<Block>) {
+    let (above, row) = runs.split_at_mut(first);
+    let mut above = above.iter().peekable();
+    for run in row {
+        while above.next_if(|a| a.x < run.x).is_some() {}
+        let same = |a: &&Run| (a.x, a.end, a.ground) == (run.x, run.end, run.ground);
+        if let Some(over) = above.peek().filter(|a| same(a)) {
+            run.block = over.block;
+            blocks[run.block].area.h += 1;
+        } else {
+            run.block = blocks.len();
+            let area = Rect::new(run.x, y, run.end - run.x, 1);
+            blocks.push(Block { area, ground: run.ground });
+        }
+    }
+}
+
+/// The one text on a ground, and the room around it.
+struct Label {
+    row: i32,
+    first: i32,
+    last: i32,
+    left: i32,
+    right: i32,
+}
+
+impl Label {
+    /// In the middle, as a button's is.
+    fn centred(&self) -> bool {
+        (self.left - self.right).abs() <= 1
+    }
+
+    /// With no more room than a tag has.
+    fn tight(&self) -> bool {
+        self.left <= 2 && self.right <= 2
+    }
+}
+
+struct Guess<'a> {
+    sheet: Sheet<'a>,
+    theme: &'a Theme,
+    known: &'a Known<'a>,
+    list: &'a mut Vec<Shape>,
+    /// How many of `list` the widget laid itself.
+    named: usize,
+    /// [`Known::selects`], once it was asked.
+    selects: Slot<Option<bool>>,
+    /// The ground most of the widget has.
+    base: Color,
+}
+
+impl Guess<'_> {
+    fn on_screen(&self, area: Rect) -> Rect {
+        let origin = self.sheet.origin;
+        Rect::new(origin.x + area.x, origin.y + area.y, area.w, area.h)
+    }
+
+    /// Whether a ground is only the page's or the overlay's.
+    fn is_plain(&self, ground: Color) -> bool {
+        self.sheet.alike(ground, self.known.plain)
+    }
+
+    /// Whether no part the widget named is at `area`, other than a box around it.
+    fn free(&self, area: Rect) -> bool {
+        let at = self.on_screen(area);
+        self.list[..self.named].iter().all(|shape| {
+            let own = shape.area;
+            shape.kind == Kind::Ground
+                || own.intersect(at).is_empty()
+                || own.h >= 3
+                    && (at.x > own.x && at.right() < own.right())
+                    && (at.y > own.y && at.bottom() < own.bottom())
+        })
+    }
+
+    fn lay(&mut self, part: Part, area: Rect, behind: Color, state: PartState) {
+        self.lay_as(part, area, behind, state, |_| {});
+    }
+
+    /// Lays `part` on what is `behind` it, each shape changed by `with` first.
+    fn lay_as(
+        &mut self,
+        part: Part,
+        area: Rect,
+        behind: Color,
+        state: PartState,
+        with: impl Fn(&mut Shape),
+    ) {
+        let at = self.on_screen(area);
+        let shown = self.on_screen(self.sheet.shown);
+        let under = at.intersect(shown);
+        if under.is_empty() {
+            return;
+        }
+        let covers = |s: &&Shape| s.kind != Kind::Ground && s.area.intersect(under) == under;
+        let stood = self.list.iter().rev().find(covers).is_some_and(|s| s.stands == Some(behind));
+        if !stood && !behind.is_default() {
+            let ground =
+                Shape { kind: Kind::Ground, area: under, fill: behind, ..Shape::default() };
+            self.list.push(Shape { fill_alpha: 255, ..ground });
+        }
+        let state = PartState { disabled: self.known.state.disabled, ..state };
+        parts::shapes(part, at, state, self.theme, |mut shape| {
+            with(&mut shape);
+            self.list.extend(shape.clipped(shown));
+        });
+    }
+
+    /// Whether the pointer is on `area`, which it can only be if it is on the widget.
+    fn on(&self, area: Rect) -> bool {
+        self.known.state.hover && self.known.pointer.is_some_and(|at| area.contains(at.x, at.y))
+    }
+
+    /// The state of what lies at `area` and has the keyboard or not.
+    fn state(&self, area: Rect, focus: bool) -> PartState {
+        let hover = self.on(area);
+        let pressed = self.known.state.pressed && hover;
+        PartState { hover, focus, pressed, ..PartState::default() }
+    }
+
+    /// What is on a new ground may be a selection, not a part.
+    fn selects(&self) -> bool {
+        self.selects.get().unwrap_or_else(|| {
+            let selects = (self.known.selects)();
+            self.selects.set(Some(selects));
+            selects
+        })
+    }
+
+    // ---- frames and lines
+
+    /// Finds the closed frames and draws those that are a surface. Leaves in the list those
+    /// that are, with the one that has its surface already.
+    fn frames(&mut self, scratch: &mut Scratch) {
+        let Scratch { corners, frames, .. } = scratch;
+        frames.clear();
+        for &corner in corners.iter() {
+            let Some(frame) = self.trace(corner) else { continue };
+            if self.known.outline == Some(self.on_screen(frame.area)) {
+                frames.push(frame);
+                continue;
+            }
+            let Some(behind) = self.behind_frame(&frame) else { continue };
+            if !self.free(frame.area) {
+                continue;
+            }
+            self.surface(&frame, behind);
+            frames.push(frame);
+        }
+    }
+
+    fn surface(&mut self, frame: &Frame, behind: Color) {
+        // on the page's own ground it is filled as a named one is
+        let plain = self.is_plain(frame.ground);
+        let own = if plain { self.known.plain } else { frame.ground };
+        let own = Some(own).filter(|_| !plain || self.known.outline.is_some());
+        let look = self.theme.shapes;
+        let state =
+            PartState { focus: frame.ink == self.theme.accent, ..self.state(frame.area, false) };
+        let ground = frame.ground;
+        self.lay_as(Part::Surface(frame.ink), frame.area, behind, state, |shape| {
+            if shape.kind == Kind::Box {
+                shape.stands = Some(ground);
+                if let Some(own) = own {
+                    (shape.fill, shape.fill_to) = look.shades(own);
+                    shape.fill_alpha = 255;
+                }
+            }
+        });
+        let rest = PartState::default();
+        if frame.title {
+            let text = self.theme.text;
+            let own =
+                own.filter(|own| own.is_rgb() && text.is_rgb()).map(|own| own.mix(text, 0.08));
+            let edge = Rect::new(frame.area.x, frame.area.y, frame.area.w, 1);
+            self.lay_as(Part::TitleBar, edge, ground, rest, |shape| {
+                if let Some(own) = own {
+                    (shape.fill, shape.fill_to) = look.shades(own);
+                }
+            });
+        }
+        if let Some(note) = frame.note {
+            self.lay(Part::Badge(ground), note, ground, rest);
+        }
+    }
+
+    /// What a frame lies on, if it is a surface: it is the whole widget, or has a ground of
+    /// its own. Any other may be part of a drawing.
+    fn behind_frame(&self, frame: &Frame) -> Option<Color> {
+        if frame.area == self.sheet.bounds() {
+            return self.known.behind;
+        }
+        let Rect { x, y, .. } = frame.area;
+        let (right, bottom) = (frame.area.right(), frame.area.bottom());
+        let around = [
+            (x - 1, y),
+            (x - 1, bottom - 1),
+            (right, y),
+            (right, bottom - 1),
+            (x, y - 1),
+            (right - 1, y - 1),
+            (x, bottom),
+            (right - 1, bottom),
+        ];
+        let mut outside = around.into_iter().filter_map(|(x, y)| self.sheet.ground(x, y));
+        let behind = outside.next()?;
+        let inner =
+            [(x + 1, y + 1), (right - 2, y + 1), (x + 1, bottom - 2), (right - 2, bottom - 2)];
+        let filled = inner.into_iter().all(|(x, y)| self.sheet.ground(x, y) == Some(frame.ground));
+        let own = filled
+            && !self.sheet.alike(behind, frame.ground)
+            && outside.all(|ground| ground == behind);
+        own.then_some(behind)
+    }
+
+    /// The frame whose top left corner is at `from`, if it is closed, in one ink and with
+    /// nothing branching off.
+    fn trace(&self, from: Point) -> Option<Frame> {
+        let Point { x, y } = from;
+        let first = self.sheet.at(x, y)?;
+        let (ink, ground) = (first.fg, first.bg);
+        let style = STYLES.iter().find(|style| style.top_left == first.ch())?;
+        let corners = [style.top_right; 2];
+        let (right, title, _) = self.edge(first, from, style.horizontal, corners)?;
+        let same = |cell: &&Cell| cell.fg == ink && cell.bg == ground;
+        let mut bottom = y + 1;
+        loop {
+            let left = self.sheet.at(x, bottom).filter(same)?.ch();
+            if left == style.bottom_left {
+                break;
+            }
+            match (left, self.sheet.at(right, bottom).filter(same)?.ch()) {
+                (l, r) if l == style.vertical && r == l => {}
+                ('├', '┤') => {}
+                _ => return None,
+            }
+            bottom += 1;
+        }
+        // a window that can be sized says so in its last corner
+        let corners = [style.bottom_right, '◢'];
+        let start = Point::new(x, bottom);
+        let (end, noted, note) = self.edge(first, start, style.horizontal, corners)?;
+        if end != right || right - x < 2 || bottom - y < 2 {
+            return None;
+        }
+        let area = Rect::new(x, y, right - x + 1, bottom - y + 1);
+        let note = note.filter(|_| noted);
+        Some(Frame { area, ink, ground, title, note })
+    }
+
+    /// Follows a frame's edge from the corner at `from` to one of `corners`: its column,
+    /// whether text stands in the edge, and where, if it is one with blanks around it.
+    fn edge(
+        &self,
+        first: &Cell,
+        from: Point,
+        line: char,
+        corners: [char; 2],
+    ) -> Option<(i32, bool, Option<Rect>)> {
+        let Point { x, y } = from;
+        let mut text: Option<Rect> = None;
+        let (mut lines, mut broken) = (0, false);
+        for at in x + 1.. {
+            let cell = self.sheet.at(at, y)?;
+            let ch = cell.ch();
+            let own = cell.fg == first.fg && cell.bg == first.bg;
+            if ch == line && own {
+                lines += 1;
+            } else if corners.contains(&ch) && (own || ch == '◢') {
+                let padded = |t: &Rect| {
+                    let ends = [t.x, t.right() - 1];
+                    t.w > 2 && ends.into_iter().all(|x| self.sheet.blank(x, y))
+                };
+                let one = text.filter(|t| !broken && padded(t));
+                return (lines > 0).then_some((at, text.is_some(), one));
+            } else if cell.is_box_drawing() {
+                return None;
+            } else if cell.bg != first.bg {
+                broken = true;
+            } else if let Some(text) = &mut text {
+                broken |= text.right() != at;
+                text.w = at + 1 - text.x;
+            } else {
+                text = Some(Rect::new(at, y, 1, 1));
+            }
+        }
+        None
+    }
+
+    /// `uprights` is how many upright line characters the widget has.
+    fn lines(&mut self, frames: &[Frame], uprights: usize) {
+        let shown = self.sheet.shown;
+        let bounds = self.sheet.bounds();
+        for y in shown.y..shown.bottom() {
+            if let Some(rule) = self.rule(y, bounds, 2) {
+                self.line(rule, bounds.h == 1);
+            }
+        }
+        for frame in frames {
+            let inside = frame.inside();
+            for y in inside.y..inside.bottom() {
+                if let Some(rule) = self.rule(y, inside, 0) {
+                    self.line(rule, false);
+                }
+            }
+        }
+        if bounds.w == 1 {
+            // a splitter may have a sign at its end
+            let drawn = |y: &i32| self.sheet.ch(0, *y) == '│';
+            let first = (shown.y..shown.bottom()).find(drawn);
+            let last = (shown.y..shown.bottom()).rev().find(drawn);
+            if let (Some(first), Some(last)) = (first, last) {
+                let line = Rect::new(0, first, 1, last + 1 - first);
+                if line.h >= 3 && line.h == uprights as i32 && shown.h - line.h <= 3 {
+                    self.upright(line, true);
+                }
+            }
+            return;
+        }
+        if uprights == 0 || shown.h < 3 {
+            return;
+        }
+        // with others beside it, it belongs to a table or to code
+        for x in [0, bounds.w - 1] {
+            let down = Rect::new(x, shown.y, 1, shown.h);
+            if uprights as i32 == shown.h {
+                self.upright(down, false);
+            }
+        }
+    }
+
+    /// A rule across `room` in row `y`, alone there and with the same few blanks at both ends.
+    fn rule(&self, y: i32, room: Rect, most: i32) -> Option<Rect> {
+        let mut x = room.x;
+        while x - room.x < most && self.sheet.blank(x, y) {
+            x += 1;
+        }
+        let first = *self.sheet.at(x, y).filter(|cell| cell.ch() == '─')?;
+        let (inset, end) = (x - room.x, room.right() - (x - room.x));
+        let own = |x| self.sheet.at(x, y).is_some_and(|c| (c.ch(), c.fg) == ('─', first.fg));
+        let alone = end - x >= 3
+            && (x..end).all(own)
+            && (end..end + inset).all(|x| self.sheet.blank(x, y))
+            && (room.x..room.right()).all(|x| self.sheet.ground(x, y) == Some(first.bg));
+        alone.then(|| Rect::new(x, y, end - x, 1))
+    }
+
+    fn upright(&mut self, area: Rect, whole: bool) {
+        let Some(first) = self.sheet.at(area.x, area.y).copied() else { return };
+        let same = |y| {
+            let cell = self.sheet.at(area.x, y);
+            cell.is_some_and(|c| (c.ch(), c.fg, c.bg) == ('│', first.fg, first.bg))
+        };
+        if (area.y..area.bottom()).all(same) {
+            self.line(area, whole);
+        }
+    }
+
+    /// `whole`: the widget is nothing but this line, so that what takes the mouse is it.
+    fn line(&mut self, area: Rect, whole: bool) {
+        let ground = self.sheet.ground(area.x, area.y).unwrap_or_default();
+        if !self.free(area) {
+            return;
+        }
+        let dragged = whole && self.known.flags.captures_mouse;
+        let state = if dragged { self.known.state } else { PartState::default() };
+        self.lay(Part::Line(ground), area, ground, state);
+        if dragged {
+            self.lay(Part::Grip, area, ground, state);
+        }
+    }
+
+    // ---- rows
+
+    /// The room `area` is in: the innermost frame around it, or the widget.
+    fn room(&self, area: Rect, frames: &[Frame]) -> Rect {
+        let around = frames.iter().rev().map(Frame::inside);
+        let mut around = around.filter(|room| room.intersect(area) == area);
+        around.next().unwrap_or(self.sheet.bounds())
+    }
+
+    fn rows(&mut self, scratch: &mut Scratch, memory: &mut Option<Box<Memory>>) {
+        let Scratch { blocks, frames, bands, .. } = scratch;
+        bands.clear();
+        let mut followed = memory.as_ref().is_some_and(|m| m.list);
+        for block in blocks.iter() {
+            let room = self.room(block.area, frames);
+            let Some(behind) = self.across(block, room) else { continue };
+            let Block { area, ground } = *block;
+            let on = self.on(area);
+            if on && !self.known.held {
+                let kept = memory.get_or_insert_default();
+                let moved = kept.band.is_some_and(|(was, acts)| {
+                    acts == self.known.acts && was == Rect { y: was.y, ..area } && was.y != area.y
+                });
+                kept.list |= moved;
+                followed |= moved;
+                kept.band = Some((area, self.known.acts));
+            }
+            let bar = self.bar(area, room);
+            // what a list paints on its rows is as wide as what it painted under the pointer
+            let alike = |m: &Memory| m.band.is_some_and(|(b, _)| (b.x, b.w) == (area.x, area.w));
+            let proven = bar
+                || followed && memory.as_deref().is_some_and(alike)
+                || on && self.sheet.alike(lit(self.theme, behind), ground)
+                || self.is_element(area, room);
+            if proven && bands.len() < MOST_FOUND && self.free(area) {
+                bands.push(Band { area, ground, behind, bar, on });
+            }
+        }
+        // one that stands out is the current one; of several, nothing says what they are
+        let away = |band: &&Band| !band.on && !band.bar;
+        let one = bands.iter().filter(away).count() == 1;
+        let last = memory.as_ref().and_then(|m| m.current);
+        if let Some(band) = bands.iter().find(away).filter(|_| one) {
+            memory.get_or_insert_default().current = Some(band.ground);
+        }
+        for band in bands.iter().filter(|band| band.bar || band.on || one) {
+            let current = band.bar || !band.on || last == Some(band.ground);
+            let state = PartState { current, ..self.state(band.area, false) };
+            self.lay(Part::Row(band.ground), band.area, band.behind, state);
+        }
+    }
+
+    /// Whether a ground lies across `room` as a row of a list does, and on what.
+    fn across(&self, block: &Block, room: Rect) -> Option<Color> {
+        let Block { area, ground } = *block;
+        let (left, right) = (area.x - room.x, room.right() - area.right());
+        let wide = area.w >= 4 && area.w * 2 >= room.w && (0..=1).contains(&left) && right <= 3;
+        if self.is_plain(ground) || !wide || area.h > TALL {
+            return None;
+        }
+        let beside = [area.y - 1, area.bottom()].map(|y| {
+            let inside = y >= room.y && y < room.bottom();
+            inside.then(|| self.sheet.ground(area.x, y).zip(self.sheet.ground(area.right() - 1, y)))
+        });
+        let mut behind = None;
+        for (first, last) in beside.into_iter().flatten().flatten() {
+            if self.sheet.alike(first, ground) || self.sheet.alike(last, ground) {
+                return None;
+            }
+            // of two, the one that is not another row's
+            if behind.is_none() || first == self.base {
+                behind = Some(first);
+            }
+        }
+        behind
+    }
+
+    /// Whether `area` has the bar of a current row, in a column all other rows leave free.
+    fn bar(&self, area: Rect, room: Rect) -> bool {
+        let barred = |y| {
+            let cell = self.sheet.at(area.x, y);
+            let accent = self.theme.accent;
+            cell.is_some_and(|c| c.fg == accent && matches!(c.ch(), '▌' | '▍' | '▎'))
+        };
+        (area.y..area.bottom()).all(barred) && {
+            let shown = room.intersect(self.sheet.shown);
+            let mut others =
+                (shown.y..shown.bottom()).filter(|y| !(area.y..area.bottom()).contains(y));
+            others.all(|y| self.sheet.blank(area.x, y))
+        }
+    }
+
+    /// Whether a click means the same all over `area` and something else above or below it.
+    fn is_element(&self, area: Rect, room: Rect) -> bool {
+        if !self.known.flags.clickable {
+            return false;
+        }
+        let element = |x, y| (self.known.element)(Point::new(x, y));
+        let own = element(area.x, area.y);
+        let (middle, last) = (area.x + area.w / 2, area.right() - 1);
+        let shown = room.intersect(self.sheet.shown);
+        let beside = [area.y - 1, area.bottom()];
+        beside
+            .into_iter()
+            .any(|y| (shown.y..shown.bottom()).contains(&y) && element(middle, y) != own)
+            && (area.y..area.bottom())
+                .all(|y| [area.x, middle, last].into_iter().all(|x| element(x, y) == own))
+    }
+
+    // ---- buttons, fields and tags
+
+    fn places(&mut self, scratch: &mut Scratch, before: &[Place]) {
+        let Scratch { runs, rows, blocks, frames, bands, places, .. } = scratch;
+        places.clear();
+        for place in before {
+            places.extend(self.still(place));
+        }
+        let bounds = self.sheet.bounds();
+        let new = |places: &[Place], area: Rect| {
+            let apart = |place: &Place| place.area.intersect(area).is_empty();
+            places.iter().all(apart) && self.free(area)
+        };
+        if bounds.h <= TALL && new(places, bounds) {
+            places.extend(self.whole(blocks));
+        }
+        for block in blocks.iter() {
+            let Block { area, ground } = *block;
+            let few = area.h <= TALL && area.w >= 3 && !self.is_plain(ground) && area != bounds;
+            let row = |band: &Band| band.area == area;
+            if few && !bands.iter().any(row) && new(places, area) {
+                let room = self.room(area, frames);
+                places.extend(self.tag(block, room));
+            }
+        }
+        if self.known.state.focus {
+            for (y, row) in (self.sheet.shown.y..).zip(rows.windows(2)) {
+                for three in runs[row[0]..row[1]].windows(3) {
+                    let area = Rect::new(three[0].x, y, three[2].end - three[0].x, 1);
+                    let caret = Rect::new(three[1].x, y, three[1].end - three[1].x, 1);
+                    let one = three[0].ground == three[2].ground && self.is_caret(caret);
+                    if one && !self.is_plain(three[0].ground) && area != bounds && new(places, area)
+                    {
+                        let room = self.room(area, frames);
+                        places.extend(self.typed(area, three[0].ground, caret.x, room));
+                    }
+                }
+            }
+        }
+        if places.len() > MOST_FOUND {
+            places.clear();
+        }
+        for kind in [Placed::Field, Placed::Control, Placed::Badge] {
+            for &place in places.iter().filter(|place| place.kind == kind) {
+                self.lay_place(place);
+            }
+        }
+    }
+
+    fn lay_place(&mut self, place: Place) {
+        let Place { kind, area, ground, behind } = place;
+        let whole = area == self.sheet.bounds();
+        let focus = self.known.state.focus
+            && match kind {
+                Placed::Field => {
+                    whole || self.caret_in(area, ground).is_some() || self.ringed(area)
+                }
+                Placed::Control => whole || self.ringed(area),
+                Placed::Badge => false,
+            };
+        let mut state = self.state(area, focus);
+        if whole {
+            (state.hover, state.pressed) = (self.known.state.hover, self.known.state.pressed);
+        }
+        let part = match kind {
+            Placed::Field => Part::Field(ground),
+            Placed::Control => Part::Control(ground),
+            Placed::Badge => Part::Badge(ground),
+        };
+        self.lay(part, area, behind, state);
+    }
+
+    /// What was found at the last paint, if it is still there: a caret, a selection or another
+    /// colour does not make it something else.
+    fn still(&self, place: &Place) -> Option<Place> {
+        let Place { area, .. } = *place;
+        if !self.free(area) {
+            return None;
+        }
+        let shown = area.intersect(self.sheet.shown);
+        if shown.is_empty() {
+            return Some(*place);
+        }
+        let selected = || self.selects().then_some(*place);
+        let row = |y| (self.sheet.ground(shown.x, y), self.sheet.ground(shown.right() - 1, y));
+        let ground = match row(shown.y) {
+            (Some(first), Some(last)) if first == last => first,
+            (first, last) if [first, last].contains(&Some(place.ground)) => place.ground,
+            _ => return selected(),
+        };
+        let bounds = self.sheet.bounds();
+        let whole = area == bounds;
+        let behind = if whole { self.known.behind? } else { place.behind };
+        let ends = |y| {
+            let (first, last) = row(y);
+            first == Some(ground) || last == Some(ground)
+        };
+        let outside = |x, y| !self.sheet.shown.contains(x, y) || self.sheet.unlike(x, y, ground);
+        let apart = |y| outside(area.x - 1, y) && outside(area.right(), y);
+        let stands = !self.is_plain(ground)
+            && !self.sheet.alike(ground, behind)
+            && (shown.y..shown.bottom()).all(|y| ends(y) && apart(y));
+        if stands { Some(Place { ground, behind, ..*place }) } else { selected() }
+    }
+
+    /// What a widget of a few rows is when all of it has one ground.
+    fn whole(&self, blocks: &[Block]) -> Option<Place> {
+        let area = self.sheet.bounds();
+        let behind = self.known.behind?;
+        let ground = blocks.iter().max_by_key(|b| b.area.w * b.area.h)?.ground;
+        let alike = self.sheet.alike(ground, behind);
+        if self.is_plain(ground) || alike || self.sheet.shown != area {
+            return None;
+        }
+        let own = |x, y| self.sheet.ground(x, y) == Some(ground);
+        let cells = || (0..area.h).flat_map(|y| (0..area.w).map(move |x| (x, y)));
+        let foreign = cells().filter(|&(x, y)| !own(x, y)).count();
+        let place = |kind| Some(Place { kind, area, ground, behind });
+        let caret = self.caret_in(area, ground);
+        if self.known.state.focus
+            && let Some(at) = caret
+        {
+            let typed = foreign <= 2 && self.has_room(Rect::new(0, at.y, area.w, 1), at.x);
+            return if typed && !self.selects() { place(Placed::Field) } else { None };
+        }
+        if foreign > 0 || self.selects() {
+            return None;
+        }
+        if self.is_field(area, ground) {
+            return place(Placed::Field);
+        }
+        // one that keeps the mouse while a button is held selects text in itself
+        let Flags { clickable, captures_mouse, .. } = self.known.flags;
+        let label = self.label(area)?;
+        match () {
+            () if captures_mouse || !label.centred() || label.left == 0 => None,
+            () if clickable => place(Placed::Control),
+            () if area.h == 1 && label.tight() => place(Placed::Badge),
+            () => None,
+        }
+    }
+
+    /// What a ground with room on both sides is.
+    fn tag(&self, block: &Block, room: Rect) -> Option<Place> {
+        let Block { area, ground } = *block;
+        let behind = self.apart(area, ground, room)?;
+        let place = |kind| Some(Place { kind, area, ground, behind });
+        if self.is_field(area, ground) {
+            return if self.selects() { None } else { place(Placed::Field) };
+        }
+        let label = self.label(area)?;
+        if !label.centred() || label.left == 0 || self.selects() {
+            return None;
+        }
+        let Flags { clickable, captures_mouse, .. } = self.known.flags;
+        let mut around = (area.y..area.bottom()).flat_map(|y| {
+            (room.x..room.right())
+                .filter(move |x| !(area.x..area.right()).contains(x))
+                .map(move |x| (x, y))
+        });
+        let mut others = 0;
+        let alone = around.all(|(x, y)| {
+            let plain = self.sheet.ground(x, y).is_none_or(|g| g == behind);
+            others += i32::from(!plain);
+            !plain || self.sheet.blank(x, y) || self.is_ring(x, y)
+        });
+        // the only thing in a row that keeps the mouse may be a text field
+        let typed = captures_mouse && self.sheet.size.h == 1 && alone && others == 0;
+        match () {
+            () if typed => None,
+            () if clickable && alone => place(Placed::Control),
+            () if area.h == 1 && label.tight() => place(Placed::Badge),
+            () => None,
+        }
+    }
+
+    /// What `area` lies on, if it stands apart from all beside it: running text leaves one
+    /// blank between words, so there are two, or the end of a widget one row high.
+    fn apart(&self, area: Rect, ground: Color, room: Rect) -> Option<Color> {
+        let pad = |x, y| self.sheet.blank(x, y) || self.is_ring(x, y);
+        let rows = area.y..area.bottom();
+        if !rows.clone().all(|y| pad(area.x, y) && pad(area.right() - 1, y)) {
+            return None;
+        }
+        self.beside(area, ground, room)
+    }
+
+    /// [`Guess::apart`] without a look at what is on it.
+    fn beside(&self, area: Rect, ground: Color, room: Rect) -> Option<Color> {
+        let one_row = self.sheet.size.h == 1;
+        let inside = |x| (room.x..room.right()).contains(&x);
+        let mut behind = None;
+        for y in area.y..area.bottom() {
+            for (x, next) in [(area.x - 1, area.x - 2), (area.right(), area.right() + 1)] {
+                if !inside(x) {
+                    if one_row { continue } else { return None }
+                }
+                let cell = self.sheet.at(x, y)?;
+                let ring = self.is_ring(x, y);
+                if !(cell.is_blank() || ring) || *behind.get_or_insert(cell.bg) != cell.bg {
+                    return None;
+                }
+                if !one_row && !ring && inside(next) && !self.sheet.blank(next, y) {
+                    return None;
+                }
+            }
+        }
+        // the rows above and below have it neither
+        let ends = [area.x, area.right() - 1];
+        let clear = [area.y - 1, area.bottom()].into_iter().all(|y| {
+            ends.into_iter()
+                .all(|x| !self.sheet.shown.contains(x, y) || self.sheet.unlike(x, y, ground))
+        });
+        behind.filter(|&behind| clear && !self.sheet.alike(behind, ground))
+    }
+
+    /// The ground at `area` has a caret in it: it is typed into, if it stands apart.
+    fn typed(&self, area: Rect, ground: Color, caret: i32, room: Rect) -> Option<Place> {
+        let behind = self.beside(area, ground, room)?;
+        // a line of an editor has others above and below it, on the ground beside it
+        let clear = |y| {
+            (area.x..area.right()).all(|x| {
+                self.sheet.at(x, y).is_none_or(|cell| cell.bg != behind || cell.is_blank())
+            })
+        };
+        let typed = area.w >= 4
+            && (self.sheet.size.h == 1 || clear(area.y - 1) && clear(area.bottom()))
+            && self.has_room(area, caret)
+            && !self.selects();
+        typed.then_some(Place { kind: Placed::Field, area, ground, behind })
+    }
+
+    /// Whether the row at `area` is a text that begins at the left and can go on, or has the
+    /// caret behind its end: a letter picked out in a button's label is neither.
+    fn has_room(&self, area: Rect, caret: i32) -> bool {
+        let text = |x: &i32| *x != caret && !self.sheet.blank(*x, area.y);
+        let first = (area.x..area.right()).find(text);
+        let last = (area.x..area.right()).rev().find(text);
+        let (Some(first), Some(last)) = (first, last) else { return true };
+        caret > last || area.right() - 1 - last > first - area.x + 1
+    }
+
+    /// Whether a ground is the one the theme has for fields, with what is typed at its left.
+    fn is_field(&self, area: Rect, ground: Color) -> bool {
+        let theme = self.theme;
+        let field = match self.known.outline {
+            Some(_) => Some(theme.overlay_field()),
+            None => theme.field.filter(|&field| field != theme.panel_bg),
+        };
+        if field != Some(ground) || ground.is_default() || area.w < 8 || area.h > 1 {
+            return false;
+        }
+        let text = |x: &i32| !self.sheet.blank(*x, area.y);
+        let last = (area.x..area.right()).rev().find(text);
+        let first = (area.x..area.right()).find(text);
+        match (first, last) {
+            (Some(first), Some(last)) => {
+                first - area.x <= 2 && area.right() - 1 - last > first - area.x + 1
+            }
+            _ => true,
+        }
+    }
+
+    fn is_caret(&self, area: Rect) -> bool {
+        let wide = || self.sheet.at(area.x + 1, area.y).is_some_and(Cell::is_pad);
+        area.w == 1 || area.w == 2 && wide()
+    }
+
+    /// The caret in a ground: the one cell unlike it, or a thin bar in the accent.
+    fn caret_in(&self, area: Rect, ground: Color) -> Option<Point> {
+        let accent = self.theme.accent;
+        let mut found = None;
+        for y in area.y..area.bottom() {
+            for x in area.x..area.right() {
+                let cell = self.sheet.at(x, y)?;
+                let caret =
+                    cell.bg != ground && !cell.is_pad() || cell.ch() == '▏' && cell.fg == accent;
+                if caret && found.replace(Point::new(x, y)).is_some() {
+                    return None;
+                }
+            }
+        }
+        found
+    }
+
+    /// Half blocks in the accent, which some put beside what has the keyboard.
+    fn is_ring(&self, x: i32, y: i32) -> bool {
+        let cell = self.sheet.at(x, y);
+        cell.is_some_and(|c| c.fg == self.theme.accent && matches!(c.ch(), '▌' | '▐'))
+    }
+
+    fn ringed(&self, area: Rect) -> bool {
+        let y = area.y;
+        let pair = |left, right| self.sheet.ch(left, y) == '▌' && self.sheet.ch(right, y) == '▐';
+        pair(area.x, area.right() - 1) || pair(area.x - 1, area.right())
+    }
+
+    /// The text on `area`, if there is one alone, in at most two colours.
+    fn label(&self, area: Rect) -> Option<Label> {
+        let mut label: Option<Label> = None;
+        let mut inks: [Option<Color>; 2] = [None; 2];
+        for y in area.y..area.bottom() {
+            for x in area.x..area.right() {
+                let cell = self.sheet.at(x, y)?;
+                if cell.is_blank() || self.is_ring(x, y) && (x == area.x || x == area.right() - 1) {
+                    continue;
+                }
+                // lines, bars and graphs are not text, nor is a picture
+                if matches!(cell.ch(), '\u{2500}'..='\u{259F}' | '\u{2800}'..='\u{28FF}')
+                    || cell.place().is_some()
+                {
+                    return None;
+                }
+                if !inks.contains(&Some(cell.fg)) && !cell.is_pad() {
+                    *inks.iter_mut().find(|ink| ink.is_none())? = Some(cell.fg);
+                }
+                match &mut label {
+                    None => {
+                        label = Some(Label { row: y, first: x, last: x, left: 0, right: 0 });
+                    }
+                    // two blanks end a text
+                    Some(label) if label.row != y || x - label.last > 2 => return None,
+                    Some(label) => label.last = x,
+                }
+            }
+        }
+        let mut label = label?;
+        (label.left, label.right) = (label.first - area.x, area.right() - 1 - label.last);
+        Some(label)
+    }
+
+    // ---- signs
+
+    /// Chevrons at either end of a button's text, and before the text of a list's rows.
+    fn signs(&mut self, scratch: &Scratch) {
+        for place in &scratch.places {
+            let Some(label) = self.label(place.area).filter(|_| place.kind == Placed::Control)
+            else {
+                continue;
+            };
+            let Label { row, first, last, .. } = label;
+            if last - first >= 2 {
+                for (x, next) in [(first, first + 1), (last, last - 1)] {
+                    if self.sheet.blank(next, row) {
+                        self.sign(x, row);
+                    }
+                }
+            }
+        }
+        if !self.known.flags.clickable {
+            return;
+        }
+        let shown = self.sheet.shown;
+        for y in shown.y..shown.bottom() {
+            let mut cells = self.sheet.row(y).iter().zip(shown.x..);
+            let Some((cell, x)) = cells.find(|(cell, _)| !cell.is_blank()) else { continue };
+            if sign_of(cell).is_none() || !self.sheet.blank(x + 1, y) || self.sheet.blank(x + 2, y)
+            {
+                continue;
+            }
+            let area = Rect::new(x, y, shown.right() - x, 1);
+            if area.w >= 4 && self.is_element(area, self.sheet.bounds()) && self.free(area) {
+                self.sign(x, y);
+            }
+        }
+    }
+
+    fn sign(&mut self, x: i32, y: i32) {
+        let Some(cell) = self.sheet.at(x, y).copied() else { return };
+        if let Some(sign) = sign_of(&cell) {
+            let part = Part::Mark { sign, ink: cell.fg, ground: cell.bg };
+            self.lay(part, Rect::new(x, y, 1, 1), cell.bg, PartState::default());
+        }
+    }
+}
+
+fn sign_of(cell: &Cell) -> Option<Sign> {
+    Sign::of(cell.ch().encode_utf8(&mut [0; 4]))
+}
+
+#[cfg(test)]
+mod tests;

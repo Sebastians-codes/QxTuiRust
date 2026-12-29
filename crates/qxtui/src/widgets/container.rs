@@ -1,7 +1,7 @@
 //! Holds other widgets and paints nothing.
 
 use crate::core::canvas::Canvas;
-use crate::core::{App, Node, Styled, View, Widget};
+use crate::core::{App, Flags, Node, Styled, View, Widget};
 use crate::layout::Direction;
 
 /// A panel, a group, a row of controls: what its children are laid out in.
@@ -24,6 +24,10 @@ impl Styled for Container {}
 
 impl<A: App> Widget<A> for Container {
     type Event = ();
+
+    fn flags(&self) -> Flags {
+        Flags { as_painted: true, ..Flags::default() }
+    }
 
     fn paint(&mut self, _cx: &View<'_, A>, _canvas: &mut Canvas<'_>) {}
 }

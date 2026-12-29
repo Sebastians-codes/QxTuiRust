@@ -134,6 +134,9 @@ impl<A: App> Ui<A> {
 
     /// An event from the terminal, after the app's `mouse_preview`.
     pub fn dispatch_mouse(&mut self, app: &mut A, event: &MouseEvent) {
+        if event.kind != MouseKind::Motion {
+            self.store.acts = self.store.acts.wrapping_add(1);
+        }
         self.settle(app);
         if !self.with_app(app, |app, ui| app.mouse_preview(ui, event)) {
             self.route_mouse(app, event);

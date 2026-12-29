@@ -174,6 +174,7 @@ impl<A: App> Widget<A> for Divider {
             focusable: self.focusable,
             clickable: true,
             captures_mouse: true,
+            as_painted: true,
             ..Flags::default()
         }
     }

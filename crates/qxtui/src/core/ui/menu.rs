@@ -364,6 +364,10 @@ impl<A: App> ContextMenu<A> {
 impl<A: App> Widget<A> for ContextMenu<A> {
     type Event = ();
 
+    fn flags(&self) -> Flags {
+        Flags { as_painted: true, ..Flags::default() }
+    }
+
     fn overlay(&self) -> Overlay {
         Overlay { kind: OverlayKind::List, ..Overlay::default() }
     }

@@ -2,6 +2,7 @@
 //! paint, and a frame gathers them in paint order under its cells.
 
 use super::{App, MOUNTED, Ui};
+use crate::core::canvas::guess::Scratch;
 use crate::core::canvas::{Part, PartState, lay_grounds, parts};
 use crate::core::theme::Theme;
 use crate::render::{CellBuffer, Kind, Shape};
@@ -24,20 +25,20 @@ pub(super) struct Gathered {
     pub refused: bool,
     /// The last key handed out.
     key: u16,
+    scratch: Scratch,
 }
 
 impl Gathered {
     /// Takes a widget's shapes for the time it paints, and answers them with an empty list for
-    /// the new ones.
-    pub fn lend(&mut self, kept: &mut Vec<Shape>) -> (&[Shape], &mut Vec<Shape>) {
+    /// the new ones and the lists for guessing at them.
+    pub fn lend(&mut self, kept: &mut Vec<Shape>) -> (&[Shape], &mut Vec<Shape>, &mut Scratch) {
         std::mem::swap(&mut self.old, kept);
         self.new.clear();
-        (&self.old, &mut self.new)
+        (&self.old, &mut self.new, &mut self.scratch)
     }
 
-    /// Gives the widget what it has laid. `ground` is what its cells of the terminal's own
-    /// ground were given.
-    pub fn keep(&mut self, kept: &mut Vec<Shape>, ground: Option<Color>) {
+    /// Gives the widget what it has laid.
+    pub fn keep(&mut self, kept: &mut Vec<Shape>) {
         // a shape is known again by its place among those of its kind of record
         for grounds in [false, true] {
             let of = |s: &&Shape| (s.kind == Kind::Ground) == grounds;
@@ -48,10 +49,6 @@ impl Gathered {
                     self.key
                 });
             }
-        }
-        if let Some(ground) = ground {
-            let stood = self.new.iter_mut().filter(|s| s.stands == Some(Color::DEFAULT));
-            stood.for_each(|shape| shape.stands = Some(ground));
         }
         self.changed |= self.old != self.new;
         std::mem::swap(&mut self.new, kept);
@@ -112,28 +109,11 @@ impl Gathered {
     }
 }
 
-/// What a widget that can be pressed and filled its rect with one ground of its own is drawn as,
-/// where it named no part itself. `grounds` is how many of `list` were laid for it to lie on.
-pub(super) fn control(
-    cells: &CellBuffer,
-    list: &mut Vec<Shape>,
-    grounds: usize,
-    area: Rect,
-    state: PartState,
-    theme: &Theme,
-) {
-    let ground_at = |x, y| cells.get(x, y).map_or(Color::DEFAULT, |cell| cell.bg);
-    let own = ground_at(area.x, area.y);
-    let filled = !own.is_default()
-        && (area.y..area.bottom()).all(|y| (area.x..area.right()).all(|x| ground_at(x, y) == own));
-    // one that laid more has said itself what it is
-    if list.len() == grounds && filled {
-        parts::shapes(Part::Control(own), area, state, theme, |shape| {
-            list.extend(shape.clipped(area));
-        });
-    } else if list.len() == grounds {
-        list.clear();
-    }
+/// The shapes that stand for cells of the terminal's own ground stand for those of `ground`,
+/// which those cells were given.
+pub(super) fn stand_on(list: &mut [Shape], ground: Color) {
+    let stood = list.iter_mut().filter(|s| s.stands == Some(Color::DEFAULT));
+    stood.for_each(|shape| shape.stands = Some(ground));
 }
 
 /// What [`Gathered::surface`] lays.

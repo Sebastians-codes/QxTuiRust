@@ -7,6 +7,7 @@ use crate::render::key_hints::{self, HintColors};
 use crate::render::{Cell, CellBuffer, Kind, Shape, Style, TextStyle, text, width, wrap};
 use crate::{Color, Rect, Size};
 
+pub(crate) mod guess;
 pub(crate) mod parts;
 pub use parts::{Part, PartState, Sign};
 

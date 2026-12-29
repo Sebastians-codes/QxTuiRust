@@ -1,0 +1,640 @@
+//! What must be recognised, and beside it what looks like it and must not be: most of both is
+//! painted the way widgets of real programs paint it.
+
+use super::*;
+use crate::core::canvas::Canvas;
+use crate::render::TextStyle;
+
+const PAGE: Color = Color::rgb(20, 20, 26);
+const RAISED: Color = Color::rgb(60, 60, 74);
+const OTHER: Color = Color::rgb(90, 40, 40);
+
+/// A widget on a page of one ground, with all the library would know of it.
+struct Look {
+    theme: Theme,
+    screen: Size,
+    rect: Rect,
+    page: Color,
+    flags: Flags,
+    state: PartState,
+    pointer: Option<Point>,
+    acts: u32,
+    held: bool,
+    selects: bool,
+    outline: Option<Rect>,
+    element: fn(Point) -> u64,
+    memory: Option<Box<Memory>>,
+}
+
+impl Look {
+    fn new(w: i32, h: i32) -> Self {
+        Look {
+            theme: Theme::very_vague(),
+            screen: Size::new(w + 8, h + 4),
+            rect: Rect::new(4, 2, w, h),
+            page: PAGE,
+            flags: Flags::default(),
+            state: PartState::default(),
+            pointer: None,
+            acts: 0,
+            held: false,
+            selects: false,
+            outline: None,
+            element: |_| 0,
+            memory: None,
+        }
+    }
+
+    /// One that is pressed and takes the keyboard.
+    fn pressable(w: i32, h: i32) -> Self {
+        let mut look = Look::new(w, h);
+        (look.flags.clickable, look.flags.focusable) = (true, true);
+        look
+    }
+
+    fn at(&mut self, x: i32, y: i32) -> &mut Self {
+        (self.pointer, self.state.hover) = (Some(Point::new(x, y)), true);
+        self
+    }
+
+    /// The shapes after `paint`, other than the grounds under them.
+    fn paint(&mut self, paint: impl FnOnce(&mut Canvas<'_>)) -> Vec<Shape> {
+        let mut list = self.lists(paint);
+        list.retain(|shape| shape.kind != Kind::Ground);
+        list
+    }
+
+    fn lists(&mut self, paint: impl FnOnce(&mut Canvas<'_>)) -> Vec<Shape> {
+        let all = Rect::new(0, 0, self.screen.w, self.screen.h);
+        let mut cells = CellBuffer::new(all.w, all.h);
+        cells.fill_rect(all, Cell::new(' ', Color::DEFAULT, self.page));
+        let area = self.rect.intersect(all);
+        let behind = rim(&cells, area);
+        let mut list = Vec::new();
+        cells.set_clip(area);
+        let mut hint = None;
+        let canvas = Canvas::new(&mut cells, self.rect, area, &self.theme, &mut hint);
+        paint(&mut canvas.with_shapes(&mut list, None));
+        let selects = self.selects;
+        let known = Known {
+            flags: self.flags,
+            state: self.state,
+            pointer: self.pointer,
+            held: self.held,
+            acts: self.acts,
+            behind,
+            plain: Color::DEFAULT,
+            outline: self.outline,
+            element: &self.element,
+            selects: &|| selects,
+        };
+        let before = cells.cells().to_vec();
+        let mut scratch = Scratch::default();
+        let rects = (self.rect, area);
+        guess(&cells, rects, &self.theme, &known, &mut self.memory, &mut scratch, &mut list);
+        assert_eq!(cells.cells(), &before[..], "a guess changes no cell");
+        let inside = |s: &Shape| s.area.intersect(area) == s.area;
+        assert!(list.iter().all(inside), "a shape outside the widget: {list:?}");
+        list
+    }
+
+    /// What naming `parts` would have laid; their areas are counted from the widget.
+    fn named(&self, parts: &[(Part, Rect, PartState)]) -> Vec<Shape> {
+        let mut list = Vec::new();
+        for &(part, area, state) in parts {
+            let at = Rect::new(area.x + self.rect.x, area.y + self.rect.y, area.w, area.h);
+            super::parts::shapes(part, at, state, &self.theme, |shape| list.push(shape));
+        }
+        list
+    }
+
+    #[track_caller]
+    fn shows(&mut self, parts: &[(Part, Rect, PartState)], paint: impl FnOnce(&mut Canvas<'_>)) {
+        let list = self.paint(paint);
+        assert_eq!(list, self.named(parts));
+    }
+
+    #[track_caller]
+    fn stays(&mut self, paint: impl FnOnce(&mut Canvas<'_>)) {
+        let list = self.lists(paint);
+        assert!(list.is_empty(), "taken for a part: {list:?}");
+    }
+}
+
+fn on(bg: Color) -> TextStyle {
+    TextStyle { fg: Color::rgb(220, 220, 230), bg, ..TextStyle::default() }
+}
+
+fn ink(fg: Color, bg: Color) -> TextStyle {
+    TextStyle { fg, bg, ..TextStyle::default() }
+}
+
+const REST: PartState =
+    PartState { hover: false, focus: false, pressed: false, current: false, disabled: false };
+const HOVER: PartState = PartState { hover: true, ..REST };
+const FOCUS: PartState = PartState { focus: true, ..REST };
+const CURRENT: PartState = PartState { current: true, ..REST };
+
+fn rows(canvas: &mut Canvas<'_>, lines: &[&str]) {
+    for (y, line) in lines.iter().enumerate() {
+        canvas.text(0, y as i32, line, on(Color::DEFAULT));
+    }
+}
+
+// ---- buttons
+
+#[test]
+fn a_filled_button_is_a_control_in_the_state_it_is_in() {
+    let paint = |c: &mut Canvas<'_>| {
+        c.fill(RAISED);
+        c.text(2, 0, "Save", on(RAISED));
+    };
+    let whole = Rect::new(0, 0, 8, 1);
+    let mut look = Look::pressable(8, 1);
+    look.shows(&[(Part::Control(RAISED), whole, REST)], paint);
+    look.at(3, 0).shows(&[(Part::Control(RAISED), whole, HOVER)], paint);
+    look.state.pressed = true;
+    let pressed = PartState { pressed: true, ..HOVER };
+    look.shows(&[(Part::Control(RAISED), whole, pressed)], paint);
+    look.state = PartState { disabled: true, ..REST };
+    look.shows(&[(Part::Control(RAISED), whole, look.state)], paint);
+    look.state = FOCUS;
+    look.shows(&[(Part::Control(RAISED), whole, FOCUS)], paint);
+}
+
+#[test]
+fn a_button_three_rows_high_is_one_control() {
+    Look::pressable(12, 3).shows(&[(Part::Control(RAISED), Rect::new(0, 0, 12, 3), REST)], |c| {
+        c.fill(RAISED);
+        c.text(3, 1, "Cancel", on(RAISED));
+    });
+}
+
+#[test]
+fn half_blocks_beside_a_label_say_where_the_keyboard_is() {
+    let accent = Theme::very_vague().accent;
+    let mut look = Look::pressable(20, 1);
+    look.state = FOCUS;
+    let (ok, no) = (Rect::new(1, 0, 6, 1), Rect::new(9, 0, 6, 1));
+    look.shows(&[(Part::Control(RAISED), ok, REST), (Part::Control(RAISED), no, FOCUS)], |c| {
+        c.text(1, 0, "  OK  ", on(RAISED));
+        c.text(9, 0, "  No  ", on(RAISED));
+        c.text(9, 0, "▌", ink(accent, RAISED));
+        c.text(14, 0, "▐", ink(accent, RAISED));
+    });
+}
+
+#[test]
+fn each_button_of_a_bar_is_a_control_and_only_the_one_under_the_pointer_lit() {
+    let paint = |c: &mut Canvas<'_>| {
+        c.text(0, 0, " Build ", on(RAISED));
+        c.text(9, 0, " Test ", on(RAISED));
+        c.text(17, 0, " Run ", on(OTHER));
+    };
+    let mut look = Look::pressable(24, 1);
+    let (build, test, run) = (Rect::new(0, 0, 7, 1), Rect::new(9, 0, 6, 1), Rect::new(17, 0, 5, 1));
+    look.at(10, 0).shows(
+        &[
+            (Part::Control(RAISED), build, REST),
+            (Part::Control(RAISED), test, HOVER),
+            (Part::Control(OTHER), run, REST),
+        ],
+        paint,
+    );
+}
+
+#[test]
+fn a_chevron_at_the_end_of_a_buttons_label_is_drawn() {
+    let mark =
+        Part::Mark { sign: Sign::ChevronDown, ink: Color::rgb(220, 220, 230), ground: RAISED };
+    let parts = [
+        (Part::Control(RAISED), Rect::new(0, 0, 10, 1), REST),
+        (mark, Rect::new(7, 0, 1, 1), REST),
+    ];
+    Look::pressable(10, 1).shows(&parts, |c| {
+        c.fill(RAISED);
+        c.text(2, 0, "File ▾", on(RAISED));
+    });
+}
+
+#[test]
+fn what_is_like_a_button_but_is_none_stays() {
+    // filled and pressed, but the text runs from edge to edge or stands at the left
+    Look::pressable(8, 1).stays(|c| {
+        c.fill(RAISED);
+        c.text(0, 0, "a header", on(RAISED));
+    });
+    Look::pressable(20, 1).stays(|c| {
+        c.fill(RAISED);
+        c.text(1, 0, "a line", on(RAISED));
+    });
+    // on a ground no different from the page's
+    let mut look = Look::pressable(8, 1);
+    look.page = RAISED;
+    look.stays(|c| {
+        c.fill(RAISED);
+        c.text(2, 0, "Save", on(RAISED));
+    });
+    // two texts, a graph, a bar
+    for text in ["ab      cd", "  ▁▂▅▇▅▂  ", "  ██████  ", "  ⣀⣤⣶⣿⣶⣤  "]
+    {
+        Look::pressable(10, 1).stays(|c| {
+            c.fill(RAISED);
+            c.text(0, 0, text, on(RAISED));
+        });
+    }
+    // a text field that a press puts the caret in: it holds the mouse to select
+    let mut look = Look::pressable(10, 1);
+    look.flags.captures_mouse = true;
+    look.stays(|c| {
+        c.fill(RAISED);
+        c.text(1, 0, "a value!", on(RAISED));
+    });
+    // nobody can press it, and it is wider than a tag
+    Look::new(16, 1).stays(|c| {
+        c.fill(RAISED);
+        c.text(5, 0, "Status", on(RAISED));
+    });
+}
+
+// ---- tags
+
+#[test]
+fn a_short_padded_ground_beside_text_is_a_badge() {
+    let mut look = Look::new(24, 3);
+    look.shows(&[(Part::Badge(OTHER), Rect::new(9, 1, 4, 1), REST)], |c| {
+        c.text(1, 0, "alpha", on(Color::DEFAULT));
+        c.text(1, 1, "inbox", on(Color::DEFAULT));
+        c.text(9, 1, " 12 ", on(OTHER));
+        c.text(1, 2, "gamma", on(Color::DEFAULT));
+    });
+}
+
+#[test]
+fn grounds_in_running_text_are_no_badges() {
+    // a search's hits, inline code with blanks in it, a word picked out
+    Look::new(40, 3).stays(|c| {
+        c.text(0, 0, "let value = other value;", on(Color::DEFAULT));
+        c.text(4, 0, "value", on(OTHER));
+        c.text(18, 0, "value", on(OTHER));
+        c.text(0, 1, "call  run()  and see", on(Color::DEFAULT));
+        c.text(5, 1, " run() ", on(RAISED));
+        c.text(0, 2, "a b c", on(Color::DEFAULT));
+        c.text(2, 2, " ", on(OTHER));
+    });
+}
+
+#[test]
+fn a_selection_is_no_badge() {
+    let paint = |c: &mut Canvas<'_>| {
+        c.text(0, 1, "one    two    three", on(Color::DEFAULT));
+        c.text(6, 1, " two ", on(OTHER));
+    };
+    let mut look = Look::new(30, 3);
+    look.selects = true;
+    look.stays(paint);
+}
+
+#[test]
+fn a_heat_map_and_blocks_of_colour_stay() {
+    Look::pressable(40, 6).stays(|c| {
+        for y in 0..6 {
+            for x in 0..40 {
+                let bg = Color::rgb((x * 6) as u8, (y * 40) as u8, 90);
+                c.text(x, y, " ", on(bg));
+            }
+        }
+    });
+    Look::pressable(40, 6).stays(|c| {
+        for x in 0..5 {
+            for y in 1..5 {
+                c.text(x * 7 + 2, y, "     ", on(Color::rgb(40 * x as u8, 80, 90)));
+            }
+        }
+    });
+}
+
+// ---- frames and lines
+
+#[test]
+fn a_frame_round_the_whole_widget_is_a_surface_with_a_title_bar() {
+    let theme = Theme::very_vague();
+    let whole = Rect::new(0, 0, 20, 5);
+    let surface = |ink, state| (Part::Surface(ink), whole, state);
+    let title = (Part::TitleBar, Rect::new(0, 0, 20, 1), REST);
+    for style in STYLES {
+        for (ink, state) in [(theme.border, REST), (theme.accent, FOCUS)] {
+            let paint = |c: &mut Canvas<'_>, name: &str| {
+                framed(c, whole, &style, ink, Color::DEFAULT);
+                c.text(2, 0, name, on(Color::DEFAULT));
+                c.text(2, 2, "text", on(Color::DEFAULT));
+            };
+            Look::new(20, 5).shows(&[surface(ink, state), title], |c| paint(c, " Files "));
+            Look::new(20, 5).shows(&[surface(ink, state)], |c| paint(c, ""));
+        }
+    }
+}
+
+fn framed(c: &mut Canvas<'_>, area: Rect, style: &BoxStyle, fg: Color, bg: Color) {
+    let Rect { x, y, w, h } = area;
+    let mut put = |x, y, ch: char| {
+        c.text(x, y, ch.encode_utf8(&mut [0; 4]), ink(fg, bg));
+    };
+    for x in x + 1..x + w - 1 {
+        put(x, y, style.horizontal);
+        put(x, y + h - 1, style.horizontal);
+    }
+    for y in y + 1..y + h - 1 {
+        put(x, y, style.vertical);
+        put(x + w - 1, y, style.vertical);
+    }
+    put(x, y, style.top_left);
+    put(x + w - 1, y, style.top_right);
+    put(x, y + h - 1, style.bottom_left);
+    put(x + w - 1, y + h - 1, style.bottom_right);
+}
+
+#[test]
+fn a_frame_on_a_ground_of_its_own_is_a_card_in_that_colour() {
+    let theme = Theme::very_vague();
+    let card = Rect::new(4, 1, 12, 4);
+    let mut look = Look::new(24, 6);
+    let list = look.paint(|c| {
+        for y in card.y..card.bottom() {
+            c.text(card.x, y, "            ", on(RAISED));
+        }
+        framed(c, card, &BoxStyle::ROUNDED, theme.border, RAISED);
+        c.text(7, 2, "a note", on(RAISED));
+    });
+    let [body] = list[..] else { panic!("{list:?}") };
+    assert_eq!((body.kind, body.stands), (Kind::Box, Some(RAISED)));
+    assert_eq!(body.area, Rect::new(8, 3, 12, 4));
+    assert_eq!((body.fill, body.fill_to), theme.shapes.shades(RAISED));
+}
+
+#[test]
+fn drawings_and_tables_stay() {
+    let boxes = ["┌────┐   ┌────┐", "│ in ├──>│ out│", "└────┘   └────┘"];
+    let table = ["┌────┬────┐", "│ a  │ b  │", "├────┼────┤", "│ 1  │ 2  │", "└────┴────┘"];
+    let tree = ["src", "├── a", "│   └── b", "└── c"];
+    let open = ["┌──────", "│ text", "└──────"];
+    for lines in [&boxes[..], &table, &tree, &open] {
+        let w = lines.iter().map(|line| line.chars().count()).max().unwrap() as i32;
+        // measured by its text, and in a wider one
+        Look::new(w, lines.len() as i32).stays(|c| rows(c, lines));
+        Look::pressable(w + 9, lines.len() as i32 + 2).stays(|c| rows(c, lines));
+    }
+    // a frame in a text, with nothing that sets it apart
+    Look::new(30, 5).stays(|c| rows(c, &["see:", "┌──────┐", "│ card │", "└──────┘", "end"]));
+    // guides at each step of the indent
+    let code = ["│ if a {", "│ │ b();", "│ │ c();", "│ }", "│"];
+    Look::new(20, 5).stays(|c| rows(c, &code));
+}
+
+#[test]
+fn a_rule_from_side_to_side_is_a_line() {
+    let line = |x, y, w| (Part::Line(Color::DEFAULT), Rect::new(x, y, w, 1), REST);
+    let paint = |c: &mut Canvas<'_>, x: i32, w: usize| {
+        c.text(0, 0, "Recent", on(Color::DEFAULT));
+        c.text(x, 1, &"─".repeat(w), on(Color::DEFAULT));
+        c.text(0, 2, "file", on(Color::DEFAULT));
+    };
+    Look::new(20, 3).shows(&[line(0, 1, 20)], |c| paint(c, 0, 20));
+    Look::new(20, 3).shows(&[line(2, 1, 16)], |c| paint(c, 2, 16));
+    // one under a heading, as wide as that is, is text
+    Look::new(20, 3).stays(|c| paint(c, 0, 6));
+    Look::new(20, 3).stays(|c| paint(c, 3, 17));
+    // with a word in it
+    Look::new(20, 1).stays(|c| rows(c, &["────── or ──────────"]));
+}
+
+#[test]
+fn a_rule_across_a_frame_is_a_line_from_side_to_side() {
+    let border = Theme::very_vague().border;
+    let whole = Rect::new(0, 0, 16, 5);
+    let parts = [
+        (Part::Surface(border), whole, REST),
+        (Part::Line(Color::DEFAULT), Rect::new(1, 2, 14, 1), REST),
+    ];
+    for ends in ["│──────────────│", "├──────────────┤"]
+    {
+        Look::new(16, 5).shows(&parts, |c| {
+            framed(c, whole, &BoxStyle::SINGLE, border, Color::DEFAULT);
+            c.text(0, 2, ends, ink(border, Color::DEFAULT));
+        });
+    }
+}
+
+#[test]
+fn a_splitter_one_column_wide_is_a_line_with_a_grip() {
+    let down = Rect::new(0, 0, 1, 8);
+    let ground = Color::DEFAULT;
+    let paint = |c: &mut Canvas<'_>| (0..8).for_each(|y| _ = c.text(0, y, "│", on(ground)));
+    let mut look = Look::new(1, 8);
+    look.shows(&[(Part::Line(ground), down, REST)], paint);
+    look.flags.captures_mouse = true;
+    look.at(0, 3);
+    look.shows(&[(Part::Line(ground), down, HOVER), (Part::Grip, down, HOVER)], paint);
+}
+
+// ---- lists
+
+fn list_of(c: &mut Canvas<'_>, grounds: &[(i32, Color)]) {
+    for (y, name) in ["one", "two", "three", "four", "five"].into_iter().enumerate() {
+        let y = y as i32;
+        let bg = grounds.iter().find(|(row, _)| *row == y).map_or(Color::DEFAULT, |on| on.1);
+        c.text(0, y, &" ".repeat(20), on(bg));
+        c.text(2, y, name, on(bg));
+    }
+}
+
+fn row(y: i32) -> Rect {
+    Rect::new(0, y, 20, 1)
+}
+
+#[test]
+fn a_row_with_the_bar_of_the_current_one_is_it() {
+    let accent = Theme::very_vague().accent;
+    Look::new(20, 5).shows(&[(Part::Row(RAISED), row(2), CURRENT)], |c| {
+        list_of(c, &[(2, RAISED)]);
+        c.text(0, 2, "▌", ink(accent, RAISED));
+    });
+    // a quote has the bar in front of each of its lines
+    Look::new(20, 5).stays(|c| {
+        list_of(c, &[(2, RAISED)]);
+        (1..4).for_each(|y| _ = c.text(0, y, "▌", ink(accent, RAISED)));
+    });
+}
+
+#[test]
+fn a_row_that_clicks_as_one_is_hovered_or_current() {
+    let mut look = Look::pressable(20, 5);
+    look.element = |at| at.y as u64 + 1;
+    let paint = |c: &mut Canvas<'_>| list_of(c, &[(1, RAISED), (3, OTHER)]);
+    look.at(5, 3)
+        .shows(&[(Part::Row(RAISED), row(1), CURRENT), (Part::Row(OTHER), row(3), HOVER)], paint);
+    // the current one stays it with the pointer on it
+    look.at(5, 1);
+    let both = PartState { hover: true, ..CURRENT };
+    look.shows(&[(Part::Row(RAISED), row(1), both)], |c| list_of(c, &[(1, RAISED)]));
+}
+
+#[test]
+fn a_row_lit_as_the_library_does_it_is_hovered() {
+    let mut look = Look::pressable(20, 5);
+    let lit = lit(&look.theme, Color::DEFAULT);
+    look.at(5, 3).shows(&[(Part::Row(lit), row(3), HOVER)], |c| list_of(c, &[(3, lit)]));
+}
+
+#[test]
+fn a_ground_that_goes_with_the_pointer_makes_it_a_list() {
+    let mut look = Look::new(20, 5);
+    look.at(5, 1).stays(|c| list_of(c, &[(1, RAISED)]));
+    look.at(5, 2).shows(&[(Part::Row(RAISED), row(2), HOVER)], |c| list_of(c, &[(2, RAISED)]));
+    // from then on without the pointer too
+    (look.pointer, look.state.hover) = (None, false);
+    look.shows(&[(Part::Row(RAISED), row(4), CURRENT)], |c| list_of(c, &[(4, RAISED)]));
+}
+
+#[test]
+fn a_ground_that_a_press_or_a_key_moved_is_no_list() {
+    let mut look = Look::new(20, 5);
+    look.at(5, 1).stays(|c| list_of(c, &[(1, RAISED)]));
+    // an editor's current line follows a press
+    look.acts += 1;
+    look.at(5, 3).stays(|c| list_of(c, &[(3, RAISED)]));
+}
+
+#[test]
+fn stripes_and_changed_lines_stay() {
+    let accent = Color::rgb(40, 70, 40);
+    let mut look = Look::pressable(20, 5);
+    look.element = |at| at.y as u64;
+    look.stays(|c| list_of(c, &[(1, RAISED), (3, RAISED)]));
+    Look::new(20, 5).stays(|c| list_of(c, &[(1, accent), (2, OTHER)]));
+    Look::new(20, 5).stays(|c| list_of(c, &[(2, accent)]));
+}
+
+// ---- fields
+
+#[test]
+fn a_ground_with_a_caret_in_it_is_a_field_and_stays_it() {
+    let whole = Rect::new(0, 0, 20, 1);
+    let paint = |caret: bool| {
+        move |c: &mut Canvas<'_>| {
+            c.fill(RAISED);
+            c.text(1, 0, "name", on(RAISED));
+            if caret {
+                c.text(5, 0, " ", on(Color::rgb(250, 250, 250)));
+            }
+        }
+    };
+    let mut look = Look::pressable(20, 1);
+    look.state = FOCUS;
+    look.shows(&[(Part::Field(RAISED), whole, FOCUS)], paint(true));
+    // while it blinks, and when the keyboard has gone
+    look.shows(&[(Part::Field(RAISED), whole, FOCUS)], paint(false));
+    look.state = REST;
+    look.shows(&[(Part::Field(RAISED), whole, REST)], paint(false));
+}
+
+#[test]
+fn a_ground_beside_a_label_with_a_caret_in_it_is_a_field() {
+    let mut look = Look::pressable(30, 3);
+    look.state = FOCUS;
+    look.shows(&[(Part::Field(RAISED), Rect::new(8, 1, 18, 1), FOCUS)], |c| {
+        c.text(1, 1, "Name", on(Color::DEFAULT));
+        c.text(8, 1, &" ".repeat(18), on(RAISED));
+        c.text(9, 1, "qx", on(RAISED));
+        c.text(11, 1, " ", on(Color::rgb(250, 250, 250)));
+    });
+}
+
+#[test]
+fn an_editors_current_line_is_no_field() {
+    let mut look = Look::pressable(30, 5);
+    look.state = FOCUS;
+    look.flags.captures_mouse = true;
+    look.stays(|c| {
+        for y in 0..5 {
+            c.text(1, y, &format!("{}", y + 1), on(Color::DEFAULT));
+            let bg = if y == 2 { RAISED } else { Color::DEFAULT };
+            c.text(4, y, &" ".repeat(26), on(bg));
+            c.text(4, y, "let a = 1;", on(bg));
+        }
+        c.text(14, 2, " ", on(Color::rgb(250, 250, 250)));
+    });
+}
+
+// ---- in general
+
+#[test]
+fn a_part_the_widget_names_wins() {
+    let whole = Rect::new(0, 0, 8, 1);
+    Look::pressable(8, 1).shows(&[(Part::Badge(RAISED), whole, REST)], |c| {
+        c.fill(RAISED);
+        c.text(2, 0, "Save", on(RAISED));
+        c.part(Part::Badge(RAISED), whole, REST);
+    });
+}
+
+#[test]
+fn a_widget_cut_off_by_what_is_around_it_is_measured_by_its_whole() {
+    let mut look = Look::new(20, 5);
+    look.rect.x = -6;
+    let border = look.theme.border;
+    // its left side can't be seen, so nothing says that the frame is closed
+    look.stays(|c| framed(c, Rect::new(0, 0, 20, 5), &BoxStyle::SINGLE, border, Color::DEFAULT));
+}
+
+#[test]
+fn whatever_the_cells_hold_nothing_breaks_and_nothing_is_laid_outside() {
+    const SIGNS: [&str; 28] = [
+        " ", " ", " ", " ", " ", "a", "b", "漢", "─", "─", "│", "│", "┌", "┐", "└", "┘", "╭", "╮",
+        "╰", "╯", "├", "┤", "▌", "▐", "▾", "▏", "█", "⣿",
+    ];
+    let theme = Theme::very_vague();
+    let grounds = [Color::DEFAULT, Color::DEFAULT, PAGE, RAISED, OTHER, theme.accent];
+    let mut seed = 7u64;
+    let mut below = |n: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        ((seed >> 33) as usize) % n
+    };
+    let elements: [fn(Point) -> u64; 3] = [|_| 0, |at| at.y as u64, |at| at.x as u64 / 4];
+    let mut found = 0;
+    for _ in 0..4000 {
+        let mut look = Look::new(below(24) as i32 + 1, below(7) as i32 + 1);
+        (look.rect.x, look.rect.y) = (below(20) as i32 - 9, below(12) as i32 - 5);
+        if look.rect.intersect(Rect::new(0, 0, look.screen.w, look.screen.h)).is_empty() {
+            continue;
+        }
+        look.flags.clickable = below(2) == 0;
+        look.flags.captures_mouse = below(3) == 0;
+        look.state.focus = below(2) == 0;
+        look.selects = below(4) == 0;
+        look.element = elements[below(3)];
+        for _ in 0..3 {
+            if below(2) == 0 {
+                look.at(below(24) as i32, below(7) as i32);
+            }
+            look.acts += below(2) as u32;
+            let (w, h) = (look.rect.w, look.rect.h);
+            let list = look.lists(|c| {
+                for _ in 0..below(12) {
+                    let (x, y) = (below(w as usize) as i32, below(h as usize) as i32);
+                    let bg = grounds[below(grounds.len())];
+                    let fg = if below(2) == 0 { theme.accent } else { theme.text };
+                    let sign = SIGNS[below(SIGNS.len())];
+                    let long = below(w as usize + 1);
+                    c.text(x, y, &sign.repeat(long), ink(fg, bg));
+                }
+                if w > 2 && h > 2 && below(3) == 0 {
+                    let bg = grounds[below(grounds.len())];
+                    framed(c, Rect::new(0, 0, w, h), &STYLES[below(4)], theme.border, bg);
+                }
+            });
+            found += usize::from(!list.is_empty());
+        }
+    }
+    assert!(found > 500, "too little was recognised to say anything: {found}");
+}
