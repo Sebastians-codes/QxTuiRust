@@ -556,8 +556,9 @@ the part that draws (§3.1).
 - **P32.** Where the terminal says how long before a refresh it takes a frame (T41), a program MAY
   begin its frames as late as they are still there by then, so that what the user does shows
   sooner. How long its frames take, and the way to the terminal, are its own to allow for. Whether
-  it allowed enough shows by the frame that `Next` names. With 0 it begins them at the refreshes,
-  which leaves them all the time there is.
+  it allowed enough shows by the frame that `Next` names. Where frames are missed however much it
+  allows, it SHOULD begin them at the refreshes for a while, as it does with 0: that leaves them
+  all the time there is.
 - **P23.** A program MUST NOT leave its connections open to the programs it starts (close-on-exec):
   the terminal would not see it end.
 

@@ -358,6 +358,35 @@ fn frames_begin_just_before_the_terminal_takes_them_where_it_says_when() {
 }
 
 #[test]
+fn frames_begin_at_the_refreshes_again_where_beginning_late_is_no_use() {
+    let mut stage = Stage::new(Zemes::Elsewhere, Some(HZ144));
+    stage.panes[0].lead = 700_000;
+    stage.forever(0);
+    let frames = |count: u64| Duration::from_nanos(u64::from(HZ144) * count);
+    // the margin changes no more by then
+    stage.on(frames(600));
+    stage.keeps(0, HZ144, false);
+    // it shows a frame a second time, and then goes past the next
+    let misses = |stage: &mut Stage, every: u64| {
+        stage.panes[0].behind = 1;
+        stage.on(frames(1));
+        stage.panes[0].behind = 0;
+        stage.on(frames(every - 1));
+    };
+    for _ in 0..4 {
+        misses(&mut stage, 20);
+    }
+    stage.keeps(0, HZ144, true);
+    // for as long as that goes on
+    for _ in 0..10 {
+        misses(&mut stage, 200);
+    }
+    stage.keeps(0, HZ144, true);
+    stage.on(frames(3600));
+    stage.keeps(0, HZ144, false);
+}
+
+#[test]
 fn both_settings_can_change_while_something_moves() {
     let mut stage = Stage::new(Zemes::Here, Some(HZ144));
     stage.forever(0);

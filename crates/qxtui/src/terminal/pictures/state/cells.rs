@@ -58,6 +58,8 @@ pub struct Beat {
     pub lead: u64,
     /// How many frames were sent after the one it said last that it showed.
     pub unseen: u64,
+    /// How often it showed a frame without having shown the one sent before it.
+    pub skipped: u64,
 }
 
 impl Beat {
@@ -72,8 +74,12 @@ impl Beat {
 
     /// The first moment from `time` on that the terminal takes a frame at.
     pub fn taken_from(self, time: u64) -> u64 {
-        let lead = self.lead % self.refresh;
-        self.first((self.at % self.refresh + self.refresh - lead) % self.refresh, time)
+        self.first((self.at % self.refresh + self.ahead()) % self.refresh, time)
+    }
+
+    /// From a refresh to when the terminal takes what it shows at the next.
+    pub fn ahead(self) -> u64 {
+        self.refresh - self.lead % self.refresh
     }
 
     /// The first from `time` on of those that lie `rest` after a whole number of refreshes.
@@ -182,6 +188,8 @@ pub struct Cells {
     /// The last frame that was sent, and the last one it said it showed.
     sent: u64,
     seen: u64,
+    /// How often that one wasn't the next after the one before.
+    skipped: u64,
     /// Nobody sees the screen.
     hidden: bool,
     /// The loop has something to draw once somebody does.
@@ -289,7 +297,9 @@ impl State {
             refresh: u64::from(refresh).clamp(Beat::REFRESH[0], Beat::REFRESH[1]),
             lead: lead.into(),
             unseen: 0,
+            skipped: 0,
         });
+        cells.skipped += u64::from(frame > cells.seen + 1);
         cells.seen = frame;
         cells.hidden = false;
         if std::mem::take(&mut cells.held) {
@@ -316,7 +326,8 @@ impl State {
             _ if !shown => Pace::Own,
             _ if cells.hidden => Pace::Hidden,
             Some(beat) => {
-                Pace::Screen(Beat { unseen: cells.sent.saturating_sub(cells.seen), ..beat })
+                let unseen = cells.sent.saturating_sub(cells.seen);
+                Pace::Screen(Beat { unseen, skipped: cells.skipped, ..beat })
             }
             None => Pace::Own,
         }
