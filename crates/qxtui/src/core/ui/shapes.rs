@@ -142,7 +142,8 @@ impl<A: App> Ui<A> {
         }
         self.store.shaped = on;
         if !on {
-            (self.shapes.over.clear(), self.shapes.list.clear());
+            self.shapes.over.clear();
+            self.shapes.list.clear();
             self.store.slots.iter_mut().for_each(|slot| slot.shapes.clear());
         }
         self.shapes.changed = true;
