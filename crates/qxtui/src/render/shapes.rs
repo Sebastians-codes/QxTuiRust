@@ -86,6 +86,9 @@ pub struct Shape {
     pub text_too: bool,
     /// Says which shape of the list before this one is: unique in a list.
     pub key: u16,
+    /// The ground of the cells the shape stands for, which the terminal is not sent: cells in
+    /// its area that have it are not painted themselves. `None` stands for no cell.
+    pub stands: Option<Color>,
 }
 
 impl Default for Shape {
@@ -109,6 +112,7 @@ impl Default for Shape {
             fade: 0,
             text_too: false,
             key: 0,
+            stands: None,
         }
     }
 }

@@ -2,7 +2,7 @@
 
 use super::lines::{self, Lines};
 use super::renderer::PARALLEL_CELLS;
-use super::{Cell, Shape, Style, scan, width};
+use super::{CHARACTER, Cell, GROUND, Kind, Shape, Style, scan, width};
 use crate::{Color, Rect};
 use std::ops::Range;
 
@@ -358,29 +358,77 @@ impl CellBuffer {
         }
     }
 
-    /// Says which of the cell at (x, y) a shape stands for ([`GROUND`], [`CHARACTER`]), where
-    /// the clip lets it be written. Like an underline's colour they stay
-    /// under text written later and go with a fill.
+    /// Works out anew, for the rows marked as written, which cells the shapes stand for
+    /// ([`GROUND`], [`CHARACTER`]): from the list and what the cells now are, a later shape
+    /// deciding over an earlier one. A box stands for the grounds it says, and for the box
+    /// drawing characters on its outline; a line for those in its area.
     ///
     /// [`GROUND`]: super::GROUND
     /// [`CHARACTER`]: super::CHARACTER
-    pub fn set_mark(&mut self, x: i32, y: i32, marks: u8) {
-        let Some((columns, rows)) = self.paintable(Rect::new(x, y, 1, 1)) else { return };
-        if marks != 0 {
-            self.lines.open(self.cells.len(), self.row_dirty.len());
+    pub fn mark_shapes(&mut self) {
+        let width = self.width as usize;
+        for y in 0..self.height as usize {
+            if !self.row_dirty[y] {
+                continue;
+            }
+            if self.lines.in_row(y) {
+                for at in y * width..(y + 1) * width {
+                    if lines::mark(&self.lines.marks, &self.cells[at], at) != 0 {
+                        self.put_mark(y, at, 0);
+                    }
+                }
+            }
+            for n in 0..self.shapes.len() {
+                let shape = self.shapes[n];
+                self.mark_row_of(&shape, y);
+            }
         }
-        if self.lines.rows.is_empty() {
+    }
+
+    fn mark_row_of(&mut self, shape: &Shape, y: usize) {
+        let Some(stands) = shape.stands else { return };
+        let area = shape.area;
+        let row = y as i32;
+        if row < area.y || row >= area.bottom() {
             return;
         }
-        let at = rows.start * self.width as usize + columns.start;
+        let top = row == area.y && !shape.cut.top;
+        let bottom = row == area.bottom() - 1 && !shape.cut.bottom;
+        for x in area.x.max(0)..area.right().min(self.width) {
+            let at = y * self.width as usize + x as usize;
+            let cell = self.cells[at];
+            let outline = match shape.kind {
+                Kind::Line => true,
+                Kind::Box if shape.line_width > 0 => {
+                    top || bottom
+                        || (x == area.x && !shape.cut.left)
+                        || (x == area.right() - 1 && !shape.cut.right)
+                }
+                _ => false,
+            };
+            let drawn = outline && matches!(cell.ch(), '\u{2500}'..='\u{257F}');
+            let marks = match () {
+                () if drawn => GROUND | CHARACTER,
+                () if cell.bg == stands => GROUND,
+                () => 0,
+            };
+            self.put_mark(y, at, marks);
+        }
+    }
+
+    fn put_mark(&mut self, y: usize, at: usize, marks: u8) {
+        if marks != 0 {
+            self.lines.open(self.cells.len(), self.row_dirty.len());
+        } else if lines::mark(&self.lines.marks, &self.cells[at], at) == 0 {
+            return;
+        }
         let color = lines::color(&self.lines.colors, &self.cells[at], at);
         let lined = marks != 0 || !color.is_default();
         self.cells[at].set_lined(lined);
         if lined {
-            self.lines.rows[rows.start] = true;
+            self.lines.rows[y] = true;
             (self.lines.colors[at], self.lines.marks[at]) = (color, marks);
         }
-        self.row_dirty[rows.start] = true;
     }
 
     /// The marks of the cell at (x, y); none outside the buffer.
@@ -751,7 +799,6 @@ fn paint_attributes(cell: &mut Cell, style: TextStyle) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::{CHARACTER, GROUND};
 
     fn fg(fg: u8) -> TextStyle {
         TextStyle { fg: Color::palette(fg), ..TextStyle::default() }
@@ -915,28 +962,36 @@ mod tests {
     }
 
     #[test]
-    fn a_cells_marks_go_where_the_cell_goes_and_go_with_a_new_cell() {
-        let mut b = CellBuffer::new(6, 3);
-        let red = Color::rgb(255, 0, 0);
-        b.set_underline(Rect::new(1, 0, 1, 1), red);
-        b.set_mark(1, 0, GROUND | CHARACTER);
-        b.set_mark(2, 0, GROUND);
-        assert_eq!((b.mark(1, 0), b.underline(1, 0), b.mark(2, 0)), (3, red, GROUND));
-        // another colour, or none, for the line leaves them
-        b.set_underline(Rect::new(1, 0, 1, 1), Color::DEFAULT);
-        assert_eq!((b.mark(1, 0), b.underline(1, 0)), (3, Color::DEFAULT));
-        b.move_rows(Rect::new(0, 0, 6, 3), -1);
-        assert_eq!(b.mark(1, 1), 3);
-        let mut over = CellBuffer::new(6, 3);
-        over.blit_from(&b, Rect::new(0, 1, 6, 1));
-        assert_eq!(over.mark(1, 1), 3);
-        b.resize(8, 3, true);
-        assert_eq!(b.mark(2, 1), GROUND);
-        // a label is written over its button's box after the box has marked the cells
-        b.write_text(2, 1, "x", fg(7));
-        assert_eq!(b.mark(2, 1), GROUND);
-        b.fill_rect(Rect::new(1, 1, 2, 1), Cell::EMPTY);
-        assert_eq!((b.mark(1, 1), b.mark(2, 1)), (0, 0));
+    fn shapes_mark_the_cells_that_show_what_they_stand_for() {
+        let (ground, chosen) = (Color::rgb(1, 1, 1), Color::rgb(2, 2, 2));
+        let mut b = CellBuffer::new(8, 4);
+        let blank = Cell::new(' ', Color::DEFAULT, ground);
+        b.fill_rect(Rect::new(0, 0, 8, 4), blank);
+        let on_ground = TextStyle { bg: ground, ..TextStyle::default() };
+        b.write_text(0, 0, "┌─ a ──┐", on_ground);
+        b.write_text(0, 1, "│", on_ground);
+        b.write_text(2, 1, "hi", TextStyle { bg: chosen, ..TextStyle::default() });
+        // a scrollbar over the border is no box drawing: it stays, on the box
+        b.write_text(7, 1, "⢸", on_ground);
+        let shape = Shape {
+            area: Rect::new(0, 0, 8, 3),
+            line_width: 4,
+            stands: Some(ground),
+            ..Shape::default()
+        };
+        b.shapes_mut().push(shape);
+        b.mark_shapes();
+        let marks = |b: &CellBuffer, y| -> Vec<u8> { (0..8).map(|x| b.mark(x, y)).collect() };
+        assert_eq!(marks(&b, 0), [3, 3, 1, 1, 1, 3, 3, 3]);
+        assert_eq!(marks(&b, 1), [3, 1, 0, 0, 1, 1, 1, 1]);
+        assert_eq!(marks(&b, 3), [0; 8]);
+        // the list gone, the marks go from the rows that are written again, and the colour of
+        // an underline stays
+        b.set_underline(Rect::new(1, 1, 1, 1), chosen);
+        b.shapes_mut().clear();
+        b.mark_row(1);
+        b.mark_shapes();
+        assert_eq!((marks(&b, 1), b.underline(1, 1)), (vec![0; 8], chosen));
     }
 
     #[test]
