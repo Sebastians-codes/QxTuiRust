@@ -54,6 +54,7 @@ struct Typed {
 impl Typed {
     fn new() -> Typed {
         let mut ui = Ui::new(20, 5);
+        ui.set_clock(Clock::Virtual(Duration::ZERO));
         let terminal = HeadlessTerminal::new(Size { w: 20, h: 5 }).unwrap();
         let term = terminal.handle();
         let sink = ui.root(Sink).into();
