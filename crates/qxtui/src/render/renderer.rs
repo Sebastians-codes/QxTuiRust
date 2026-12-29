@@ -1436,11 +1436,10 @@ fn wide_cells(out: &mut Sink<'_>, pen: &mut Ink, line: Line<'_>, x: i32) -> usiz
         while let Some([cell, half]) = row.get(n..n + 2)
             && half.is_pad()
             && cell.style() == style
-            && is_wide(cell)
-            && cell.cluster().is_none()
+            && let Some(c) = cell.wide_char()
         {
             change_ink(out, pen, cell.fg, cell.bg, style);
-            writer::char(out, cell.ch());
+            writer::char(out, c);
             n += 2;
             // a terminal may give it another width, so the next column is said outright
             let next = x + n as i32;

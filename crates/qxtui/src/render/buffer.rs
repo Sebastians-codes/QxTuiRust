@@ -618,13 +618,16 @@ impl CellBuffer {
                 let cells = &mut self.cells[at + cx as usize..at + end as usize];
                 let was_pad = cells[0].is_pad();
                 let mut n = 0;
-                // the last one before anything else may have a mark on it
+                // the last one before anything that may go on it is looked at with that
                 let plain = if all_ascii {
                     rest.as_bytes()
                 } else {
                     let bytes = rest.as_bytes();
-                    let other = bytes.iter().position(|byte| !byte.is_ascii());
-                    &bytes[..other.map_or(bytes.len(), |at| at.saturating_sub(1))]
+                    let end = match bytes.iter().position(|byte| !byte.is_ascii()) {
+                        Some(at) if !width::begins_anew(&bytes[at..]) => at.saturating_sub(1),
+                        at => at.unwrap_or(bytes.len()),
+                    };
+                    &bytes[..end]
                 };
                 for (cell, &byte) in cells.iter_mut().zip(plain) {
                     if !(b' '..0x7F).contains(&byte) {
@@ -671,9 +674,12 @@ impl CellBuffer {
                 cx = cx.saturating_add(1);
                 continue;
             }
-            let from = &text[text.len() - chars.as_str().len() - c.len_utf8()..];
-            let (length, w) = width::unit(from);
-            chars = from[length..].chars();
+            let rest = chars.as_str();
+            let from = || &text[text.len() - rest.len() - c.len_utf8()..];
+            let (length, w) = width::unit_of(c, rest, from);
+            if length > c.len_utf8() {
+                chars = rest[length - c.len_utf8()..].chars();
+            }
             if w == 0 {
                 continue;
             }
@@ -689,7 +695,7 @@ impl CellBuffer {
             paint(&mut self.cells[i], c, style);
             // with no room in the table the first code point stands for it, a blank beside it
             // where that one is narrower, so the line keeps its columns
-            let whole = length == c.len_utf8() || self.cells[i].set_cluster(&from[..length], w);
+            let whole = length == c.len_utf8() || self.cells[i].set_cluster(&from()[..length], w);
             if w == 2 {
                 if whole || width::of(c) == 2 {
                     let pad = &mut self.cells[i + 1];

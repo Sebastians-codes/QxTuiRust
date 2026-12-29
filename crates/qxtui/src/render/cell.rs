@@ -132,11 +132,17 @@ impl Cell {
     /// The character; a blank for an image cell or a wide character's right half. Of a cell
     /// with a [`Cell::cluster`], its first.
     pub fn ch(&self) -> char {
-        match self.glyph & CLUSTER {
-            0 => char::from_u32(self.glyph & CHAR).unwrap_or(' '),
-            CLUSTER => self.cluster().and_then(|text| text.chars().next()).unwrap_or(' '),
-            _ => ' ',
+        if self.glyph & CLUSTER == 0 {
+            char::from_u32(self.glyph & CHAR).unwrap_or(' ')
+        } else {
+            self.first_of_cluster()
         }
+    }
+
+    /// [`Cell::ch`] of what is no single character, out of the loops that read every cell.
+    #[inline(never)]
+    fn first_of_cluster(&self) -> char {
+        self.cluster().and_then(|text| text.chars().next()).unwrap_or(' ')
     }
 
     /// The text of a cell that shows a character of several code points: a letter with its
@@ -147,11 +153,18 @@ impl Cell {
 
     /// The columns what the cell shows takes: 2 for a wide character (its pad follows).
     pub fn width(&self) -> i32 {
-        if self.glyph & CLUSTER == CLUSTER {
-            1 + i32::from(self.glyph & CLUSTER_WIDE != 0)
-        } else {
-            width::of(self.ch())
+        match self.glyph & CLUSTER {
+            0 => width::of(char::from_u32(self.glyph & CHAR).unwrap_or(' ')),
+            CLUSTER => 1 + i32::from(self.glyph & CLUSTER_WIDE != 0),
+            _ => 1,
         }
+    }
+
+    /// The character of a cell that shows one wide one and nothing else.
+    #[inline]
+    pub(super) fn wide_char(&self) -> Option<char> {
+        let c = char::from_u32(self.glyph & CHAR)?;
+        (self.glyph & CLUSTER == 0 && width::of(c) == 2).then_some(c)
     }
 
     /// Shows `text`, the character of several code points that takes `columns`. False where the

@@ -163,23 +163,44 @@ pub(super) const fn may_be_wide(c: char) -> bool {
 /// written with several (👨‍👩‍👧, 👍🏽, a flag). A mark with nothing before it takes none and is
 /// shown nowhere. What [`of_text`], wrapping, cutting and drawing all go by. `text` must not be
 /// empty.
-#[inline]
+#[inline(always)]
 pub(crate) fn unit(text: &str) -> (usize, i32) {
-    // two ASCII bytes, the commonest pair, without decoding
-    if let [first, second, ..] = text.as_bytes()
-        && first.is_ascii()
-        && second.is_ascii()
-    {
-        return (1, 1);
-    }
-    let mut chars = text.chars();
-    let Some(c) = chars.next() else { return (0, 0) };
+    let Some(c) = text.chars().next() else { return (0, 0) };
+    let length = c.len_utf8();
+    if begins_anew(&text.as_bytes()[length..]) { (length, of(c)) } else { looked_at(text, c) }
+}
+
+/// [`unit`] of `c` and the `rest` behind it, for a caller that has decoded `c` already: `text`
+/// makes the two of them, and is asked for only where what follows needs a look.
+#[inline(always)]
+pub(super) fn unit_of<'a>(c: char, rest: &str, text: impl FnOnce() -> &'a str) -> (usize, i32) {
+    if begins_anew(rest.as_bytes()) { (c.len_utf8(), of(c)) } else { looked_at(text(), c) }
+}
+
+/// [`unit`] where what comes after `c` has to be decoded.
+#[inline(never)]
+fn looked_at(text: &str, c: char) -> (usize, i32) {
     let columns = of(c);
-    let alone = match chars.next() {
-        None => true,
-        Some(next) => next.is_ascii() || (of(next) > 0 && !(is_regional(c) && is_regional(next))),
-    };
+    let alone = text[c.len_utf8()..]
+        .chars()
+        .next()
+        .is_some_and(|next| of(next) > 0 && !(is_regional(c) && is_regional(next)));
     if alone || columns == 0 { (c.len_utf8(), columns) } else { with_the_rest(text, c, columns) }
+}
+
+/// Whether `rest` surely doesn't go on the character before it, told by its first bytes: below
+/// U+0300, an ideograph, a Hangul syllable, or the punctuation that stands among ideographs.
+/// Nearly all text, and no width to look up.
+#[inline(always)]
+pub(super) fn begins_anew(rest: &[u8]) -> bool {
+    matches!(
+        rest,
+        [] | [..0xCC | 0xE4..=0xE9 | 0xEB | 0xEC, ..]
+            | [0xE3, 0x80, ..0xAA, ..]
+            | [0xE2, 0x80, 0x90..=0xA7, ..]
+            | [0xE2, 0x94..=0xA3, ..]
+            | [0xEF, 0xBC..=0xBD, ..]
+    )
 }
 
 #[inline(never)]
@@ -239,15 +260,24 @@ pub(crate) fn of_parts(text: &str) -> i32 {
 }
 
 /// The columns a run of text takes: what its [`unit`]s take.
-pub fn of_text(mut text: &str) -> i32 {
+pub fn of_text(text: &str) -> i32 {
     if text.is_ascii() {
         return text.len() as i32;
     }
+    // all below U+0300, where each character has its column: a test of the bytes says so
+    if text.bytes().all(|byte| byte < 0xCC) {
+        return text.chars().count() as i32;
+    }
     let mut total = 0;
-    while !text.is_empty() {
-        let (end, columns) = unit(text);
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        let rest = chars.as_str();
+        let (length, columns) =
+            unit_of(c, rest, || &text[text.len() - rest.len() - c.len_utf8()..]);
+        if length > c.len_utf8() {
+            chars = rest[length - c.len_utf8()..].chars();
+        }
         total += columns;
-        text = &text[end..];
     }
     total
 }
@@ -259,6 +289,37 @@ mod tests {
         grapheme, text, wrap,
     };
     use super::*;
+
+    #[test]
+    fn what_is_taken_to_begin_anew_has_columns_of_its_own_and_is_no_half_of_a_flag() {
+        let mut bytes = [0; 4];
+        for c in (0..=0x10FFFF).filter_map(char::from_u32) {
+            if begins_anew(c.encode_utf8(&mut bytes).as_bytes()) {
+                assert!(of(c) > 0 && !is_regional(c), "{:X}", u32::from(c));
+            }
+        }
+    }
+
+    #[test]
+    fn every_narrow_sign_that_can_be_an_emoji_is_two_columns_with_a_skin_tone() {
+        let mut signs = 0;
+        let narrow = |c: &char| of(*c) == 1 && !is_regional(*c) && !c.is_control();
+        for c in (' '..=char::MAX).filter(narrow) {
+            // below U+2000 are digits and ©, which a tone doesn't make an emoji of
+            let sign = c >= '\u{2000}' && takes_emoji_presentation(c);
+            let tones = if sign { '\u{1F3FB}'..='\u{1F3FF}' } else { '\u{1F3FB}'..='\u{1F3FB}' };
+            for tone in tones {
+                let text: String = [c, tone].into_iter().collect();
+                assert_eq!(of_text(&text), if sign { 2 } else { 1 }, "{text:?}");
+                if sign {
+                    assert_eq!(unit(&text), (text.len(), 2), "{text:?}");
+                }
+            }
+            signs += i32::from(sign);
+        }
+        // hyq's count: a sign more or less and the two drift apart
+        assert_eq!(signs, 1359);
+    }
 
     #[test]
     fn combining_marks_outside_the_basic_block_are_zero_width() {
