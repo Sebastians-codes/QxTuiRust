@@ -83,6 +83,13 @@ pub struct PartState {
 /// Shadows of parts that stand on the page, told from a pop-up's by having a colour.
 const SHADE: Color = Color::rgb(0, 0, 0);
 const HALF: u8 = 8;
+const KNOB: Color = Color::rgb(246, 246, 248);
+
+/// The cells' colour a widget in the text look gives what the keys act on, over `ground`: a
+/// [`Part::Row`] that is current knows it and takes its own light tint there.
+pub(crate) fn chosen_ground(ground: Color, accent: Color) -> Color {
+    ground.faded(accent, 0.16)
+}
 
 /// `from` taken `by` of the way to `to`, where both are colours that can be mixed.
 fn toward(from: Color, to: Color, by: f32) -> Color {
@@ -212,11 +219,9 @@ pub(crate) fn shapes(
             pressable(area, state, theme, (own, behind, edge), ground, &mut push);
         }
         Part::Trough(ground) => {
-            let behind = if panel.is_default() { base } else { panel };
-            let own = if ground.is_default() { behind } else { ground };
-            let sink = if own.to_rgb().luma() < 128 { look.sink } else { look.sink / 4 };
-            let mut track = filled(area, toward(behind, SHADE, f32::from(sink) / 255.0));
-            track = lined(track, edge, look.line_width);
+            // the colour of a button at rest, so that it shows as one piece on any ground
+            let own = look.control.unwrap_or(base.lifted(lift.control));
+            let mut track = lined(filled(area, own), edge, look.line_width);
             (track.radius, track.stands, track.blocks) = (u8::MAX, Some(ground), Some(ground));
             push(track);
         }
@@ -248,13 +253,25 @@ pub(crate) fn shapes(
             let line = if state.focus { theme.accent } else { edge };
             let mut body = lined(filled(area, sunk), line, look.line_width);
             (body.radius, body.stands, body.fade) = (radius, Some(ground), look.fade);
+            // a box of several rows stands clear of what ends below it
+            if area.h > 1 {
+                (body.radius, body.inset) = (look.panel_radius, [0, 0, 0, 1]);
+            }
             push(body);
         }
         Part::Row(ground) => {
             let radius = look.control_radius;
             let plain = ground.is_default() || ground == theme.panel_bg || ground == base;
             let plain = plain || popped(ground);
-            let base = if popped(ground) { seen(ground) } else { base };
+            let tints = [base, theme.overlay_ground()].map(|on| chosen_ground(on, theme.accent));
+            let tinted = state.current && tints.contains(&ground);
+            let plain = plain || tinted;
+            let base = match () {
+                () if popped(ground) => seen(ground),
+                // the tint is over the ground the list is on, as shown
+                () if tinted && popup.is_some() => seen(theme.overlay_ground()),
+                () => base,
+            };
             let fill = match () {
                 () if state.current && plain => {
                     toward(base, theme.accent, f32::from(look.tint) / 255.0)
@@ -377,12 +394,10 @@ fn switch(
     (track.radius, track.inset, track.fade) = (u8::MAX, [0, 2, 0, 2], look.fade);
     (track.stands, track.blocks, track.every) = (Some(ground), Some(ground), true);
     push(track);
-    let knob = if theme.accent.to_rgb().luma() < 128 || !on { theme.text } else { SHADE };
-    let knob = if on { toward(knob, theme.accent, 0.1) } else { knob };
     for (turned, x) in [(false, area.x), (true, area.right() - 2)] {
-        let mut dot = filled(Rect::new(x, area.y, 2, area.h), knob);
+        let mut dot = filled(Rect::new(x, area.y, 2, area.h), KNOB);
         dot.fill_alpha = if turned == on { 255 } else { 0 };
-        (dot.radius, dot.inset, dot.fade) = (u8::MAX, [5, 4, 5, 4], look.fade);
+        (dot.radius, dot.inset, dot.fade) = (u8::MAX, [6, 3, 6, 3], look.fade);
         push(dot);
     }
 }

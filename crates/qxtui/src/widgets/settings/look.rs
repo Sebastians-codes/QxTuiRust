@@ -4,6 +4,7 @@
 
 use std::fmt::Write as _;
 
+use crate::core::canvas::parts::chosen_ground;
 use crate::core::canvas::{Canvas, Part, PartState, Sign};
 use crate::core::theme::ThemeRole;
 use crate::core::{App, View};
@@ -57,7 +58,7 @@ impl Colors {
             border: canvas.color(ThemeRole::Border),
             danger: canvas.color(ThemeRole::Danger),
             hover: ground.faded(away, 0.06),
-            chosen: ground.faded(accent, 0.16),
+            chosen: chosen_ground(ground, accent),
             field: theme.overlay_field(),
             track: ground.faded(away, 0.16),
             lit: ground.faded(away, 0.30),
@@ -682,7 +683,8 @@ fn cycler(
             _ => c.lit,
         };
         let state = PartState { hover: over, disabled: !leads, ..PartState::default() };
-        canvas.part(Part::Button { ground: back, main: false }, area, state);
+        // a piece of the track, so that the stepper is one
+        canvas.part(Part::Segment(back), area, state);
         let fg = match () {
             _ if !canvas.has_shapes() => fg,
             _ if leads => canvas.button_ink(false, fg),

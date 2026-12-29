@@ -90,6 +90,8 @@ impl<'a> Canvas<'a> {
         let sign = matches!(part, Part::Mark { sign, .. } if !matches!(sign, Sign::Switch(_)));
         let placed = match part {
             Part::Mark { .. } if sign => self.placed(area),
+            // on its track, whose own cells must not be laid over it again
+            Part::Segment(_) => self.placed(area),
             _ => self.lay_under(area),
         };
         let Some(at) = placed else { return };
