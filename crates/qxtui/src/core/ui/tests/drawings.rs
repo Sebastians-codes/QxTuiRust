@@ -1,9 +1,9 @@
 //! Drawings in a screen: as shapes where the terminal draws them, and as braille where not.
 
 use super::*;
-use crate::core::theme::Theme;
+use crate::core::theme::{Theme, ThemeRole};
 use crate::render::drawing::{Camera, Mark, Marks, Measure, Points};
-use crate::render::{Anchor, GROUND, Kind, Shape, TextStyle};
+use crate::render::{Anchor, CHARACTER, GROUND, Kind, Shape, TextStyle};
 use crate::terminal::{MouseEvent, MouseKind};
 use crate::widgets::Modal;
 use crate::{Color, Point};
@@ -243,6 +243,67 @@ fn the_pointer_is_told_in_the_units_of_the_drawing() {
     let middle = desk.ui.units().middle(Point::new(2, 2));
     assert_eq!(desk.ui.get(desk.web).unwrap().at, Some(middle));
     assert_eq!(middle, [5.0, 2.5 * 4.5]);
+}
+
+/// A free text on a page of the default ground, itself on a ground of its own or on none, and
+/// that ground painted round it first or not.
+struct Chip {
+    at: [f32; 2],
+    ground: Color,
+    card: bool,
+}
+
+impl Styled for Chip {}
+
+impl<A: App> Widget<A> for Chip {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
+        canvas.fill(Color::DEFAULT);
+        if self.card {
+            canvas.fill_rect(Rect::new(2, 1, 12, 5), self.ground);
+        }
+        let style = TextStyle { fg: Color::rgb(0, 0, 0), bg: self.ground, bold: false };
+        canvas.free_text(self.at, "chip", style, Anchor::Start);
+    }
+}
+
+#[test]
+fn a_free_text_never_leaves_the_ground_that_only_its_cells_have() {
+    let yellow = Color::rgb(230, 180, 60);
+    let places = [[5.0, 3.0], [5.25, 3.0], [5.5, 3.0], [5.75, 3.0], [5.0, 3.45], [5.0, 2.55]];
+    // on a theme that leaves the page the terminal's ground, and on one that gives it its own
+    for own in [None, Some(ThemeRole::PanelBg)] {
+        let mut ui = Ui::new(20, 8);
+        (ui.shapes.assumed, ui.shapes.assumed_texts) = (true, true);
+        ui.set_clock(Clock::Virtual(Duration::ZERO));
+        if own.is_some() {
+            ui.set_theme(Theme::very_vague());
+        }
+        ui.set_ground(own);
+        let root = ui.root(Container::column());
+        let chip = Chip { at: places[0], ground: yellow, card: false };
+        let chip = ui.add(root, chip.grow(1.0));
+        for (ground, card) in [(yellow, false), (yellow, true), (Color::DEFAULT, false)] {
+            for at in places {
+                *ui.get_mut(chip).unwrap() = Chip { at, ground, card };
+                ui.frame(&mut Plain, &mut Vec::new());
+                let context = format!("{own:?} {ground:?} {card} {at:?}");
+                let texts = ui.base.shapes().iter().filter(|s| s.kind == Kind::Text);
+                let [text] = texts.collect::<Vec<_>>()[..] else { panic!("{context}") };
+                // whole cells have all of their ground under it, wherever that ends
+                let stays = at == places[0] || card || ground.is_default();
+                assert_eq!(!text.text.plain, stays, "{context}");
+                let cells = text.text.cells;
+                let hidden = (cells.x..cells.right())
+                    .filter(|&x| ui.base.mark(x, cells.y) & CHARACTER != 0)
+                    .count();
+                assert_eq!(hidden, if stays { 4 } else { 0 }, "{context}");
+                let read = (cells.x..cells.right()).map(|x| ui.base.get(x, cells.y).unwrap());
+                assert!(read.map(|cell| cell.ch()).eq("chip".chars()), "{context}");
+            }
+        }
+    }
 }
 
 #[test]

@@ -152,10 +152,9 @@ fn shows(cells: &CellBuffer, shape: &Shape, line: &str, over: &[Shape]) -> bool 
         return false;
     }
     let hidden = |x: i32, y: i32| over.iter().filter(meets).any(|s| s.area.contains(x, y));
-    let grounded = |x: i32, y: i32| {
-        let ground = cells.get(x, y).map(|cell| cell.bg);
-        ground.is_some_and(|ground| ground.is_default() || Some(ground) == shape.stands)
-    };
+    // its own ground stays in its cells, so what hangs off them needs the same one there
+    let grounded =
+        |x: i32, y: i32| cells.get(x, y).is_some_and(|cell| Some(cell.bg) == shape.stands);
     let around = (area.y..area.bottom()).flat_map(|y| (area.x..area.right()).map(move |x| (x, y)));
     let mut around = around.filter(|&(x, y)| !run.contains(x, y));
     if !around.all(|(x, y)| grounded(x, y) || hidden(x, y)) {

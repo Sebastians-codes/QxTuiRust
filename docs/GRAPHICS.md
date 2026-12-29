@@ -466,6 +466,9 @@ units into such a point.
   what is read. This is worked out anew from the composed screen in each frame, so the app has
   nothing to say about it; only it paints the text after what it lies on. Cut at the widget's edge or
   partly under a pop-up, what is left of it is still drawn.
+- **A ground of its own stays in the cells.** Between cells the text would hang off it, so it is drawn
+  there only if every cell it reaches into has that ground: paint the chip or card first, larger than
+  the text.
 - **Moving it** rewrites cells only when it comes nearer to another one, and sends its string once:
   the string is in the store, the record has the point.
 - **Disabled and below a dialog** it has the ink of its cells.
