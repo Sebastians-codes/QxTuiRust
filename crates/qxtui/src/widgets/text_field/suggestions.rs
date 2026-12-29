@@ -210,7 +210,7 @@ impl<A: App> Widget<A> for SuggestionPopup {
                     *cell = Cell::new(' ', Color::DEFAULT, bg);
                 }
             }
-            let fg = if on { Color::palette(232) } else { text };
+            let fg = if on { canvas.ink_on(bg) } else { text };
             let style = TextStyle { fg, bg, bold: false };
             let (head, tail) = ellipsized(item.shown(), b.w - 2);
             let x = b.x + 1;

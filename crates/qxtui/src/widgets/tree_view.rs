@@ -24,9 +24,6 @@ use crate::{Color, Point, Rect};
 use model::Model;
 pub use model::TreeItem;
 
-/// Dark ink on the accent and title backgrounds.
-const DARK: Color = Color::palette(232);
-
 /// How long a drag rests on a closed folder before it opens.
 const REST: Duration = Duration::from_millis(600);
 
@@ -752,6 +749,7 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             let ground = if hover && !rimmed { lit(theme, row_bg) } else { row_bg };
             // text on a solid bar is dark
             let solid = bar && !rimmed;
+            let dark = canvas.ink_on(row_bg);
             if current || hover || self.left == Some(y) || !row_bg.is_default() {
                 let state = PartState { hover, current: bar, focus: focused, ..Default::default() };
                 canvas.part(Part::Row(ground), Rect::new(0, y, content, 1), state);
@@ -774,7 +772,7 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
                 (node.glyph.as_deref().unwrap_or("·"), node.glyph_role.unwrap_or(ThemeRole::Faint))
             };
             let fg = if solid {
-                DARK
+                dark
             } else if selected && role == ThemeRole::Faint {
                 theme.get(ThemeRole::Dim)
             } else {
@@ -789,7 +787,7 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
 
             let lifted = selected && !drop_here && dragged_from;
             let fg = if solid {
-                DARK
+                dark
             } else if lifted {
                 theme.get(ThemeRole::Dim)
             } else if selected {
@@ -811,7 +809,7 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             let style = TextStyle { fg, bg: row_bg, bold: current || selected && !lifted };
             canvas.text_fit(indent.saturating_add(2), y, room, &node.label, style);
             if detail_width > 0 {
-                let fg = if solid { DARK } else { theme.get(ThemeRole::Dim) };
+                let fg = if solid { dark } else { theme.get(ThemeRole::Dim) };
                 let style = TextStyle { fg, bg: row_bg, bold: false };
                 canvas.text(content.saturating_sub(detail_width), y, &self.detail_text, style);
             }

@@ -58,6 +58,13 @@ impl<'a> Canvas<'a> {
         self.shapes.is_some()
     }
 
+    /// The ink of text on a solid `fill`: near black, as the text look has it on any, but near
+    /// white where shapes are drawn and the fill is too dark for that.
+    pub fn ink_on(&self, fill: Color) -> Color {
+        let pale = self.has_shapes() && !fill.is_default() && fill.to_rgb().luma() < 128;
+        Color::palette(if pale { 231 } else { 232 })
+    }
+
     /// Lays a shape under the widget's cells, its area in the widget's cells. To be called
     /// before those cells are painted: what lies behind them is read now.
     pub fn shape(&mut self, shape: Shape) {
