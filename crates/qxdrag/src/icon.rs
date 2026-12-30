@@ -1,7 +1,22 @@
-//! What follows the pointer: a sheet of paper, or a stack of them for several files.
+//! What follows the pointer: the app's picture, or else a sheet of paper, or a stack of them for
+//! several files.
+
+use qxdrag::Picture;
+
+use crate::Pictures;
 
 /// The icon's side in pixels.
 pub const SIDE: i32 = 56;
+
+/// The picture to show: `taken` is whether what is under the pointer takes the files.
+pub fn chosen(pictures: &Pictures, taken: bool, files: usize) -> Picture {
+    let given = pictures.refused.as_ref().filter(|_| !taken).or(pictures.shown.as_ref());
+    given.cloned().unwrap_or_else(|| {
+        let side = SIDE as u16;
+        let half = (SIDE / 2) as i16;
+        Picture { size: (side, side), shown: (side, side), hot: (half, half), pixels: draw(files) }
+    })
+}
 
 /// Premultiplied ARGB, row by row.
 pub fn draw(files: usize) -> Vec<u8> {
@@ -30,6 +45,25 @@ pub fn draw(files: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_apps_picture_goes_before_the_sheet_and_refused_only_where_refused() {
+        let picture = |side| Picture {
+            size: (side, side),
+            shown: (side, side),
+            hot: (0, 0),
+            pixels: Vec::new(),
+        };
+        let side = |pictures: &Pictures, taken| chosen(pictures, taken, 1).size.0;
+        let mut pictures = Pictures::default();
+        assert_eq!(side(&pictures, false), SIDE as u16);
+        pictures.shown = Some(picture(1));
+        assert_eq!((side(&pictures, true), side(&pictures, false)), (1, 1));
+        pictures.refused = Some(picture(2));
+        assert_eq!((side(&pictures, true), side(&pictures, false)), (1, 2));
+        pictures.shown = None;
+        assert_eq!((side(&pictures, true), side(&pictures, false)), (SIDE as u16, 2));
+    }
 
     #[test]
     fn more_files_make_a_stack_and_the_corners_stay_clear() {
