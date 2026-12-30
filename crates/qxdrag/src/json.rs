@@ -32,6 +32,13 @@ impl Json {
         }
     }
 
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Json::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
     pub fn list(&self) -> &[Json] {
         match self {
             Json::List(values) => values,

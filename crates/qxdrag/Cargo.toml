@@ -10,4 +10,4 @@ description = "Drags files out of a terminal app into other windows, on Hyprland
 workspace = true
 
 [dependencies]
-rustix = { workspace = true, features = ["stdio"] }
+rustix = { workspace = true, features = ["pipe", "stdio"] }

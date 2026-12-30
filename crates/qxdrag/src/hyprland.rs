@@ -61,6 +61,13 @@ impl Hyprland {
             .ok_or_else(|| io::Error::other(format!("Hyprland answered {request} with {answer:?}")))
     }
 
+    /// Why no drag can be taken over under it, if it can't. Before 0.57 a drag's source hears of
+    /// the drop only once the target is done with the files, which some never say, and till then
+    /// the virtual button stays down.
+    pub fn too_old(&self) -> io::Result<Option<String>> {
+        Ok(too_old(&self.ask("j/version")?))
+    }
+
     /// Where the cursor is in the layout.
     pub fn cursor(&self) -> io::Result<(f64, f64)> {
         let answer = self.ask("j/cursorpos")?;
@@ -91,6 +98,15 @@ impl Hyprland {
         let under = windows.list().iter().filter_map(mine).find(|w| w.contains(cursor));
         Ok(under.or_else(|| windows.list().iter().find_map(mine)))
     }
+}
+
+/// A version that can't be read is taken for a newer one.
+fn too_old(version: &Json) -> Option<String> {
+    let tag = version.get("tag").and_then(Json::text)?;
+    let mut numbers = tag.strip_prefix('v')?.split(['.', '-']).map(str::parse::<u32>);
+    let (major, minor) = (numbers.next()?.ok()?, numbers.next()?.ok()?);
+    ((major, minor) < (0, 57))
+        .then(|| format!("dragging out needs Hyprland 0.57 or newer, not {tag}"))
 }
 
 fn rect(window: &Json) -> Option<Rect> {
@@ -136,6 +152,16 @@ mod tests {
             r#"{"x": 100, "y": 0, "width": 3000, "height": 2000, "scale": 2, "transform": 1}"#;
         let rect = monitor(&Json::parse(text).unwrap()).unwrap();
         assert_eq!(rect, Rect { x: 100.0, y: 0.0, w: 1000.0, h: 1500.0 });
+    }
+
+    #[test]
+    fn only_a_hyprland_older_than_the_drop_news_is_turned_down() {
+        let old = |tag: &str| too_old(&Json::parse(&format!(r#"{{"tag": "{tag}"}}"#)).unwrap());
+        assert!(old("v0.56.1").is_some_and(|why| why.ends_with("not v0.56.1")));
+        assert!(old("v0.49.0-12-gabc").is_some());
+        for new in ["v0.57.0", "v0.57.2-3-gdef", "v1.0", "", "unknown"] {
+            assert_eq!(old(new), None, "{new}");
+        }
     }
 
     #[test]

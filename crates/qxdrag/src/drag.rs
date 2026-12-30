@@ -15,11 +15,13 @@
 
 use std::fs::File;
 use std::io::{self, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use rustix::fs::{MemfdFlags, memfd_create};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::fs::{MemfdFlags, OFlags, fcntl_getfl, fcntl_setfl, memfd_create};
+use rustix::io::Errno;
 
 use crate::hyprland::Hyprland;
 use crate::icon;
@@ -57,12 +59,16 @@ struct Session {
     closed: bool,
     entered: bool,
     serial: Option<u32>,
+    /// The button came up on our surface: the user's own letting go, before there was a drag.
+    let_go: bool,
 
     source: u32,
     addresses: String,
     dropped: bool,
     finished: Option<bool>,
-    last_sent: Option<Instant>,
+    /// When the files were last read after the drop: a read before it, while hovering, says
+    /// nothing about whether the drop's has come.
+    read_after_drop: Option<Instant>,
 }
 
 fn timed_out(what: &str) -> io::Error {
@@ -129,11 +135,12 @@ impl Session {
             closed: false,
             entered: false,
             serial: None,
+            let_go: false,
             source: 0,
             addresses: String::new(),
             dropped: false,
             finished: None,
-            last_sent: None,
+            read_after_drop: None,
         })
     }
 
@@ -200,9 +207,15 @@ impl Session {
                     let serial = event.uint();
                     event.uint();
                     let (button, state) = (event.uint(), event.uint());
+                    log(&format!(
+                        "button {button} {state} entered {} at {}",
+                        self.entered,
+                        self.now()
+                    ));
                     if (button, state) == (LEFT, 1) && self.entered {
                         self.serial.get_or_insert(serial);
                     }
+                    self.let_go |= (button, state) == (LEFT, 0);
                 }
                 _ => {}
             }
@@ -215,9 +228,11 @@ impl Session {
                     if let Some(fd) = self.wayland.take_fd()
                         && kind == TYPE
                     {
-                        // a reader that went away is no concern of the drag's
-                        let _ = File::from(fd).write_all(self.addresses.as_bytes());
-                        self.last_sent = Some(Instant::now());
+                        // a reader that went away or stuck is no concern of the drag's
+                        let _ = write_within(&fd, self.addresses.as_bytes(), PATIENCE);
+                        if self.dropped {
+                            self.read_after_drop = Some(Instant::now());
+                        }
                     }
                 }
                 2 => self.finished = Some(false),
@@ -267,7 +282,7 @@ impl Session {
         self.send(self.layer, 3, &[Arg::Int(top), Arg::Int(0), Arg::Int(0), Arg::Int(left)])
     }
 
-    /// Lays the surface and maps it, clear.
+    /// Makes the surface and waits to hear its size; it isn't shown yet.
     fn lay(&mut self, hyprland: Option<((f64, f64), (f64, f64))>) -> io::Result<()> {
         self.pointer = self.make(self.seat, 0, &[])?;
         self.surface = self.make(self.compositor, 0, &[])?;
@@ -290,10 +305,15 @@ impl Session {
         self.send(self.layer, 4, &[Arg::Uint(keyboard)])?;
         self.send(self.surface, 6, &[])?;
         self.wait(Duration::from_secs(2), |s| s.size.is_some() || s.closed)?;
-        let (w, h) = match self.size {
-            Some((w, h)) if w > 0 && h > 0 && !self.closed => (w, h),
-            _ => return Err(timed_out("the compositor gave the drag no surface")),
-        };
+        match self.size {
+            Some((w, h)) if w > 0 && h > 0 && !self.closed => Ok(()),
+            _ => Err(timed_out("the compositor gave the drag no surface")),
+        }
+    }
+
+    /// Maps the surface, clear, and makes the virtual pointer.
+    fn map(&mut self) -> io::Result<()> {
+        let (w, h) = self.size.unwrap_or_default();
         let clear = self.buffer(w, h, &[])?;
         self.attach(self.surface, clear, 0, w, h)?;
         self.sync()?;
@@ -331,8 +351,12 @@ impl Session {
                 let mut last = None;
                 while !self.entered && Instant::now() < end {
                     self.pump(Duration::from_millis(4))?;
+                    // every moment between entering and the press is one a release is lost in
+                    if self.entered {
+                        break;
+                    }
                     let at = hyprland.cursor()?;
-                    if !self.entered && last.replace(at) != Some(at) {
+                    if last.replace(at) != Some(at) {
                         self.move_box(at, (origin.x, origin.y))?;
                         self.send(self.surface, 6, &[])?;
                     }
@@ -376,6 +400,8 @@ impl Session {
         let nothing = self.make(self.compositor, 1, &[])?;
         self.send(self.surface, 5, &[Arg::Uint(nothing)])?;
         self.send(self.surface, 6, &[])?;
+        // a pointer that rests since before the drag is looked under only once it moves
+        self.nudge()?;
         self.sync()
     }
 }
@@ -386,13 +412,39 @@ pub fn log(text: &str) {
     }
 }
 
+/// How long a target may take to read the files.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// Writes to a target's pipe, which it may never read: what doesn't go within `limit` is left.
+fn write_within(fd: &OwnedFd, mut bytes: &[u8], limit: Duration) -> io::Result<()> {
+    fcntl_setfl(fd, fcntl_getfl(fd)? | OFlags::NONBLOCK)?;
+    let end = Instant::now() + limit;
+    while !bytes.is_empty() {
+        match rustix::io::write(fd, bytes) {
+            Ok(written) => bytes = &bytes[written..],
+            Err(Errno::AGAIN | Errno::INTR) => {
+                let left = end.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(timed_out("the files weren't read"));
+                }
+                let left = Timespec::try_from(left).map_err(io::Error::other)?;
+                poll(&mut [PollFd::new(fd, PollFlags::OUT)], Some(&left))?;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
 /// Takes over the held button and drags `files` until it is let go. `taken` is called once the
-/// drag is under way. Whether something took the files.
+/// drag is under way. Whether something took the files, or `None` where `still` said that the
+/// app's drag is over before the button was taken from it.
 pub fn drag(
     compositor: &Compositor<'_>,
     files: &[PathBuf],
+    still: impl FnOnce() -> bool,
     taken: impl FnOnce(),
-) -> io::Result<bool> {
+) -> io::Result<Option<bool>> {
     let mut session = Session::open()?;
     session.addresses = files.iter().map(|file| qxdrag::uri(file) + "\r\n").collect();
     let hyprland = match compositor {
@@ -404,9 +456,29 @@ pub fn drag(
         Compositor::Niri => None,
     };
     session.lay(hyprland)?;
+    // until the terminal's hold ends, an end of the drag that the app tells of is the user's
+    // letting go: Hyprland ends the hold when the surface is mapped, niri by the virtual release
+    // that taking over begins with
+    if hyprland.is_none() {
+        session.map()?;
+    }
+    if !still() {
+        return Ok(None);
+    }
+    if hyprland.is_some() {
+        session.map()?;
+    }
     session.take_over(compositor)?;
     let serial = session.serial.unwrap_or_default();
     session.start(serial, files.len())?;
+    // once the drag runs the pointer is the compositor's, so a release that still came to the
+    // surface was before it: there is no button left that would end this drag
+    if session.let_go {
+        session.send(session.source, 1, &[])?;
+        session.button(false)?;
+        session.sync()?;
+        return Ok(None);
+    }
     log("drag started");
     taken();
     let done = |s: &Session| s.finished.is_some() || s.dropped;
@@ -415,15 +487,41 @@ pub fn drag(
         session.send(session.source, 1, &[])?;
         session.button(false)?;
         session.sync()?;
-        return Ok(false);
+        return Ok(Some(false));
     }
     // the target reads the files now; not every one says when it is done
     let end = Instant::now() + Duration::from_secs(5);
     while session.finished.is_none()
         && Instant::now() < end
-        && !session.last_sent.is_some_and(|at| at.elapsed() > Duration::from_millis(500))
+        && !session.read_after_drop.is_some_and(|at| at.elapsed() > Duration::from_millis(500))
     {
         session.pump(Duration::from_millis(50))?;
     }
-    Ok(session.finished.unwrap_or(session.dropped))
+    Ok(Some(session.finished.unwrap_or(session.dropped)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+
+    use super::*;
+
+    #[test]
+    fn a_target_that_never_reads_is_left_and_a_slow_one_gets_it_all() {
+        let bytes = vec![b'x'; 1 << 20];
+        let (_unread, writer) = rustix::pipe::pipe().unwrap();
+        let started = Instant::now();
+        assert!(write_within(&writer, &bytes, Duration::from_millis(30)).is_err());
+        assert!(started.elapsed() < Duration::from_secs(2));
+
+        let (reader, writer) = rustix::pipe::pipe().unwrap();
+        let read = std::thread::spawn(move || {
+            let mut got = Vec::new();
+            File::from(reader).read_to_end(&mut got).unwrap();
+            got.len()
+        });
+        write_within(&writer, &bytes, Duration::from_secs(10)).unwrap();
+        drop(writer);
+        assert_eq!(read.join().unwrap(), bytes.len());
+    }
 }
