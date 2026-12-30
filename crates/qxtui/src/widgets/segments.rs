@@ -162,8 +162,9 @@ impl<S: AsRef<str>> Strip<'_, S> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SegmentsEvent {
     /// The user chose this option, by its index: with a click, also on the one already chosen,
-    /// or with the arrows.
-    Chosen(usize),
+    /// or with the arrows. With a key the keyboard is on the choice, and an app that moves it
+    /// on a choice should leave it there.
+    Chosen { option: usize, by_key: bool },
 }
 
 /// A choice between a few options shown side by side, the chosen one lit. A click chooses, and
@@ -214,10 +215,10 @@ impl Segments {
         }
     }
 
-    fn choose<A: App>(&mut self, cx: &mut Cx<'_, A, SegmentsEvent>, option: usize) {
+    fn choose<A: App>(&mut self, cx: &mut Cx<'_, A, SegmentsEvent>, option: usize, by_key: bool) {
         self.current = option;
         cx.ui.repaint();
-        cx.ui.emit(SegmentsEvent::Chosen(option));
+        cx.ui.emit(SegmentsEvent::Chosen { option, by_key });
     }
 }
 
@@ -269,7 +270,7 @@ impl<A: App> Widget<A> for Segments {
             _ => return false,
         };
         if to != self.current {
-            self.choose(cx, to);
+            self.choose(cx, to, true);
         }
         true
     }
@@ -278,7 +279,7 @@ impl<A: App> Widget<A> for Segments {
         if !self.disabled
             && let Some(option) = Strip::at(&self.options, at.x)
         {
-            self.choose(cx, option);
+            self.choose(cx, option, false);
         }
     }
 
