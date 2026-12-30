@@ -1003,9 +1003,10 @@ impl Finder {
             let (kept, tail) = text::ellipsized(title, (r.w - 4).max(1));
             let mut x = r.x + 1;
             x += canvas.text(x, top, " ", style);
-            x += canvas.text(x, top, kept, style);
+            // over the numbers of the lines, which begin at the blank
+            x += canvas.text_by((x, -1.0), top, kept, style);
             if !tail.is_empty() {
-                x += canvas.text(x, top, tail, style);
+                x += canvas.text_by((x, -1.0), top, tail, style);
             }
             canvas.text(x, top, " ", style);
         }
@@ -1443,9 +1444,10 @@ where
         // the original puts two blanks around this title, one of them its own
         if b.h >= 2 && b.w - 4 > width::of_text(&self.title) + 2 {
             let style = TextStyle { fg: theme.title, bg: Color::DEFAULT, bold: true };
-            let mut x = b.x + 2;
+            let mut x = b.x + TITLE;
             x += canvas.text(x, b.y, "  ", style);
-            x += canvas.text(x, b.y, &self.title, style);
+            let over = (b.x + TITLE - x) as f32;
+            x += canvas.text_by((x, over), b.y, &self.title, style);
             canvas.text(x, b.y, "  ", style);
         }
         let (list, preview) = self.panes(b);

@@ -8,8 +8,8 @@ use crate::core::{Flags, Styled};
 use crate::render::key_hints::KeyHintStyle;
 use crate::render::{CHARACTER, Kind, TextStyle, width};
 use crate::widgets::{
-    BarButton, Container, KeyEntry, KeyGuide, MenuBar, Modal, Panel, PanelFrame, Picker, Prompt,
-    Setting, SettingsSection, SettingsView,
+    BarButton, Container, Finder, FinderItem, FinderPreview, KeyEntry, KeyGuide, MenuBar, Modal,
+    Panel, PanelFrame, Picker, Prompt, Setting, SettingsSection, SettingsView,
 };
 
 struct Quiet;
@@ -130,14 +130,49 @@ fn a_pop_ups_title_is_over_the_text_in_it() {
     assert_eq!(dialog.drawn("Compost"), Some(dialog.written("Turn it?").x as f32));
     let list = over(|ui| _ = ui.open(Picker::new("Tools", vec!["Spade".into(), "Fork".into()])));
     assert_eq!(list.drawn("Tools"), Some(list.written("Fork").x as f32));
-    // over what is typed, and with blanks of its own
+    // over what is typed
     let asked = over(|ui| _ = ui.open(Prompt::new("Name", "bed")));
     assert_eq!((asked.drawn("Name"), asked.written("Name").x), (None, asked.written("bed").x));
     let guide = over(|ui| {
         let key = KeyEntry { key: "↵".into(), label: "sow".into(), ..KeyEntry::default() };
         ui.open(KeyGuide::new("Keys", vec![key]));
     });
-    assert_eq!(guide.drawn("Keys"), None);
+    // with the blanks it has of its own
+    assert_eq!(guide.drawn(" Keys "), Some(guide.written("↵").x as f32 - 1.0));
+}
+
+#[test]
+fn a_finders_titles_are_over_what_is_typed_and_over_the_numbers_of_the_lines() {
+    let over = |name: &'static str| {
+        shown((100, 16), |ui| {
+            ui.hold_jobs();
+            ui.root(Container::column());
+            let mut finder = Finder::new("Files").preview(|_, _| {
+                let title = Some(name.to_owned());
+                Some(FinderPreview { title, ..FinderPreview::new("beds: 4") })
+            });
+            finder.set_items(vec![FinderItem::new("plan.md")]);
+            ui.open(finder);
+            // the rows and the preview are found beside the frames
+            for tenths in 1..5 {
+                ui.set_clock(Clock::Virtual(Duration::from_millis(100 * tenths)));
+                ui.frame(&mut Quiet, &mut Vec::new());
+                ui.run_held_jobs();
+            }
+        })
+    };
+    let finder = over("The plan");
+    assert_eq!(finder.drawn("Files"), Some(finder.written("❯").x as f32));
+    let numbers = finder.written("1 beds: 4").x as f32;
+    assert_eq!(finder.drawn("The plan"), Some(numbers));
+
+    // one that is cut goes there with its end
+    let long = over("The plan of all the beds behind the house and of the paths between them");
+    let cut = long.written("…");
+    let kept = long.ui.screen().shapes().iter().filter(|s| s.kind == Kind::Text);
+    let kept = kept.map(|s| s.text.cells).find(|at| at.right() == cut.x).expect("the title");
+    assert_eq!(long.drawn(&long.read(kept)), Some(numbers));
+    assert_eq!(long.drawn("…"), Some(cut.x as f32 - 1.0));
 }
 
 #[test]

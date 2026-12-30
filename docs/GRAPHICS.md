@@ -200,8 +200,9 @@ strokes and boxes; every other one (`▣ ◫ ⚙ ♪` and whatever else) stays i
 - **What a box holds has the same room on opposite sides**: the insets of caps, counts, tabs and the
   switch's knob are alike left and right, and a knob is as far from its track's end as from its top.
 - **A title** of a frame, pop-up or panel begins over the text in the box, two columns in, though its
-  cells begin a column later (or, for a panel without a frame, one earlier). Behind a chip, and over a
-  prompt's field, it stays where its cells are.
+  cells begin a column or two later (or, for a panel without a frame, one earlier). That of a finder's
+  preview is over the numbers of the lines. Behind a chip, and over a prompt's or the settings' field,
+  it stays where its cells are.
 
 Letters are taken to stand in the middle of their row; that they do is the window's part.
 

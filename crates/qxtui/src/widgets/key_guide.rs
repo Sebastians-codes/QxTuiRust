@@ -2,10 +2,10 @@
 
 use std::fmt::Write as _;
 
-use crate::core::canvas::{Canvas, Part, PartState};
+use crate::core::canvas::{Canvas, Part, PartState, TITLE};
 use crate::core::theme::ThemeRole;
 use crate::core::{App, Flags, Overlay, Styled, View, Widget};
-use crate::render::frame::{self, BoxStyle};
+use crate::render::frame::BoxStyle;
 use crate::render::text::ellipsized;
 use crate::render::{Cell, TextStyle, width};
 use crate::{Color, Rect};
@@ -149,8 +149,8 @@ impl<A: App> Widget<A> for KeyGuide {
         if !self.title.is_empty() {
             let _ = write!(self.scratch, " {} ", self.title);
         }
-        // where it is written: it has blanks of its own
-        let framed = (!self.scratch.is_empty()).then_some((self.scratch.as_str(), frame::TITLE));
+        // it begins with a blank of its own
+        let framed = (!self.scratch.is_empty()).then_some((self.scratch.as_str(), TITLE - 1));
         canvas.frame_clipped(area, &BoxStyle::ROUNDED, Some(border), framed, Some(title));
         // nothing past the border and its margin
         let inside = Rect::new(area.x + 2, area.y + 1, area.w - 4, area.h - 2);
