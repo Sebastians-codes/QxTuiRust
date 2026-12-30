@@ -119,6 +119,13 @@ impl CellBuffer {
         x >= 0 && x < self.width && y >= 0 && y < self.height
     }
 
+    /// What row `y` shows, as text: for a test that reads a screen. Empty outside the buffer.
+    pub fn row_text(&self, y: i32) -> String {
+        let mut line = String::new();
+        (0..self.width()).filter_map(|x| self.get(x, y)).for_each(|cell| cell.write_to(&mut line));
+        line
+    }
+
     /// The cell at (x, y), if the buffer has one, without the colour its underline may have of
     /// its own: [`underline`](Self::underline) has that. The clip doesn't limit reading.
     pub fn get(&self, x: i32, y: i32) -> Option<Cell> {
