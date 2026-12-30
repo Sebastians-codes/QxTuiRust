@@ -388,7 +388,7 @@ fn a_picture_in_what_a_drag_carries_is_painted_again_with_each_of_its_frames() {
         canvas.picture(area, picture.id(), area, Color::DEFAULT);
         vec![area]
     });
-    let look = DragLook { cells: Some(cells), pictures: Vec::new() };
+    let look = DragLook { cells: Some(cells), ..DragLook::default() };
     let wall = b.wall;
     assert!(b.ui.begin_drag(wall, DragData { look, ..DragData::default() }, Point::new(0, 0)));
     for color in [[1, 2, 3, 0], [4, 5, 6, 0]] {
@@ -411,7 +411,8 @@ fn both_looks() -> DragLook {
         canvas.text(0, 1, "cells", TextStyle::default());
         vec![Rect::new(0, 1, 5, 1)]
     });
-    DragLook { cells: Some(cells), pictures: vec![picture(None), picture(Some(DropEffect::Copy))] }
+    let pictures = vec![picture(None), picture(Some(DropEffect::Copy))];
+    DragLook { cells: Some(cells), pictures, coming: false }
 }
 
 fn row(b: &Bench, y: i32) -> String {
@@ -466,6 +467,27 @@ fn what_is_dragged_is_painted_in_cells_where_the_terminal_shows_no_pictures() {
     assert!(b.ui.begin_drag(wall, data, Point::new(2, 1)));
     b.until(|b| row(b, 2) == "abcellshijkl");
     assert_eq!(row(&b, 1), "abcdefghijkl");
+}
+
+#[test]
+fn nothing_shows_of_what_is_dragged_until_its_look_has_come() {
+    let kitty = Manner { kitty: true, ..PLAIN };
+    for (manner, shown) in [(kitty, "abc#efghijkl"), (PLAIN, "abcdefghijkl")] {
+        let mut b = Bench::new(manner, Wall { letters: true, ..Wall::default() });
+        let wall = b.wall;
+        b.handle.input(b"\x1b[6;20;10t");
+        b.turn();
+        let look = DragLook { coming: true, ..DragLook::default() };
+        let data = DragData { label: "file".into(), look, ..DragData::default() };
+        assert!(b.ui.begin_drag(wall, data, Point::new(2, 1)));
+        for _ in 0..3 {
+            b.turn();
+            assert!((0..SCREEN.h).all(|y| row(&b, y) == "abcdefghijkl"));
+        }
+        assert!(b.ui.set_drag_look(both_looks()));
+        let below = if shown.contains('#') { "abcdefghijkl" } else { "abcellshijkl" };
+        b.until(|b| row(b, 1) == shown && row(b, 2) == below);
+    }
 }
 
 #[test]

@@ -358,7 +358,7 @@ impl Widget<Quiet> for Source {
                 let (size, hold) = (Size { w: 1, h: 1 }, Point::new(at, 0));
                 DragPicture { answer, makes_way, size, hold, rgba: vec![255; 4] }
             });
-            let look = DragLook { cells: None, pictures: pictures.collect() };
+            let look = DragLook { pictures: pictures.collect(), ..DragLook::default() };
             let data = DragData { payload, label: "a b".into(), look, ..DragData::default() };
             let me = cx.ui.me();
             cx.ui.begin_drag(me, data, Point::new(event.x, event.y));
@@ -474,6 +474,25 @@ fn a_new_press_ends_a_drag_whose_end_never_came() {
     assert_eq!(std::mem::take(&mut *rig.log.borrow_mut()), ["ended None"]);
     rig.ui.offer_file_drags(false);
     assert!(rig.turn().contains("t=o:x=2"));
+}
+
+#[test]
+fn a_drag_whose_look_is_still_to_come_is_asked_for_once_it_has() {
+    let mut rig = dragging_rig();
+    drag_to(&mut rig, 15);
+    assert!(rig.ui.set_drag_look(DragLook { coming: true, ..DragLook::default() }));
+    assert_eq!(rig.say(&[GESTURE]).0, [""; 0]);
+    let (size, hold) = (Size { w: 1, h: 1 }, Point::new(0, 0));
+    let picture = || DragPicture { answer: None, makes_way: false, size, hold, rgba: vec![255; 4] };
+    let look = || DragLook { pictures: vec![picture()], ..DragLook::default() };
+    assert!(rig.ui.set_drag_look(look()));
+    let (said, _) = rig.say(&[]);
+    let at = said.iter().position(|body| body.starts_with("t=p:x=-1:")).unwrap();
+    assert_eq!(said[at..], ["t=p:x=-1:y=32:X=1:Y=1:m=0;/////w==", "t=P:x=-1"]);
+    // the terminal has the look it was given, before it takes the drag over and after
+    assert!(!rig.ui.set_drag_look(look()));
+    rig.say(&["t=E;OK"]);
+    assert!(!rig.ui.set_drag_look(look()));
 }
 
 /// Shown from the start, over what takes a copy, over what says no, and over a target that has

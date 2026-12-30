@@ -306,7 +306,7 @@ impl<A: App> Ui<A> {
         {
             return;
         }
-        let Some(drag) = &self.store.drag else { return };
+        let Some(drag) = self.store.drag.as_ref().filter(|drag| !drag.waits()) else { return };
         let Some(FileDrag(paths)) = drag.payload().downcast_ref() else { return };
         let mut list = String::new();
         for path in paths.iter().filter(|path| path.is_absolute()) {
@@ -397,7 +397,7 @@ impl<A: App> Ui<A> {
         self.drops.local.unwrap_or_else(local)
     }
 
-    fn outside_drag(&self) -> bool {
+    pub(super) fn outside_drag(&self) -> bool {
         self.dragging && self.drops.over == Some(self.drag_serial)
     }
 

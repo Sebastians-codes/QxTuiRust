@@ -704,7 +704,7 @@ impl<A: App> Ui<A> {
         };
         self.overlays.changed = true;
         self.needs_layout = true;
-        let folds = !layer.hidden && !layer.on_cells.takes_over();
+        let folds = !layer.hidden && !drag.waits() && !layer.on_cells.takes_over();
         if !self.overlays.settings.animate || !folds {
             self.overlays.keep(layer.buf);
             return;
@@ -1183,7 +1183,7 @@ impl<A: App> Ui<A> {
     ) {
         let Some(drag) = &self.store.drag else { return };
         rects.clear();
-        layer.hidden = self.was_asked_for(drag);
+        layer.hidden = drag.waits() || self.was_asked_for(drag);
         if layer.hidden {
             return;
         }

@@ -252,7 +252,7 @@ fn an_apps_own_look_is_painted_around_the_pointer_and_hides_nothing_else() {
         canvas.text(0, -1, "x", TextStyle::default());
         vec![Rect::new(-2, 1, mark.len() as i32, 1)]
     });
-    let look = DragLook { cells: Some(cells), pictures: Vec::new() };
+    let look = DragLook { cells: Some(cells), ..DragLook::default() };
     let a = rig.a;
     assert!(rig.ui.begin_drag(a, DragData { look, ..DragData::default() }, Point::new(5, 1)));
     let mut shown = |x| {

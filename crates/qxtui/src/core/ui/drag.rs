@@ -53,6 +53,9 @@ pub struct DragLook {
     pub cells: Option<PaintDrag>,
     /// The first one is shown from the start; a terminal may take no more than eight.
     pub pictures: Vec<DragPicture>,
+    /// It is still being made, and [`Ui::set_drag_look`] brings it: until then nothing shows at
+    /// the pointer, and the window system isn't asked to take the drag over.
+    pub coming: bool,
 }
 
 /// Paints what is dragged around (0, 0), which is the pointer's cell, for as large a screen as
@@ -219,6 +222,11 @@ impl Drag {
         &self.data.look.pictures
     }
 
+    /// Whether its look is still to come.
+    pub(super) fn waits(&self) -> bool {
+        self.data.look.coming
+    }
+
     fn follow(&mut self, event: &MouseEvent) {
         self.at = Point::new(event.x, event.y);
         (self.shift, self.ctrl, self.alt) = (event.shift, event.ctrl, event.alt);
@@ -308,6 +316,29 @@ impl<A: App> Ui<A> {
         self.invalidate(source);
         // the pointer is the drag's now: what it was over is no longer under it
         self.reset_hover();
+    }
+
+    /// Gives the running drag its look, in place of the one it began with. `false` where there
+    /// is none to give it to: it has ended, the window system has it, or this is called by one
+    /// of the handlers that are handed it.
+    pub fn set_drag_look(&mut self, look: DragLook) -> bool {
+        let gone = self.store.drag.as_ref().is_none_or(|drag| self.was_asked_for(drag));
+        if gone || self.outside_drag() {
+            return false;
+        }
+        let Some(drag) = &mut self.store.drag else { return false };
+        let has_pictures = !look.pictures.is_empty();
+        drag.data.look = look;
+        if has_pictures {
+            // the terminal may not have been asked what it shows
+            self.pictures();
+        }
+        if let Some(pictures) = self.drag_pictures() {
+            *pictures = OnCells::default();
+        }
+        self.overlays.changed = true;
+        self.ask_for_drag();
+        true
     }
 
     /// The drag in progress. `None` inside the handlers that are handed it.
