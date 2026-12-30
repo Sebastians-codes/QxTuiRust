@@ -11,7 +11,7 @@ use crate::core::{Styled, View, Widget};
 use crate::geom::Size;
 use crate::render::TextStyle;
 use crate::terminal::{HeadlessTerminal, Terminal, Waker};
-use crate::widgets::{Split, TextField};
+use crate::widgets::{Segments, Split, TextField};
 
 const PASTE_ON: &[u8] = b"\x1b[?2004h";
 
@@ -311,14 +311,15 @@ impl Widget<Mine> for Linked {
 
 #[test]
 fn the_pointer_takes_the_shape_of_what_it_is_on_and_is_given_back_on_leaving() {
-    let terminal = HeadlessTerminal::new(Size { w: 20, h: 6 }).unwrap();
+    let terminal = HeadlessTerminal::new(Size { w: 20, h: 7 }).unwrap();
     let handle = terminal.handle();
-    let mut b = Bench::new(20, 6);
+    let mut b = Bench::new(20, 7);
     let root = b.ui.root(Container::column());
     let split = b.ui.add(root, Split::new(0.5).grow(1.0));
     Split::panes(&mut b.ui, split, Container::column(), Container::column());
     b.ui.add(root, TextField::new().height(1));
     b.ui.add(root, Linked.height(1));
+    let choice = b.ui.add(root, Segments::new(["a", "b"]));
     b.ui.connect(terminal).unwrap();
     // the split hands its panes their sizes a frame after it first has its own
     for _ in 0..2 {
@@ -341,6 +342,10 @@ fn the_pointer_takes_the_shape_of_what_it_is_on_and_is_given_back_on_leaving() {
     assert_eq!(moved(&mut b, line, 2), [""; 0], "said only when it changes");
     assert_eq!(moved(&mut b, 0, 1), [""]);
     assert_eq!(moved(&mut b, 1, 5), ["pointer"], "a link");
+    assert_eq!(moved(&mut b, 0, 1), [""]);
+    assert_eq!(moved(&mut b, 1, 6), ["pointer"], "a choice");
+    b.ui.get_mut(choice).unwrap().disabled = true;
+    assert_eq!(moved(&mut b, 2, 6), [""], "one that can't be changed");
     assert_eq!(moved(&mut b, 3, 4), ["text"]);
     b.ui.run_external(&mut Command::new("true"), true);
     b.ui.turn(&mut b.app);

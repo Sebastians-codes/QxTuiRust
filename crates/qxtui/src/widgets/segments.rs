@@ -5,7 +5,7 @@ use crate::core::canvas::{Canvas, Part, PartState};
 use crate::core::theme::ThemeRole;
 use crate::core::{App, Cx, Flags, Id, Node, Styled, Ui, View, Widget, WidgetId};
 use crate::render::{TextStyle, width};
-use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
+use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind, PointerShape};
 use crate::{Color, Point, Rect, Size};
 
 use super::settings::{fill, plain};
@@ -273,6 +273,11 @@ impl<A: App> Widget<A> for Segments {
             self.choose(cx, to, true);
         }
         true
+    }
+
+    fn pointer_shape(&self, cx: &View<'_, A>, at: Point) -> Option<PointerShape> {
+        let option = Strip::at(&self.options, at.x.saturating_sub(cx.rect().x));
+        (!self.disabled && option.is_some()).then_some(PointerShape::Hand)
     }
 
     fn click(&mut self, cx: &mut Cx<'_, A, SegmentsEvent>, at: Point) {
