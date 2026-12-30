@@ -236,7 +236,8 @@ fn says(ui: &Ui<Told>, row: Rect) -> Option<(f32, String)> {
     let from = |s: &Shape| s.area.x as f32 + s.seen.x;
     let (first, last) = (texts.first()?, texts.last()?);
     let cells = first.text.cells.x..last.text.cells.right();
-    let read = cells.filter_map(|x| screen.get(x, row.y)).map(|cell| cell.ch()).collect();
+    let mut read = String::new();
+    cells.filter_map(|x| screen.get(x, row.y)).for_each(|cell| cell.write_to(&mut read));
     Some((from(first) + from(last) + last.text.cells.w as f32, read))
 }
 
@@ -268,13 +269,14 @@ fn what_is_dragged_has_its_text_in_its_middle_where_free_texts_are_drawn() {
         let mut desk = Desk::new(theme.clone());
         desk.ui.shapes.assumed_texts = texts;
         desk.mouse(MouseKind::Press, 4, 2);
-        let label = DragData { payload: Box::new(()), label: "beds".into(), count: 3, lift: None };
+        let label =
+            DragData { payload: Box::new(()), label: "be\u{301}ds".into(), count: 3, lift: None };
         assert!(desk.ui.begin_drag(desk.root, label, Point::new(4, 2)));
         desk.mouse(MouseKind::Motion, 6, 4);
         desk.rest();
         let row = desk.carried().expect("a label off the page");
         let said = says(&desk.ui, row);
-        assert_eq!(said, texts.then(|| ((2 * row.x + row.w) as f32, "⧉ beds".to_owned())));
+        assert_eq!(said, texts.then(|| ((2 * row.x + row.w) as f32, "⧉ be\u{301}ds".to_owned())));
         cells.push(cells_of(&desk));
     }
     assert!(cells[0] == cells[2] && cells[1] == cells[3], "the cells say the same without them");

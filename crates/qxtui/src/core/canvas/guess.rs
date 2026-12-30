@@ -2008,9 +2008,7 @@ impl Guess<'_> {
             if !cell.is_blank() && (cell.fg, cell.style()) != (own.fg, own.style()) {
                 return false;
             }
-            if !cell.is_pad() {
-                line.push(cell.ch());
-            }
+            cell.write_to(line);
         }
         let bold = own.style() == Style::BOLD;
         if !(bold || own.style() == Style::NONE) || !free_text::is_drawable(line) {
@@ -2029,7 +2027,8 @@ impl Guess<'_> {
 
     /// The sign before a text that begins at `x`, one blank between them.
     fn sign_at(&self, x: i32, y: i32) -> Option<(Sign, Rect)> {
-        let cell = self.sheet.at(x, y)?;
+        // with something joined to it, it is another character
+        let cell = self.sheet.at(x, y).filter(|cell| cell.cluster().is_none())?;
         let (sign, w) = match cell.ch() {
             '☐' => (Sign::Check(false), 1),
             '☑' => (Sign::Check(true), 1),
@@ -2091,6 +2090,9 @@ fn is_block(ch: char) -> bool {
 }
 
 fn sign_of(cell: &Cell) -> Option<Sign> {
+    if cell.cluster().is_some() {
+        return None;
+    }
     Sign::of(cell.ch().encode_utf8(&mut [0; 4]))
 }
 

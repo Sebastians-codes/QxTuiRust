@@ -42,7 +42,9 @@ impl Desk {
     fn read(&self, cells: Rect) -> String {
         let screen = self.ui.screen();
         let row = (cells.x..cells.right()).filter_map(|x| screen.get(x, cells.y));
-        row.filter(|cell| !cell.is_pad()).map(|cell| cell.ch()).collect()
+        let mut read = String::new();
+        row.for_each(|cell| cell.write_to(&mut read));
+        read
     }
 
     /// The first cells that say `text`.
@@ -244,7 +246,7 @@ fn the_values_of_settings_are_in_the_middle_of_their_boxes() {
 }
 
 /// A button of an app's own, which names no part.
-struct Press;
+struct Press(&'static str);
 
 impl Styled for Press {}
 
@@ -259,18 +261,21 @@ impl Widget<Quiet> for Press {
         let bg = Color::rgb(60, 60, 74);
         canvas.fill(bg);
         let style = TextStyle { fg: Color::rgb(220, 220, 230), bg, bold: true };
-        canvas.text_centered(0, "Sow", style);
+        canvas.text_centered(0, self.0, style);
     }
 }
 
 #[test]
 fn the_label_of_a_button_painted_by_hand_is_in_its_middle() {
-    let desk = shown((30, 3), |ui| {
-        let root = ui.root(Container::row());
-        ui.add(root, Press.width(8).height(1));
-    });
-    assert_eq!((desk.written("Sow").x, desk.drawn("Sow")), (2, Some(2.5)));
-    assert_eq!(desk.around("Sow"), Rect::new(0, 0, 8, 1));
+    // marks and joined signs go along with the character they are on
+    for label in ["Sow", "Sa\u{303}o", "\u{2764}\u{FE0F}s"] {
+        let desk = shown((30, 3), |ui| {
+            let root = ui.root(Container::row());
+            ui.add(root, Press(label).width(8).height(1));
+        });
+        assert_eq!((desk.written(label).x, desk.drawn(label)), (2, Some(2.5)), "{label}");
+        assert_eq!(desk.around(label), Rect::new(0, 0, 8, 1), "{label}");
+    }
 }
 
 #[test]

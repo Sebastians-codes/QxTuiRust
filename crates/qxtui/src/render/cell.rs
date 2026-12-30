@@ -164,6 +164,15 @@ impl Cell {
         (self.glyph & CLUSTER == CLUSTER).then(|| cluster::text((self.glyph & 0x1FFF) as u16))
     }
 
+    /// Adds what the cell shows to `line`, whole; of a wide character's right half, nothing.
+    pub(crate) fn write_to(&self, line: &mut String) {
+        match self.cluster() {
+            Some(text) => line.push_str(text),
+            None if self.is_pad() => {}
+            None => line.push(self.ch()),
+        }
+    }
+
     /// The columns what the cell shows takes: 2 for a wide character (its pad follows).
     pub fn width(&self) -> i32 {
         match self.glyph & CLUSTER {

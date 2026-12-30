@@ -263,7 +263,7 @@ impl Gathered {
             let end = (x..=last).take_while(alike).last().unwrap_or(x);
             let end = (x..=end).rfind(written).unwrap_or(x);
             line.clear();
-            line.extend((x..=end).filter_map(at).filter(|cell| !cell.is_pad()).map(|c| c.ch()));
+            (x..=end).filter_map(at).for_each(|cell| cell.write_to(&mut line));
             if free_text::is_drawable(&line) {
                 let run = Rect::new(x, rect.y, end + 1 - x, 1);
                 let mut shape = free_text::moved(run, by as f32 / 2.0);

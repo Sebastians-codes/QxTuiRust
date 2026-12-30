@@ -5,7 +5,7 @@ use super::*;
 use crate::core::canvas::{Canvas, Sharp};
 use crate::render::drawing::{Camera, Drawings, Marks, Points};
 use crate::render::free_text::FreeTexts;
-use crate::render::{Anchor, TextStyle};
+use crate::render::{Anchor, TextStyle, width};
 
 mod apps;
 
@@ -337,6 +337,22 @@ fn a_sign_alone_on_a_button_is_drawn_in_the_middle_of_it() {
             named.iter_mut().skip(3).for_each(|shape| shape.every |= shape.kind == Kind::Box);
             assert_eq!(list, named, "{label} in {w}");
         }
+    }
+}
+
+#[test]
+fn a_sign_joined_with_something_is_another_character_and_stays() {
+    let drawn = |label: &str| {
+        let list = Look::pressable(12, 1).paint(|c| {
+            c.fill(RAISED);
+            c.text((12 - width::of_text(label)) / 2, 0, label, on(RAISED));
+        });
+        list.iter().any(|shape| shape.kind == Kind::Stroke)
+    };
+    // the arrow on a key cap, and the box as an emoji
+    for label in ["↑\u{20DE}", "↑\u{20DE} Save", "Save ↑\u{20DE}", "☑\u{FE0F} Save"] {
+        let plain = label.replace(['\u{20DE}', '\u{FE0F}'], "");
+        assert_eq!((drawn(&plain), drawn(label)), (true, false), "{label}");
     }
 }
 
