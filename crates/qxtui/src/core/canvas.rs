@@ -120,7 +120,8 @@ impl<'a> Canvas<'a> {
     /// before those cells are painted: what lies behind them is read now.
     pub fn shape(&mut self, shape: Shape) {
         // a ground with a colour leaves nothing of what is behind it open
-        let whole = shape.kind == Kind::Ground && !shape.fill.is_default();
+        let whole =
+            shape.kind == Kind::Ground && !shape.fill.is_default() && shape.fill_alpha == 255;
         let at = if whole { self.placed(shape.area) } else { self.lay_under(shape.area) };
         if let Some(at) = at {
             self.push_shape(Shape { area: at, ..shape }, self.visible());

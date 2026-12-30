@@ -342,3 +342,33 @@ fn a_widget_painted_again_lays_the_same_shapes() {
     ui.frame(&mut Told, &mut Vec::new());
     assert_eq!(ui.base.shapes(), first);
 }
+
+/// A see-through ground on cells of a panel's colour.
+struct Veil;
+
+impl crate::core::Styled for Veil {}
+
+impl Widget<Told> for Veil {
+    type Event = TreeEvent<&'static str>;
+
+    fn paint(&mut self, _: &View<'_, Told>, c: &mut Canvas<'_>) {
+        let area = c.bounds();
+        c.fill_rect(area, Color::rgb(40, 40, 40));
+        let (fill, fill_alpha) = (Color::rgb(255, 0, 0), 128);
+        c.shape(Shape { kind: Kind::Ground, area, fill, fill_alpha, ..Shape::default() });
+    }
+}
+
+#[test]
+fn a_see_through_ground_has_what_is_behind_it_laid_under_it() {
+    let mut ui: Ui<Told> = Ui::new(20, 8);
+    ui.set_ground(None);
+    ui.shapes.assumed = true;
+    ui.set_clock(Clock::Virtual(Duration::ZERO));
+    ui.root(Veil);
+    ui.frame(&mut Told, &mut Vec::new());
+    let shapes = ui.base.shapes();
+    let under = shapes.iter().position(|s| s.fill == Color::rgb(40, 40, 40));
+    let veil = shapes.iter().position(|s| s.fill_alpha == 128);
+    assert!(under.is_some() && under < veil, "{shapes:?}");
+}
