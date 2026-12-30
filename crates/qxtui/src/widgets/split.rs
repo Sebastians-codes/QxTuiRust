@@ -291,6 +291,7 @@ impl<A: App> Widget<A> for Split {
             clickable: true,
             captures_mouse: true,
             paints_by_children: true,
+            fits_children: self.held.is_some(),
             as_painted: true,
             ..Flags::default()
         }
@@ -305,6 +306,11 @@ impl<A: App> Widget<A> for Split {
     }
 
     fn resized(&mut self, cx: &mut Cx<'_, A, SplitEvent>, _from: Rect, _to: Rect) {
+        let me = cx.ui.me();
+        self.sizing().apply(&mut cx.ui, me);
+    }
+
+    fn fit(&mut self, cx: &mut Cx<'_, A, SplitEvent>) {
         let me = cx.ui.me();
         self.sizing().apply(&mut cx.ui, me);
     }
