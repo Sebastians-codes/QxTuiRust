@@ -36,7 +36,7 @@ fn nanos(time: Duration) -> u64 {
 pub(super) type Runner = Box<dyn FnMut(&mut Command) -> Option<i32>>;
 
 pub(super) struct Host {
-    terminal: Box<dyn Terminal>,
+    pub(super) terminal: Box<dyn Terminal>,
     pub(super) presenter: Presenter,
     pub(super) parser: KeyParser,
     pub(super) told: Told,
@@ -57,6 +57,8 @@ pub(super) struct Host {
     /// Set by the first frame: the protocol keeps its flags per screen, so none are pushed
     /// before the app is on the one it runs on.
     pub(super) framed: bool,
+    /// It was told that drops are taken.
+    pub(super) takes_drops: bool,
 }
 
 impl Host {
@@ -157,9 +159,18 @@ impl Host {
         true
     }
 
+    /// Or a terminal would go on telling a shell of drags.
+    fn refuse_drops(&mut self) {
+        if self.takes_drops {
+            self.presenter.submit_control(crate::terminal::drops::REFUSE_ALL);
+            self.presenter.drain(DRAIN);
+        }
+    }
+
     /// Gives the terminal back, after all that was made for it.
     fn leave(&mut self) {
         self.screen.close();
+        self.refuse_drops();
         self.presenter.stop();
         _ = self.terminal.exit(false);
     }
@@ -209,6 +220,7 @@ impl<A: App> Ui<A> {
             screen: self.gallery.screen(),
             flags: 0,
             framed: false,
+            takes_drops: self.accepts_drops(),
         }));
         self.submit_modes();
         self.find_clipboard(local);
@@ -328,6 +340,7 @@ impl<A: App> Ui<A> {
         host.screen.go_on_leaving(&host.presenter);
         let mut out = std::mem::take(&mut host.out);
         self.compose(app, &mut out);
+        self.answer_drop();
         let Some(host) = &mut self.host else { return };
         // ahead of the frame, as the clipboard's sequence is what a handler asked for
         if !self.clipboard.control.is_empty() {
@@ -374,7 +387,7 @@ impl<A: App> Ui<A> {
     fn hand_out_input(&mut self, app: &mut A, now: u64) {
         let Some(host) = &mut self.host else { return };
         host.parser.flush(now);
-        self.hand_out_pastes(app);
+        self.hand_out_between(app);
         self.begin_keys(app);
         while !self.quitting {
             self.hear_focus_loss(app);
@@ -387,7 +400,7 @@ impl<A: App> Ui<A> {
             }
         }
         while !self.quitting {
-            self.hand_out_pastes(app);
+            self.hand_out_between(app);
             let Some(event) = self.host.as_mut().and_then(|host| host.parser.read_mouse()) else {
                 break;
             };
@@ -395,10 +408,22 @@ impl<A: App> Ui<A> {
         }
     }
 
+    /// What was said of drags, and pasted, since the last mouse event handed out.
+    fn hand_out_between(&mut self, app: &mut A) {
+        while !self.quitting {
+            let Some(event) = self.host.as_mut().and_then(|host| host.parser.read_drop()) else {
+                break;
+            };
+            self.dispatch_drop(app, event);
+        }
+        self.hand_out_pastes(app);
+    }
+
     /// Pastes nobody takes are typed as keys.
     fn hand_out_pastes(&mut self, app: &mut A) {
         while let Some(text) = self.host.as_mut().and_then(|host| host.parser.read_paste()) {
-            if !self.dispatch_paste(app, &text)
+            if !self.drop_pasted(app, &text)
+                && !self.dispatch_paste(app, &text)
                 && let Some(host) = &mut self.host
             {
                 host.parser.feed_as_keys(&text);
@@ -544,6 +569,7 @@ impl<A: App> Ui<A> {
         }
         self.gallery.suspend();
         if let Some(host) = &mut self.host {
+            host.refuse_drops();
             host.presenter.drain(DRAIN);
             host.presenter.pause_graphics(true);
             _ = host.terminal.exit(keep_screen);
@@ -567,6 +593,7 @@ impl<A: App> Ui<A> {
             host.presenter.drain(DRAIN);
             host.parser.forget_probes();
         }
+        self.forget_drops();
         self.forget_keyboard();
         self.enter_again(false);
     }
