@@ -6,11 +6,18 @@ use crate::render::{CHARACTER, CellBuffer, GROUND, Kind, Shape};
 
 /// Paints on a canvas over a buffer of 12 by 1, with shapes or as the text look has it.
 fn painted(shaped: bool, paint: impl Fn(&mut Canvas<'_>)) -> (CellBuffer, Vec<Shape>) {
+    painted_in(&Theme::NIGHT, shaped, paint)
+}
+
+fn painted_in(
+    theme: &Theme,
+    shaped: bool,
+    paint: impl Fn(&mut Canvas<'_>),
+) -> (CellBuffer, Vec<Shape>) {
     let mut b = CellBuffer::new(12, 1);
     let all = Rect::new(0, 0, 12, 1);
     let mut list = Vec::new();
-    let theme = Theme::NIGHT;
-    let mut canvas = Canvas::new(&mut b, all, all, &theme);
+    let mut canvas = Canvas::new(&mut b, all, all, theme);
     if shaped {
         canvas = canvas.with_shapes(&mut list, None, Under::default(), None);
     }
@@ -87,6 +94,18 @@ fn a_status_line_is_a_bar_with_badges_and_a_coloured_one_stays_cells() {
     assert!(list.iter().any(|s| s.area.w == 12 && s.fill_alpha > 0));
     let (_, list) = paint(Color::palette(4));
     assert!(!list.iter().any(|s| s.area.w == 12 && s.kind != Kind::Ground));
+}
+
+#[test]
+fn a_status_line_on_the_theme_s_bar_ground_is_a_bar() {
+    let theme = Theme::very_vague();
+    let bar = |bg| {
+        let line = StatusLine { bg, ..StatusLine::default() };
+        let (_, list) = painted_in(&theme, true, |c| _ = c.status_line(&line, 0, 0, 12));
+        list.iter().any(|s| s.area.w == 12 && s.kind != Kind::Ground)
+    };
+    assert!(bar(theme.get(ThemeRole::Bar)) && bar(theme.faint));
+    assert!(!bar(theme.accent));
 }
 
 #[test]

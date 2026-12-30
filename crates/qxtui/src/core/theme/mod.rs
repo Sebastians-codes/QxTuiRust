@@ -29,6 +29,9 @@ pub enum ThemeRole {
     PanelBg,
     /// The background of a text field: [`Theme::field`], or the panel's.
     Field,
+    /// The background of a bar, such as a menu's or one of tabs: [`Theme::bar`], or the faint
+    /// colour.
+    Bar,
 }
 
 /// How a list popup marks its current row.
@@ -148,6 +151,9 @@ pub struct Theme {
     pub glyphs: ControlGlyphs,
     /// The background of text fields. Unset: the panel's.
     pub field: Option<Color>,
+    /// The background of bars: the menu bar, the tabs, and a status line that takes it. Unset:
+    /// the faint colour.
+    pub bar: Option<Color>,
     /// What an overlay's shadow darkens toward. Unset: black, and cells with the terminal's own
     /// background keep it, since it may be see-through.
     pub shadow: Option<Color>,
@@ -386,6 +392,8 @@ impl Theme {
             Some(code),
         );
         theme.field = Some(Color::DEFAULT);
+        // a step off the page, where the faint colour is one off the lines and marks on it
+        theme.bar = Some(rgb(0x1e1e22));
         theme.overlay = Some(rgb(0x19191e));
         theme.shadow_style = ShadowStyle::Soft;
         theme.current_row = RowMark::Bar;
@@ -455,6 +463,7 @@ impl Theme {
             scrollbar: ScrollbarStyle::Braille,
             glyphs: ControlGlyphs::CLASSIC,
             field: None,
+            bar: None,
             shadow: None,
             overlay: None,
             shadow_style: ShadowStyle::Block,
@@ -523,6 +532,7 @@ impl Theme {
             ThemeRole::Danger => self.danger,
             ThemeRole::PanelBg => self.panel_bg,
             ThemeRole::Field => self.field.unwrap_or(self.panel_bg),
+            ThemeRole::Bar => self.bar.unwrap_or(self.faint),
         }
     }
 

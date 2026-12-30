@@ -169,7 +169,9 @@ fn bare() -> Theme {
 }
 
 fn assert_paints_alike(got: &Theme, want: &Theme) {
-    assert_eq!(got.get(ThemeRole::Field), want.get(ThemeRole::Field));
+    for role in [ThemeRole::Field, ThemeRole::Bar] {
+        assert_eq!(got.get(role), want.get(role), "{role:?}");
+    }
     for kind in TokenKind::ALL {
         assert_eq!(got.syntax_color(kind), want.syntax_color(kind), "{kind:?}");
     }
@@ -332,6 +334,7 @@ fn very_vague_is_the_colours_written_here() {
     assert_eq!(t.panel_bg, Color::DEFAULT);
     assert_eq!(t.field, Some(Color::DEFAULT));
     assert_eq!(t.overlay_ground(), hex(0x19191e));
+    assert_eq!(t.get(ThemeRole::Bar), hex(0x1e1e22));
     assert_eq!((t.shadow, t.shadow_style), (None, ShadowStyle::Soft));
     assert_eq!(t.current_row, RowMark::Bar);
 
@@ -392,6 +395,7 @@ fn a_light_file_without_a_base_gets_no_dark_ground() {
         assert_eq!(r.problems, [""; 0]);
         let t = r.theme.unwrap();
         assert_eq!(t.overlay_ground(), hex(0xfbfbfc));
+        assert_eq!(t.get(ThemeRole::Bar), t.faint);
         assert_eq!(t.named("PopupBg", ThemeRole::PanelBg), hex(0xfbfbfc));
         assert_eq!(t.named("FloatBorder", ThemeRole::Border), hex(0x868686));
     }
@@ -404,7 +408,29 @@ fn a_light_file_without_a_base_gets_no_dark_ground() {
     for colors in [r##""text": "#ffffff""##, r#""panel": "none""#, r#""panel": "nonsense""#] {
         let other = read(&format!("{{ \"colors\": {{ {colors} }} }}")).theme.unwrap();
         assert_eq!(other.overlay_ground(), hex(0x19191e), "no panel of its own: {colors}");
+        assert_eq!(other.get(ThemeRole::Bar), hex(0x1e1e22), "{colors}");
     }
+}
+
+#[test]
+fn bars_have_the_faint_colour_until_a_theme_gives_them_their_own() {
+    for theme in [Theme::NIGHT, Theme::NIGHT_RGB, Theme::MONO] {
+        assert_eq!(theme.get(ThemeRole::Bar), theme.faint);
+    }
+    let bar = |colors: &str| {
+        let r = read(&format!("{{ \"colors\": {{ {colors} }} }}"));
+        assert_eq!(r.problems, [""; 0]);
+        let theme = r.theme.unwrap();
+        (theme.get(ThemeRole::Bar), theme.overlay_ground())
+    };
+    let ground = hex(0x19191e);
+    assert_eq!(bar(r##""bar": "#202020""##), (hex(0x202020), ground));
+    // one that says what is faint in it says it of its bars too
+    assert_eq!(bar(r##""faint": "#303030""##), (hex(0x303030), ground));
+    assert_eq!(bar(r##""faint": "#303030", "bar": "#202020""##), (hex(0x202020), ground));
+    assert_eq!(bar(r##""faint": "#303030", "bar": "@panel""##), (Color::DEFAULT, ground));
+    let named = read(r#"{ "colors": { "git.add": "@bar" } }"#).theme.unwrap();
+    assert_eq!(named.custom.get("git.add"), Some(hex(0x1e1e22)));
 }
 
 #[test]

@@ -417,16 +417,15 @@ impl<A: App> Widget<A> for MenuBar<A> {
     }
 
     fn paint(&mut self, cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
-        let (faint, accent, title_fg, text, dim) = {
+        let (bar, accent, title_fg, text, dim) = {
             let theme = canvas.theme();
-            (theme.faint, theme.accent, theme.title, theme.text, theme.dim)
+            (theme.get(ThemeRole::Bar), theme.accent, theme.title, theme.text, theme.dim)
         };
         // an overlay that comes or goes takes the hover without a word
         if !cx.hovered() {
             (self.hover, self.hover_button, self.hover_search) = (None, None, false);
         }
         let width = cx.rect().w;
-        let bar = faint;
         let hover = Self::shade(canvas, bar, 0.12, ThemeRole::PanelBg);
         canvas.part(Part::Bar(bar), canvas.bounds(), PartState::default());
         canvas.fill_rect(Rect::new(0, 0, width, cx.rect().h), bar);
