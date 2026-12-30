@@ -1069,6 +1069,23 @@ fn a_menu_opens_on_the_row_it_is_told_and_passes_a_disabled_one() {
 }
 
 #[test]
+fn a_disabled_row_is_faint_and_can_be_read() {
+    let (mut rig, _) = Rig::new(40, 12);
+    let mut off = item("off");
+    off.enabled = false;
+    rig.menu(menu(vec![item("go"), off], 0, 0));
+    let theme = rig.ui.theme().clone();
+    assert_ne!(theme.faint_ink(), theme.faint);
+    let seen = |rig: &Rig| (rig.ch(2, 2), rig.fg(2, 2));
+    assert_eq!(seen(&rig), ('o', theme.faint_ink()));
+    let settings = OverlaySettings { original_look: true, ..rig.ui.overlay_settings() };
+    rig.ui.set_overlay_settings(settings);
+    rig.ui.invalidate_all();
+    rig.frame();
+    assert_eq!(seen(&rig), ('o', theme.faint));
+}
+
+#[test]
 fn a_long_menu_shows_its_most_rows_and_scrolls_with_the_highlight_and_the_wheel() {
     let (mut rig, _) = Rig::new(40, 24);
     let mut long = menu((0..30).map(|i| item(&format!("item {i:02}"))).collect(), 2, 1);
@@ -2387,6 +2404,24 @@ fn a_soft_shadow_crossing_text_on_a_light_ground_is_tinted_whole() {
     assert_eq!(shaded(paper, true), (('▀', paper), ('▘', paper), ('▌', paper)));
     let night = Color::rgb(20, 20, 20);
     assert_eq!(shaded(night, false), (('▀', night), ('▘', night), ('▌', night)));
+}
+
+#[test]
+fn a_soft_shadow_leaves_the_gaps_between_words_alone() {
+    let rect = Rect::new(2, 0, 17, 2);
+    let theme = Theme { shadow_style: ShadowStyle::Soft, ..Theme::NIGHT_RGB };
+    let under = |text: &str, original: bool| {
+        let mut buffer = CellBuffer::new(24, 3);
+        buffer.write_text(0, 2, text, TextStyle::default());
+        let all = Rect::new(0, 0, 24, 3);
+        shade(&mut buffer, all, rect, Shade { theme: &theme, original, strip: None });
+        (0..24).map(|x| buffer.get(x, 2).map_or('?', |c| c.ch())).collect::<String>()
+    };
+    assert_eq!(under("ab cd   ef    gh ij kl m", false), "ab cd   ef▀▀▀▀gh ij kl m");
+    assert_eq!(under("ab cd   ef    gh ij kl m", true), "ab cd▀▀▀ef▀▀▀▀gh▀ij▘kl m");
+    // a gap is one only between two words
+    assert_eq!(under("     cd", false), "   ▀▀cd▀▀▀▀▀▀▀▀▀▀▀▀▘    ");
+    assert_eq!(under("", false), "   ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘    ");
 }
 
 // ---- kinds ----------------------------------------------------------------------------

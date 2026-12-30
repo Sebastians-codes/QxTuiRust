@@ -177,17 +177,19 @@ fn a_drawing_is_a_shape_where_it_is_drawn_sharp_and_braille_elsewhere() {
 }
 
 #[test]
-fn text_on_a_dark_fill_is_white_only_where_shapes_are_drawn() {
+fn text_on_a_dark_fill_is_white() {
     let (dark, pale) = (Color::rgb(11, 99, 206), Color::rgb(230, 190, 190));
+    let red = Color::palette(196);
     let (near_black, near_white) = (Color::palette(232), Color::palette(231));
     painted(4, 1, |c| {
-        assert_eq!([dark, pale].map(|fill| c.ink_on(fill)), [near_black; 2]);
+        let inks = [dark, pale, Color::DEFAULT, red].map(|fill| c.ink_on(fill));
+        assert_eq!(inks, [near_white, near_black, near_black, near_black]);
     });
     let mut b = CellBuffer::new(4, 1);
     shaped(&mut b, &Theme::very_vague(), |c| {
-        assert_eq!(c.ink_on(dark), near_white);
-        assert_eq!(c.ink_on(pale), near_black);
-        assert_eq!(c.ink_on(Color::DEFAULT), near_black);
+        // white on red looks right where the fill is drawn with its rim, though it reads no better
+        let inks = [dark, pale, Color::DEFAULT, red].map(|fill| c.ink_on(fill));
+        assert_eq!(inks, [near_white, near_black, near_black, near_white]);
     });
 }
 

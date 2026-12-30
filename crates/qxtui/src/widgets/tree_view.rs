@@ -782,9 +782,10 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             }
             // what the cells will have, the pointer's light included
             let ground = if hover && !rimmed { lit(theme, row_bg) } else { row_bg };
-            // text on a solid bar is dark
-            let solid = bar && !rimmed;
-            let dark = canvas.ink_on(row_bg);
+            let on_bar = (bar && !rimmed).then(|| match cx.original_look() {
+                true => Color::palette(232),
+                false => canvas.ink_on(row_bg),
+            });
             if current || bar || hover || self.left == Some(y) || !row_bg.is_default() {
                 let state = PartState { hover, current: bar, focus: focused, ..Default::default() };
                 // the glyph of the outermost stands where the row's mark would
@@ -817,8 +818,8 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             } else {
                 (node.glyph.as_deref().unwrap_or("·"), node.glyph_role.unwrap_or(ThemeRole::Faint))
             };
-            let fg = if solid {
-                dark
+            let fg = if let Some(ink) = on_bar {
+                ink
             } else if selected && role == ThemeRole::Faint {
                 theme.get(ThemeRole::Dim)
             } else {
@@ -831,8 +832,8 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             canvas.text(indent, y, glyph, TextStyle { fg, bg: row_bg, bold: false });
 
             let lifted = selected && !drop_here && dragged_from;
-            let fg = if solid {
-                dark
+            let fg = if let Some(ink) = on_bar {
+                ink
             } else if lifted {
                 theme.get(ThemeRole::Dim)
             } else if selected {
@@ -854,7 +855,7 @@ impl<A: App, K: Clone + Eq + Hash + 'static> Widget<A> for TreeView<K> {
             let style = TextStyle { fg, bg: row_bg, bold: current || selected && !lifted };
             canvas.text_fit(indent.saturating_add(2), y, room, &node.label, style);
             if detail_width > 0 {
-                let fg = if solid { dark } else { theme.get(ThemeRole::Dim) };
+                let fg = on_bar.unwrap_or_else(|| theme.get(ThemeRole::Dim));
                 let style = TextStyle { fg, bg: row_bg, bold: false };
                 let at = content.saturating_sub(detail_width);
                 // a name cut short runs up to the digits

@@ -389,8 +389,9 @@ impl<A: App> Widget<A> for ContextMenu<A> {
 
     fn paint(&mut self, cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
         let theme = canvas.theme();
-        let (text, faint, dim, border, panel) =
-            (theme.text, canvas.raised_ink(theme.faint), theme.dim, theme.border, theme.panel_bg);
+        let (text, dim, border, panel) = (theme.text, theme.dim, theme.border, theme.panel_bg);
+        let faint = if cx.original_look() { theme.faint } else { theme.faint_ink() };
+        let faint = canvas.raised_ink(faint);
         let b = self.menu_rect(theme.key_hints, cx.rect());
         for y in b.y..b.bottom() {
             for x in b.x..b.right() {

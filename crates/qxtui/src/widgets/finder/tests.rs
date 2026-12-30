@@ -690,3 +690,22 @@ fn rows_rank_alike_over_however_many_parts() {
         }
     }
 }
+
+#[test]
+fn the_second_word_of_a_row_can_be_read() {
+    let words = ["open", "close"]
+        .map(|word| FinderItem { detail: Some("ctrl+k".to_owned()), ..FinderItem::new(word) });
+    let theme = Theme::NIGHT_RGB;
+    assert_ne!(theme.faint_ink(), theme.faint);
+    for (original_look, ink) in [(false, theme.faint_ink()), (true, theme.faint)] {
+        let mut finder = Finder::new("Words");
+        finder.set_items(words.to_vec());
+        let mut rig = Rig::new(100, 24);
+        let settings = OverlaySettings { original_look, ..rig.ui.overlay_settings() };
+        rig.ui.set_overlay_settings(settings);
+        rig.show(finder);
+        // not on the current row
+        let (x, y) = rig.find("close  ctrl+k").expect("the second row");
+        assert_eq!(rig.cell(x + 7, y).0, ink);
+    }
+}

@@ -1317,10 +1317,18 @@ fn shade(dst: &mut CellBuffer, band: Rect, r: Rect, Shade { theme, original, str
             soft(dst, right, y, '▌', Soft { shade, flat, original });
         }
         let flat = !original && light_text(dst, (r.x + 1..=right).map(|x| (x, bottom)));
-        for x in r.x + 1..right {
-            soft(dst, x, bottom, '▀', Soft { shade, flat, original });
+        let mut word = is_word(dst, r.x, bottom);
+        let mut words_until = r.x;
+        for x in r.x + 1..=right {
+            let after = std::mem::replace(&mut word, is_word(dst, x, bottom));
+            if after && !word && !original {
+                words_until = next_word(dst, x, bottom).unwrap_or(x);
+            }
+            if x >= words_until {
+                let edge = if x == right { '▘' } else { '▀' };
+                soft(dst, x, bottom, edge, Soft { shade, flat, original });
+            }
         }
-        soft(dst, right, bottom, '▘', Soft { shade, flat, original });
         return;
     }
     for y in r.y + 1..=bottom {
@@ -1372,6 +1380,18 @@ fn light_text(dst: &CellBuffer, mut strip: impl Iterator<Item = (i32, i32)>) -> 
             !c.is_blank() && c.place().is_none() && c.bg.is_rgb() && c.bg.luma() > 127
         })
     })
+}
+
+/// Whether a cell holds text on the terminal's own ground, where no shadow falls on it.
+fn is_word(dst: &CellBuffer, x: i32, y: i32) -> bool {
+    dst.get(x, y).is_some_and(|c| !c.is_blank() && c.bg.is_default())
+}
+
+/// Where the next word begins, if the blanks from `x` on are only the gap between two: shaded
+/// alone among words that are not, such a gap looks like a dash.
+fn next_word(dst: &CellBuffer, x: i32, y: i32) -> Option<i32> {
+    const WIDEST: i32 = 3;
+    (x + 1..=x + WIDEST).find(|&x| is_word(dst, x, y))
 }
 
 #[derive(Clone, Copy)]

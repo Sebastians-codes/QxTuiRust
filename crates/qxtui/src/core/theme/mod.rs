@@ -551,7 +551,8 @@ impl Theme {
         if state.has(WidgetState::DISABLED) {
             of(self.dim, bg, self.faint)
         } else if state.has(WidgetState::PRESSED) {
-            of(p(232), self.get(accent), self.get(accent))
+            let fill = self.get(accent);
+            of(ink_on(fill), fill, fill)
         } else if state.has(WidgetState::FOCUSED | WidgetState::HOVERED) {
             of(self.title, bg, self.get(accent))
         } else {
@@ -565,9 +566,32 @@ impl Theme {
         match self.current_row {
             _ if !current => of(idle, self.panel_bg, false),
             RowMark::Bar => of(self.accent, self.panel_bg, true),
-            RowMark::Fill => of(p(232), self.accent, false),
+            RowMark::Fill => of(ink_on(self.accent), self.accent, false),
         }
     }
+
+    /// The faint colour as the ink of words on a pop-up. It is chosen as a ground, and words in
+    /// it may hardly show: then it goes toward the dim colour, just far enough to be read.
+    pub(crate) fn faint_ink(&self) -> Color {
+        const READABLE: f32 = 2.2;
+        let faint = self.faint;
+        let ground = if self.panel_bg.is_default() { self.overlay_ground() } else { self.panel_bg };
+        let reads = |ink: &Color| ink.contrast(ground) >= READABLE;
+        if [faint, self.dim, ground].iter().any(|c| c.is_default()) || reads(&faint) {
+            return faint;
+        }
+        let mut steps = (1..16).map(|step| faint.faded(self.dim, step as f32 / 16.0));
+        steps.find(reads).unwrap_or(self.dim)
+    }
+}
+
+/// The ink of text on a solid `fill` in cells: near black, but white on a fill too dark for
+/// that. The default and the first sixteen of the palette are the terminal's to choose, so
+/// nothing is known of them.
+pub(crate) fn ink_on(fill: Color) -> Color {
+    let (dark, light) = (p(232), p(231));
+    let known = fill.is_rgb() || fill.raw() >= 16;
+    if known && fill.reads_better_under(light, dark) { light } else { dark }
 }
 
 impl Default for Theme {
