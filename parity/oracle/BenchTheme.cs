@@ -88,7 +88,7 @@ internal static class BenchTheme
             Mix(ref sum, t.Syntax!.Bracket(frame + i));
             for (int state = 0; state < 16; state++)
             {
-                var c = t.Control((WidgetState)state, Roles[state % 11], ThemeRole.PanelBg);
+                var c = t.Control((WidgetState)state, Roles[(state + 1) % 11], ThemeRole.PanelBg);
                 Mix(ref sum, c.Fg);
                 Mix(ref sum, c.Bg);
                 Mix(ref sum, c.Border);

@@ -1,6 +1,8 @@
 use super::{TreeEvent, TreeItem, TreeView};
+use crate::Color;
 use crate::anim::Clock;
-use crate::core::{App, DragData, DropEffect, Id, Ui};
+use crate::core::theme::Theme;
+use crate::core::{App, DragData, DropEffect, Id, OverlaySettings, Ui};
 use crate::terminal::keys::{Key, KeyEvent};
 use crate::terminal::{MouseEvent, MouseKind};
 use crate::widgets::Container;
@@ -866,4 +868,19 @@ fn a_new_tree_under_a_resting_drag_is_not_opened_by_the_old_wait() {
     desk.wait(ms(700));
     assert!(!desk.open());
     assert_eq!(desk.toggles(), 0);
+}
+
+#[test]
+fn the_row_of_the_cursor_can_be_read_without_the_keyboard() {
+    for (original_look, ink) in [(false, 231), (true, 232)] {
+        let mut tree = TreeView::new(project());
+        tree.cursor_visible_unfocused = true;
+        let mut ui = Ui::new(12, 6);
+        ui.set_theme(Theme::NIGHT);
+        ui.set_overlay_settings(OverlaySettings { original_look, ..ui.overlay_settings() });
+        ui.root(tree);
+        ui.frame(&mut Mine::default(), &mut Vec::new());
+        let at = |x| ui.screen().get(x, 0).map(|c| (c.fg, c.bg)).expect("on screen");
+        assert_eq!([at(0), at(2)], [(Color::palette(ink), Theme::NIGHT.border); 2]);
+    }
 }

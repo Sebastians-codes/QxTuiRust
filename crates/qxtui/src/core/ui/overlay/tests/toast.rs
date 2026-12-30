@@ -203,12 +203,17 @@ fn a_toast_follows_the_screens_size() {
     rig.ui.resize(80, 30);
     rig.frame();
     assert_eq!((rig.boxed().y, rig.boxed().h), (26, 3));
-    // smaller than any box: what fits is shown
-    rig.ui.resize(3, 2);
-    rig.frame();
-    assert_eq!(rig.boxed(), Rect::new(0, 0, 3, 2));
-    rig.ui.resize(1, 1);
-    rig.frame();
+    // smaller than any box: nothing, or in the original's look what fits of its frame
+    for original_look in [false, true] {
+        let settings = OverlaySettings { original_look, ..rig.ui.overlay_settings() };
+        rig.ui.set_overlay_settings(settings);
+        rig.ui.resize(3, 2);
+        rig.frame();
+        let frame = if original_look { Rect::new(0, 0, 3, 2) } else { Rect::default() };
+        assert_eq!(rig.boxed(), frame);
+        rig.ui.resize(1, 1);
+        rig.frame();
+    }
 }
 
 fn at_top(rig: &mut Rig) {
@@ -405,5 +410,27 @@ fn a_fields_menu_says_what_it_copied_and_cuts_without_a_word() {
         rig.click(x, y);
         assert_eq!(rig.anywhere("copied 3 characters"), says, "{row}");
         rig.after(3000 * MS);
+    }
+}
+
+#[test]
+fn a_toast_with_no_room_for_its_text_leaves_the_screen_alone() {
+    for (width, height, shown) in [(7, 3, true), (6, 3, false), (40, 2, false), (3, 1, false)] {
+        let mut rig = desk(width, height);
+        let under = rig.ui.root(Rows { log: Rc::default(), count: 9, scrolls: false });
+        rig.frame();
+        let before: Vec<String> = (0..height).map(|y| rig.row(y)).collect();
+        rig.toast("saved");
+        let after: Vec<String> = (0..height).map(|y| rig.row(y)).collect();
+        assert_eq!(before != after, shown, "{width}x{height}");
+        assert_eq!(rig.boxed().is_empty(), !shown, "{width}x{height}");
+        // it comes when there is room, and goes at its time
+        assert_eq!(rig.ui.overlay_count(), 1);
+        rig.ui.resize(40, 8);
+        rig.ui.invalidate(under);
+        rig.frame();
+        assert!(!rig.boxed().is_empty());
+        rig.after(Duration::from_secs(3));
+        assert_eq!(rig.ui.overlay_count(), 0);
     }
 }

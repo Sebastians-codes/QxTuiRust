@@ -209,6 +209,10 @@ impl ToastBox {
             Some(area) if !at_top => within(area(cx, screen), screen),
             _ => screen,
         };
+        // a box with none of its text would only hide what is there
+        if !at_top && !fits(area) && !cx.original_look() {
+            return Rect::default();
+        }
         let mut lines = self.lines.borrow_mut();
         lines.fit(&self.toast.text, (MAX_WIDTH.min(area.w - 2) - CHROME).max(1));
         let w = lines.widest.saturating_add(CHROME).min(area.w);
@@ -235,7 +239,12 @@ impl ToastBox {
 /// better seen in the wrong place than not at all.
 fn within(area: Rect, screen: Rect) -> Rect {
     let area = area.intersect(screen);
-    if area.w > CHROME && area.h >= 3 { area } else { screen }
+    if fits(area) { area } else { screen }
+}
+
+/// Whether a toast has room there for something of its text.
+fn fits(area: Rect) -> bool {
+    area.w > CHROME && area.h >= 3
 }
 
 impl<A: App> Widget<A> for ToastBox {
@@ -271,6 +280,9 @@ impl<A: App> Widget<A> for ToastBox {
         let (text, panel, edge) =
             (theme.text, theme.panel_bg, canvas.color(self.toast.kind.role()));
         let b = self.rect(cx, cx.rect());
+        if b.is_empty() {
+            return;
+        }
         for y in b.y..b.bottom() {
             for x in b.x..b.right() {
                 if let Some(cell) = canvas.cell(x, y) {

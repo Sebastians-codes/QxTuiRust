@@ -412,6 +412,17 @@ Pinned by `a_character_of_several_code_points_is_one_cell_and_reads_back_whole`
   `Inactive`, `Search`, `FloatBorder`, `Backdrop`, `PopupBg`), so VeryVague written out reads
   back. Test: `very_vague_written_out_reads_back`.
 
+- **Ink that can be read on a fill** (`Core/Theme.cs`, `Control` and `RowColors`). The C# writes
+  near black on every fill, hardly to be read on a dark one, as a strong blue accent on paper.
+  The port takes the palette's white where its contrast with the fill is the better of the two.
+  On the terminal's own colours, the default and the first sixteen, nothing can be told, and it
+  stays near black, as it does on every accent of the themes built in. The scripts put this rule,
+  and no other, on the C#'s answers for a pressed control and a filled row
+  (`parity/oracle/Themes.cs`, `InkOn`). The tree's row of the cursor without the keyboard has
+  the border's colour as its fill, dark in Night too; there the screen scripts keep the C#'s ink
+  through `OverlaySettings::original_look`. Tests:
+  `text_on_a_fill_is_white_only_where_near_black_is_harder_to_read`,
+  `the_row_of_the_cursor_can_be_read_without_the_keyboard`. Agreed by the overseer.
 - **A comment before a colon** (`Core/ThemeFile.cs:64`). The files allow comments, but .NET's
   reader refuses one between a name and its colon and the whole theme is lost. The port reads it.
   Pinned by `a_comment_may_stand_before_a_colon`.
@@ -683,6 +694,23 @@ look byte for byte; each difference is pinned by a test in `core/ui/overlay/test
 - **A submenu stands beside its menu** (`Core/ContextMenu.cs`). The C# lays its border over
   the menu's, cutting the ends of the separators. Test:
   `resting_the_pointer_on_a_row_opens_its_submenu_beside_the_menu`.
+- **A soft shadow leaves the gaps between words** (`Core/App.cs`, `SoftDim`). On a default
+  ground the C# puts a half block in every blank under the box and none in the letters, so the
+  gaps in a line of text there look like dashes. The port leaves a gap of up to three blanks
+  between two words alone. Test: `a_soft_shadow_leaves_the_gaps_between_words_alone`. Agreed by
+  the overseer.
+- **Faint words can be read** (`Core/ContextMenu.cs`, a disabled entry; `Widgets/Finder.cs`, a
+  row's second word). The C# writes them in the theme's faint colour, which is chosen as a
+  ground and hardly shows as ink (a contrast of 1.2 to 1.5 in the themes built in). The port
+  takes it toward the dim colour until its contrast is 2.2, and no further than that colour; one
+  that already has it stays. Tests:
+  `faint_words_are_lifted_until_they_can_be_read_and_stay_fainter_than_dim_ones`,
+  `a_disabled_row_is_faint_and_can_be_read`, `the_second_word_of_a_row_can_be_read`. Agreed by
+  the overseer.
+- **No toast without its text** (`Widgets/Toast.cs`, `Layout`). On a screen under seven columns
+  or three rows the C# draws the box without a letter in it, over what is there. The port draws
+  nothing until there is room. Tests: `a_toast_with_no_room_for_its_text_leaves_the_screen_alone`,
+  `a_toast_follows_the_screens_size`. Agreed by the overseer.
 - **A tooltip casts no shadow** (`Core/App.cs`, `ShowTooltip`): the C#'s darkens half of the
   buttons under it. Test: `a_tooltip_casts_no_shadow`.
 - **A resize counts from where it started** (`Core/Widget.cs`, `ApplyResizeSize`): a C# bug,

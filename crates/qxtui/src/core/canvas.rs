@@ -1,7 +1,7 @@
 //! A widget's own surface, in its own coordinates.
 
 use crate::core::pictures::{Brush, PictureId};
-use crate::core::theme::{RowColors, Theme, ThemeRole};
+use crate::core::theme::{self, RowColors, Theme, ThemeRole};
 use crate::render::chars::one_line;
 use crate::render::drawing::{BRAILLE_ROW, Camera, Drawings, Marks, Points, Units, draw_braille};
 use crate::render::frame::{self, BoxStyle};
@@ -81,8 +81,7 @@ impl<'a> Canvas<'a> {
         self.shapes.is_some()
     }
 
-    /// The ink of text on a solid `fill`: near black, as the text look has it on any, but near
-    /// white where shapes are drawn and the fill is too dark for that.
+    /// The ink of text on a solid `fill`: near black, but white on a fill too dark for that.
     pub fn ink_on(&self, fill: Color) -> Color {
         ink_on(fill, self.has_shapes())
     }
@@ -699,7 +698,10 @@ impl<'a> Canvas<'a> {
 
 /// [`Canvas::ink_on`], for what is painted without a canvas.
 pub(super) fn ink_on(fill: Color, shaped: bool) -> Color {
-    let pale = shaped && !fill.is_default() && fill.to_rgb().luma() < 128;
+    if !shaped {
+        return theme::ink_on(fill);
+    }
+    let pale = !fill.is_default() && fill.to_rgb().luma() < 128;
     Color::palette(if pale { 231 } else { 232 })
 }
 
