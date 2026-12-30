@@ -89,7 +89,9 @@ class Run:
             started = f"{PROGRAMS[program]} {scene} {hz}"
             if program == "rust" and self.terminal == "hyq" and not self.zemes:
                 started += " escapes"
-        command = f"mkfifo go; read x < go; exec {started} 2> err"
+        # ready once the window has given the pane its size, which on a loaded machine takes a while
+        sized = f'until [ "$(stty size)" = "{rows} {cols}" ]; do sleep 0.05; done; ' if cell else ""
+        command = f"{sized}mkfifo go; read x < go; exec {started} 2> err"
         self.own = Own(run, self.terminal, {"hyq-old": a.installed, "hyq": a.main}.get(self.terminal), card,
                        command, port=7700 + random.randrange(200), size=size, font=FONT_SIZE,
                        env={"KWIN_WAYLAND_NO_PERMISSION_CHECKS": "1"})
