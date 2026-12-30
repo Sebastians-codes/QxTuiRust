@@ -1771,3 +1771,28 @@ fn a_change_beside_whole_characters_and_a_scroll_keep_them_whole() {
         shows(&screen, &back, &format!("step {step}"));
     }
 }
+
+#[test]
+fn room_for_a_character_in_the_last_column_is_erased_where_that_keeps_the_ground() {
+    let heart = "❤\u{FE0F}";
+    for (bce, bg) in [(true, NONE), (true, TINT), (false, NONE), (false, TINT)] {
+        for x in [3, 6] {
+            let mut back = CellBuffer::new(8, 1);
+            let mut r = renderer(8, 1);
+            r.erase_with_background = bce;
+            let mut screen = TerminalScreen::new(8, 1);
+            text(&mut back, x, 0, "ab", ink(7), bg);
+            screen.feed(frame(&mut r, &mut back).as_bytes());
+            text(&mut back, x, 0, heart, ink(7), bg);
+            let sent = frame(&mut r, &mut back);
+            screen.feed(sent.as_bytes());
+
+            let erased = x == 6 && (bce || bg == NONE);
+            assert_eq!(sent.contains("\x1b[2X"), erased, "{bce} {bg:?} {x}: {sent:?}");
+            assert_eq!(sent.contains(&format!("  \x1b[1;{}H", x + 1)), !erased, "{x}: {sent:?}");
+            let cell = screen.get(x, 0);
+            assert_eq!((cell.cluster, cell.bg), (Some(heart), bg), "{bce} {bg:?} {x}");
+            assert_eq!(screen.get(x + 1, 0).bg, bg, "{bce} {bg:?} {x}");
+        }
+    }
+}

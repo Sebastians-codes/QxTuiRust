@@ -341,6 +341,17 @@ impl TerminalScreen {
                 self.cut(from);
                 self.cells[from..to].fill(ScreenCell { bg: self.pen.bg, ..BLANK });
             }
+            // ECH as terminals with background colour erase do it, the cursor left where it is
+            'X' => {
+                let from = (self.y * self.width + self.x) as usize;
+                let row_end = ((self.y + 1) * self.width) as usize;
+                let to = row_end.min(from + arg(0, 1).max(1) as usize);
+                self.cut(from);
+                if to < row_end {
+                    self.cut(to);
+                }
+                self.cells[from..to].fill(ScreenCell { bg: self.pen.bg, ..BLANK });
+            }
             // window and cell size queries, and what every terminal answers
             't' | 'c' => {}
             other => panic!("unknown CSI {other}"),

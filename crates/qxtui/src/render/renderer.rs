@@ -1268,9 +1268,15 @@ impl Frame<'_> {
             return 0;
         }
         // it may draw less, too, and leave what was there
-        (0..columns).for_each(|_| out.push(b' '));
-        pen.x = None;
-        self.move_to(out, pen, x, y);
+        // ghostty, autowrap off, shows a widened sign narrow once a space was written in the last
+        // column: there the room is erased, where that keeps the ground
+        if x + columns == self.width && (cell.bg.is_default() || self.erase_with_background) {
+            writer::csi(out, columns, b'X');
+        } else {
+            (0..columns).for_each(|_| out.push(b' '));
+            pen.x = None;
+            self.move_to(out, pen, x, y);
+        }
         out.bytes(text.as_bytes());
         pen.x = None;
         if apart > columns { (x + apart).min(self.width) } else { 0 }
