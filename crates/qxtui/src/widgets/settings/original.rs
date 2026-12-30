@@ -277,20 +277,26 @@ impl<A: App> SettingsView<A> {
             return;
         }
 
-        self.paint_search(canvas, inner);
-        if self.over {
-            canvas.text(b.x, inner.y + 1, "├", plain(border, bg));
-            canvas.text(b.right() - 1, inner.y + 1, "┤", plain(border, bg));
+        // the rows the search line and the rule under it take
+        let head = if self.search { 2 } else { 0 };
+        if self.search {
+            self.paint_search(canvas, inner);
+            if self.over {
+                canvas.text(b.x, inner.y + 1, "├", plain(border, bg));
+                canvas.text(b.right() - 1, inner.y + 1, "┤", plain(border, bg));
+            }
         }
 
         self.selected = self.selected.min(self.shown.len().saturating_sub(1));
-        let body = Rect::new(inner.x, inner.y + 2, inner.w, inner.h - 2);
+        let body = Rect::new(inner.x, inner.y + head, inner.w, inner.h - head);
         let mut left = 0;
         if self.sections_width > 0 && inner.w > self.sections_width.saturating_add(30) {
             left = self.sections_width;
             self.paint_sections(canvas, body, left);
             if self.over {
-                canvas.text(inner.x + left, inner.y + 1, "┬", plain(border, bg));
+                // where the line between the two leaves what is above them
+                let above = inner.y + head - 1;
+                canvas.text(inner.x + left, above, "┬", plain(border, bg));
                 canvas.text(inner.x + left, b.bottom() - 1, "┴", plain(border, bg));
             }
             left += 1;

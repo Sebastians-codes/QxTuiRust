@@ -2605,3 +2605,76 @@ fn a_press_beside_a_prompt_reaches_nothing() {
     assert_eq!(base.clicks.get(), 0);
     assert_eq!(rig.ui.widget_at(&rig.app, 1, 1), None);
 }
+
+/// A modal with three fields, and one field behind it.
+fn three_fields(rig: &mut Rig) -> (Id<Modal<Shell>>, Id<TextField>, [Id<TextField>; 3]) {
+    let root = rig.ui.root(Container::column());
+    let behind = rig.ui.add(root, TextField::new());
+    let mut modal = Modal::new("Rename many").chip("ok");
+    modal.body_rows = 3;
+    let modal = rig.open(modal);
+    let fields = [0; 3].map(|_| rig.ui.add(modal, TextField::new()));
+    rig.frame();
+    (modal, behind, fields)
+}
+
+#[test]
+fn tab_goes_round_the_fields_of_a_modal_and_never_out() {
+    let mut rig = Rig::new(60, 20).0;
+    let (_, _, [a, b, c]) = three_fields(&mut rig);
+    rig.ui.focus(a);
+    for next in [b, c, a, b] {
+        rig.key(&KeyEvent::of(Key::Tab));
+        assert_eq!(rig.ui.focused(), Some(next.raw()));
+    }
+    for next in [a, c, b] {
+        rig.key(&KeyEvent::of(Key::BackTab));
+        assert_eq!(rig.ui.focused(), Some(next.raw()));
+    }
+}
+
+#[test]
+fn tab_takes_the_keyboard_from_the_modal_or_from_behind_it_into_its_fields() {
+    let mut rig = Rig::new(60, 20).0;
+    let (modal, behind, [a, _, c]) = three_fields(&mut rig);
+    rig.ui.focus(modal);
+    rig.key(&KeyEvent::of(Key::Tab));
+    assert_eq!(rig.ui.focused(), Some(a.raw()));
+    rig.ui.focus(modal);
+    rig.key(&KeyEvent::of(Key::BackTab));
+    assert_eq!(rig.ui.focused(), Some(c.raw()));
+    rig.ui.focus(behind);
+    rig.key(&KeyEvent::of(Key::Tab));
+    assert_eq!(rig.ui.focused(), Some(a.raw()));
+}
+
+#[test]
+fn a_modal_leaves_tab_alone_where_the_app_wants_it_or_under_the_original_look() {
+    for original_look in [false, true] {
+        let mut rig = Rig::new(60, 20).0;
+        rig.ui.tab_cycles_focus(original_look);
+        rig.ui.set_overlay_settings(OverlaySettings { original_look, ..rig.ui.overlay_settings() });
+        let (_, _, [a, ..]) = three_fields(&mut rig);
+        rig.ui.focus(a);
+        rig.key(&KeyEvent::of(Key::Tab));
+        assert_eq!(rig.ui.focused(), Some(a.raw()), "{original_look}");
+    }
+}
+
+#[test]
+fn tab_stays_with_a_window_in_front_of_the_modal_that_has_the_keyboard() {
+    let mut rig = Rig::new(60, 20).0;
+    three_fields(&mut rig);
+    let mut front = floating("front", "line");
+    front.body_rows = 1;
+    let front = rig.open(front);
+    let field = rig.ui.add(front, TextField::new());
+    rig.frame();
+    for held in [front.raw(), field.raw()] {
+        for key in [Key::Tab, Key::BackTab] {
+            rig.ui.focus(held);
+            rig.key(&KeyEvent::of(key));
+            assert_eq!(rig.ui.focused(), Some(held), "{key:?}");
+        }
+    }
+}

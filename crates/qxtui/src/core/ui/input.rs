@@ -93,6 +93,35 @@ impl<A: App> Ui<A> {
             .map(|&index| self.store.id(index))
             .filter(|&id| self.flags(id).focusable && self.enabled(id))
             .collect();
+        self.step_focus(&focusable, back);
+    }
+
+    /// Tab's round through the widgets under `root`, a window that keeps the keyboard to itself.
+    /// Nothing while the focus is in a window in front of it, or with Tab's cycling off.
+    pub(crate) fn cycle_focus_within(&mut self, root: WidgetId, back: bool) {
+        let Some(slot) = self.store.find(root).map(|i| i as u32) else { return };
+        let layer =
+            |id: WidgetId| self.store.find(id).and_then(|i| self.overlays.layer_of(i as u32));
+        // a window may have the keyboard itself, or a widget in it
+        let front =
+            self.focused().and_then(|id| layer(id).or_else(|| layer(self.overlay_around(id)?)));
+        if !self.tab_cycles || front > layer(root) {
+            return;
+        }
+        if self.tree_changed {
+            self.rebuild_order();
+        }
+        let inside: Vec<WidgetId> = self
+            .order
+            .iter()
+            .map(|&index| self.store.id(index))
+            .filter(|&id| id != root && self.store.within(id, slot))
+            .filter(|&id| self.flags(id).focusable && self.enabled(id))
+            .collect();
+        self.step_focus(&inside, back);
+    }
+
+    fn step_focus(&mut self, focusable: &[WidgetId], back: bool) {
         let count = focusable.len();
         if count == 0 {
             return;

@@ -35,8 +35,8 @@ pub enum ModalEvent {
 type Fit<A> = Box<dyn Fn(&View<'_, A>) -> Size>;
 
 /// A window opened with [`Ui::open`](crate::core::Ui::open). With a backdrop it is modal: it
-/// takes every press, and every key the focused widget inside it leaves. Without one it
-/// floats, and only its own keys are its.
+/// takes every press, and every key the focused widget inside it leaves; Tab and Shift+Tab go
+/// round the widgets inside it. Without one it floats, and only its own keys are its.
 ///
 /// Its first child is its body, placed between the lines and the buttons once
 /// [`Modal::body_rows`] or [`Modal::fit_body`] asks for room.
@@ -409,6 +409,11 @@ impl<A: App> Widget<A> for Modal<A> {
         let ours = modal || cx.ui.focused() == Some(cx.ui.me());
         let plain = !key.ctrl && !key.alt && !key.shift;
         let original = cx.ui.overlay_settings().original_look;
+        if modal && !original && matches!(key.key, Key::Tab | Key::BackTab) {
+            let me = cx.ui.me();
+            cx.ui.cycle_focus_within(me, key.key == Key::BackTab);
+            return true;
+        }
         if ours && plain && !original && !self.chips.is_empty() {
             let last = self.chips.len() - 1;
             match key.key {
