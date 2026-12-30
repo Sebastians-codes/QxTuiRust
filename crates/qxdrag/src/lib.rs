@@ -4,6 +4,9 @@
 //!
 //! The app says that a drag of some files began, and that it ended if it did so inside the
 //! window. The helper watches the pointer leave the window and takes the drag from there.
+//!
+//! What follows the pointer is a sheet of paper unless the app gives [`Picture`]s of its own,
+//! which it does before the drag they are for.
 
 mod client;
 
@@ -13,9 +16,37 @@ use std::path::{Path, PathBuf};
 
 pub use client::Helper;
 
+/// The widest and highest a picture may be, in pixels.
+pub const PICTURE_MOST: u16 = 512;
+
+/// What to show under the pointer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    /// The pixels' width and height, each at most [`PICTURE_MOST`].
+    pub size: (u16, u16),
+    /// The size on screen, which the pixels are scaled to where the desktop can.
+    pub shown: (u16, u16),
+    /// Where on the shown picture the pointer is.
+    pub hot: (i16, i16),
+    /// Premultiplied ARGB, 32 bits of the machine's order each, row by row.
+    pub pixels: Vec<u8>,
+}
+
+impl Picture {
+    fn is_sound(&self) -> bool {
+        let fits = |side| (1..=PICTURE_MOST).contains(&side);
+        let (w, h) = self.size;
+        [w, h, self.shown.0, self.shown.1].into_iter().all(fits)
+            && self.pixels.len() == usize::from(w) * usize::from(h) * 4
+    }
+}
+
 /// What the app says.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
+    /// A picture for the next drag: the one to show, or with `refused` the one for while nothing
+    /// under the pointer takes the files.
+    Picture { refused: bool, picture: Picture },
     /// A drag of these files began, and the button is down.
     Drag(Vec<PathBuf>),
     /// The pointer was seen at the window's edge: for where the compositor doesn't say where it is.
@@ -51,6 +82,21 @@ impl Command {
                 }
                 line
             }
+            Command::Picture { refused, picture } => {
+                let which = if *refused { "refused" } else { "shown" };
+                let Picture { size, shown, hot, pixels } = picture;
+                let mut line = format!(
+                    "picture {which} {} {} {} {} {} {} ",
+                    size.0, size.1, shown.0, shown.1, hot.0, hot.1
+                );
+                line.reserve(pixels.len() * 2);
+                for byte in pixels {
+                    for half in [byte >> 4, byte & 15] {
+                        line.push(char::from_digit(half.into(), 16).unwrap_or('0'));
+                    }
+                }
+                line
+            }
             Command::Edge => "edge".to_owned(),
             Command::End => "end".to_owned(),
             Command::Cell(columns, rows) => format!("cell {columns} {rows}"),
@@ -60,6 +106,27 @@ impl Command {
     pub fn parse(line: &str) -> Option<Self> {
         let mut words = line.split(' ');
         match words.next()? {
+            "picture" => {
+                let refused = match words.next()? {
+                    "shown" => false,
+                    "refused" => true,
+                    _ => return None,
+                };
+                let mut number = || words.next()?.parse::<i32>().ok();
+                let mut side = || u16::try_from(number()?).ok();
+                let size = (side()?, side()?);
+                let shown = (side()?, side()?);
+                let mut at = || words.next()?.parse().ok();
+                let hot = (at()?, at()?);
+                let hex = words.next()?.as_bytes();
+                let half = |digit: u8| char::from(digit).to_digit(16);
+                let pixels = hex
+                    .chunks(2)
+                    .map(|two| Some((half(two[0])? * 16 + half(*two.get(1)?)?) as u8))
+                    .collect::<Option<_>>()?;
+                let picture = Picture { size, shown, hot, pixels };
+                picture.is_sound().then_some(Command::Picture { refused, picture })
+            }
             "drag" => words.map(path).collect::<Option<Vec<_>>>().map(Command::Drag),
             "edge" => Some(Command::Edge),
             "end" => Some(Command::End),
@@ -138,6 +205,26 @@ mod tests {
         for bad in ["/a", "file://host/a", "file:///a%2", "file:///a%zz", "file://"] {
             assert_eq!(path(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_picture_is_read_back_and_an_unsound_one_is_not() {
+        let picture = Picture {
+            size: (2, 1),
+            shown: (4, 2),
+            hot: (-3, 7),
+            pixels: vec![0, 1, 15, 16, 127, 128, 254, 255],
+        };
+        let said = |picture: &Picture| Command::Picture { refused: true, picture: picture.clone() };
+        assert_eq!(Command::parse(&said(&picture).line()), Some(said(&picture)));
+        let short = Picture { pixels: vec![0; 7], ..picture.clone() };
+        let wide = Picture { size: (513, 1), pixels: vec![0; 513 * 4], ..picture.clone() };
+        let unseen = Picture { shown: (0, 2), ..picture.clone() };
+        for bad in [short, wide, unseen] {
+            assert_eq!(Command::parse(&said(&bad).line()), None, "{:?}", bad.size);
+        }
+        let odd = said(&picture).line() + "0";
+        assert_eq!(Command::parse(&odd), None);
     }
 
     #[test]

@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use qxdrag::{Command, Reply};
+use qxdrag::{Command, Picture, Reply};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::drag::Compositor;
@@ -79,7 +79,7 @@ fn once(files: Vec<PathBuf>) -> io::Result<()> {
         None if niri() => Compositor::Niri,
         None => return Err(io::Error::other(NEITHER)),
     };
-    match drag::drag(&compositor, &files, || true, || {})? {
+    match drag::drag(&compositor, &files, Pictures::default(), || true, || {})? {
         Some(true) => Ok(()),
         _ => Err(io::Error::other("nothing took the files")),
     }
@@ -90,17 +90,45 @@ fn once(files: Vec<PathBuf>) -> io::Result<()> {
 struct Lines {
     read: Vec<u8>,
     over: bool,
+    /// The pictures said since the last drag, and those of that drag.
+    next_pictures: Pictures,
+    pictures: Pictures,
+}
+
+/// What the app wants under the pointer.
+#[derive(Default, Debug)]
+pub struct Pictures {
+    pub shown: Option<Picture>,
+    pub refused: Option<Picture>,
 }
 
 impl Lines {
+    /// Keeps a picture for the drag it comes before; anything else is the caller's.
+    fn hear(&mut self, command: Command) -> Option<Command> {
+        match command {
+            Command::Picture { refused: false, picture } => {
+                self.next_pictures.shown = Some(picture)
+            }
+            Command::Picture { refused: true, picture } => {
+                self.next_pictures.refused = Some(picture)
+            }
+            Command::Drag(files) => {
+                self.pictures = std::mem::take(&mut self.next_pictures);
+                return Some(Command::Drag(files));
+            }
+            other => return Some(other),
+        }
+        None
+    }
+
     /// The next command, or `None` if none came within `wait` (for ever without one).
     fn next(&mut self, wait: Option<Duration>) -> io::Result<Option<Command>> {
         loop {
             while let Some(end) = self.read.iter().position(|&b| b == b'\n') {
                 let line: Vec<u8> = self.read.drain(..=end).collect();
                 let command = std::str::from_utf8(&line[..end]).ok().and_then(Command::parse);
-                if command.is_some() {
-                    return Ok(command);
+                if let Some(command) = command.and_then(|command| self.hear(command)) {
+                    return Ok(Some(command));
                 }
             }
             if self.over {
@@ -111,7 +139,8 @@ impl Lines {
             if poll(&mut [PollFd::new(&input, PollFlags::IN)], wait.as_ref())? == 0 {
                 return Ok(None);
             }
-            let mut bytes = [0; 4096];
+            // a picture is a long line
+            let mut bytes = [0; 1 << 16];
             let got = rustix::io::read(input, &mut bytes)?;
             self.over = got == 0;
             self.read.extend_from_slice(&bytes[..got]);
@@ -147,6 +176,8 @@ fn serve() -> io::Result<()> {
                 }
             }
             Command::End => held = None,
+            // kept by the reader
+            Command::Picture { .. } => {}
             Command::Cell(columns, rows) => cell(hyprland.as_ref(), &family, columns, rows),
         }
     }
@@ -192,7 +223,7 @@ fn watch(hyprland: &Hyprland, family: &[u32], lines: &mut Lines, mut files: Vec<
             Ok(Some(Command::Cell(columns, rows))) => {
                 cell(Some(hyprland), family, columns, rows);
             }
-            Ok(Some(Command::Edge)) => {}
+            Ok(Some(Command::Edge | Command::Picture { .. })) => {}
             Ok(None) if lines.over => return,
             Ok(None) => {}
         }
@@ -210,6 +241,7 @@ fn hand_over(compositor: &Compositor<'_>, family: &[u32], lines: &mut Lines, fil
         Compositor::Hyprland(hyprland) => Some(*hyprland),
         Compositor::Niri | Compositor::Xic => None,
     };
+    let pictures = std::mem::take(&mut lines.pictures);
     // whether the app has said nothing of an end since, after giving one that is on its way the time
     // to get here
     let still = || {
@@ -225,9 +257,28 @@ fn hand_over(compositor: &Compositor<'_>, family: &[u32], lines: &mut Lines, fil
             }
         }
     };
-    match drag::drag(compositor, files, still, || say(&Reply::Taken)) {
+    match drag::drag(compositor, files, pictures, still, || say(&Reply::Taken)) {
         Ok(Some(dropped)) => say(&Reply::Done { dropped }),
         Ok(None) => drag::log("let go before the button was taken over"),
         Err(error) => say(&Reply::Cannot(error.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_is_for_the_drag_after_it_and_no_later_one() {
+        let picture = Picture { size: (1, 1), shown: (1, 1), hot: (0, 0), pixels: vec![0; 4] };
+        let mut lines = Lines::default();
+        let said = Command::Picture { refused: false, picture: picture.clone() };
+        assert_eq!(lines.hear(said), None);
+        assert!(lines.pictures.shown.is_none());
+        lines.hear(Command::Drag(Vec::new()));
+        assert_eq!(lines.pictures.shown, Some(picture));
+        assert!(lines.pictures.refused.is_none());
+        lines.hear(Command::Drag(Vec::new()));
+        assert!(lines.pictures.shown.is_none());
     }
 }
