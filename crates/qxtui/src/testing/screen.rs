@@ -325,12 +325,14 @@ impl TerminalScreen {
                 let rows = region.len() / w;
                 let by = (arg(0, 1) as usize).min(rows) * w;
                 let kept = region.len() - by;
+                // most terminals fill the new rows with the pen's background, as they erase
+                let ground = ScreenCell { bg: self.pen.bg, ..BLANK };
                 if f == 'S' {
                     region.copy_within(by.., 0);
-                    region[kept..].fill(BLANK);
+                    region[kept..].fill(ground);
                 } else {
                     region.copy_within(..kept, by);
-                    region[..by].fill(BLANK);
+                    region[..by].fill(ground);
                 }
             }
             // EL 0 as terminals with background colour erase do it: blanks in the pen's bg
