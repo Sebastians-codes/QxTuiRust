@@ -14,7 +14,8 @@ ORDER = """settings folder file search save warning info error git-branch termin
 cross chevron-up chevron-down chevron-left chevron-right arrow-up arrow-down arrow-left
 arrow-right enter split-left split-right split-bottom checkbox-off checkbox-on radio-off radio-on
 switch-off switch-on spinner-0 spinner-1 spinner-2 spinner-3 spinner-4 spinner-5 spinner-6
-spinner-7 spinner-8 spinner-9 bell edit delete play""".split()
+spinner-7 spinner-8 spinner-9 bell edit delete play home picture film music archive code pdf
+text download drive usb server""".split()
 
 for side in (16, 20, 22, 24, 28):
     drawn = pathlib.Path(sys.argv[1], f"icons-{side}.txt").read_text().splitlines()

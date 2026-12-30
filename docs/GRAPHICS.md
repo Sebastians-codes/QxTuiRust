@@ -187,7 +187,7 @@ What each widget and drawn element names. "Now" is what this step draws; "rest" 
 
 A menu bar's icons are characters the app gives. `‹ › ▴ ▾ × + ⌕ ◧ ◨ ⬓ ✓ ✗ ↑ ↓ ← → ↵` can be drawn
 from strokes and boxes; every other one (`▣ ◫ ⚙ ♪` and whatever else) stays its character. Where the
-terminal paints masks, `⚙ ⚠ ℹ ⊗ ⎇ ✎ ▶` are drawn too, and any icon, also an emoji or one of a font's
+terminal paints masks, `⚙ ⚠ ℹ ⊗ ⎇ ✎ ▶ ⌂ ♪` are drawn too, and any icon, also an emoji or one of a font's
 own, for which the app names the sign in `BarButton::sign` (5.5). The name is that of `icon`; the
 `icon_off` of a toggle is drawn by its character.
 
@@ -534,9 +534,10 @@ areas nor flags. The demo's page of own widgets has both in its list of choices.
 
 ### 5.5 Icons
 
-QxTui has a set of 46 icons of its own (`core/canvas/icons.rs`): the signs above, the steps of the
+QxTui has a set of 58 icons of its own (`core/canvas/icons.rs`): the signs above, the steps of the
 spinner's ring, and settings, folder, file, save, warning, info, error, git branch, terminal, bell,
-edit, delete and play, which strokes can't draw. Each is a mask, one byte of coverage for a pixel, drawn
+edit, delete and play, and those of an app that shows files: home, picture, film, music, archive,
+code, PDF, text, download, drive, USB stick and network server. Strokes can't draw these. Each is a mask, one byte of coverage for a pixel, drawn
 by hand for each of five sizes. It is sent as the protocol's mask record; neither the protocol nor a
 terminal knows that it is an icon, and an app's own widget lays a mask of its own in the same way
 (`canvas.shape`, for the size `View::mask_cell` gives).
@@ -557,8 +558,8 @@ size every widget paints again, with the masks for that.
   say something else (something was written over them, or nothing is there), when the cells it reaches into aren't blank or
   lie off the screen, when a shape laid later covers it, or when the store of shared bytes is full. An
   icon with no strokes then shows its character.
-- **By character or by name.** `Sign::of` takes a character only where it means one thing. `▤ ▯ ▣ ◔ ⌫`
-  and `>` say other things as well: for those the widget names the sign. A sign that is named
+- **By character or by name.** `Sign::of` takes a character only where it means one thing. `▤ ▯ ▣ ◔ ⌫`,
+  `>` and most of the files' signs (`▨ ▥ ▦ λ ¶ ≡ ↧ ⊟ ⏏ ⇄`) say other things as well: for those the widget names the sign. A sign that is named
   (`Part::Mark`) stands for whatever the widget writes in its area, which the library notes once the
   widget has painted; one found by its character stands for that alone.
 - **A switch has no icon.** It keeps its strokes at rest and on its way: they fill the room it has and
