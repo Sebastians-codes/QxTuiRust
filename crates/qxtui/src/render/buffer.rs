@@ -521,14 +521,14 @@ impl CellBuffer {
                 }
                 _ => false,
             };
-            let drawn = outline && matches!(cell.ch(), '\u{2500}'..='\u{257F}');
+            let drawn = outline && matches!(cell.single_char(), '\u{2500}'..='\u{257F}');
             let marks = match () {
                 // a stroke takes the character's place, on the ground it was laid for
                 () if shape.kind == Kind::Stroke && cell.bg == stands => GROUND | CHARACTER,
                 () if (drawn || shape.every) && cell.bg == stands => GROUND | CHARACTER,
                 () if drawn => GROUND | CHARACTER,
                 () if shape.blocks == Some(cell.fg)
-                    && matches!(cell.ch(), '▐' | '▌' | '▍' | '▎') =>
+                    && matches!(cell.single_char(), '▐' | '▌' | '▍' | '▎') =>
                 {
                     GROUND | CHARACTER
                 }

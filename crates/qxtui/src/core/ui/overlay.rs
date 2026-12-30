@@ -1275,7 +1275,7 @@ fn fade_cells(cells: &mut [Cell], into: Color, ink: Color) {
             *cell = Cell::new(' ', Color::DEFAULT, cell.bg);
         }
         cell.bg = memo(&mut bgs, cell.bg);
-        let blank = cell.ch() == ' ' && !cell.is_pad() && cell.style() == CellStyle::NONE;
+        let blank = cell.is_blank() && cell.style() == CellStyle::NONE;
         if blank {
             continue;
         }
@@ -1367,10 +1367,7 @@ fn darken(dst: &mut CellBuffer, x: i32, y: i32, tint: Option<Color>, original: b
 fn light_text(dst: &CellBuffer, mut strip: impl Iterator<Item = (i32, i32)>) -> bool {
     strip.any(|(x, y)| {
         dst.get(x, y).is_some_and(|c| {
-            (c.ch() != ' ' || c.is_pad())
-                && c.place().is_none()
-                && c.bg.is_rgb()
-                && c.bg.luma() > 127
+            !c.is_blank() && c.place().is_none() && c.bg.is_rgb() && c.bg.luma() > 127
         })
     })
 }
@@ -1391,7 +1388,7 @@ fn soft(dst: &mut CellBuffer, x: i32, y: i32, edge: char, Soft { shade, flat, or
         return;
     }
     let mixes = |c: Color| c.is_rgb() && shade.is_rgb();
-    if cell.ch() == ' ' && !cell.is_pad() && !(flat && mixes(cell.bg)) {
+    if cell.is_blank() && !(flat && mixes(cell.bg)) {
         let fg = if mixes(cell.bg) { Color::mix(cell.bg, shade, 0.6) } else { shade };
         cell.set_ch(edge);
         cell.fg = fg;

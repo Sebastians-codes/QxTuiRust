@@ -756,7 +756,7 @@ fn same(new: &Cell, old: &Cell) -> bool {
     if !new.may_be_past_bmp() || !old.may_be_past_bmp() {
         return false;
     }
-    let (a, b) = (new.ch(), old.ch());
+    let (a, b) = (new.single_char(), old.single_char());
     let block = |c: char| (u32::from(c) - 0x1_0000) >> 10;
     if a <= '\u{FFFF}' || b <= '\u{FFFF}' || block(a) != block(b) {
         return false;
@@ -1175,7 +1175,7 @@ impl Frame<'_> {
                     continue;
                 }
 
-                let ch = cell.ch();
+                let ch = cell.single_char();
                 // ASCII apart from the rest: with one call for both, every frame runs more instructions
                 let after_pad = x + 1 < bw && row[i + 1].is_pad();
                 if ch.is_ascii() {
@@ -1497,7 +1497,7 @@ fn is_empty_tail(c: &Cell) -> bool {
 /// has its two columns only with a right half beside it, its own or what a move left there of
 /// another; with none there is room for one column, and it is a `?`.
 fn shown(row: &[Cell], i: usize) -> char {
-    let ch = row[i].ch();
+    let ch = row[i].single_char();
     if width::may_be_wide(ch) && !row.get(i + 1).is_some_and(Cell::is_pad) { alone(ch) } else { ch }
 }
 
@@ -1523,7 +1523,7 @@ fn plain(c: &Cell) -> bool {
 }
 
 fn plain_past_latin(c: &Cell) -> bool {
-    !c.is_pad() && (c.place().is_some() || is_drawing(c.ch()))
+    !c.is_pad() && (c.place().is_some() || is_drawing(c.single_char()))
 }
 
 /// Box drawing, blocks and braille, which every frame is made of and every terminal draws one

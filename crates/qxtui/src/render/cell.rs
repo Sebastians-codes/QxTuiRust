@@ -139,6 +139,19 @@ impl Cell {
         }
     }
 
+    /// [`Cell::ch`] where a cluster counts as no character, like a right half. It calls
+    /// nothing, so the loops that ask it of one cell at a time set up no call for the rare one.
+    #[inline]
+    pub(super) const fn single_char(&self) -> char {
+        if self.glyph & CLUSTER != 0 {
+            return ' ';
+        }
+        match char::from_u32(self.glyph & CHAR) {
+            Some(c) => c,
+            None => ' ',
+        }
+    }
+
     /// [`Cell::ch`] of what is no single character, out of the loops that read every cell.
     #[inline(never)]
     fn first_of_cluster(&self) -> char {
