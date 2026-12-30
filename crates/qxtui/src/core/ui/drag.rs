@@ -4,11 +4,11 @@
 use super::drops::Offer;
 use super::shapes::Carried;
 use super::*;
-use crate::core::canvas::ink_on;
+use crate::core::canvas::{Canvas, ink_on};
 use crate::render::text::ellipsize;
 use crate::render::{TextStyle, width};
 use crate::terminal::MouseEvent;
-use crate::{Color, Point};
+use crate::{Color, Point, Size};
 use std::fmt::Write as _;
 
 /// What a drop would do, as the target decides it, usually from the modifiers held.
@@ -31,6 +31,56 @@ pub struct DragData {
     pub count: usize,
     /// The item itself, to travel with the pointer; without it a label does.
     pub lift: Option<Lift>,
+    /// The app's own look for it, in place of both.
+    pub look: DragLook,
+}
+
+impl Default for DragData {
+    fn default() -> Self {
+        let (label, look) = (String::new(), DragLook::default());
+        Self { payload: Box::new(()), label, count: 1, lift: None, look }
+    }
+}
+
+/// How an app draws what it drags: with a picture where the window system has the drag, and in
+/// cells where it is QxTui's own. Either may be left out: then it is the terminal's sheet of
+/// paper there, and the item or its label here.
+#[derive(Default)]
+pub struct DragLook {
+    pub cells: Option<PaintDrag>,
+    /// The first one is shown from the start; a terminal may take no more than eight.
+    pub pictures: Vec<DragPicture>,
+}
+
+/// Paints what is dragged around (0, 0), which is the pointer's cell, for as large a screen as
+/// the canvas is. Answers the areas it painted: around them the page stays to be seen.
+pub type PaintDrag = Box<dyn Fn(&Drag, &mut Canvas<'_>) -> Vec<Rect>>;
+
+/// What the window system shows at the pointer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DragPicture {
+    /// The answer it is for: see [`Drag::answer`].
+    pub answer: Option<DropEffect>,
+    /// Whether it is for over targets that say [`Drag::makes_way`].
+    pub makes_way: bool,
+    /// In pixels of the screen.
+    pub size: Size,
+    /// The pixel of it that the pointer holds. A terminal that can't be told has the pointer at
+    /// the upper left corner, so it should look right from there too.
+    pub hold: Point,
+    /// Row by row, four bytes a pixel, not multiplied with their alpha.
+    pub rgba: Vec<u8>,
+}
+
+/// Which of `pictures` fits best: the one for that answer, also when there is none that makes
+/// way, or else the first.
+pub(super) fn fitting(
+    pictures: &[DragPicture],
+    answer: Option<DropEffect>,
+    makes_way: bool,
+) -> usize {
+    let find = |way| pictures.iter().position(|p| p.answer == answer && p.makes_way == way);
+    find(makes_way).or_else(|| find(false)).unwrap_or(0)
 }
 
 /// What is picked up off the screen.
@@ -70,6 +120,13 @@ pub struct Drag {
     /// Words a target adds while it accepts ("into Downloads"); empty again before every
     /// [`Widget::drag_over`] round.
     pub hint: Option<String>,
+    /// Set by a widget that would take such a drag, but not this one here, a folder in itself
+    /// say; `false` again before every [`Widget::drag_over`] round. Where nobody takes it
+    /// either, the drag says so at the pointer.
+    pub refused: bool,
+    /// Set by a target that has more to say than what is dragged, which is then drawn smaller;
+    /// `false` again before every round.
+    pub makes_way: bool,
 }
 
 impl Drag {
@@ -133,6 +190,16 @@ impl Drag {
     /// What dropping here would do.
     pub fn effect(&self) -> DropEffect {
         self.effect
+    }
+
+    /// What is known of dropping here: what it would do, [`DropEffect::None`] where that was
+    /// [`refused`](Drag::refused), and `None` where nobody had an answer.
+    pub fn answer(&self) -> Option<DropEffect> {
+        (self.refused || self.effect != DropEffect::None).then_some(self.effect)
+    }
+
+    pub(super) fn pictures(&self) -> &[DragPicture] {
+        &self.data.look.pictures
     }
 
     fn follow(&mut self, event: &MouseEvent) {
@@ -212,6 +279,8 @@ impl<A: App> Ui<A> {
             lifted,
             serial: self.drag_serial,
             hint: None,
+            refused: false,
+            makes_way: false,
             focus_before: self.focused(),
         });
         self.open_drag_layer();
@@ -270,8 +339,10 @@ impl<A: App> Ui<A> {
             self.raise(id, true);
         }
         let (mut target, mut effect, mut hint) = (None, DropEffect::None, None);
+        (drag.refused, drag.makes_way) = (false, false);
+        let mut refused = false;
         while let Some(id) = at {
-            drag.hint = None;
+            (drag.hint, drag.makes_way) = (None, false);
             let local = self.local(id, drag.at);
             let answer = self.call(id, |w, ui| w.drag_over(app, ui, id, &mut drag, local));
             // another program may not let its drag be moved, only copied
@@ -289,8 +360,11 @@ impl<A: App> Ui<A> {
                 (target, effect, hint) = (Some(id), answer, drag.hint.take());
                 break;
             }
+            refused |= drag.refused;
             at = self.parent(id);
         }
+        drag.refused = refused && target.is_none();
+        drag.makes_way &= target.is_some();
         if let Some(old) = drag.target
             && target != Some(old)
         {
@@ -462,7 +536,8 @@ impl<A: App> Ui<A> {
         let item = drag.lifted.as_ref().and_then(|item| item.cells.first());
         let raised = self.store.theme.panel_bg;
         let own = |cell: Cell| if cell.bg.is_default() { raised } else { cell.bg };
-        Carried { item: item.map(|&(cell, _)| own(cell)), texts: self.store.texts }
+        let (item, texts) = (item.map(|&(cell, _)| own(cell)), self.store.texts);
+        Carried { item, texts, own: drag.data.look.cells.is_some() }
     }
 
     /// What travels with the pointer: the item or its label, how many more come with it,
@@ -476,6 +551,16 @@ impl<A: App> Ui<A> {
     ) {
         let theme = &self.store.theme;
         let screen = Rect::new(0, 0, back.width(), back.height());
+        if let Some(paint) = &drag.data.look.cells {
+            // what it leaves out of its areas must not be the last frame's
+            back.fill_rect(screen, Cell::EMPTY);
+            let Point { x, y } = drag.at;
+            let mut canvas = Canvas::new(back, Rect::new(x, y, screen.w, screen.h), screen, theme);
+            let on_screen =
+                |r: Rect| Rect::new(r.x.saturating_add(x), r.y.saturating_add(y), r.w, r.h);
+            rects.extend(paint(drag, &mut canvas).into_iter().map(on_screen));
+            return;
+        }
         let (accent, raised) = (theme.accent, theme.panel_bg);
         let ink = ink_on(accent, self.store.shaped);
         let more = drag.count() - 1;

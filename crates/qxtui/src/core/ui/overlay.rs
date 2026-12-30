@@ -177,6 +177,8 @@ struct DragLayer {
     line: String,
     opened: Option<Duration>,
     reveal: f32,
+    /// Nothing of it was on the last frame: the window system draws what is dragged.
+    hidden: bool,
 }
 
 /// A closed overlay's last frame, folding shut.
@@ -665,10 +667,18 @@ impl<A: App> Ui<A> {
             line: String::new(),
             opened: animate.then(|| self.timers.clock.now()),
             reveal: if animate { 0.0 } else { 1.0 },
+            hidden: false,
         });
         self.overlays.changed = true;
         // as for any overlay that comes or goes
         self.needs_layout = true;
+    }
+
+    /// The window system draws the drag now: its ghost here goes at once.
+    pub(super) fn hide_drag_layer(&mut self) {
+        if let Some(layer) = &mut self.overlays.drag {
+            layer.hidden = true;
+        }
     }
 
     /// Takes `drag`'s ghost away: with animations, its last frame folds shut.
@@ -678,7 +688,7 @@ impl<A: App> Ui<A> {
         };
         self.overlays.changed = true;
         self.needs_layout = true;
-        if !self.overlays.settings.animate {
+        if !self.overlays.settings.animate || layer.hidden {
             self.overlays.keep(layer.buf);
             return;
         }
@@ -1156,6 +1166,10 @@ impl<A: App> Ui<A> {
     ) {
         let Some(drag) = &self.store.drag else { return };
         rects.clear();
+        layer.hidden = self.was_asked_for(drag);
+        if layer.hidden {
+            return;
+        }
         self.paint_drag_ghost(drag, &mut layer.buf, rects, &mut layer.line);
         let shadow = self.shadows_under(rects);
         let original = self.overlays.settings.original_look;

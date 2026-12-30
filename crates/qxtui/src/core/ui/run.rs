@@ -348,6 +348,7 @@ impl<A: App> Ui<A> {
         let mut out = std::mem::take(&mut host.out);
         self.compose(app, &mut out);
         self.answer_drop();
+        self.show_drag_picture();
         let Some(host) = &mut self.host else { return };
         // ahead of the frame, as the clipboard's sequence is what a handler asked for
         if !self.clipboard.control.is_empty() {

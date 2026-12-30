@@ -57,8 +57,7 @@ impl Widget<Quiet> for Box_ {
                 let data = DragData {
                     payload: Box::new(self.name),
                     label: "one".into(),
-                    count: 1,
-                    lift: None,
+                    ..DragData::default()
                 };
                 let me = cx.ui.me();
                 assert!(cx.ui.begin_drag(me, data, at));
@@ -190,7 +189,7 @@ fn a_target_that_leaves_is_forgotten_and_one_drag_runs_at_a_time() {
     let mut rig = Rig::new();
     rig.pick_up();
     rig.send(MouseKind::Motion, 0, 14, false);
-    let data = DragData { payload: Box::new(()), label: String::new(), count: 1, lift: None };
+    let data = DragData { payload: Box::new(()), label: String::new(), ..DragData::default() };
     let a = rig.a;
     assert!(!rig.ui.begin_drag(a, data, Point::new(0, 0)));
     rig.ui.remove(rig.b);
@@ -202,7 +201,7 @@ fn a_drag_cancelled_makes_room_for_the_next_at_once() {
     let mut rig = Rig::new();
     rig.pick_up();
     rig.send(MouseKind::Motion, 0, 14, false);
-    let data = DragData { payload: Box::new(()), label: String::new(), count: 1, lift: None };
+    let data = DragData { payload: Box::new(()), label: String::new(), ..DragData::default() };
     rig.ui.cancel_drag();
     let a = rig.a;
     assert!(rig.ui.begin_drag(a, data, Point::new(0, 0)));
@@ -217,7 +216,13 @@ fn the_ghost_says_how_many_more_come_with_it() {
     let mut rig = Rig::new();
     rig.ui.set_overlay_settings(OverlaySettings { animate: false, ..rig.ui.overlay_settings() });
     let lift = Some(Lift { area: Rect::new(0, 0, 3, 1), grab: Point::new(0, 0) });
-    let data = DragData { payload: Box::new(()), label: "a".into(), count: 11, lift };
+    let data = DragData {
+        payload: Box::new(()),
+        label: "a".into(),
+        count: 11,
+        lift,
+        ..DragData::default()
+    };
     let a = rig.a;
     assert!(rig.ui.begin_drag(a, data, Point::new(2, 1)));
     rig.ui.frame(&mut Quiet, &mut Vec::new());
@@ -259,7 +264,13 @@ fn a_lifted_item_keeps_the_colour_of_its_underline_and_takes_no_other() {
     for (from, color) in [(0, RED), (1, NONE), (2, BLUE)] {
         let area = Rect::new(0, from, 3, 1);
         let lift = Some(Lift { area, grab: Point::new(0, 0) });
-        let data = DragData { payload: Box::new(()), label: String::new(), count: 1, lift };
+        let data = DragData {
+            payload: Box::new(()),
+            label: String::new(),
+            count: 1,
+            lift,
+            ..DragData::default()
+        };
         assert!(ui.begin_drag(words, data, Point::new(1, from)));
         // over a blue line, over one of the text's colour, over nothing, and back
         for y in [2, 3, 4, 2] {

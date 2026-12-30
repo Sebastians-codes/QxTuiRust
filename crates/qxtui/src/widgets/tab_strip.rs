@@ -476,11 +476,11 @@ impl<A: App> Widget<A> for TabStrip {
                 let data = DragData {
                     payload: Box::new(TabDrag { strip: me, index }),
                     label: self.titles[index].clone(),
-                    count: 1,
                     lift: Some(Lift {
                         area,
                         grab: Point::new(rect.x.saturating_add(pressed), rect.y),
                     }),
+                    ..DragData::default()
                 };
                 cx.ui.begin_drag(me, data, Point::new(event.x, event.y));
                 true

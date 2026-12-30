@@ -348,7 +348,7 @@ impl Widget<Quiet> for Source {
     fn mouse(&mut self, cx: &mut Cx<'_, Quiet, ()>, event: &MouseEvent) -> bool {
         if event.kind == MouseKind::Motion {
             let payload = Box::new(FileDrag(vec!["/tmp/a b".into()]));
-            let data = DragData { payload, label: "a b".into(), count: 1, lift: None };
+            let data = DragData { payload, label: "a b".into(), ..DragData::default() };
             let me = cx.ui.me();
             cx.ui.begin_drag(me, data, Point::new(event.x, event.y));
         }
@@ -390,7 +390,8 @@ fn drag_to(rig: &mut Rig, column: i32) -> String {
 const GESTURE: &str = "t=o:x=2:y=1:X=20:Y=20";
 
 fn asked_for() -> Vec<String> {
-    let sent = String::from_utf8(drops::start(b"file:///tmp/a%20b\r\n")).unwrap();
+    let sent = [&*drops::offer(b"file:///tmp/a%20b\r\n"), drops::START].concat();
+    let sent = String::from_utf8(sent).unwrap();
     sent.split_terminator("\x1b\\").map(|s| s["\x1b]72;".len()..].to_owned()).collect()
 }
 

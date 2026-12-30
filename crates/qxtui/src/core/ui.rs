@@ -45,7 +45,7 @@ mod told;
 mod windows;
 mod work;
 
-pub use drag::{Drag, DragData, DropEffect, Lift};
+pub use drag::{Drag, DragData, DragLook, DragPicture, DropEffect, Lift, PaintDrag};
 pub use drops::{FileDrag, Offer};
 pub use hosted::{AppHost, Ended, HostSender, TimerId, ViewId};
 pub(crate) use menu::BarAsk;

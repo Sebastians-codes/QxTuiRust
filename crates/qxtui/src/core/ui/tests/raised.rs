@@ -31,7 +31,12 @@ impl Desk {
         let folder = notes.into_iter().fold(TreeItem::new("garden", "garden"), TreeItem::child);
         let tree = TreeView::new(folder)
             .drag_source(|_: &Told, _: &[&str]| {
-                Some(DragData { payload: Box::new(()), label: "x".into(), count: 3, lift: None })
+                Some(DragData {
+                    payload: Box::new(()),
+                    label: "x".into(),
+                    count: 3,
+                    ..DragData::default()
+                })
             })
             .accept_drop(|_: &Told, _, onto: Option<&&str>| match onto {
                 Some(&"garden") => DropEffect::Move,
@@ -269,8 +274,12 @@ fn what_is_dragged_has_its_text_in_its_middle_where_free_texts_are_drawn() {
         let mut desk = Desk::new(theme.clone());
         desk.ui.shapes.assumed_texts = texts;
         desk.mouse(MouseKind::Press, 4, 2);
-        let label =
-            DragData { payload: Box::new(()), label: "be\u{301}ds".into(), count: 3, lift: None };
+        let label = DragData {
+            payload: Box::new(()),
+            label: "be\u{301}ds".into(),
+            count: 3,
+            ..DragData::default()
+        };
         assert!(desk.ui.begin_drag(desk.root, label, Point::new(4, 2)));
         desk.mouse(MouseKind::Motion, 6, 4);
         desk.rest();
