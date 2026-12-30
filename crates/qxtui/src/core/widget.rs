@@ -34,6 +34,8 @@ pub struct Flags {
     pub keeps_size: bool,
     /// What it paints lies by its children: a new rect for one paints it again.
     pub paints_by_children: bool,
+    /// The size of its children follows from its own room, see [`Widget::fit`].
+    pub fits_children: bool,
     /// The graphical look draws only the parts it names ([`Canvas::part`]). Otherwise the
     /// frames, buttons, fields, rows and lines it paints are recognised where that is certain.
     pub as_painted: bool,
@@ -196,6 +198,10 @@ pub trait Widget<A: App>: Any {
     /// Layout gave it another place than the one it had.
     fn resized(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _from: Rect, _to: Rect) {}
 
+    /// Its room is another, or a child was folded away or shown again: the place to size its
+    /// children by its room, for the same frame. Only asked with [`Flags::fits_children`].
+    fn fit(&mut self, _cx: &mut Cx<'_, A, Self::Event>) {}
+
     /// What it is while open over the screen, see [`Ui::open`].
     fn overlay(&self) -> Overlay {
         Overlay::default()
@@ -325,6 +331,7 @@ pub(crate) trait Erased<A: App>: Any {
     fn mounted(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId);
     fn detached(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId);
     fn resized(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, from: Rect, to: Rect);
+    fn fit(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId);
     fn child_clip(&self, rect: Rect) -> Option<Rect>;
     fn overlay(&self) -> Overlay;
     fn overlay_box(&self, view: &View<'_, A>, screen: Rect) -> Option<Rect>;
@@ -489,6 +496,10 @@ impl<A: App, W: Widget<A>> Erased<A> for W {
 
     fn resized(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, from: Rect, to: Rect) {
         Widget::resized(self, &mut Cx::new(app, ui, me), from, to);
+    }
+
+    fn fit(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId) {
+        Widget::fit(self, &mut Cx::new(app, ui, me));
     }
 
     fn child_clip(&self, rect: Rect) -> Option<Rect> {
