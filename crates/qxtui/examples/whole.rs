@@ -1,10 +1,11 @@
 //! The program of the whole-package timing (scripts/whole): the twin of parity/whole, the same
 //! scenes with the same content.
 //!
-//!     whole SCENE HZ
+//!     whole SCENE HZ [escapes]
 //!
 //! SCENE is keys, scroll, burst, hover, popup, picture or still. It writes its size to `size`
-//! and runs until it is ended.
+//! and runs until it is ended. With `escapes` it takes nothing over shared memory, as in a
+//! terminal without Zemes.
 
 use std::collections::VecDeque;
 use std::error::Error;
@@ -14,9 +15,9 @@ use std::time::Duration;
 
 use qxtui::core::canvas::Canvas;
 use qxtui::core::theme::Theme;
-use qxtui::core::{App, Id, Picture, Styled, Ui, View, Widget};
+use qxtui::core::{App, Id, OverlaySettings, Picture, Styled, Ui, View, Widget};
 use qxtui::render::TextStyle;
-use qxtui::terminal::pictures::{Format, Frames};
+use qxtui::terminal::pictures::{Format, Frames, Ways};
 use qxtui::terminal::{KeyEvent, PosixTerminal};
 use qxtui::widgets::{Container, Modal, TreeItem, TreeView};
 use qxtui::{Color, Rect, Size};
@@ -279,12 +280,21 @@ fn main() -> Result<(), Box<dyn Error>> {
         _ => return Err("which scene?".into()),
     };
     let hz: f64 = args.next().ok_or("whole SCENE HZ")?.parse()?;
+    let how: Vec<String> = args.collect();
+    let escapes = how.iter().any(|word| word == "escapes");
+    let own_look = how.iter().any(|word| word == "own-look");
 
     let mut ui = Ui::new(80, 24);
+    if escapes {
+        ui.allow_shared_cells(false);
+        ui.allow_pictures(Ways { shared: false, ..Ways::default() });
+    }
     ui.connect(PosixTerminal::new()?)?;
     ui.set_frame_rate(Some(hz));
     // the C# library's default, so that all columns show the same colours
     ui.set_theme(Theme::NIGHT);
+    // and the same picture behind the pop-up: its flat ground, not the port's faded page
+    ui.set_overlay_settings(OverlaySettings { original_look: !own_look, ..ui.overlay_settings() });
     let root: Id<_> = ui.root(Container::column());
     ui.add(root, Header.height(1));
     let tree = if scene == Scene::Hover {
