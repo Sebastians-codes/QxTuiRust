@@ -124,10 +124,12 @@ cell and for drawing something else where pictures would only be blocks of colou
 shows a gap. `then` makes a message of it when painting it shows it, and what was there stays until then:
 
 ```rust
-cx.ui.picture_then(still, Msg::Cover);   // update: self.cover = Some(cover), and paint again
+cx.ui.picture_then(still, cells, Msg::Cover);   // update: self.cover = Some(cover), and paint again
 ```
 
-A widget's own comes to its `received` the same way (`cx.ui.picture_then(still, |own| Box::new(own))`
+`cells` is how many it is going to cover: the terminal has to know that too before it can show it.
+
+A widget's own comes to its `received` the same way (`cx.ui.picture_then(still, cells, |own| Box::new(own))`
 from the widget), or goes with the widget. A terminal that says nothing is given five seconds. There is
 no cancelling: an app that no longer wants the picture drops it when it comes. The image of a picture
 that was dropped stays in the terminal for another 100 ms, since the frame that paints over its cells

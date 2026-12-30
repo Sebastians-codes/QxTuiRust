@@ -281,7 +281,8 @@ All ported from `App.cs` as it is, rule for rule, since parity is whole screens:
   only its kinds and the operations it allows are known; `Offer::paths` and `data` answer in
   `dropped`. Paths are local ones only, and none over SSH. Under a terminal without kitty's drag
   protocol a paste of nothing but existing paths is offered as a drop, and stays a paste when no
-  widget takes it.
+  widget takes it. `Offer::is_pasted` tells such a drop: its place is a guess from where the
+  pointer was last seen.
 - **Overlays** are extra roots, each with its own cell buffer: `ui.open(widget) -> Id<W>`, then
   `ui.close(id)` (destroy) or `ui.hide(id)` (keep, `ui.show(id)` opens it again). What it does
   as an overlay (hides the base, closes on a press beside it, shadow, entrance, raising) the
@@ -399,6 +400,12 @@ ground is the app's own; give it `theme.get(ThemeRole::Bar)` to match them.
 
 `ui.set_ground(Some(ThemeRole::PanelBg))` stands the page on the theme's background, so a light
 theme can be read on a dark terminal. Off by default: most widgets leave the terminal's.
+
+## A choice, a button
+
+`Segments` is a choice between a few options side by side; it sends `SegmentsEvent::Chosen`. A
+widget that draws such a thing among others of its own paints a `Strip`, or a button with
+`paint_button`: the settings page draws with the same two.
 
 ## A settings page
 
