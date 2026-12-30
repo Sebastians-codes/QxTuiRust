@@ -7,8 +7,8 @@ use super::card::{Card, CardFrames};
 use super::kitty::{self, Body, Pixels};
 use super::memory::{Files, NamedFile};
 use super::message::MOST_RECTS;
-use super::pixels::{Held, scale, swap_in_place};
-use super::state::{Begun, Done, Made, Ready, Way};
+use super::pixels::{Held, Memory, scale, swap_in_place};
+use super::state::{Begun, Done, Made, Outgrown, Ready, Way};
 use super::{Format, Shared, monotonic};
 use crate::{Rect, Size};
 
@@ -49,13 +49,14 @@ impl Frames {
         Self { shared, id, size, format }
     }
 
-    /// The size to draw at: smaller than asked for where the terminal is slow, and still the
-    /// old one for a moment after [`Frames::resize`].
+    /// The size to draw at: smaller than asked for where the terminal is slow, and still an
+    /// earlier one while one [`Frames::resize`] follows another.
     pub fn size(&self) -> Size {
         self.shared.state().size(self.id).unwrap_or(self.size)
     }
 
-    /// Memory for the next frame. `None` when all of it is in use: draw later. Never waits.
+    /// Memory for the next frame. `None` when all of it is in use, or that of a new size is on
+    /// its way: draw later. Never waits.
     pub fn begin(&mut self) -> Option<Frame<'_>> {
         let (id, now) = (self.id, Instant::now());
         let mut begun = self.shared.with(|state| {
@@ -71,7 +72,8 @@ impl Frames {
 
     /// Shows a frame that already lies somewhere: rows of the size the app asked for, `stride`
     /// bytes apart. It is scaled where the terminal takes another. False when all memory is in
-    /// use and the frame is not shown.
+    /// use and the frame is not shown. One put after [`Frames::resize`], before there is memory
+    /// of the new size, is shown in that as soon as it is there: it need not be put again.
     ///
     /// # Panics
     /// When `pixels` is too short for that.
@@ -79,18 +81,32 @@ impl Frames {
         let from = self.size;
         let wide = from.w as usize * 4;
         assert!(stride >= wide && pixels.len() >= stride * (from.h as usize - 1) + wide);
+        let (id, now) = (self.id, Instant::now());
+        let outgrown = self.shared.with(|state| {
+            state.tend(id, now);
+            state.outgrown(id)
+        });
+        if let Some(Outgrown { size, soon: true }) = outgrown {
+            let held = self.keep(pixels, stride, size);
+            self.shared.with(|state| state.show_later(id, held));
+            return true;
+        }
         let Some(mut frame) = self.begin() else { return false };
         let into = frame.size();
-        let rows = frame.rows();
-        if from == into {
-            for (row, from) in rows.zip(pixels.chunks(stride)) {
-                row.copy_from_slice(&from[..wide]);
-            }
-        } else {
-            scale(pixels, stride, from, rows, into);
-        }
-        frame.show(&[]);
+        fill(pixels, stride, from, frame.rows(), into);
+        let whole = outgrown.map(|Outgrown { size, .. }| frame.of.keep(pixels, stride, size));
+        frame.hand_over(&[], whole);
         true
+    }
+
+    /// The frame in memory of our own.
+    fn keep(&self, pixels: &[u8], stride: usize, size: Size) -> Held {
+        let wide = size.w as usize * 4;
+        let mut bytes = self.shared.with(|state| state.spare_memory(self.id));
+        bytes.resize(wide * size.h as usize, 0);
+        fill(pixels, stride, self.size, bytes.chunks_mut(wide), size);
+        let memory = Arc::new(Memory::Own(bytes));
+        Held { memory, size, stride: wide, format: self.format }
     }
 
     /// Sleeps until a frame is worth drawing, at most for `limit`. Here and in
@@ -134,7 +150,9 @@ impl Frames {
     }
 
     /// Goes on at another size. The picture keeps its cells and shows the old frame until
-    /// there is one of the new size.
+    /// there is one of the new size. Memory of that size is asked for at once, but of those that
+    /// follow within a tenth of a second only for the one that stays that long; frames put
+    /// meanwhile are scaled.
     pub fn resize(&mut self, size: Size) {
         self.size = Size::new(size.w.max(1), size.h.max(1));
         self.shared.with(|state| state.resize(self.id, self.size));
@@ -180,7 +198,12 @@ impl Frame<'_> {
 
     /// Hands the frame over and answers its number. `changed` are the parts that differ from
     /// the frame shown before; none: all of it.
-    pub fn show(mut self, changed: &[Rect]) -> u64 {
+    pub fn show(self, changed: &[Rect]) -> u64 {
+        self.hand_over(changed, None)
+    }
+
+    /// `whole` is the frame at the size the app wants, where this memory is of another.
+    fn hand_over(mut self, changed: &[Rect], whole: Option<Held>) -> u64 {
         let mut begun = self.begun.take().expect(HELD);
         let (parts, count) = parts_of(changed, begun.size);
         let mut format = self.of.format;
@@ -199,7 +222,7 @@ impl Frame<'_> {
             changed: &parts[..count],
             made,
         };
-        self.of.shared.with(|state| state.show(self.of.id, done))
+        self.of.shared.with(|state| state.show(self.of.id, done, whole))
     }
 }
 
@@ -209,6 +232,22 @@ impl Drop for Frame<'_> {
             let id = self.of.id;
             self.of.shared.with(|state| state.give_back(id, begun));
         }
+    }
+}
+
+/// Copies a frame into `rows`, scaled where these are of another size.
+fn fill<'a>(
+    pixels: &[u8],
+    stride: usize,
+    from: Size,
+    rows: impl Iterator<Item = &'a mut [u8]>,
+    into: Size,
+) {
+    if from != into {
+        return scale(pixels, stride, from, rows, into);
+    }
+    for (row, from) in rows.zip(pixels.chunks(stride)) {
+        row.copy_from_slice(&from[..row.len()]);
     }
 }
 
