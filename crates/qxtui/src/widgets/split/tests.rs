@@ -346,3 +346,68 @@ fn a_pane_shown_again_after_both_were_hidden_has_its_line_beside_it() {
     assert_eq!(shows(&[hide_first, hide_second, show_first]), never_hid_the_first);
     assert_eq!(shows(&[hide_second, hide_first, show_first]), never_hid_the_first);
 }
+
+/// A desk whose second pane is held at `usual` cells.
+fn held(width: i32) -> Desk {
+    let mut desk = Desk::new(Split::new(0.5), width, 6);
+    let split = desk.split;
+    Split::hold_second(&mut desk.ui, split, 30, None);
+    desk.frames();
+    desk
+}
+
+fn resize(desk: &mut Desk, width: i32) {
+    desk.ui.resize(width, 6);
+    desk.frames();
+}
+
+#[test]
+fn a_held_second_pane_keeps_its_cells_as_the_space_changes() {
+    let mut desk = held(41);
+    assert_eq!(desk.second().w, 20, "half of a small space");
+    resize(&mut desk, 101);
+    assert_eq!(desk.second().w, 30, "no more than usual in a large one");
+    let line = desk.first().right();
+    desk.drag(line, line - 10);
+    assert_eq!(desk.second().w, 40);
+    assert_eq!(desk.ui.get(desk.split).unwrap().held(), Some(40));
+    resize(&mut desk, 141);
+    assert_eq!(desk.second().w, 40);
+    let line = desk.first().right();
+    desk.click(line, 1);
+    desk.click(line, 1);
+    assert_eq!(desk.second().w, 30);
+    assert_eq!(desk.ui.get(desk.split).unwrap().held(), None);
+}
+
+#[test]
+fn the_first_pane_takes_all_where_the_held_one_is_collapsed_or_has_no_room() {
+    let mut desk = held(41);
+    let second = desk.second;
+    desk.ui.set_collapsed(second, true);
+    desk.frames();
+    assert_eq!(desk.first().w, 41);
+    desk.ui.set_collapsed(second, false);
+    desk.frames();
+    assert_eq!(desk.second().w, 20);
+    resize(&mut desk, 8);
+    assert_eq!((desk.first().w, desk.second().w), (8, 0));
+    assert!((0..6).all(|y| desk.ch(7, y) != '│'), "no line without two panes");
+    resize(&mut desk, 41);
+    assert_eq!(desk.second().w, 20);
+}
+
+#[test]
+fn a_split_turns_and_each_way_keeps_what_it_is_told() {
+    let mut desk = held(41);
+    let split = desk.split;
+    let widget = desk.ui.get_mut(split).unwrap();
+    (widget.min_first, widget.min_second) = (1, 1);
+    Split::set_stacked(&mut desk.ui, split, true);
+    Split::hold_second(&mut desk.ui, split, 2, None);
+    desk.frames();
+    assert_eq!((desk.first().w, desk.second().w), (41, 41));
+    assert_eq!(desk.second().h, 2);
+    assert_eq!(desk.ch(5, desk.first().bottom()), '─');
+    assert!((0..6).all(|y| desk.ch(20, y) != '│'), "the line beside is gone");
+}
