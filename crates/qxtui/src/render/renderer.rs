@@ -53,10 +53,12 @@ enum Held {
     Nothing,
     /// `held` is `prev`.
     Now,
-    /// One frame has been rendered since; the flags are what it was owed.
+    /// One frame has been rendered since; `resync` and `clear` are what it was owed.
     Before {
         resync: bool,
         clear: bool,
+        /// What the pen was left with before it.
+        ground: Option<Color>,
     },
 }
 
@@ -83,6 +85,8 @@ pub struct Renderer {
     scroll: Option<(Rect, i32)>,
     sent_caret: Option<Caret>,
     caret_shown: bool,
+    /// The background the terminal's pen was left with; `None` when that isn't known.
+    ground: Option<Color>,
     bands: Bands,
     block: Box<Block>,
     /// What [`Renderer::hold`] kept.
@@ -131,6 +135,7 @@ impl Renderer {
             scroll: None,
             sent_caret: None,
             caret_shown: false,
+            ground: Some(Color::DEFAULT),
             bands: Bands::default(),
             block: Box::new([0; BLOCK]),
             held: Vec::new(),
@@ -178,6 +183,7 @@ impl Renderer {
     /// The terminal's content is unknown: the next frame sends the whole screen, blanks too.
     pub fn resync(&mut self) {
         self.resync = true;
+        self.ground = None;
         self.forget_caret();
     }
 
@@ -218,8 +224,9 @@ impl Renderer {
     /// The frame rendered since [`Renderer::hold`] never reached the terminal: the next one
     /// is compared with what was there before it, and repaints all if that one was to.
     pub fn undo(&mut self) {
-        let Held::Before { resync, clear } = self.holds else { return };
+        let Held::Before { resync, clear, ground } = self.holds else { return };
         self.holds = Held::Now;
+        self.ground = ground;
         self.prev.clone_from(&self.held);
         self.prev_lines.clone_from(&self.held_lines);
         self.forget_caret();
@@ -233,8 +240,9 @@ impl Renderer {
     /// repairs it with a small frame, where a full repaint would flood a struggling terminal.
     /// Content of another size is ignored.
     pub fn adopt_prev(&mut self, content: &CellBuffer) {
-        // the withdrawn frame may have moved it
+        // the withdrawn frame may have moved it, and changed the pen
         self.forget_caret();
+        self.ground = None;
         if (content.width(), content.height()) != (self.width, self.height) {
             return;
         }
@@ -321,7 +329,11 @@ impl Renderer {
             self.height
         );
         self.holds = match self.holds {
-            Held::Now => Held::Before { resync: self.resync, clear: self.clear_pending() },
+            Held::Now => Held::Before {
+                resync: self.resync,
+                clear: self.clear_pending(),
+                ground: self.ground,
+            },
             _ => Held::Nothing,
         };
 
@@ -378,6 +390,7 @@ impl Renderer {
                 // default colours first: terminals erase in the current background. The
                 // screen is then known to be blank, so only what isn't needs sending
                 out.text(b"\x1b[0m\x1b[2J");
+                self.ground = Some(Color::DEFAULT);
                 erased = true;
                 skip_unchanged = true;
             }
@@ -385,6 +398,12 @@ impl Renderer {
         }
 
         if let Some((r, delta)) = scrolled {
+            // most terminals fill the rows that come into view with the pen's background, where
+            // prev has them blank
+            if self.ground != Some(Color::DEFAULT) {
+                out.text(b"\x1b[49m");
+                self.ground = Some(Color::DEFAULT);
+            }
             out.text(b"\x1b[");
             writer::int(out, r.y + 1);
             out.push(b';');
@@ -395,7 +414,7 @@ impl Renderer {
         }
 
         // one pen for the whole frame: colours and the cursor carry over between rects
-        let mut pen = Pen::default();
+        let mut pen = Pen { ground: self.ground, ..Pen::default() };
         let body_start = out.len();
         if self.relative_rows {
             pen.y = Some(0);
@@ -463,7 +482,7 @@ impl Renderer {
                 };
                 let written = drew && (full_repaint || self.damage.iter().any(covers));
                 if written || scrolled.is_some() || caret != self.sent_caret {
-                    frame.ink_under(out, c);
+                    frame.ink_under(out, &mut pen, c);
                 }
                 out.text(b"\x1b[");
                 writer::int(out, c.y.wrapping_add(1));
@@ -483,6 +502,7 @@ impl Renderer {
             }
             self.sent_caret = caret;
         }
+        self.ground = pen.ground;
 
         // a frame that changed nothing is not sent at all: an empty synchronized pair per
         // tick is bytes, a wake-up and a parse in the terminal for nothing
@@ -785,6 +805,8 @@ struct Band {
     /// The changed runs of its rows, with the cells that differ in each.
     runs: Vec<(DamageRect, u32)>,
     passed_over: bool,
+    /// The background its pen ended with, if it wrote anything.
+    ground: Option<Color>,
 }
 
 impl Bands {
@@ -797,6 +819,7 @@ impl Bands {
                     block: [0; BLOCK],
                     runs: Vec::with_capacity(MAX_DIRTY_RUNS + 1),
                     passed_over: false,
+                    ground: None,
                 })
             });
         }
@@ -852,6 +875,8 @@ struct Pen {
     y: Option<i32>,
     /// The number of the address that is open; 0 between the rows.
     link: u32,
+    /// The background after the last rect: known where `ink` isn't, after bands.
+    ground: Option<Color>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -909,7 +934,9 @@ impl Frame<'_> {
         let prev = &mut prev[rect.y as usize * w..rect.bottom() as usize * w];
         let cells = rect.w as usize * rect.h as usize;
         if cells < PARALLEL_CELLS || rect.h < 16 || threads < 2 {
-            return self.serialize_rect(out, pen, rect, prev);
+            self.serialize_rect(out, pen, rect, prev);
+            pen.ground = pen.ink.map(|ink| ink.bg).or(pen.ground);
+            return;
         }
         let height = rect.h as usize;
         let bands = band_count(threads, height);
@@ -925,26 +952,34 @@ impl Frame<'_> {
             // nothing else locks what is a band's own while it is written
             let mut prev = prev[b].lock().unwrap_or_else(PoisonError::into_inner);
             let mut slot = slots[b].lock().unwrap_or_else(PoisonError::into_inner);
-            let Band { out, block, .. } = &mut *slot;
+            let Band { out, block, ground, .. } = &mut *slot;
             out.clear();
             let mut out = Sink::new(out, block);
             let rows = band_rows(height, b, bands);
             let part =
                 DamageRect::new(rect.x, rect.y + rows.start as i32, rect.w, rows.len() as i32);
-            self.serialize_rect(&mut out, &mut Pen::default(), part, &mut prev);
+            let mut pen = Pen::default();
+            self.serialize_rect(&mut out, &mut pen, part, &mut prev);
+            *ground = pen.ink.map(|ink| ink.bg);
             out.flush();
         });
         let before = out.len();
         join(out.whole(), slots);
-        // The terminal's pen is whatever the last band left. Its cursor is low if any band
-        // wrote, which the frame must still know to park it.
+        // The terminal's pen is whatever the last band that wrote left: of that the frame needs
+        // the background. Its cursor is low if any band wrote, which the frame must still know
+        // to park it.
+        let mut left = slots
+            .iter_mut()
+            .rev()
+            .map(|slot| slot.get_mut().unwrap_or_else(PoisonError::into_inner).ground);
+        let ground = left.find_map(|ground| ground).or(pen.ground);
         let low = out.len() > before || pen.y.is_some_and(|y| y > 0);
-        *pen = Pen { y: low.then_some(rect.bottom() - 1), ..Pen::default() };
+        *pen = Pen { y: low.then_some(rect.bottom() - 1), ground, ..Pen::default() };
     }
 
     /// Sends the blank under a block caret with its own colours: many terminals draw the block
     /// in the text colour of its cell, and a blank was sent with whatever the pen had, or erased.
-    fn ink_under(self, out: &mut Sink<'_>, caret: Caret) {
+    fn ink_under(self, out: &mut Sink<'_>, pen: &mut Pen, caret: Caret) {
         let (Ok(x), Ok(y)) = (usize::try_from(caret.x), usize::try_from(caret.y)) else { return };
         let width = self.width as usize;
         if caret.shape != CaretShape::Block || x >= width {
@@ -959,6 +994,7 @@ impl Frame<'_> {
         writer::cup(out, caret.y + 1, caret.x + 1);
         let mut ink = None;
         let ink = set_ink(out, &mut ink, cell.fg, cell.bg, cell.style());
+        pen.ground = Some(cell.bg);
         if cell.style().has(UNDERLINES) {
             change_underline(out, ink, lines::more(self.lines, &cell, y * width + x).color);
         }

@@ -53,21 +53,25 @@ fn main() {
     let frames: i32 = frames.parse().expect("frames to time");
     let build = &scenes.iter().find(|(n, _)| n == name).expect("a scene's name").1;
     let mut scene = build();
+    let mut ground = parity::Ground::default();
 
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     let mut bytes = 0;
     let mut times = Vec::with_capacity(frames as usize);
     for i in 0..warm {
-        scene.step(i);
+        ground.before_scroll(scene.step(i));
     }
     let before = ALLOCATED.load(Relaxed);
     for i in 0..frames {
         let start = Instant::now();
         let wrote = scene.step(warm + i);
         times.push(start.elapsed().as_nanos() as u64);
-        let (body, end) = unparked(wrote);
-        bytes += body.len() + end.len();
-        hash = body.iter().chain(end).fold(hash, fnv);
+        let scroll = ground.before_scroll(wrote).unwrap_or(0..0);
+        let (body, end) = unparked(&wrote[scroll.end..]);
+        for part in [&wrote[..scroll.start], body, end] {
+            bytes += part.len();
+            hash = part.iter().fold(hash, fnv);
+        }
         let shown = scene.shown();
         bytes += shown.len();
         hash = shown.iter().fold(hash, fnv);

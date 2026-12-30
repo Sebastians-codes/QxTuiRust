@@ -925,6 +925,115 @@ fn a_hint_leaves_the_rows_outside_it_alone() {
     assert!(result.dirty_cells <= 40, "{}", result.dirty_cells);
 }
 
+const GROUND: &str = "\x1b[49m";
+
+/// Ten rows of twenty, all of them blank but for a coloured cell at the left of row `y`.
+fn marked(y: i32, bg: Color) -> CellBuffer {
+    let mut b = CellBuffer::new(20, 10);
+    put(&mut b, 0, y, plain_cell('x', NONE, bg));
+    b
+}
+
+#[test]
+fn rows_a_scroll_uncovers_are_blank_whatever_the_pen_was() {
+    for by in [3, -3] {
+        let mut r = scroller();
+        let mut screen = TerminalScreen::new(20, 10);
+        let mut step = |r: &mut Renderer, mut b: CellBuffer, context: &str| {
+            let s = frame(r, &mut b);
+            screen.feed(s.as_bytes());
+            shows(&screen, &b, &format!("by {by}, {context}: {s:?}"));
+            s
+        };
+        step(&mut r, marked(5, ink(1)), "the first frame");
+        r.scroll_hint(Rect::new(0, 0, 20, 10), by);
+        let s = step(&mut r, marked(5 - by, ink(1)), "the scroll");
+        assert!(s.starts_with(&format!("{GROUND}\x1b[1;10r\x1b[3")), "{s:?}");
+        // nothing was written after it, so the pen is as it should be
+        r.scroll_hint(Rect::new(0, 0, 20, 10), -by);
+        let s = step(&mut r, marked(5, ink(1)), "back");
+        assert!(s.starts_with("\x1b[1;10r\x1b[3"), "{s:?}");
+    }
+}
+
+/// Whether a scroll right after what `before` does sets the background first.
+fn sets_ground(before: impl FnOnce(&mut Renderer)) -> bool {
+    let mut r = scroller();
+    before(&mut r);
+    r.scroll_hint(Rect::new(0, 0, 20, 10), 1);
+    let s = frame(&mut r, &mut CellBuffer::new(20, 10));
+    assert!(s.contains("\x1b[1;10r\x1b[1S"), "{s:?}");
+    s.contains(&format!("{GROUND}\x1b[1;10r"))
+}
+
+#[test]
+fn a_scroll_sets_the_background_only_where_the_pen_has_another() {
+    let show = |r: &mut Renderer, bg| _ = frame(r, &mut marked(4, bg));
+    assert!(!sets_ground(|_| {}));
+    assert!(!sets_ground(|r| show(r, NONE)));
+    assert!(sets_ground(|r| show(r, ink(1))));
+    // a frame that sends nothing leaves the pen as it was
+    assert!(sets_ground(|r| (0..2).for_each(|_| show(r, ink(1)))));
+    // one that never reached the terminal, too
+    for (shown, dropped) in [(NONE, ink(1)), (ink(1), NONE)] {
+        let set = sets_ground(|r| {
+            show(r, shown);
+            r.hold();
+            show(r, dropped);
+            r.undo();
+        });
+        assert_eq!(set, shown == ink(1));
+    }
+    // which of some frames was the last to reach it isn't known
+    assert!(sets_ground(|r| {
+        show(r, NONE);
+        r.adopt_prev(&marked(4, NONE));
+    }));
+    // the blank under a block caret is sent last
+    for (cell, under) in [(NONE, ink(1)), (ink(1), NONE)] {
+        let set = sets_ground(|r| {
+            let mut b = marked(4, cell);
+            put(&mut b, 9, 9, plain_cell(' ', NONE, under));
+            r.caret = Some(Caret { x: 9, y: 9, shape: CaretShape::Block, blink: false });
+            frame(r, &mut b);
+        });
+        assert_eq!(set, under == ink(1));
+    }
+}
+
+#[test]
+fn a_scroll_after_a_frame_in_bands_knows_the_pen() {
+    let (w, h) = (200, 120);
+    let all = Rect::new(0, 0, w, h);
+    // the colour of the cells above and below the middle; the last band that writes counts
+    for (above, below, set) in [(ink(1), NONE, false), (NONE, ink(1), true)] {
+        let mut r = renderer(w, h);
+        (r.hardware_scroll, r.threads) = (true, 4);
+        let mut screen = TerminalScreen::new(w, h);
+        let mut b = CellBuffer::new(w, h);
+        fill(&mut b, 0, 0, w, h / 2, plain_cell('a', NONE, above));
+        fill(&mut b, 0, h / 2, w, h / 2, plain_cell('b', NONE, below));
+        for (step, wants) in [(0, None), (1, Some(set)), (2, Some(above == ink(1)))] {
+            if step == 2 {
+                // only the bands of the upper half write
+                fill(&mut b, 0, 0, w, h / 2, plain_cell('c', ink(3), above));
+                screen.feed(frame(&mut r, &mut b).as_bytes());
+            }
+            if step > 0 {
+                b.move_rows(all, -1);
+                fill(&mut b, 0, h - 1, w, 1, Cell::EMPTY);
+                r.scroll_hint(all, 1);
+            }
+            let s = frame(&mut r, &mut b);
+            screen.feed(s.as_bytes());
+            shows(&screen, &b, &format!("step {step}, {above:?} over {below:?}"));
+            if let Some(wants) = wants {
+                assert_eq!(s.starts_with(GROUND), wants, "step {step}, {above:?} over {below:?}");
+            }
+        }
+    }
+}
+
 /// Columns 5 to 14 scroll; their neighbours stand still.
 fn side_by_side(shift: i32) -> CellBuffer {
     let mut b = CellBuffer::new(20, 10);
