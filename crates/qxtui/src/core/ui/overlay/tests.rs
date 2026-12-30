@@ -2678,3 +2678,40 @@ fn tab_stays_with_a_window_in_front_of_the_modal_that_has_the_keyboard() {
         }
     }
 }
+
+/// One item on rows 3 to 5 that says where it lies.
+struct Tile;
+
+impl Styled for Tile {}
+
+impl Widget<Shell> for Tile {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, Shell>, _canvas: &mut Canvas<'_>) {}
+
+    fn tooltip(&self, _cx: &View<'_, Shell>, _item: u64) -> Option<String> {
+        Some("where".into())
+    }
+
+    fn hover_rect(&self, _cx: &View<'_, Shell>, _item: u64) -> Option<Rect> {
+        Some(Rect::new(10, 3, 10, 3))
+    }
+}
+
+#[test]
+fn a_hint_of_a_thing_that_says_where_it_lies_covers_none_of_it() {
+    // on a low screen there is no room below it
+    for (high, first) in [(20, 6), (7, 0)] {
+        let (mut rig, _) = Rig::new(40, high);
+        let tile = rig.ui.root(Tile);
+        rig.under = tile.into();
+        rig.ui.set_default_tooltip_delay(Duration::from_millis(300));
+        rig.frame();
+        rig.step = Duration::from_millis(1);
+        rig.move_to(11, 4);
+        rig.rest();
+        let shown: Vec<_> =
+            (0..high).filter(|&y| rig.ui.screen().row_text(y).contains('╭')).collect();
+        assert_eq!(shown, [first], "{high}");
+    }
+}

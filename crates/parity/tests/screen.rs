@@ -1635,6 +1635,7 @@ const PLACEMENTS: [ToastPlacement; 4] = [
 
 fn plain(ui: &mut Ui<Texts>) {
     ui.set_overlay_settings(OverlaySettings { original_look: true, ..ui.overlay_settings() });
+    ui.set_pointer_shapes(false);
 }
 
 fn port(script: &Script) -> Reply {

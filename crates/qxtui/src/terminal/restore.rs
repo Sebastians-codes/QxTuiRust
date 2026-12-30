@@ -29,6 +29,8 @@ pub(super) struct Gate {
     writing: Mutex<()>,
     /// Shift with the mouse was asked for, so leaving has it to take back.
     shift_mouse: AtomicBool,
+    /// The pointer's shape was set.
+    pointer: AtomicBool,
 }
 
 impl Gate {
@@ -45,12 +47,14 @@ impl Gate {
         self.shift_mouse.store(true, Ordering::SeqCst);
     }
 
+    pub(super) fn set_pointer(&self) {
+        self.pointer.store(true, Ordering::SeqCst);
+    }
+
     /// What leaving writes ahead of the usual sequences. Safe in a signal.
     pub(super) fn owed(&self) -> &'static [u8] {
-        match self.shift_mouse.load(Ordering::SeqCst) {
-            true => sequences::SHIFT_MOUSE_OFF,
-            false => b"",
-        }
+        let load = |flag: &AtomicBool| flag.load(Ordering::SeqCst);
+        sequences::owed(load(&self.shift_mouse), load(&self.pointer))
     }
 
     pub(super) fn left(&self) -> bool {

@@ -16,7 +16,7 @@ use crate::render::{CellBuffer, FramePacer, RenderResult, Renderer};
 use crate::terminal::pictures::cells::{Pace, Screen, Way};
 use crate::terminal::pictures::monotonic;
 use crate::terminal::sequences::{SHIFT_MOUSE_OFF, SHIFT_MOUSE_ON};
-use crate::terminal::{KeyParser, Presenter, Terminal};
+use crate::terminal::{KeyParser, PointerShape, Presenter, Terminal};
 
 /// How long a frame of the old screen may take before the terminal is handed on or entered
 /// again.
@@ -347,6 +347,7 @@ impl<A: App> Ui<A> {
         host.screen.go_on_leaving(&host.presenter);
         let mut out = std::mem::take(&mut host.out);
         self.compose(app, &mut out);
+        self.shape_pointer(app);
         self.answer_drop();
         self.show_drag_picture();
         let Some(host) = &mut self.host else { return };
@@ -546,7 +547,21 @@ impl<A: App> Ui<A> {
         }
     }
 
+    /// Tells the terminal the pointer's shape when it is another than it was told.
+    fn shape_pointer(&mut self, app: &A) {
+        let shape = if self.pointer_shapes { self.wanted_shape(app) } else { None };
+        if shape == self.pointer_shape {
+            return;
+        }
+        let Some(host) = &mut self.host else { return };
+        self.pointer_shape = shape;
+        host.terminal.sets_pointer();
+        host.presenter.submit_control(PointerShape::sequence(shape));
+    }
+
     fn submit_modes(&mut self) {
+        // a terminal entered again has its own pointer
+        self.pointer_shape = None;
         let offer = self.offers_file_drags().then(|| self.file_drag_offer());
         if let Some(host) = &mut self.host {
             for on in &self.modes {

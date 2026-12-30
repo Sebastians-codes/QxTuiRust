@@ -125,6 +125,7 @@ pub struct Drag {
     source: WidgetId,
     data: DragData,
     pub(super) at: Point,
+    pixel: Option<Point>,
     shift: bool,
     ctrl: bool,
     alt: bool,
@@ -188,6 +189,12 @@ impl Drag {
         self.at
     }
 
+    /// The pointer in the window's pixels, for a target that tells the halves of a cell
+    /// apart. `None` where the terminal reports cells only.
+    pub fn pixel(&self) -> Option<Point> {
+        self.pixel
+    }
+
     /// The modifiers of the latest mouse event.
     pub fn shift(&self) -> bool {
         self.shift
@@ -229,6 +236,7 @@ impl Drag {
 
     fn follow(&mut self, event: &MouseEvent) {
         self.at = Point::new(event.x, event.y);
+        self.pixel = (event.px >= 0 && event.py >= 0).then(|| Point::new(event.px, event.py));
         (self.shift, self.ctrl, self.alt) = (event.shift, event.ctrl, event.alt);
     }
 
@@ -300,6 +308,7 @@ impl<A: App> Ui<A> {
             source,
             data,
             at,
+            pixel: None,
             shift: false,
             ctrl: false,
             alt: false,

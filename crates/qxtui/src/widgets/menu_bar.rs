@@ -9,6 +9,7 @@ use crate::core::{
 };
 use crate::render::text::ellipsized;
 use crate::render::{TextStyle, width};
+use crate::terminal::PointerShape;
 use crate::terminal::{Key, KeyEvent, KeyKind, MouseEvent, MouseKind};
 use crate::{Color, Point, Rect, Size};
 
@@ -499,6 +500,17 @@ impl<A: App> Widget<A> for MenuBar<A> {
         let by = if odd { 0.5 } else { 0.0 };
         let written = canvas.text_by((at + 2, by), 0, head, look(fg));
         canvas.text_by((at + 2 + written, by), 0, tail, look(fg));
+    }
+
+    fn pointer_shape(&self, cx: &View<'_, A>, at: Point) -> Option<PointerShape> {
+        let rect = cx.rect();
+        let x = at.x.saturating_sub(rect.x);
+        let places = self.places(rect.w);
+        let on_button = self.button_at(x, places).and_then(|b| self.button(b));
+        let pressable = self.title_at(x).is_some()
+            || on_button.is_some_and(|b| b.enabled)
+            || places.search.is_some_and(|(from, w)| x >= from && x < from + w);
+        pressable.then_some(PointerShape::Hand)
     }
 
     fn mouse(&mut self, cx: &mut Cx<'_, A, BarEvent>, event: &MouseEvent) -> bool {

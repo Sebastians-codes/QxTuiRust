@@ -6,6 +6,7 @@ use crate::core::canvas::{Canvas, Part, PartState, Sign, TITLE};
 use crate::core::{App, Cx, Flags, Overlay, OverlayKind, View, Widget};
 use crate::render::TextStyle;
 use crate::render::text::ellipsize;
+use crate::terminal::PointerShape;
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
 use crate::widgets::{card, extent};
 use crate::{Color, Point, Rect, Size};
@@ -436,6 +437,14 @@ impl<A: App> Widget<A> for Modal<A> {
         }
         // a floating one takes only its own: typing goes on in what has the focus
         modal
+    }
+
+    fn pointer_shape(&self, cx: &View<'_, A>, at: Point) -> Option<PointerShape> {
+        let rect = cx.rect();
+        let b = self.box_in(cx, Rect::new(0, 0, rect.w, rect.h));
+        // the classic look, where the chips stand elsewhere, has no hand
+        let on = self.chip_at(b, at.x, at.y, false).is_some() || Self::on_close(b, at.x, at.y);
+        (on && !cx.original_look()).then_some(PointerShape::Hand)
     }
 
     fn mouse(&mut self, cx: &mut Cx<'_, A, ModalEvent>, event: &MouseEvent) -> bool {

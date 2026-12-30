@@ -1,7 +1,9 @@
 //! A fuzzy finder: a query line, a list that narrows as it is typed with the matched letters
 //! lit, and a preview of the row under the cursor beside it.
 
+use crate::Point;
 use crate::render::split::{MOST_PARTS, Split};
+use crate::terminal::PointerShape;
 use std::any::Any;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -228,6 +230,8 @@ pub struct Finder {
     /// On screen: rows may be fed to a finder that is hidden, and nothing of it runs then.
     mounted: bool,
     count: String,
+    /// The query's line as last painted, from the widget's top left.
+    field: Rect,
 }
 
 fn same(a: Option<&Row>, b: Option<&Row>) -> bool {
@@ -364,6 +368,7 @@ impl Finder {
             picked: false,
             mounted: false,
             count: String::new(),
+            field: Rect::default(),
         }
     }
 
@@ -1314,6 +1319,11 @@ where
         true
     }
 
+    fn pointer_shape(&self, cx: &View<'_, A>, at: Point) -> Option<PointerShape> {
+        let rect = cx.rect();
+        self.field.contains(at.x - rect.x, at.y - rect.y).then_some(PointerShape::Text)
+    }
+
     fn mouse(&mut self, cx: &mut Cx<'_, A, FinderEvent>, event: &MouseEvent) -> bool {
         let b = self.boxed(cx);
         if !b.contains(event.x, event.y) {
@@ -1450,6 +1460,7 @@ where
             canvas.text(x, b.y, "  ", style);
         }
         let (list, preview) = self.panes(b);
+        self.field = Rect::new(list.x, b.y + 1, list.w, 1);
         self.paint_query(canvas, list, b.y + 1, original);
         let line = TextStyle { fg: border, bg, bold: false };
         let rule = b.y + 2;
