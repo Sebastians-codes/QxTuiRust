@@ -166,6 +166,8 @@ pub struct Picture {
     cells: Option<Size>,
     /// The terminal showed the last frame, or never had one.
     seen: bool,
+    /// How far the terminal is with the first frame of a picture it shares.
+    first: First,
     hidden: bool,
     shown: Option<Shown>,
 
@@ -190,6 +192,19 @@ pub struct Picture {
     /// A PNG file that can't be read here.
     unreadable: bool,
 }
+
+/// Cells go another way to the terminal than the word of a shared frame, and may be there before
+/// it: until the terminal has taken a first frame in, they show nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum First {
+    Unsent,
+    Sent(Instant),
+    Taken,
+}
+
+/// How long a terminal may be silent about a picture's first frame before it counts as taken: one
+/// that reads the buffer itself gives it back only for the next.
+const SILENT: Duration = Duration::from_millis(100);
 
 /// How long the image of a picture that was let go stays in the terminal: the frame that paints
 /// over its cells may go another way than the word that deletes it, and come after it.
@@ -564,6 +579,7 @@ impl State {
         p.serial = next(&mut self.serials);
         (p.ring, p.asked) = (None, None);
         (p.hidden, p.seen, p.unsent) = (false, true, true);
+        p.first = First::Unsent;
         self.stirred = true;
     }
 
@@ -609,7 +625,8 @@ impl State {
             Way::Waiting => false,
             // it is only sent to a terminal somebody looks at
             Way::Shared => {
-                !p.unsent || matches!(self.link, Some(Link { stage: Stage::Unwatched, .. }))
+                p.first == First::Taken
+                    || matches!(self.link, Some(Link { stage: Stage::Unwatched, .. }))
             }
             Way::Files | Way::Text => p.known.is_some(),
             Way::Blocks => p.last.is_some(),
@@ -617,9 +634,26 @@ impl State {
         }
     }
 
-    /// Puts `id` among the [`arrived`](Self::arrived) once painting it shows it.
-    pub fn tell_when_there(&mut self, id: u32) {
+    /// Puts `id` among the [`arrived`](Self::arrived) once painting it into `cells` shows it.
+    pub fn tell_when_there(&mut self, id: u32, cells: Size) {
+        // its place goes by the text stream and may be read after cells that go another way, so
+        // it is told as early as can be
+        if let Some(p) = self.pictures.get_mut(&id).filter(|p| p.cells.is_none())
+            && cells.w > 0
+            && cells.h > 0
+        {
+            p.cells = Some(at_most(cells));
+            self.place(id);
+        }
         self.awaited.push(id);
+        self.look_again();
+    }
+
+    /// Has the link's thread ask for what is [`overdue`](Self::overdue) anew.
+    fn look_again(&self) {
+        if let Some(Link { asked: Some(asked), .. }) = &self.link {
+            asked.wake();
+        }
     }
 
     /// Asks for buffers of the picture's size, on the card that draws it if that may work.
@@ -645,9 +679,7 @@ impl State {
         };
         let message = message::picture(&wanted, p.card.as_ref().filter(|_| on_card));
         self.say(&message);
-        if let Some(Link { asked: Some(asked), .. }) = &self.link {
-            asked.wake();
-        }
+        self.look_again();
     }
 
     pub fn buffers_came(&mut self, came: &message::Ring, attached: &mut Vec<OwnedFd>) {
@@ -753,6 +785,7 @@ impl State {
             && let Some(slot) = p.ring.as_mut().and_then(|r| r.slots.get_mut(buffer as usize))
         {
             slot.taken = false;
+            p.first = First::Taken;
             self.stirred = true;
         }
     }
@@ -763,6 +796,7 @@ impl State {
         }
         let Some(p) = self.pictures.get_mut(&id).filter(|p| p.way == Way::Shared) else { return };
         p.hidden = false;
+        p.first = First::Taken;
         p.gone = 0;
         p.seen |= frame >= p.frame;
         let refresh = (refresh > 0).then(|| Duration::from_nanos(refresh.into()));
@@ -780,9 +814,19 @@ impl State {
         }
     }
 
-    /// Goes another way with pictures whose buffers don't come. Answers when to look again.
+    /// Goes another way with pictures whose buffers don't come, and waits no longer for word of
+    /// first frames. Answers when to look again.
     pub fn overdue(&mut self, now: Instant, limit: Duration) -> Option<Instant> {
         let mut first = self.cells_overdue(now, limit);
+        for id in &self.awaited {
+            let Some(p) = self.pictures.get_mut(id) else { continue };
+            let First::Sent(at) = p.first else { continue };
+            if at + SILENT <= now {
+                p.first = First::Taken;
+            } else {
+                first = Some(first.map_or(at + SILENT, |first| first.min(at + SILENT)));
+            }
+        }
         let mut late = Vec::new();
         for (&id, p) in &mut self.pictures {
             let Some(at) = p.asked.map(|asked| asked.at + limit) else { continue };
@@ -953,6 +997,7 @@ impl State {
             unsent: true,
             cells: None,
             seen: true,
+            first: First::Unsent,
             hidden: false,
             shown: None,
             generation: 0,
@@ -1053,7 +1098,7 @@ impl State {
             blank(buffer);
             return;
         };
-        let cells = Size::new(rect.w.min(image::MAX_CELLS), rect.h.min(image::MAX_CELLS));
+        let cells = at_most(Size::new(rect.w, rect.h));
         let moved = p.cells != Some(cells);
         p.cells = Some(cells);
         match p.way {
@@ -1268,6 +1313,10 @@ impl State {
         let paced = self.ready_link().is_some_and(|(_, does)| does.paced);
         let Some(p) = self.pictures.get_mut(&id) else { return };
         (p.unsent, p.seen) = (false, !paced);
+        let is_first = p.first == First::Unsent;
+        if is_first {
+            p.first = First::Sent(Instant::now());
+        }
         let told = Told {
             picture: id,
             generation: p.ring.as_ref().and_then(|ring| ring.shared).unwrap_or(0),
@@ -1278,6 +1327,9 @@ impl State {
             fenced: done.is_some(),
         };
         self.say_with(&message::ready(&told), done);
+        if is_first && self.awaited.contains(&id) {
+            self.look_again();
+        }
     }
 
     /// A frame was begun and not shown.
@@ -1586,6 +1638,11 @@ impl Picture {
     fn holds(&self, memory: &Arc<Memory>) -> bool {
         self.last.as_ref().is_some_and(|last| Arc::ptr_eq(&last.memory, memory))
     }
+}
+
+/// As many cells as a picture can cover.
+fn at_most(cells: Size) -> Size {
+    Size::new(cells.w.min(image::MAX_CELLS), cells.h.min(image::MAX_CELLS))
 }
 
 fn next(count: &mut u32) -> u32 {

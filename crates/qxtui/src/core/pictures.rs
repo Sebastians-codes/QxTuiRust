@@ -26,9 +26,9 @@ impl Picture {
         self.id
     }
 
-    /// Has it be among [`Gallery::take_arrived`] once painting it shows it.
-    pub(super) fn tell_when_there(&self) {
-        self.pictures.tell_when_there(self.id.0);
+    /// Has it be among [`Gallery::take_arrived`] once painting it into `cells` shows it.
+    pub(super) fn tell_when_there(&self, cells: Size) {
+        self.pictures.tell_when_there(self.id.0, cells);
     }
 }
 
