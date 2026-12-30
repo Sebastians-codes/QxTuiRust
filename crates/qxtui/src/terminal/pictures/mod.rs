@@ -345,10 +345,10 @@ impl Pictures {
         if nothing { None } else { self.0.with(|state| state.clear_away(now)) }
     }
 
-    /// Has the terminal's waker called once painting the picture `id` shows it, which
+    /// Has the terminal's waker called once painting the picture `id` into `cells` shows it, which
     /// [`take_arrived`](Self::take_arrived) then says.
-    pub fn tell_when_there(&self, id: u32) {
-        self.0.with(|state| state.tell_when_there(id));
+    pub fn tell_when_there(&self, id: u32, cells: Size) {
+        self.0.with(|state| state.tell_when_there(id, cells));
     }
 
     pub fn take_arrived(&self) -> Vec<u32> {
