@@ -58,8 +58,8 @@ pub struct DragLook {
     pub coming: bool,
 }
 
-/// Paints what is dragged around (0, 0), which is the pointer's cell, for as large a screen as
-/// the canvas is. Answers the areas it painted: around them the page stays to be seen.
+/// Paints what is dragged around the pointer, which is at [`Drag::at`]: the canvas is the whole
+/// screen. Answers the areas it painted: around them the page stays to be seen.
 pub type PaintDrag = Box<dyn Fn(&Drag, &mut Canvas<'_>) -> Vec<Rect>>;
 
 /// What the window system shows at the pointer.
@@ -606,12 +606,9 @@ impl<A: App> Ui<A> {
         if let Some(paint) = &drag.data.look.cells {
             // what it leaves out of its areas must not be the last frame's
             back.fill_rect(screen, Cell::EMPTY);
-            let Point { x, y } = drag.at;
-            let mut canvas = Canvas::new(back, Rect::new(x, y, screen.w, screen.h), screen, theme)
-                .with_pictures(self.gallery.lent(painted));
-            let on_screen =
-                |r: Rect| Rect::new(r.x.saturating_add(x), r.y.saturating_add(y), r.w, r.h);
-            rects.extend(paint(drag, &mut canvas).into_iter().map(on_screen));
+            let lent = self.gallery.lent(painted);
+            let mut canvas = Canvas::new(back, screen, screen, theme).with_pictures(lent);
+            rects.extend(paint(drag, &mut canvas));
             return;
         }
         let (accent, raised) = (theme.accent, theme.panel_bg);

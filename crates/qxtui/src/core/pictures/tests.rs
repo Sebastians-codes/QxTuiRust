@@ -407,9 +407,10 @@ fn both_looks() -> DragLook {
         let (size, hold) = (Size::new(20, 20), Point::new(5, 10));
         DragPicture { answer, makes_way: false, size, hold, rgba }
     };
-    let cells: PaintDrag = Box::new(|_, canvas| {
-        canvas.text(0, 1, "cells", TextStyle::default());
-        vec![Rect::new(0, 1, 5, 1)]
+    let cells: PaintDrag = Box::new(|drag, canvas| {
+        let Point { x, y } = drag.at();
+        canvas.text(x, y + 1, "cells", TextStyle::default());
+        vec![Rect::new(x, y + 1, 5, 1)]
     });
     let pictures = vec![picture(None), picture(Some(DropEffect::Copy))];
     DragLook { cells: Some(cells), pictures, coming: false }

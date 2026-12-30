@@ -247,10 +247,14 @@ fn an_apps_own_look_is_painted_around_the_pointer_and_hides_nothing_else() {
             Some(_) => "yes",
             None => "?",
         };
-        canvas.text(-2, 1, mark, TextStyle::default());
+        let Point { x, y } = drag.at();
+        canvas.text(x - 2, y + 1, mark, TextStyle::default());
         // painted, and not said to be: it stays out
-        canvas.text(0, -1, "x", TextStyle::default());
-        vec![Rect::new(-2, 1, mark.len() as i32, 1)]
+        canvas.text(x, y - 1, "x", TextStyle::default());
+        if let Some(cell) = canvas.cell(x - 1, y - 1) {
+            *cell = Cell::new('#', Color::DEFAULT, Color::DEFAULT);
+        }
+        vec![Rect::new(x - 2, y + 1, mark.len() as i32, 1), Rect::new(x - 1, y - 1, 1, 1)]
     });
     let look = DragLook { cells: Some(cells), ..DragLook::default() };
     let a = rig.a;
@@ -261,10 +265,10 @@ fn an_apps_own_look_is_painted_around_the_pointer_and_hides_nothing_else() {
         let row = |y| (0..20).filter_map(|x| rig.ui.screen().get(x, y)).map(|c| c.ch()).collect();
         [0, 1, 2].map(|y| <String as AsRef<str>>::as_ref(&row(y)).trim_end().to_owned())
     };
-    assert_eq!(shown(5), ["", "", "   ?"]);
-    assert_eq!(shown(12), ["", "", "          yes"]);
+    assert_eq!(shown(5), ["    #", "", "   ?"]);
+    assert_eq!(shown(12), ["           #", "", "          yes"]);
     // cut at the edge
-    assert_eq!(shown(1), ["", "", ""]);
+    assert_eq!(shown(1), ["#", "", ""]);
 }
 
 #[test]

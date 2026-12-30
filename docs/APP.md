@@ -296,8 +296,9 @@ All ported from `App.cs` as it is, rule for rule, since parity is whole screens:
   its upper left corner. A look that takes a moment to make may follow: begin the drag with
   `coming` set, so that no quick drop is lost, and hand it over with `ui.set_drag_look`, also an
   empty one if it can't be made. Till then nothing shows at the pointer and the drag stays in the
-  window. `cells` is for terminals without pictures: it paints around the pointer
-  and answers which areas it painted, so that the page shows between them.
+  window. `cells` is for terminals without pictures: it paints around the pointer,
+  which is at `Drag::at` on a canvas as large as the screen, and answers which areas it painted, so
+  that the page shows between them.
   `Drag::answer` is what a drop would do now. In `drag_over` a target may add `refused` (it is
   the one meant and says no, which is not the same as being nobody's place) and `makes_way`
   (what it shows there should stay to be seen: use the smaller picture). An app with a helper of
