@@ -168,7 +168,7 @@ impl Gallery {
     /// Goes after whatever lets go of pictures in a frame, for that may be the last frame for long.
     pub fn tidy(&mut self, now: Duration) {
         if self.wanted {
-            self.clearing = self.pictures.clear_away(now);
+            self.clearing = self.pictures.look_after(now);
         }
     }
 
