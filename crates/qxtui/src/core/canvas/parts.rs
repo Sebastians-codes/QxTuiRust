@@ -160,6 +160,23 @@ pub enum Sign {
     Edit,
     Delete,
     Play,
+    Home,
+    Picture,
+    Film,
+    Music,
+    /// A box that holds files packed into one.
+    Archive,
+    /// A file of source code.
+    Code,
+    /// A page of each kind: a document to look at, and one of plain writing.
+    Pdf,
+    Text,
+    /// What has been fetched, as a folder of downloads.
+    Download,
+    Drive,
+    Usb,
+    /// A machine on the network.
+    Server,
 }
 
 impl Sign {
@@ -191,16 +208,15 @@ impl Sign {
             "⎇" => Some(Self::GitBranch),
             "✎" => Some(Self::Edit),
             "▶" => Some(Self::Play),
+            "⌂" => Some(Self::Home),
+            "♪" => Some(Self::Music),
             _ => None,
         }
     }
 
     /// Whether it is drawn at all where masks are painted in cells of the size `masks`.
     pub(super) fn is_drawn(self, masks: Option<(u16, u16)>) -> bool {
-        use Sign::{
-            Bell, Delete, Edit, Error, File, Folder, GitBranch, Info, Play, Save, Settings,
-            Terminal, Warning,
-        };
+        use Sign::*;
         !matches!(
             self,
             Settings
@@ -216,6 +232,18 @@ impl Sign {
                 | Edit
                 | Delete
                 | Play
+                | Home
+                | Picture
+                | Film
+                | Music
+                | Archive
+                | Code
+                | Pdf
+                | Text
+                | Download
+                | Drive
+                | Usb
+                | Server
         ) || masks.is_some_and(icons::fit)
     }
 

@@ -6,7 +6,7 @@ use super::parts::Sign;
 use crate::render::{Mask, Says, Shape};
 use crate::{Rect, Size};
 
-const COUNT: usize = 46;
+const COUNT: usize = 58;
 
 /// One drawing, and the columns of its pixels that have anything in them.
 struct Icon {
@@ -105,6 +105,18 @@ impl Drawn {
             Sign::Edit => 43,
             Sign::Delete => 44,
             Sign::Play => 45,
+            Sign::Home => 46,
+            Sign::Picture => 47,
+            Sign::Film => 48,
+            Sign::Music => 49,
+            Sign::Archive => 50,
+            Sign::Code => 51,
+            Sign::Pdf => 52,
+            Sign::Text => 53,
+            Sign::Download => 54,
+            Sign::Drive => 55,
+            Sign::Usb => 56,
+            Sign::Server => 57,
         }
     }
 
@@ -151,6 +163,18 @@ impl Drawn {
             Sign::Edit => &["✎"],
             Sign::Delete => &["⌫"],
             Sign::Play => &["▶"],
+            Sign::Home => &["⌂"],
+            Sign::Picture => &["▨"],
+            Sign::Film => &["▥"],
+            Sign::Music => &["♪"],
+            Sign::Archive => &["▦"],
+            Sign::Code => &["λ"],
+            Sign::Pdf => &["¶"],
+            Sign::Text => &["≡"],
+            Sign::Download => &["↧"],
+            Sign::Drive => &["⊟"],
+            Sign::Usb => &["⏏"],
+            Sign::Server => &["⇄"],
         }
     }
 
@@ -204,7 +228,7 @@ mod tests {
     use super::*;
     use crate::render::width;
 
-    const SIGNS: [Sign; 36] = [
+    const SIGNS: [Sign; 48] = [
         Sign::Settings,
         Sign::Folder,
         Sign::File,
@@ -241,6 +265,18 @@ mod tests {
         Sign::Edit,
         Sign::Delete,
         Sign::Play,
+        Sign::Home,
+        Sign::Picture,
+        Sign::Film,
+        Sign::Music,
+        Sign::Archive,
+        Sign::Code,
+        Sign::Pdf,
+        Sign::Text,
+        Sign::Download,
+        Sign::Drive,
+        Sign::Usb,
+        Sign::Server,
     ];
 
     fn all() -> impl Iterator<Item = Drawn> {
