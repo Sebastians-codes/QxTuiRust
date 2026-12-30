@@ -11,7 +11,7 @@ use rustix::event::{EventfdFlags, eventfd};
 use crate::line::{Got, Line, Sent};
 use crate::talk::{Answer, No, Ring, SOON, Talk, end_of};
 use crate::tty::{Address, Tty};
-use crate::wire::{self, AR24, CARD, Card, ENCODED, FENCE, LINEAR, PACE, Picture, Said};
+use crate::wire::{self, AR24, CARD, CELL, Card, ENCODED, FENCE, LINEAR, PACE, Picture, Said};
 
 pub type Found = Result<String, No>;
 
@@ -34,6 +34,7 @@ pub const CHECKS: &[Check] = &[
     ("T4", "nothing is given before Hello", before_hello),
     ("T4", "forty callers that say nothing keep nobody out", silent_callers),
     ("§4.3", "a version neither has, and one only the program has", versions),
+    ("§4.2", "the size of a cell is said where it is offered", cell_size),
     ("T6", "a terminal that draws elsewhere says where", elsewhere),
     ("T7", "a screen that ends hangs up", unseen_end),
     ("T10", "messages that can't be read end the connection", unreadable),
@@ -215,6 +216,22 @@ fn versions(b: &mut Bench) -> Found {
             Ok(format!("it speaks version {}", hello.version))
         }
         other => Err(format!("version 900 is answered with {other:?}").into()),
+    }
+}
+
+fn cell_size(b: &mut Bench) -> Found {
+    let mut talk = Talk::open(&b.to, PACE | CELL)?;
+    if talk.hello.features & CELL == 0 {
+        return unseen("the terminal doesn't offer CELL");
+    }
+    let said = talk.find(Duration::from_secs(2), |said| match said {
+        Said::Cell { width, height } => Ok((width, height)),
+        other => Err(other),
+    })?;
+    match said {
+        Some((0, _) | (_, 0)) => Err("a cell with a side of no pixels".into()),
+        Some((width, height)) => Ok(format!("{width} by {height}")),
+        None => unseen("none came: its cells may not be whole numbers of pixels"),
     }
 }
 

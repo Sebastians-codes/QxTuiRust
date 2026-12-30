@@ -99,6 +99,13 @@ pub struct Placed {
     pub text: String,
 }
 
+/// A mask as its record and the store say it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Painted {
+    pub record: Vec<u32>,
+    pub bytes: Vec<u8>,
+}
+
 /// What a terminal has read of a generation's lists: by where they lie and their version.
 type Lists = HashMap<(usize, u32), Vec<u32>>;
 
@@ -142,6 +149,9 @@ pub struct Glass {
     /// It says that it draws free texts, and those of the last frame.
     pub writes: bool,
     pub placed: Vec<Placed>,
+    /// It says that it paints masks, and those of the last frame.
+    pub paints: bool,
+    pub painted: Vec<Painted>,
     /// The records of what scrolls and of the marks that glide, in the last frame.
     pub gliding: Vec<[u32; 10]>,
     pub counts: Counts,
@@ -222,6 +232,33 @@ impl Ring {
             return Err(format!("too many free texts: {}", placed.len()));
         }
         Ok(placed)
+    }
+
+    /// The masks of a buffer: each must be one that the terminal takes.
+    fn painted(&self, numbers: &[u32]) -> Result<Vec<Painted>, String> {
+        let count = numbers[self.area / 4] as usize;
+        let records = numbers[self.area / 4 + 2..][..count * 10].chunks(10);
+        let store: Vec<u8> = self.store.numbers().iter().flat_map(|n| n.to_le_bytes()).collect();
+        let mut painted = Vec::new();
+        for record in records.filter(|record| record[2] & 0xFF == 9) {
+            let at = record[5] as usize * 8;
+            let [width, height] = [record[4] & 0xFFFF, record[4] >> 16];
+            let len = store.get(at..at + 4).map(|len| u32::from_le_bytes(len.try_into().unwrap()));
+            let len = len.filter(|&len| at > 0 && len == width * height);
+            let bytes = len.and_then(|len| store.get(at + 4..at + 4 + len as usize));
+            let sides = [width, height].iter().all(|side| (1..=256).contains(side));
+            let zero = record[2] == 9 && record[8] & 0xFF00_FFFF == 0 && record[9] & 0xFFFF == 0;
+            match bytes.filter(|_| sides && zero) {
+                Some(bytes) => {
+                    painted.push(Painted { record: record.to_vec(), bytes: bytes.to_vec() });
+                }
+                None => return Err(format!("a mask that can't be read: {record:x?}")),
+            }
+        }
+        if painted.len() > 1024 {
+            return Err(format!("too many masks: {}", painted.len()));
+        }
+        Ok(painted)
     }
 
     /// The records of a buffer that say what glides: of kind 8, or with flag 128.
@@ -462,6 +499,10 @@ impl Glass {
         self.placed = ring.placed(&numbers).map_err(|wrong| format!("{what} has {wrong}"))?;
         if !self.writes && !self.placed.is_empty() {
             return Err(format!("{what} has free texts nobody said it draws"));
+        }
+        self.painted = ring.painted(&numbers).map_err(|wrong| format!("{what} has {wrong}"))?;
+        if !self.paints && !self.painted.is_empty() {
+            return Err(format!("{what} has masks nobody said it paints"));
         }
         self.gliding = ring.gliding(&numbers);
 

@@ -54,10 +54,13 @@ impl Moved {
 }
 
 /// What stands where in the store of texts (A.4) that the buffers of a ring share: each address,
-/// free text and cluster once, after a place 0 that stays empty. The program only ever adds to it.
+/// free text, cluster and mask once, after a place 0 that stays empty. The program only ever
+/// adds to it.
 #[derive(Default)]
 pub struct Texts {
     places: HashMap<Arc<str>, u32>,
+    /// The masks', by where their bytes are: they stay there, and are not read to be found.
+    masks: HashMap<(usize, usize), u32>,
     /// Bytes used.
     used: usize,
     /// One did not fit.
@@ -73,22 +76,43 @@ impl Texts {
         if let Some(&place) = self.places.get(text) {
             return place;
         }
+        let place = self.add(store, text.as_bytes());
+        if place > 0 {
+            self.places.insert(text.into(), place);
+        }
+        place
+    }
+
+    /// The same for the bytes of a mask.
+    fn place_mask(&mut self, store: &mut [u8], bytes: &'static [u8]) -> u32 {
+        let found = (bytes.as_ptr() as usize, bytes.len());
+        if let Some(&place) = self.masks.get(&found) {
+            return place;
+        }
+        let place = self.add(store, bytes);
+        if place > 0 {
+            self.masks.insert(found, place);
+        }
+        place
+    }
+
+    fn add(&mut self, store: &mut [u8], bytes: &[u8]) -> u32 {
         let at = self.used.max(8);
-        let end = at + (4 + text.len()).next_multiple_of(8);
+        let end = at + (4 + bytes.len()).next_multiple_of(8);
         let place = (at / 8) as u32;
         let Some(to) = store.get_mut(at..end).filter(|_| place < 1 << 21) else {
             self.full = true;
             return 0;
         };
-        to[..4].copy_from_slice(&(text.len() as u32).to_le_bytes());
-        to[4..4 + text.len()].copy_from_slice(text.as_bytes());
+        to[..4].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+        to[4..4 + bytes.len()].copy_from_slice(bytes);
         self.used = end;
-        self.places.insert(text.into(), place);
         place
     }
 
-    /// Puts the free texts among the shapes of `cells` into `store` and answers with `places`,
-    /// in their order, where each lies. One that finds no room stays in its cells alone.
+    /// Puts the free texts and masks among the shapes of `cells` into `store` and answers with
+    /// `places`, in their order, where each lies. One that finds no room stays in its cells
+    /// alone.
     pub(crate) fn place_free(
         &mut self,
         cells: &mut CellBuffer,
@@ -100,6 +124,19 @@ impl Texts {
         let mut lost = false;
         for at in 0..cells.shapes().len() {
             let shape = cells.shapes()[at];
+            if let Some(mask) = shape.mask.mask.filter(|_| shape.kind == Kind::Mask) {
+                if shape.mask.plain {
+                    continue;
+                }
+                match self.place_mask(store, mask.bytes) {
+                    0 => {
+                        cells.shapes_mut()[at].mask.plain = true;
+                        lost = true;
+                    }
+                    place => places.push(place),
+                }
+                continue;
+            }
             if shape.kind != Kind::Text || shape.text.plain {
                 continue;
             }
@@ -211,7 +248,7 @@ impl Sheet {
 
     /// Writes the list, or as much of it as there is room for: the count, a number of no
     /// meaning, and the records, the scrolled areas after the shapes. `texts` are the places in
-    /// the store of the free texts that are drawn, in their order.
+    /// the store of the free texts and masks that are drawn, in their order.
     pub fn put_shapes(&self, list: &[Shape], texts: &[u32], scrolled: &[Scrolled], to: &mut [u32]) {
         if !self.has_shapes() {
             return;
@@ -228,7 +265,9 @@ impl Sheet {
         }
         for (record, shape) in shaped.iter_mut().zip(list) {
             *record = shape.words();
-            if shape.kind == Kind::Text && !shape.text.plain {
+            let stored = shape.kind == Kind::Text && !shape.text.plain
+                || shape.kind == Kind::Mask && !shape.mask.plain && shape.mask.mask.is_some();
+            if stored {
                 record[5] = texts.next().copied().unwrap_or(0);
             }
             if shape.kind == Kind::Drawing {

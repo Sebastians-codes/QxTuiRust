@@ -113,6 +113,16 @@ impl Screen {
         self.link.0.state().cells_draw_texts()
     }
 
+    /// The size of a cell in the display's pixels, where the terminal says it.
+    pub fn cell_size(&self) -> Option<(u16, u16)> {
+        self.link.0.state().cells_size()
+    }
+
+    /// The same where it paints masks among the shapes: what they are to be made for.
+    pub fn mask_size(&self) -> Option<(u16, u16)> {
+        self.link.0.state().cells_mask_size()
+    }
+
     /// Whether it lets rows that scroll, and shapes, glide to their places.
     pub fn glides(&self) -> bool {
         self.link.0.state().cells_glide()

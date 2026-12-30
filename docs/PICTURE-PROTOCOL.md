@@ -301,6 +301,22 @@ ask again.
 | 8 | 4 | why: 1 the token isn't known, 2 no common version, 3 a message that can't be read, 4 a rule broken, 5 the terminal wants no more of it |
 | 12 | 4 | type of the message it is about; 0: none |
 
+**`Cell`, 0x800A**, 16 bytes (`CELL`): how large a cell of this screen is, in the pixels of the
+display it is shown on, not in any scaled unit.
+
+| Offset | Size | |
+|---|---|---|
+| 8 | 4 | width, 1 or more |
+| 12 | 4 | height, 1 or more |
+
+With it a program makes what is shown one pixel to a pixel: a picture of as many pixels as its
+cells have, such as a graph, an image scaled once by the program, a QR code, or a mask (A.11).
+
+The terminal sends it after its `Hello` on the connection the screen is on, once it knows the size,
+and again whenever the size changes: another display, another zoom. A terminal whose cells are not a
+whole number of pixels sends none. Until one has come the program doesn't know the size, and after a
+`Move` it forgets it: the next part says its own.
+
 ### 4.3 Versions and features
 
 | Bit | Feature | |
@@ -315,6 +331,8 @@ ask again.
 | 7 | `DRAW` | A.9; only with `SHAPES` |
 | 8 | `TEXT` | A.10; only with `SHAPES` |
 | 9 | `GLIDE` | A.8; only with `SHAPES` |
+| 10 | `CELL` | §4.2: the size of a cell |
+| 11 | `MASK` | A.11; only with `SHAPES` and `CELL` |
 
 A feature is on when both `Hello`s have it (`ELSEWHERE`: when the terminal's has). Unknown bits are
 ignored. New things come as features and as fields at the end of a message. The version changes only
@@ -688,8 +706,9 @@ dotted line under the text and 22 a dashed one, each a line without bits 26 to 2
 theirs, 23 a line above, 24 hidden, 25 reversed, and with `SHAPES` 26 and 27 (A.8). An address that is longer than 8192 bytes, isn't
 UTF-8 or has a control character in it links to nothing.
 
-**The store** holds characters made of several code points, and addresses: a length (4 bytes), then
-as many bytes of UTF-8, filled up to a multiple of 8. Place 0 stays empty. All buffers share it, the
+**The store** holds characters made of several code points, addresses, and with `MASK` masks (A.11):
+a length (4 bytes), then as many bytes, filled up to a multiple of 8. A character and an address are
+UTF-8, a mask is bytes of any value. Place 0 stays empty. All buffers share it, the
 program only ever adds to it, and when it is full asks for a new generation.
 
 ### A.5 Beside the text stream
@@ -762,7 +781,8 @@ program                                     terminal
 
 A shape changes how cells look, never which cells there are. The terminal paints, in this order:
 the screen's ground; the records, in their order; the grounds of the cells that are not marked and
-not of the default colour; the characters of the cells not marked for them.
+not of the default colour; the characters of the cells not marked for them, and the masks (A.11),
+which are records but lie here.
 
 In the second plane, bit 26 says that a shape stands for the cell's ground, which is then not
 painted from the cell, and bit 27, only ever with 26, that one stands for its character too. A
@@ -777,7 +797,7 @@ the list with the one before, by key.
 | at | size | |
 |---|---|---|
 | 0 | 8 | column, row (i16), columns, rows (u16) |
-| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground, 5 stroke; 6 drawing, laid out in A.9; 7 text, A.10; 8 scroll area, laid out below), flags, radius, line width, a byte each; radius and width in quarter pixels |
+| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground, 5 stroke; 6 drawing, laid out in A.9; 7 text, A.10; 8 scroll area, laid out below; 9 mask, A.11), flags, radius, line width, a byte each; radius and width in quarter pixels |
 | 12 | 4 | inset left, top, right, bottom, in sixteenths of a cell; stroke: its first end, x and y (i16) |
 | 16 | 12 | fill, line colour, second fill, encoded as a cell's colour; stroke: the third word is its other end, x and y (i16) |
 | 28 | 4 | box: the first column of the gap in its upper line and the gap's width (u16); shadow: blur in pixels and strength (u8), 2 zero bytes |
@@ -993,6 +1013,56 @@ its columns wide: the program centres it and looks for overlaps without asking.
 record whose x or y is not finite, or whose text is empty, longer than 256 bytes, not UTF-8 or has a
 control character. It draws at most 1,024 records of kind 7, and no more once their texts add up to
 32,768 bytes. They are not counted in the eight screens of A.8.
+
+### A.11 Masks (`MASK`)
+
+A small picture of one colour, given as how much of each pixel it covers, that stands for some
+cells' characters: a mark in a gutter, a node's sign in a diagram, a file manager's sign of a kind,
+a logo. The terminal paints it one pixel to a pixel, so its thin lines are as sharp as whoever made
+it drew them.
+
+**The cells say the same without it.** The program writes into the mask's cells what stands for it
+on a terminal without `MASK`, a character or blanks, and leaves them unmarked. Copying, selecting,
+searching and whoever reads the screen go by the cells.
+
+**The record**, 40 bytes, kind 9:
+
+| at | size | |
+|---|---|---|
+| 0 | 8 | column, row (i16), columns, rows (u16): the cells it stands for |
+| 8 | 4 | kind 9, flags 0, 0, 0; a byte each |
+| 12 | 4 | x, y (i16): where the mask's first pixel lies, in pixels right of and below the first corner of the rectangle |
+| 16 | 4 | width, height (u16) of the mask in pixels |
+| 20 | 4 | the mask's place in the store (A.4), in units of 8 bytes |
+| 24 | 4 | colour, encoded as a cell's; the default is the screen's text colour |
+| 28 | 4 | the width and height (u16) of the cell it was made for |
+| 32 | 2 | zero |
+| 34 | 1 | alpha: 0 nothing, 255 solid |
+| 35 | 3 | zero |
+| 38 | 2 | key |
+
+The mask's entry in the store has width x height bytes, row after row from the top, each how much of
+its pixel is covered: 0 nothing, 255 all of it. What is painted is the record's colour at that
+coverage times the alpha, the coverage as given: no gamma, contrast or hinting as for text.
+
+**When it is painted.** Only if the record's cell size is the size of this screen's cells now, the
+one of `Cell` (§4.2). Then the mask is painted where the characters are, over the grounds, cut to
+the rectangle, and the characters of the rectangle's cells are not painted; their grounds and the
+lines under and through them are. Otherwise the record is skipped and the characters show, as after
+the display or the zoom changed and before the program made its masks anew. A block cursor shows its
+cell as it is: the character, and no mask there.
+
+A mask goes along with a scroll area (A.8) like any record that lies wholly in it, and flag 128 says
+nothing for it. A program leaves the record out as soon as something else is written into its cells
+or lies over them, as the mask would hide it. A program that cuts the rectangle at its left or top
+takes the pixels of the cells cut away off x and y, and so does a terminal that cuts it at the
+screen's edge.
+
+**Limits.** The terminal copies the record and then the mask before it looks at them. It skips a
+record whose width or height is 0 or above 256, whose entry doesn't lie in the store or has another
+length than width x height. It draws at most 1,024 records of kind 9. They are not counted in the
+eight screens of A.8. A place in the store holds the same bytes for a whole generation, so a mask
+needs copying only once.
 
 ## Annex B. Other systems
 
