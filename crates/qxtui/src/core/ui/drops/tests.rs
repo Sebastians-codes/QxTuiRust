@@ -62,6 +62,9 @@ impl Widget<Quiet> for Target {
         };
         let data = String::from_utf8_lossy(offer.data().unwrap()).into_owned();
         let paths = offer.paths();
+        if offer.is_pasted() {
+            self.log.borrow_mut().push("pasted".to_owned());
+        }
         self.log.borrow_mut().push(format!("drop {} {how:?} {data:?} {paths:?}", self.name));
     }
 }
@@ -255,6 +258,7 @@ fn pasted_files_are_offered_as_a_drop() {
     assert_eq!(pastes, [""; 0]);
     let drop = heard.iter().find(|line| line.starts_with("drop b Copy")).unwrap();
     assert!(drop.ends_with(&format!("[{file:?}]")), "{drop}");
+    assert!(heard.iter().any(|line| line == "pasted"));
 
     // unquoted, and more than one: the spaces in a name are not those between names
     let second = dir.join("two words");
