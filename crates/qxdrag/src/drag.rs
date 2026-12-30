@@ -10,6 +10,9 @@
 //! pointers there share one set of held buttons: a virtual release ends the hold, and the surface
 //! covers the whole screen.
 //!
+//! xic needs none of that: it lets a program that runs inside the window with the press ask for
+//! the drag to be its own.
+//!
 //! Everything made here (surfaces, the virtual pointer and its press) is the connection's, and
 //! goes with it however the helper ends.
 
@@ -31,8 +34,18 @@ const LEFT: u32 = 0x110;
 /// The side of the surface laid under the pointer on Hyprland.
 const BOX: i32 = 96;
 const TYPE: &str = "text/uri-list";
+/// xic's protocol for a drag with the press held on the window a program runs inside.
+const PRESS_DRAG: &str = "xic_press_drag_v1";
+
+/// Whether this desktop has xic's way.
+pub fn xic_offered() -> bool {
+    Wayland::connect()
+        .and_then(|mut wayland| wayland.globals())
+        .is_ok_and(|(_, globals)| globals.iter().any(|g| g.1 == PRESS_DRAG))
+}
 
 pub enum Compositor<'a> {
+    Xic,
     Hyprland(&'a Hyprland),
     Niri,
 }
@@ -46,6 +59,9 @@ struct Session {
     pointers: u32,
     layers: u32,
     seat: u32,
+    /// xic's object that starts drags, and whether it started the one asked for.
+    presses: u32,
+    answer: Option<bool>,
     device: u32,
     surface: u32,
     layer: u32,
@@ -76,26 +92,10 @@ fn timed_out(what: &str) -> io::Error {
 }
 
 impl Session {
-    fn open() -> io::Result<Self> {
+    /// Binds what a drag needs: xic's way, or what taking the button over takes.
+    fn open(xic: bool) -> io::Result<Self> {
         let mut wayland = Wayland::connect()?;
-        let registry = wayland.id();
-        wayland.send(DISPLAY, 1, &[Arg::Uint(registry)])?;
-        let done = wayland.id();
-        wayland.send(DISPLAY, 0, &[Arg::Uint(done)])?;
-        let mut globals = Vec::new();
-        loop {
-            let mut event = wayland
-                .next(Duration::from_secs(2))?
-                .ok_or_else(|| timed_out("the compositor doesn't answer"))?;
-            if event.object == done {
-                break;
-            }
-            if event.object == registry && event.opcode == 0 {
-                let name = event.uint();
-                let interface = event.string();
-                globals.push((name, interface, event.uint()));
-            }
-        }
+        let (registry, globals) = wayland.globals()?;
         let mut bind = |interface: &str, most: u32| {
             let Some((name, _, version)) = globals.iter().find(|g| g.1 == interface) else {
                 return Err(timed_out(&format!("the compositor has no {interface}")));
@@ -114,8 +114,9 @@ impl Session {
         let shm = bind("wl_shm", 1)?;
         let seat = bind("wl_seat", 5)?;
         let devices = bind("wl_data_device_manager", 3)?;
-        let layers = bind("zwlr_layer_shell_v1", 4)?;
-        let pointers = bind("zwlr_virtual_pointer_manager_v1", 1)?;
+        let presses = if xic { bind(PRESS_DRAG, 1)? } else { 0 };
+        let layers = if xic { 0 } else { bind("zwlr_layer_shell_v1", 4)? };
+        let pointers = if xic { 0 } else { bind("zwlr_virtual_pointer_manager_v1", 1)? };
         Ok(Self {
             wayland,
             compositor,
@@ -124,6 +125,8 @@ impl Session {
             pointers,
             layers,
             seat,
+            presses,
+            answer: None,
             device: 0,
             surface: 0,
             layer: 0,
@@ -187,6 +190,8 @@ impl Session {
         let opcode = event.opcode;
         if event.object == self.synced {
             self.synced = 0;
+        } else if event.object == self.presses {
+            self.answer = Some(opcode == 0);
         } else if event.object == self.layer && opcode == 0 {
             let serial = event.uint();
             self.size = Some((event.uint() as i32, event.uint() as i32));
@@ -366,6 +371,7 @@ impl Session {
                     self.wait(Duration::from_millis(300), |s| s.entered)?;
                 }
             }
+            Compositor::Xic => unreachable!("xic's drags take no button over"),
             Compositor::Niri => {
                 self.button(false)?;
                 let end = Instant::now() + Duration::from_millis(600);
@@ -386,16 +392,49 @@ impl Session {
         Ok(())
     }
 
-    fn start(&mut self, serial: u32, files: usize) -> io::Result<()> {
+    /// A source of the files, for copying, and the surface that is to show them.
+    fn offer(&mut self) -> io::Result<u32> {
         self.source = self.make(self.devices, 0, &[])?;
         self.send(self.source, 0, &[Arg::Str(TYPE)])?;
         self.send(self.source, 2, &[Arg::Uint(1)])?;
-        let icon = self.make(self.compositor, 0, &[])?;
+        self.make(self.compositor, 0, &[])
+    }
+
+    fn show(&mut self, icon: u32, files: usize) -> io::Result<()> {
+        let buffer = self.buffer(icon::SIDE, icon::SIDE, &icon::draw(files))?;
+        self.attach(icon, buffer, -icon::SIDE / 2, icon::SIDE, icon::SIDE)
+    }
+
+    /// Has xic start the drag with the button held now; whether it did.
+    fn ask(&mut self, files: usize) -> io::Result<bool> {
+        let icon = self.offer()?;
+        self.send(self.presses, 1, &[Arg::Uint(self.source), Arg::Uint(icon)])?;
+        if !self.wait(Duration::from_secs(2), |s| s.answer.is_some())? {
+            return Err(timed_out("the compositor doesn't answer"));
+        }
+        let started = self.answer == Some(true);
+        if started {
+            self.show(icon, files)?;
+            self.sync()?;
+        }
+        Ok(started)
+    }
+
+    /// Ends a drag nothing came of, and the press made for it.
+    fn give_up(&mut self) -> io::Result<()> {
+        self.send(self.source, 1, &[])?;
+        if self.hand != 0 {
+            self.button(false)?;
+        }
+        self.sync()
+    }
+
+    fn start(&mut self, serial: u32, files: usize) -> io::Result<()> {
+        let icon = self.offer()?;
         let args =
             [Arg::Uint(self.source), Arg::Uint(self.surface), Arg::Uint(icon), Arg::Uint(serial)];
         self.send(self.device, 0, &args)?;
-        let buffer = self.buffer(icon::SIDE, icon::SIDE, &icon::draw(files))?;
-        self.attach(icon, buffer, -icon::SIDE / 2, icon::SIDE, icon::SIDE)?;
+        self.show(icon, files)?;
         // the surface has done its work: a drop must reach what is under it
         let nothing = self.make(self.compositor, 1, &[])?;
         self.send(self.surface, 5, &[Arg::Uint(nothing)])?;
@@ -436,6 +475,9 @@ fn write_within(fd: &OwnedFd, mut bytes: &[u8], limit: Duration) -> io::Result<(
     Ok(())
 }
 
+const NOT_INSIDE: &str = "xic gave no drag: this program doesn't run inside the window the button \
+                          is held on (under tmux or ssh it doesn't)";
+
 /// Takes over the held button and drags `files` until it is let go. `taken` is called once the
 /// drag is under way. Whether something took the files, or `None` where `still` said that the
 /// app's drag is over before the button was taken from it.
@@ -445,15 +487,27 @@ pub fn drag(
     still: impl FnOnce() -> bool,
     taken: impl FnOnce(),
 ) -> io::Result<Option<bool>> {
-    let mut session = Session::open()?;
+    let mut session = Session::open(matches!(compositor, Compositor::Xic))?;
     session.addresses = files.iter().map(|file| qxdrag::uri(file) + "\r\n").collect();
+    if let Compositor::Xic = compositor {
+        // a release that came first is xic's to refuse, so there is nothing to wait for before
+        if !session.ask(files.len())? {
+            return match still() {
+                false => Ok(None),
+                true => Err(timed_out(NOT_INSIDE)),
+            };
+        }
+        log("drag started");
+        taken();
+        return see_through(session);
+    }
     let hyprland = match compositor {
         Compositor::Hyprland(hyprland) => {
             let at = hyprland.cursor()?;
             let origin = hyprland.monitor(at)?;
             Some((at, (origin.x, origin.y)))
         }
-        Compositor::Niri => None,
+        Compositor::Niri | Compositor::Xic => None,
     };
     session.lay(hyprland)?;
     // until the terminal's hold ends, an end of the drag that the app tells of is the user's
@@ -474,19 +528,20 @@ pub fn drag(
     // once the drag runs the pointer is the compositor's, so a release that still came to the
     // surface was before it: there is no button left that would end this drag
     if session.let_go {
-        session.send(session.source, 1, &[])?;
-        session.button(false)?;
-        session.sync()?;
+        session.give_up()?;
         return Ok(None);
     }
     log("drag started");
     taken();
+    see_through(session)
+}
+
+/// Waits for the drop and for its target to have the files.
+fn see_through(mut session: Session) -> io::Result<Option<bool>> {
     let done = |s: &Session| s.finished.is_some() || s.dropped;
     if !session.wait(Duration::from_secs(60), done)? {
         // never let go: what is under the pointer now must not get the files
-        session.send(session.source, 1, &[])?;
-        session.button(false)?;
-        session.sync()?;
+        session.give_up()?;
         return Ok(Some(false));
     }
     // the target reads the files now; not every one says when it is done

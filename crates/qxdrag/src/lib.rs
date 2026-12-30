@@ -1,5 +1,5 @@
 //! Drags files out of a program in a terminal into any other window, for terminals that can't do
-//! it themselves. The work is done by the `qxdrag` program, which an app keeps running beside it
+//! it themselves, on xic, Hyprland and niri. The work is done by the `qxdrag` program, which an app keeps running beside it
 //! ([`Helper`]); this is what the two say to each other.
 //!
 //! The app says that a drag of some files began, and that it ended if it did so inside the

@@ -19,7 +19,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use crate::drag::Compositor;
 use crate::hyprland::Hyprland;
 
-const NEITHER: &str = "dragging out needs Hyprland or niri";
+const NEITHER: &str = "dragging out needs xic, Hyprland or niri";
 /// How long the news of a release may take from the terminal through the app to here.
 const SETTLE: Duration = Duration::from_millis(20);
 
@@ -45,6 +45,10 @@ fn niri() -> bool {
 }
 
 fn probe() -> io::Result<()> {
+    if drag::xic_offered() {
+        println!("xic");
+        return Ok(());
+    }
     match Hyprland::running() {
         Some(hyprland) => {
             hyprland.cursor()?;
@@ -61,8 +65,11 @@ fn probe() -> io::Result<()> {
 
 fn once(files: Vec<PathBuf>) -> io::Result<()> {
     let files = files.iter().map(std::path::absolute).collect::<io::Result<Vec<_>>>()?;
-    let hyprland = Hyprland::running();
+    let xic = drag::xic_offered();
+    // a nested xic has the outer desktop's variables too
+    let hyprland = Hyprland::running().filter(|_| !xic);
     let compositor = match &hyprland {
+        None if xic => Compositor::Xic,
         Some(hyprland) => {
             if let Some(why) = hyprland.too_old()? {
                 return Err(io::Error::other(why));
@@ -119,7 +126,8 @@ fn say(reply: &Reply) {
 }
 
 fn serve() -> io::Result<()> {
-    let hyprland = Hyprland::running();
+    let xic = drag::xic_offered();
+    let hyprland = Hyprland::running().filter(|_| !xic);
     let family = hyprland::family();
     let mut lines = Lines::default();
     // where the compositor doesn't say where the pointer is, the files wait for the app to
@@ -129,12 +137,13 @@ fn serve() -> io::Result<()> {
         match command {
             Command::Drag(files) => match &hyprland {
                 Some(hyprland) => watch(hyprland, &family, &mut lines, files),
-                None if niri() => held = Some(files),
+                None if xic || niri() => held = Some(files),
                 None => say(&Reply::Cannot(NEITHER.into())),
             },
             Command::Edge => {
                 if let Some(files) = held.take() {
-                    hand_over(&Compositor::Niri, &family, &mut lines, &files);
+                    let compositor = if xic { Compositor::Xic } else { Compositor::Niri };
+                    hand_over(&compositor, &family, &mut lines, &files);
                 }
             }
             Command::End => held = None,
@@ -199,7 +208,7 @@ fn watch(hyprland: &Hyprland, family: &[u32], lines: &mut Lines, mut files: Vec<
 fn hand_over(compositor: &Compositor<'_>, family: &[u32], lines: &mut Lines, files: &[PathBuf]) {
     let hyprland = match compositor {
         Compositor::Hyprland(hyprland) => Some(*hyprland),
-        Compositor::Niri => None,
+        Compositor::Niri | Compositor::Xic => None,
     };
     // whether the app has said nothing of an end since, after giving one that is on its way the time
     // to get here
