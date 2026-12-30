@@ -695,3 +695,54 @@ fn a_draft_page_shown_again_answers_again() {
         rig.frame();
     }
 }
+
+#[test]
+fn without_a_search_line_typing_does_nothing_and_esc_closes() {
+    let mut page = SettingsView::new("Settings", sections());
+    page.search = false;
+    let mut rig = Rig::open(100, 30, page);
+    assert!(!rig.shows("Search settings"));
+    assert!(rig.shows("Word wrap"));
+    rig.send(b"vim");
+    rig.send(BACKSPACE);
+    assert_eq!(rig.page().filter(), "");
+    assert_eq!(rig.selected(), "Word wrap");
+    rig.send(b" ");
+    assert!(rig.app.wrap);
+    rig.send(ESCAPE);
+    assert!(!rig.ui.is_open(rig.page));
+}
+
+#[test]
+fn a_filter_the_app_set_narrows_a_page_without_a_search_line() {
+    let mut page = SettingsView::new("Settings", sections());
+    page.search = false;
+    page.set_filter("wrap");
+    let mut rig = Rig::open(100, 30, page);
+    assert_eq!(rig.selected(), "Word wrap");
+    rig.send(b" ");
+    assert!(rig.app.wrap);
+    rig.send(ESCAPE);
+    assert!(!rig.ui.is_open(rig.page));
+}
+
+#[test]
+fn a_page_without_a_search_line_starts_its_list_higher_in_both_looks() {
+    for original_look in [false, true] {
+        let drawn = |search: bool| {
+            let mut ui = Rig::blank(100, 30);
+            ui.set_overlay_settings(OverlaySettings { original_look, ..ui.overlay_settings() });
+            ui.root(Container::column());
+            let mut page = SettingsView::new("Settings", sections());
+            page.search = search;
+            let page = ui.open(page);
+            Rig::wired(ui, page)
+        };
+        let (with, without) = (drawn(true), drawn(false));
+        assert!(!without.shows("Search settings"));
+        assert!(without.at("Word wrap").1 < with.at("Word wrap").1, "{original_look}");
+        // the rule under the search line goes with it; only the original draws one
+        let joints = |rig: &Rig| (0..30).filter(|&y| rig.row(y).contains('├')).count();
+        assert_eq!(joints(&without) + usize::from(original_look), joints(&with));
+    }
+}

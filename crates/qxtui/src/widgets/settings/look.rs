@@ -159,9 +159,11 @@ impl<A: App> SettingsView<A> {
 
         // blank rows where there is height for them
         let air = i32::from(inner.h >= 14);
-        let search = Rect::new(inner.x + 1, inner.y + air, inner.w - 2, 1);
-        self.search_line(canvas, search, c);
-        let top = search.y + 1 + air;
+        let mut top = inner.y + air;
+        if self.search {
+            self.search_line(canvas, Rect::new(inner.x + 1, top, inner.w - 2, 1), c);
+            top += 1 + air;
+        }
         let footed = inner.h >= 8 || self.draft.is_some() && inner.h >= 6;
         let bottom = if footed { inner.bottom() - 2 } else { inner.bottom() };
         let body = Rect::new(inner.x, top, inner.w, bottom - top);
@@ -312,7 +314,7 @@ impl<A: App> SettingsView<A> {
                 right = area.x - 1;
             }
         }
-        let searching = !self.filter.is_empty();
+        let searching = self.search && !self.filter.is_empty();
         let toggle = if searching { "Enter toggle" } else { "Space toggle" };
         let esc = match () {
             _ if searching => "Esc clear",

@@ -390,6 +390,9 @@ choice. `Setting::list` is for many options (themes): keys and clicks choose, an
 sent as it is made, so the app can show it at once; the wheel only scrolls, the list first and
 the page at its end.
 
+Typing narrows the list through the search line at the top. A page of a few settings, such as a
+dialog, leaves it away with `page.search = false`.
+
 `draft(save, cancel)` adds Save and Cancel. **The app keeps the draft**: without one each move is
 already the app's new value. With one, each move is still sent, so the app holds the old values
 from when it opens the page, puts them back on `cancel` and keeps what it has on `save`. One of
@@ -563,6 +566,9 @@ fn ask_delete(&self, ui: &mut Ui<Self>, path: PathBuf) {
 }
 // in update:  Msg::Delete(modal, path) => { ui.close(modal); self.vault.trash(path) }
 ```
+
+Tab and Shift+Tab go round the widgets inside a dimming or clearing modal, so a dialog of several
+fields needs no key handling of its own.
 
 As in the C#, a chip (a click or its number) does not close the modal: the app does. Esc
 closes it and says `ModalEvent::Dismissed`. A

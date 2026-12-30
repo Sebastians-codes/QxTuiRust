@@ -255,6 +255,9 @@ pub struct SettingsView<A: App> {
     pub max_height: i32,
     /// Width of the section list on the left; 0 hides it.
     pub sections_width: i32,
+    /// The search line at the top, and typing that narrows the list; `true` unless cleared.
+    /// Without it [`SettingsView::set_filter`] still narrows.
+    pub search: bool,
     sections: Vec<SettingsSection<A>>,
     filter: String,
     /// What the search leaves, in the order shown.
@@ -296,6 +299,7 @@ impl<A: App> SettingsView<A> {
             max_width: 104,
             max_height: 40,
             sections_width: 22,
+            search: true,
             sections,
             filter: String::new(),
             shown: Vec::new(),
@@ -759,7 +763,7 @@ impl<A: App> Widget<A> for SettingsView<A> {
         }
         match key.key {
             Key::Escape => {
-                if !self.filter.is_empty() {
+                if self.search && !self.filter.is_empty() {
                     self.set_filter("");
                 } else if over {
                     cx.ui.close(me);
@@ -825,14 +829,16 @@ impl<A: App> Widget<A> for SettingsView<A> {
                         self.setting(e).control,
                         Control::Toggle { .. } | Control::Action { .. }
                     );
-                    self.filter.is_empty() || original && flips && !self.filter.ends_with(' ')
+                    !self.search && flips
+                        || self.filter.is_empty()
+                        || original && flips && !self.filter.ends_with(' ')
                 });
                 if let Some(entry) = flips {
                     self.activate(cx, entry);
                     return true;
                 }
             }
-            Key::Backspace => {
+            Key::Backspace if self.search => {
                 if !self.filter.is_empty() {
                     let mut shorter = std::mem::take(&mut self.filter);
                     if key.ctrl {
@@ -854,8 +860,8 @@ impl<A: App> Widget<A> for SettingsView<A> {
             _ => {}
         }
         let typed = match key.key {
-            Key::Char if !key.ctrl && !key.alt && key.ch >= ' ' => key.ch,
-            Key::Space => ' ',
+            Key::Char if self.search && !key.ctrl && !key.alt && key.ch >= ' ' => key.ch,
+            Key::Space if self.search => ' ',
             // a page over the screen keeps its keys
             _ => return over,
         };
