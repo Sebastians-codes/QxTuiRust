@@ -1,8 +1,10 @@
 //! A row of tabs, as a desktop app has them.
 
 use std::any::Any;
+use std::time::Duration;
 
-use crate::core::canvas::{Canvas, Part, PartState, Sign};
+use crate::anim::AnimId;
+use crate::core::canvas::{Canvas, Part, PartState, Sign, ink_on};
 use crate::core::theme::ThemeRole;
 use crate::core::{
     App, Cx, Drag, DragData, DropEffect, Flags, Lift, Styled, View, Widget, WidgetId,
@@ -31,6 +33,9 @@ pub struct TabDrag {
     pub strip: WidgetId,
     pub index: usize,
 }
+
+/// How long a drag rests on a tab before it is shown.
+const REST: Duration = Duration::from_millis(600);
 
 type Over = Box<dyn Fn(&dyn Any, &Drag, usize) -> DropEffect>;
 type Take = Box<dyn Fn(&mut dyn Any, &Drag, usize, DropEffect)>;
@@ -80,6 +85,15 @@ pub struct TabStrip {
     pub tooltips: Vec<String>,
     accepts: Option<Over>,
     take: Option<Take>,
+    /// A tab a drag rests on this long is shown, so that a drop can reach into its page.
+    /// Zero leaves the tabs be. Only for a strip that takes drops onto its tabs.
+    pub drag_select_delay: Duration,
+    /// What may be let go on a tab, and who takes it.
+    onto: Option<(Over, Take)>,
+    /// The tab a drag would be let go on.
+    drop_on: Option<usize>,
+    /// The tab a drag rests on, and when it is shown.
+    resting: Option<(usize, AnimId)>,
     /// The tab under the pointer, and whether the pointer is on its close mark.
     hover: Option<(usize, bool)>,
     /// The arrow or the "+" under the pointer, which only the graphical look shows.
@@ -105,6 +119,10 @@ impl TabStrip {
             tooltips: Vec::new(),
             accepts: None,
             take: None,
+            drag_select_delay: REST,
+            onto: None,
+            drop_on: None,
+            resting: None,
             hover: None,
             hover_sign: None,
             armed: None,
@@ -135,6 +153,40 @@ impl TabStrip {
             }
         }));
         self
+    }
+
+    /// What may be let go on a tab itself, not between two: the effect a drop on tab `index`
+    /// would have, and who takes it. A drag resting on a tab shows that tab, whatever the
+    /// effect. Between the tabs, and for tabs of this strip, everything stays as
+    /// [`TabStrip::accepts`] has it.
+    pub fn takes_on_tabs<A: 'static>(
+        mut self,
+        over: impl Fn(&A, &Drag, usize) -> DropEffect + 'static,
+        take: impl Fn(&mut A, &Drag, usize, DropEffect) + 'static,
+    ) -> Self {
+        let over: Over = Box::new(move |app: &dyn Any, drag: &Drag, index| {
+            app.downcast_ref::<A>().map_or(DropEffect::None, |app| over(app, drag, index))
+        });
+        let take: Take = Box::new(move |app: &mut dyn Any, drag: &Drag, index, effect| {
+            if let Some(app) = app.downcast_mut::<A>() {
+                take(app, drag, index, effect);
+            }
+        });
+        self.onto = Some((over, take));
+        self
+    }
+
+    fn rest_on<A: App>(&mut self, cx: &mut Cx<'_, A, TabsEvent>, index: Option<usize>) {
+        if index == self.resting.map(|resting| resting.0) {
+            return;
+        }
+        if let Some((_, timer)) = self.resting.take() {
+            cx.ui.cancel(timer);
+        }
+        let delay = self.drag_select_delay;
+        self.resting = index
+            .filter(|&index| index != self.selected && !delay.is_zero())
+            .map(|index| (index, cx.ui.after(0, delay)));
     }
 
     pub fn titles(&self) -> &[String] {
@@ -371,11 +423,19 @@ impl<A: App> Widget<A> for TabStrip {
         for (index, x, w) in self.shown() {
             next = index + 1;
             let on = index == self.selected;
-            let hot = self.hover.filter(|hover| hover.0 == index);
+            // a tab a drag would be let go on is lit like one under the pointer
+            let lit = self.drop_on == Some(index);
+            let hot = self.hover.filter(|hover| hover.0 == index).or(lit.then_some((index, false)));
             // the selected tab stands out of the strip: the page's own background
-            let bg = if on { theme.get(ThemeRole::PanelBg) } else { strip };
+            let accent = theme.get(ThemeRole::Accent);
+            let bg = match (lit, on) {
+                (true, _) => accent,
+                (false, true) => theme.get(ThemeRole::PanelBg),
+                (false, false) => strip,
+            };
             let fg = match (on, cx.focused()) {
-                (true, true) => theme.get(ThemeRole::Accent),
+                _ if lit => ink_on(accent, canvas.has_shapes()),
+                (true, true) => accent,
                 (true, false) => title_fg,
                 _ if hot.is_some() => title_fg,
                 _ => dim,
@@ -572,6 +632,20 @@ impl<A: App> Widget<A> for TabStrip {
     ) -> DropEffect {
         let slot = self.slot_at(at.x);
         let own = drag.payload().downcast_ref::<TabDrag>().is_some_and(|t| t.strip == cx.ui.me());
+        let tab = self.tab_at(at.x).filter(|_| !own && self.onto.is_some());
+        self.rest_on(cx, tab);
+        if let (Some(index), Some((over, _))) = (tab, &self.onto) {
+            let effect = over(&*cx.app, drag, index);
+            let lit = (effect != DropEffect::None).then_some(index);
+            if lit != self.drop_on || self.drop_slot.is_some() {
+                (self.drop_on, self.drop_slot) = (lit, None);
+                cx.ui.repaint();
+            }
+            return effect;
+        }
+        if self.drop_on.take().is_some() {
+            cx.ui.repaint();
+        }
         let effect = if own {
             if self.movable { DropEffect::Move } else { DropEffect::None }
         } else {
@@ -586,7 +660,9 @@ impl<A: App> Widget<A> for TabStrip {
     }
 
     fn drag_leave(&mut self, cx: &mut Cx<'_, A, TabsEvent>, _drag: &Drag) {
-        if self.drop_slot.take().is_some() {
+        self.rest_on(cx, None);
+        let lit = self.drop_on.take().is_some();
+        if self.drop_slot.take().is_some() || lit {
             cx.ui.repaint();
         }
     }
@@ -599,8 +675,15 @@ impl<A: App> Widget<A> for TabStrip {
         effect: DropEffect,
     ) {
         let slot = self.slot_at(at.x);
-        self.drop_slot = None;
+        (self.drop_slot, self.drop_on) = (None, None);
+        self.rest_on(cx, None);
         cx.ui.repaint();
+        let own = drag.payload().downcast_ref::<TabDrag>().is_some_and(|t| t.strip == cx.ui.me());
+        if let (Some(index), Some((_, take))) = (self.tab_at(at.x), &self.onto)
+            && !own
+        {
+            return take(&mut *cx.app, drag, index, effect);
+        }
         match drag.payload().downcast_ref::<TabDrag>() {
             Some(&TabDrag { strip, index }) if strip == cx.ui.me() => {
                 let to = if slot > index { slot - 1 } else { slot };
@@ -613,6 +696,19 @@ impl<A: App> Widget<A> for TabStrip {
                     take(&mut *cx.app, drag, slot, effect);
                 }
             }
+        }
+    }
+
+    fn tick(&mut self, cx: &mut Cx<'_, A, TabsEvent>, _key: u32, _cycle: i64) {
+        let Some((index, _)) = self.resting.take() else { return };
+        // a drag that moved on to what declines it was never said to leave
+        let rect = cx.ui.rect();
+        let there = cx.ui.drag().is_some_and(|drag| {
+            let at = drag.at();
+            at.y == rect.y && self.tab_at(at.x.wrapping_sub(rect.x)) == Some(index)
+        });
+        if there {
+            self.select(cx, index);
         }
     }
 }

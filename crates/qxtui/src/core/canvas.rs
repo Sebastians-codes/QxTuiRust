@@ -719,7 +719,7 @@ impl<'a> Canvas<'a> {
 }
 
 /// [`Canvas::ink_on`], for what is painted without a canvas.
-pub(super) fn ink_on(fill: Color, shaped: bool) -> Color {
+pub(crate) fn ink_on(fill: Color, shaped: bool) -> Color {
     if !shaped {
         return theme::ink_on(fill);
     }
