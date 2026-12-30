@@ -121,12 +121,16 @@ class Run:
     def set_rate(self, way):
         w, h = self.size
         env = {**self.own.env, "WAYLAND_DISPLAY": way}
-        for change in (f"output.1.addCustomMode.{w}.{h}.{self.hz}000.full", f"output.1.mode.{w}x{h}@{self.hz}", "-j"):
-            said = subprocess.run(["timeout", "8", "kscreen-doctor", change], env=env, capture_output=True, text=True)
-        output = json.loads(said.stdout)["outputs"][0]
-        mode = next(m for m in output["modes"] if m["id"] == output["currentModeId"])
-        if (mode["size"]["width"], mode["size"]["height"]) != (w, h) or abs(mode["refreshRate"] - self.hz) > 1:
-            raise RuntimeError(f"the output is {mode['name']}, not {w}x{h}@{self.hz}")
+        # KWin can answer before it is ready to take the mode, so it is asked again
+        for _ in range(4):
+            for change in (f"output.1.addCustomMode.{w}.{h}.{self.hz}000.full", f"output.1.mode.{w}x{h}@{self.hz}", "-j"):
+                said = subprocess.run(["timeout", "8", "kscreen-doctor", change], env=env, capture_output=True, text=True)
+            output = json.loads(said.stdout)["outputs"][0]
+            mode = next(m for m in output["modes"] if m["id"] == output["currentModeId"])
+            if (mode["size"]["width"], mode["size"]["height"]) == (w, h) and abs(mode["refreshRate"] - self.hz) <= 1:
+                return
+            time.sleep(1)
+        raise RuntimeError(f"the output is {mode['name']}, not {w}x{h}@{self.hz}")
 
     def __exit__(self, *_):
         self.own.__exit__()
@@ -236,11 +240,6 @@ def measure(run):
         echoes(run, ms)
         got["mover"] = run.changes(run.cells(30, 0, cols - 31), 2)
     elif run.scene == "picture":
-        # a picture, not cells of two colours each: a few cells of it show many
-        seen = run.screen.grab(*run.cells(40, 11, 4))
-        if len(seen.getcolors(seen.width * seen.height)) <= 8:
-            run.shot("no-picture")
-            raise RuntimeError("the terminal shows no picture")
         echoes(run, ms)
         got["mover"] = run.changes(run.point(40, 6, 2, 2), 2)
     elif run.scene == "scroll":
@@ -319,6 +318,12 @@ def one(a, column, card, hz, cols, rows, cell, scene, tag):
         if result["shared"] != run.zemes:
             raise RuntimeError(f"Zemes is {'on' if result['shared'] else 'off'} where it shouldn't be")
         result["asked"] = open(f"{run.own.run}/panes/a/size").read()
+        # a picture, not cells of two colours each: a few cells of it show many
+        if scene == "picture":
+            many = lambda s: len(s.getcolors(s.width * s.height)) > 8
+            if run.until(run.cells(40, 11, 4), many, time.monotonic(), 10) is None:
+                run.shot("no-picture")
+                raise RuntimeError("the terminal shows no picture")
         run.shot("first")
         if result["asked"] != f"{cols} {rows}":
             raise RuntimeError(f"the program saw {result['asked']}, not {cols} {rows}")
@@ -449,6 +454,9 @@ def rows_of(results):
                      "program": NAMES[program], "zemes": "yes" if zemes else "no", "middle": middle(values),
                      "p95": middle(values, 0.95) if len(values) >= 20 else None,
                      "lowest_run_middle": min(each), "highest_run_middle": max(each), "samples": len(values)})
+    # one block per scene: popup and drag come from the same runs
+    blocks = SCENES[:SCENES.index("popup") + 1] + ["drag"] + SCENES[SCENES.index("popup") + 1:] + ["start"]
+    rows.sort(key=lambda r: (r["card"] != "nvidia", int(r["size"].split("x")[0]), blocks.index(r["scene"])))
     return rows
 
 
@@ -466,7 +474,8 @@ time, ms a second of the scene, in burst and log ms each. term: the whole termin
 window); prog: the program inside it. MiB: proportional set size. foot draws on the processor, the
 others on the graphics card. can't: the terminal takes no pictures by the protocol both libraries
 send them with; not counted as slow. A difference counts only where the ranges from low to high run
-lie apart."""
+lie apart. burst: a C# time near 1000 ms is the C# QxTui's own fault, not the terminal's: it can miss the
+wake-up for what another thread posted and draw it only a second later."""
 
 
 def show(value, digits=1):

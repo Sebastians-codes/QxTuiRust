@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use qxtui::core::canvas::Canvas;
 use qxtui::core::theme::Theme;
-use qxtui::core::{App, Id, Picture, Styled, Ui, View, Widget};
+use qxtui::core::{App, Id, OverlaySettings, Picture, Styled, Ui, View, Widget};
 use qxtui::render::TextStyle;
 use qxtui::terminal::pictures::{Format, Frames, Ways};
 use qxtui::terminal::{KeyEvent, PosixTerminal};
@@ -291,6 +291,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     ui.set_frame_rate(Some(hz));
     // the C# library's default, so that all columns show the same colours
     ui.set_theme(Theme::NIGHT);
+    // and the same picture behind the pop-up: its flat ground, not the port's faded page
+    ui.set_overlay_settings(OverlaySettings { original_look: true, ..ui.overlay_settings() });
     let root: Id<_> = ui.root(Container::column());
     ui.add(root, Header.height(1));
     let tree = if scene == Scene::Hover {

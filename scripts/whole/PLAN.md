@@ -90,3 +90,7 @@ each run's folder with its pictures (`first.png`, `popup.png`, `dragged.png`, `l
 Whole runs can come out slow (in the first trials scroll took about 6 ms in most runs and about 16
 in others, in every column, with KWin itself then taking twice the processor time; cause unknown).
 So a difference counts only where the columns' ranges from low to high run lie apart.
+
+The Rust program runs with the port's original look (`OverlaySettings::original_look`), as the parity
+scripts do: behind the pop-up it draws what the C# draws, flat grey, and no rows glide. Its own
+default fades the page there and keeps it live, which is more work and another picture.
