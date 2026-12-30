@@ -68,7 +68,7 @@ impl Screen {
 
     fn turn(&mut self) {
         self.far.pump(&self.pictures);
-        self.pictures.clear_away(self.began.elapsed());
+        self.pictures.look_after(self.began.elapsed());
         let mut news = std::mem::take(&mut self.news);
         self.pictures.take_news(&mut news);
         for id in news.drain(..) {
@@ -571,14 +571,12 @@ fn a_video_back_at_its_old_size_stays_there() {
         let mut rng = Rng(5);
         assert!(video.finish(&mut screen, &mut rng));
         let rest = Duration::from_millis(110);
-        video.frames.resize(other);
-        std::thread::sleep(rest);
         if refused {
             screen.far.fail(Fault::Refuse);
         }
         screen.far.fail(Fault::Stall(150));
         std::thread::sleep(Duration::from_millis(if refused { 80 } else { 10 }));
-        video.frames.wait(Duration::ZERO); // asks for the other size
+        video.frames.resize(other); // asks for it at once
         video.frames.resize(one);
         std::thread::sleep(rest);
         video.frames.wait(Duration::ZERO);
@@ -586,6 +584,91 @@ fn a_video_back_at_its_old_size_stays_there() {
         assert!(video.finish(&mut screen, &mut rng), "refused: {refused}");
         assert_eq!(video.last().unwrap().size, one, "refused: {refused}");
         assert_eq!(screen.way(video.id), Way::Shared, "refused: {refused}");
+    }
+}
+
+/// Puts a frame of this size of which no two columns are alike, and answers it.
+fn put_stripes(video: &mut Video, size: Size) -> (Held, bool) {
+    let pixel = |n: i32| [(n % size.w * 5) as u8, (n / size.w) as u8, 9, 255];
+    let bytes: Vec<u8> = (0..size.w * size.h).flat_map(pixel).collect();
+    let is_put = video.frames.put(&bytes, size.w as usize * 4);
+    (Held::of(&Still::pixels(size, video.format, bytes)).unwrap(), is_put)
+}
+
+/// How often memory was made for the frames of the picture `id`, `rings` being what is known of it.
+fn count_rings(screen: &Screen, id: u32, rings: &mut Vec<u32>) -> usize {
+    let mut state = screen.pictures.0.state();
+    let p = state.get(id).unwrap();
+    if p.way == Way::Shared {
+        return p.generation as usize;
+    }
+    let ring = p.ring.as_ref().map(|ring| ring.serial);
+    rings.extend(ring.filter(|ring| !rings.contains(ring)));
+    rings.len()
+}
+
+/// The app puts it once, too early for memory of the new size, and then sleeps.
+#[test]
+fn a_frame_put_right_after_a_new_size_is_shown_in_that_size() {
+    for (way, manner) in ways() {
+        for steps in [1, 5] {
+            let mut screen = Screen::new(manner, ALL);
+            let mut video = Video::new(&mut screen, Size::new(16, 9), Format::Rgba);
+            assert!(video.finish(&mut screen, &mut Rng(5)));
+            let mut rings = Vec::new();
+            let before = count_rings(&screen, video.id, &mut rings);
+            let mut want = None;
+            for step in 1..=steps {
+                let size = Size::new(16 + 7 * step, 9 + 4 * step);
+                video.frames.resize(size);
+                if step == 1 {
+                    let made = count_rings(&screen, video.id, &mut rings) - before;
+                    assert_eq!(made, 1, "{way:?}: memory is made at once");
+                }
+                assert!(
+                    screen.until(|_| {
+                        let (held, is_put) = put_stripes(&mut video, size);
+                        want = Some(held);
+                        is_put
+                    }),
+                    "{way:?} {step}"
+                );
+            }
+            let want = want.unwrap();
+            assert!(screen.until(|s| s.shows(video.id, &want)), "{way:?} after {steps}");
+            assert_eq!(screen.far.broken(), [""; 0]);
+        }
+    }
+}
+
+/// Memory for frames is dear: it is made for the first size and the last, not for those between.
+#[test]
+fn a_window_dragged_by_its_edge_makes_no_memory_at_every_step() {
+    for (way, manner) in ways() {
+        let mut screen = Screen::new(manner, ALL);
+        let mut video = Video::new(&mut screen, Size::new(20, 9), Format::Bgrx);
+        assert!(video.finish(&mut screen, &mut Rng(5)));
+        let mut rings = Vec::new();
+        let before = count_rings(&screen, video.id, &mut rings);
+        let (mut last, mut pauses) = (Instant::now(), 0);
+        let mut size = Size::new(20, 9);
+        for _ in 0..25 {
+            size.w += 1;
+            // a busy machine may pause here for as long as a size has to rest
+            pauses += usize::from(last.elapsed() > Duration::from_millis(90));
+            last = Instant::now();
+            video.frames.resize(size);
+            put_stripes(&mut video, size);
+            screen.turn();
+            count_rings(&screen, video.id, &mut rings);
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        let want = put_stripes(&mut video, size);
+        if want.1 {
+            assert!(screen.until(|s| s.shows(video.id, &want.0)), "{way:?}");
+        }
+        let made = count_rings(&screen, video.id, &mut rings) - before;
+        assert!((1..=2 + 2 * pauses).contains(&made), "{way:?}: {made} times, {pauses} pauses");
     }
 }
 
