@@ -3,7 +3,9 @@ use std::time::Duration;
 use super::{TabDrag, TabStrip, TabsEvent};
 use crate::anim::Clock;
 use crate::core::theme::{Theme, ThemeRole};
-use crate::core::{App, Cx, Drag, DropEffect, Id, Styled, Ui, View, Widget, canvas::Canvas};
+use crate::core::{
+    App, Cx, Drag, DragData, DropEffect, Id, Styled, Ui, View, Widget, canvas::Canvas,
+};
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
 use crate::widgets::Container;
 use crate::{Point, Size};
@@ -286,4 +288,49 @@ fn a_tooltip_on_a_low_screen_keeps_the_frame_that_fits() {
     let screen = desk.ui.screen();
     let row: String = (0..20).map(|x| screen.get(x, 0).unwrap().ch()).collect();
     assert!(row.contains('╭') && row.contains('╮'), "{row}");
+}
+
+/// A strip that takes files onto its tabs, with a drag of one begun and the pointer on the
+/// second tab.
+fn carried_onto_a_tab() -> Desk {
+    let mut desk = Desk::new(&["one", "two"], 40, |_| {});
+    let strip = std::mem::replace(desk.ui.get_mut(desk.strip).unwrap(), TabStrip::new([""; 0]));
+    *desk.ui.get_mut(desk.strip).unwrap() = strip.takes_on_tabs(
+        |_: &Mine, _, tab| if tab == 1 { DropEffect::Copy } else { DropEffect::None },
+        |app: &mut Mine, _, tab, _| app.titles.push(format!("took {tab}")),
+    );
+    desk.frames();
+    let data =
+        DragData { payload: Box::new("a file"), label: "a file".to_owned(), count: 1, lift: None };
+    desk.ui.begin_drag(desk.strip, data, Point::new(30, 2));
+    desk.mouse(MouseKind::Motion, 0, 7, 0);
+    desk
+}
+
+#[test]
+fn a_drag_is_let_go_on_a_tab() {
+    let mut desk = carried_onto_a_tab();
+    desk.mouse(MouseKind::Release, 0, 7, 0);
+    assert_eq!(desk.app.titles.last().unwrap(), "took 1");
+}
+
+#[test]
+fn a_drag_resting_on_a_tab_shows_it() {
+    let mut desk = carried_onto_a_tab();
+    desk.ui.clock_mut().advance(Duration::from_millis(500));
+    desk.frames();
+    assert_eq!(desk.selected(), 0);
+    desk.ui.clock_mut().advance(Duration::from_millis(200));
+    desk.frames();
+    assert_eq!(desk.selected(), 1);
+    assert_eq!(desk.app.said, [TabsEvent::Selected(1)]);
+}
+
+#[test]
+fn a_drag_that_leaves_a_tab_before_long_shows_nothing() {
+    let mut desk = carried_onto_a_tab();
+    desk.mouse(MouseKind::Motion, 0, 7, 2);
+    desk.ui.clock_mut().advance(Duration::from_secs(2));
+    desk.frames();
+    assert_eq!(desk.selected(), 0);
 }

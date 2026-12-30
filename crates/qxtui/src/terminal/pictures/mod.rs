@@ -19,7 +19,7 @@ mod card;
 pub mod cells;
 mod deflate;
 mod frames;
-mod kitty;
+pub(in crate::terminal) mod kitty;
 mod link;
 pub mod memory;
 pub mod message;

@@ -177,6 +177,8 @@ pub enum Sign {
     Usb,
     /// A machine on the network.
     Server,
+    /// What was used lately.
+    Clock,
 }
 
 impl Sign {
@@ -244,6 +246,7 @@ impl Sign {
                 | Drive
                 | Usb
                 | Server
+                | Clock
         ) || masks.is_some_and(icons::fit)
     }
 
@@ -745,7 +748,11 @@ pub(crate) fn shapes(
         Part::Tab(ground) => {
             let raised = lift.title.saturating_add(lift.control);
             let strong = if state.current { lift.hover } else { 0 };
-            let own = base.lifted(raised.saturating_add(strong));
+            // one that stands on the accent is pointed out, as where a drag would go
+            let own = match ground == theme.accent {
+                true => ground,
+                false => base.lifted(raised.saturating_add(strong)),
+            };
             let shown = if state.current || state.hover { 255 } else { 0 };
             let mut body = lined(shaded(area, own, look.bevel), edge, look.line_width);
             (body.fill_alpha, body.radius, body.inset) = (shown, look.control_radius, [1, 1, 1, 0]);
