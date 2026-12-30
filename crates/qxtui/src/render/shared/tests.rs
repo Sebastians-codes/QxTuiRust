@@ -1,5 +1,5 @@
 use super::*;
-use crate::render::{CHARACTER, FreeText, Mask, Style, TextStyle};
+use crate::render::{CHARACTER, FreeText, Mask, Says, Style, TextStyle};
 use crate::{Color, Rect};
 
 struct Random(u64);
@@ -573,16 +573,24 @@ fn a_free_text_that_finds_no_room_in_the_store_is_read_in_its_cells() {
 fn a_masks_bytes_lie_in_the_store_once_and_one_without_room_stays_in_its_cells() {
     static ONE: [u8; 4] = [1, 2, 3, 4];
     static TWO: [u8; 2] = [5, 6];
-    static FIRST: Mask = Mask { bytes: &ONE, width: 2, height: 2, made_for: (8, 16), says: "" };
-    static SECOND: Mask = Mask { bytes: &TWO, width: 2, height: 1, made_for: (8, 16), says: "" };
+    static FIRST: Mask = Mask { bytes: &ONE, width: 2, height: 2 };
+    static SECOND: Mask = Mask { bytes: &TWO, width: 2, height: 1 };
     let mut screen = CellBuffer::new(10, 3);
     for (y, mask) in (0..).zip([&FIRST, &FIRST, &SECOND]) {
-        screen.shapes_mut().push(Shape::mask(Rect::new(0, y, 1, 1), mask, 0, 0));
+        let area = Rect::new(0, y, 1, 1);
+        let spare =
+            Shape { kind: Kind::Stroke, area, spare: true, rests: true, ..Shape::default() };
+        let mask = Shape::mask(area, Says::default(), mask, [0, 0], Size::new(8, 16));
+        screen.shapes_mut().extend([spare, mask]);
     }
     // for the first one alone, after the 8 bytes that stay empty
     let (mut texts, mut store, mut places) = (Texts::default(), vec![0; 16], Vec::new());
     texts.place_free(&mut screen, &FreeTexts::default(), &mut store, &mut places);
-    let plain: Vec<bool> = screen.shapes().iter().map(|shape| shape.mask.plain).collect();
+    let masks = screen.shapes().iter().skip(1).step_by(2);
+    let plain: Vec<bool> = masks.map(|shape| shape.mask.plain).collect();
     assert_eq!((plain, places), (vec![false, false, true], vec![1, 1]));
+    // and what stands by for that one is drawn
+    let rests: Vec<bool> = screen.shapes().iter().step_by(2).map(|shape| shape.rests).collect();
+    assert_eq!(rests, [true, true, false]);
     assert_eq!(store[8..], [4, 0, 0, 0, 1, 2, 3, 4]);
 }

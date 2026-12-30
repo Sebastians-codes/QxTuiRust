@@ -687,8 +687,8 @@ fn cycler(
         let by = if spare % 2 == 0 { 0.0 } else { -0.5 };
         canvas.text_by((x + 3 + (spare + 1) / 2, by), y, value, style);
     }
-    for ((leads, press), (at, arrow)) in ends.into_iter().zip([(x, " ‹ "), (x + width - 3, " › ")])
-    {
+    let arrows = [(x, " ‹ ", Sign::ChevronLeft), (x + width - 3, " › ", Sign::ChevronRight)];
+    for ((leads, press), (at, arrow, sign)) in ends.into_iter().zip(arrows) {
         let area = Rect::new(at, y, 3, 1);
         let over = leads && pointer.is_some_and(|(x, y)| area.contains(x, y));
         let back = if over { c.accent } else { c.track };
@@ -705,6 +705,11 @@ fn cycler(
             _ if leads => canvas.button_ink(false, fg),
             _ => c.dim,
         };
+        // elsewhere the character is enough of a sign
+        if canvas.has_icons() {
+            let mark = Part::Mark { sign, ink: fg, ground: back };
+            canvas.part(mark, area, PartState::default());
+        }
         // the cap at its outer edge stays
         let inner = Rect::new(if at == x { at + 1 } else { at }, y, 2, 1);
         fill(canvas, inner, fg, back);

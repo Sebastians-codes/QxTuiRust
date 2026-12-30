@@ -4,7 +4,7 @@
 
 use super::drawing::{Camera, Drawings};
 use super::free_text::{Anchor, FreeText, FreeTexts};
-use super::mask::Masked;
+use super::mask::{Masked, Says};
 use crate::{Color, Rect};
 
 /// Most records a screen can hold.
@@ -162,6 +162,10 @@ pub struct Shape {
     /// is there in place of characters, or behind such a one and has to stay apart from it. Like
     /// `every`, no part of the record.
     pub off: Option<Color>,
+    /// It is there in case the next mask of the list, with nothing but such shapes between, is
+    /// not sent, and `rests` while that is: then it is not drawn and stands for no cells.
+    pub spare: bool,
+    pub rests: bool,
 }
 
 impl Shape {
@@ -217,6 +221,8 @@ impl Default for Shape {
             every: false,
             blocks: None,
             off: None,
+            spare: false,
+            rests: false,
         }
     }
 }
@@ -225,6 +231,11 @@ impl Shape {
     /// The part of it inside `clip`, with the sides cut there marked; `None` when nothing is
     /// left. Insets and the gap stay with the sides they belong to.
     pub fn clipped(mut self, clip: Rect) -> Option<Self> {
+        // it may reach into the blank cells around its own, whoever they belong to
+        let own = self.mask.cells;
+        if matches!(self.mask.says, Says::Any(_)) && own.intersect(clip) == own {
+            return Some(self);
+        }
         let whole = self.area;
         let area = whole.intersect(clip);
         if area.is_empty() {
@@ -261,13 +272,13 @@ impl Shape {
             *end = i32::from(*end).saturating_sub(*gone).clamp(i16::MIN.into(), i16::MAX.into())
                 as i16;
         }
-        if let Some(mask) = self.mask.mask {
+        if self.mask.mask.is_some() {
             let back = |at: i16, cells: i32, cell: u16| {
                 let at = i32::from(at).saturating_sub(cells.saturating_mul(cell.into()));
                 at.clamp(i16::MIN.into(), i16::MAX.into()) as i16
             };
-            self.mask.x = back(self.mask.x, area.x - whole.x, mask.made_for.0);
-            self.mask.y = back(self.mask.y, area.y - whole.y, mask.made_for.1);
+            self.mask.x = back(self.mask.x, area.x - whole.x, self.mask.made_for.0);
+            self.mask.y = back(self.mask.y, area.y - whole.y, self.mask.made_for.1);
         }
         self.seen.x -= (area.x - whole.x) as f32;
         self.seen.y -= (area.y - whole.y) as f32;
@@ -335,7 +346,7 @@ impl Shape {
     /// A mask's record, but for its place in the store; of one that is not sent, a record of
     /// no kind.
     fn masked(&self) -> [u32; WORDS] {
-        let Masked { mask: Some(mask), x, y, plain: false, .. } = self.mask else {
+        let Masked { mask: Some(mask), x, y, made_for, plain: false, .. } = self.mask else {
             return [0; WORDS];
         };
         let [at, size] = place(self.area);
@@ -348,14 +359,17 @@ impl Shape {
             pair(mask.width, mask.height),
             0,
             ink,
-            pair(mask.made_for.0, mask.made_for.1),
+            pair(made_for.0, made_for.1),
             alpha,
             u32::from(self.key) << 16,
         ]
     }
 
-    /// The record as it lies in memory.
+    /// The record as it lies in memory; of one that rests, a record of no kind.
     pub fn words(&self) -> [u32; WORDS] {
+        if self.rests {
+            return [0; WORDS];
+        }
         let four = |a: u8, b: u8, c: u8, d: u8| u32::from_le_bytes([a, b, c, d]);
         let kind = match self.kind {
             Kind::Box => 1,

@@ -39,7 +39,7 @@ pub use caret::{Caret, CaretShape};
 pub use cell::{Cell, Style};
 pub use free_text::{Anchor, FreeText};
 pub use lines::{CHARACTER, GROUND};
-pub use mask::{Mask, Masked};
+pub use mask::{Mask, Masked, Says};
 pub use pacer::FramePacer;
 pub use renderer::{RenderResult, Renderer, write_lines};
 pub use ring_history::RingHistory;

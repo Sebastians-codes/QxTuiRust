@@ -1754,7 +1754,8 @@ impl<A: App> Ui<A> {
                 None => Color::DEFAULT,
             };
             let (terminal, glides) = (ui.shapes.terminal, ui.shapes.glides);
-            let under = Under { terminal, theme: theme_ground, popup, glides };
+            let masks = ui.store.masks;
+            let under = Under { terminal, theme: theme_ground, popup, glides, masks };
             let mut said = std::mem::take(&mut ui.shapes.said);
             said.clear();
             let (old, new, named, scratch) = ui.shapes.lend(&mut ui.store.slots[i].shapes);

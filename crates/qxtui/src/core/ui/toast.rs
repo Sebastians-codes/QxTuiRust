@@ -40,6 +40,15 @@ impl ToastKind {
             Self::Error => '✗',
         }
     }
+
+    fn sign(self) -> Sign {
+        match self {
+            Self::Info => Sign::Info,
+            Self::Success => Sign::Tick,
+            Self::Warning => Sign::Warning,
+            Self::Error => Sign::Cross,
+        }
+    }
 }
 
 /// Where a toast sits in the part of the screen toasts keep to, see [`Ui::set_toast_area`].
@@ -301,9 +310,8 @@ impl<A: App> Widget<A> for ToastBox {
         let mut utf8 = [0; 4];
         let icon = self.toast.kind.icon().encode_utf8(&mut utf8);
         // a font may have a mark that is wider than its cell
-        if let Some(sign) = Sign::of(icon) {
-            canvas.part(Part::Mark { sign, ink: edge, ground: panel }, around, spot);
-        }
+        let sign = self.toast.kind.sign();
+        canvas.part(Part::Mark { sign, ink: edge, ground: panel }, around, spot);
         canvas.text(b.x + 2, b.y + 1, icon, TextStyle { fg: edge, bg: panel, bold: true });
         let look = TextStyle { fg: text, bg: panel, bold: false };
         let room = (b.h - 2).max(0) as usize;

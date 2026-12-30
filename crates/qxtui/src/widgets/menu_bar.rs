@@ -41,6 +41,9 @@ impl<A: App> Menu<A> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BarButton {
     pub icon: String,
+    /// Drawn in place of the icon where the terminal can. The ones whose character has no other
+    /// meaning, as `◧`, are found without it.
+    pub sign: Option<Sign>,
     /// Shown instead while [`BarButton::on`] is `Some(false)`.
     pub icon_off: Option<String>,
     pub tooltip: Option<String>,
@@ -52,7 +55,14 @@ pub struct BarButton {
 
 impl BarButton {
     pub fn new(icon: impl Into<String>) -> Self {
-        Self { icon: icon.into(), icon_off: None, tooltip: None, on: None, enabled: true }
+        Self {
+            icon: icon.into(),
+            sign: None,
+            icon_off: None,
+            tooltip: None,
+            on: None,
+            enabled: true,
+        }
     }
 }
 
@@ -355,7 +365,7 @@ impl<A: App> MenuBar<A> {
             let at = Rect::new(x, 0, BUTTON, 1);
             let state = PartState { hover: hot, disabled: !button.enabled, ..PartState::default() };
             canvas.part(Part::Button { ground: bg, main: false }, at, state);
-            if let Some(sign) = Sign::of(icon) {
+            if let Some(sign) = button.sign.or_else(|| Sign::of(icon)) {
                 let part = Part::Mark { sign, ink: fg, ground: bg };
                 canvas.part(part, at, state);
             }
