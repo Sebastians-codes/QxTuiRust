@@ -24,21 +24,26 @@ fn the_pixel_that_is_held_comes_to_the_middle_of_the_pointers_cell() {
         }
         assert_eq!(rgba.len() as i32, wide * area.h * cell.h * 4);
         // no cell more than it needs
-        assert!(laid.seen.iter().all(|&seen| seen), "held at {hold:?}");
+        let none = laid.shows.contains(&Shows::Nothing);
+        assert!(!none, "held at {hold:?}");
     }
 }
 
 #[test]
-fn a_cell_that_shows_next_to_nothing_of_it_is_the_pages() {
+fn a_cell_with_a_shadow_or_a_corner_shows_little_of_it() {
     let cell = Size::new(10, 20);
+    // a sixteenth of a cell is twelve pixels and a half
     let alpha = |x, y| match (x, y) {
-        (0..10, _) => FAINT - 1,
-        (25, 30) => FAINT,
+        (0..10, 0..20) => FAINT - 1,
+        (10..20, 0..20) => SOLID - 1,
+        (25, 10) => FAINT,
+        (0..4, 20..23) | (10, 25..38) => SOLID,
         _ => 0,
     };
     let (laid, _) = lay_out(&look(Size::new(30, 40), Point::new(5, 10), alpha), cell).unwrap();
     assert_eq!(laid.area, Rect::new(0, 0, 3, 2));
-    assert_eq!(laid.seen, [false, false, false, false, false, true]);
+    let (nothing, little, enough) = (Shows::Nothing, Shows::Little, Shows::Enough);
+    assert_eq!(laid.shows, [nothing, little, little, little, enough, nothing]);
 }
 
 #[test]

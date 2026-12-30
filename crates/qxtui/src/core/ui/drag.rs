@@ -12,7 +12,7 @@ use crate::{Color, Point, Size};
 use std::fmt::Write as _;
 
 mod pictures;
-pub(super) use pictures::OnCells;
+pub(super) use pictures::{OnCells, Shows};
 
 /// What a drop would do, as the target decides it, usually from the modifiers held.
 /// [`DropEffect::None`]: not here.

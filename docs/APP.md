@@ -290,8 +290,9 @@ All ported from `App.cs` as it is, rule for rule, since parity is whole screens:
   drop can get: the first from the start, and then whichever fits what is under the pointer. It
   is the same one everywhere: the window system shows it where it has the drag, over the app's own
   window and others alike, and QxTui lays it on the cells around the pointer where the drag is its
-  own and the terminal shows pictures as they are. Cells that nothing of it shows in stay the
-  page's; one that something does show in loses its text or picture until the drag has moved on.
+  own and the terminal shows pictures as they are. A cell holds the page's text or picture or a
+  part of this one: where only a soft shadow or the tip of a corner would fall on one it stays the
+  page's, elsewhere it comes back when the drag has moved on.
   Each is held at `hold`, except by a terminal that can't be told that, which has the pointer at
   its upper left corner. A look that takes a moment to make may follow: begin the drag with
   `coming` set, so that no quick drop is lost, and hand it over with `ui.set_drag_look`, also an

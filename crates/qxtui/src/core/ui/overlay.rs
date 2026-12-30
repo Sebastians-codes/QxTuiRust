@@ -1,7 +1,7 @@
 //! Overlays: widgets open over the screen, each painted into cells of its own and laid over
 //! what is below. Closing one needs no repaint of it.
 
-use super::drag::OnCells;
+use super::drag::{OnCells, Shows};
 use super::shapes::{Carried, Gathered, Surface};
 use super::*;
 use crate::anim::Easing;
@@ -1213,7 +1213,8 @@ impl<A: App> Ui<A> {
     }
 
     /// Lays the app's picture around the pointer. What shows through it is what the screen has
-    /// there, and cells it leaves clear keep all they say.
+    /// there. Cells it leaves clear keep all they say, and those with a text or a picture do
+    /// where there is little of it.
     fn lay_drag_picture(
         &self,
         layer: &mut DragLayer,
@@ -1224,7 +1225,7 @@ impl<A: App> Ui<A> {
         shapes: Option<&mut Gathered>,
     ) {
         let DragLayer { buf, pictures, on_cells, .. } = layer;
-        let Some((id, area, seen)) = on_cells.at(at) else { return };
+        let Some((id, area, shows)) = on_cells.at(at) else { return };
         let Some(brush) = self.gallery.lent(pictures) else { return };
         brush.painted.push(id);
         if let Some(gathered) = shapes {
@@ -1234,7 +1235,14 @@ impl<A: App> Ui<A> {
         for y in shown.y..shown.bottom() {
             let mut x = shown.x;
             while x < shown.right() {
-                let ground = |x| back.get(x, y).filter(|_| seen(x, y)).map(|cell| cell.bg);
+                let ground = |x| {
+                    let gives_way = |cell: &Cell| match shows(x, y) {
+                        Shows::Nothing => false,
+                        Shows::Little => cell.is_blank(),
+                        Shows::Enough => true,
+                    };
+                    back.get(x, y).filter(gives_way).map(|cell| cell.bg)
+                };
                 let Some(color) = ground(x) else {
                     x += 1;
                     continue;

@@ -43,8 +43,8 @@ struct Wall {
     bare: bool,
     /// Keeps one cell clear on every side.
     framed: bool,
-    /// Says a letter in every cell, on a ground of its own in the lower rows, and takes drops in
-    /// the right half.
+    /// Says a letter in every cell but the last row's right half, on a ground of its own in the
+    /// lower rows, and takes drops in the right half.
     letters: bool,
     /// What it was sent, which it paints rather than the app's.
     own: Option<Picture>,
@@ -69,7 +69,8 @@ impl Widget<Mine> for Wall {
         }
         for y in (0..size.h).filter(|_| self.letters) {
             let bg = if y < 3 { Color::DEFAULT } else { BG };
-            canvas.text(0, y, "abcdefghijkl", TextStyle { bg, ..TextStyle::default() });
+            let letters = if y < 5 { "abcdefghijkl" } else { "abcdef" };
+            canvas.text(0, y, letters, TextStyle { bg, ..TextStyle::default() });
         }
     }
 
@@ -460,6 +461,25 @@ fn what_is_dragged_is_the_apps_picture_where_the_terminal_shows_one() {
 }
 
 #[test]
+fn the_shadow_of_what_is_dragged_falls_beside_the_letters() {
+    let kitty = Manner { kitty: true, ..PLAIN };
+    let mut b = Bench::new(kitty, Wall { letters: true, ..Wall::default() });
+    let wall = b.wall;
+    b.handle.input(b"\x1b[6;20;10t");
+    b.turn();
+    // three cells wide and two high, the middle one of the upper row solid
+    let alpha = |x, y| if (10..20).contains(&x) && y < 20 { 255 } else { 90 };
+    let pixels = (0..40).flat_map(|y| (0..30).map(move |x| (x, y)));
+    let rgba = pixels.flat_map(|(x, y)| [200, 100, 0, alpha(x, y)]).collect();
+    let (size, hold) = (Size::new(30, 40), Point::new(15, 10));
+    let picture = DragPicture { answer: None, makes_way: false, size, hold, rgba };
+    let look = DragLook { pictures: vec![picture], ..DragLook::default() };
+    assert!(b.ui.begin_drag(wall, DragData { look, ..DragData::default() }, Point::new(6, 4)));
+    b.until(|b| row(b, 4) == "abcdef#hijkl");
+    assert_eq!(row(&b, 5), "abcdef##    ");
+}
+
+#[test]
 fn what_is_dragged_is_painted_in_cells_where_the_terminal_shows_no_pictures() {
     let mut b = Bench::new(PLAIN, Wall { letters: true, ..Wall::default() });
     let wall = b.wall;
@@ -478,12 +498,14 @@ fn nothing_shows_of_what_is_dragged_until_its_look_has_come() {
         let wall = b.wall;
         b.handle.input(b"\x1b[6;20;10t");
         b.turn();
+        let page = |b: &Bench| (0..SCREEN.h).map(|y| row(b, y)).collect::<Vec<_>>();
+        let before = page(&b);
         let look = DragLook { coming: true, ..DragLook::default() };
         let data = DragData { label: "file".into(), look, ..DragData::default() };
         assert!(b.ui.begin_drag(wall, data, Point::new(2, 1)));
         for _ in 0..3 {
             b.turn();
-            assert!((0..SCREEN.h).all(|y| row(&b, y) == "abcdefghijkl"));
+            assert_eq!(page(&b), before);
         }
         assert!(b.ui.set_drag_look(both_looks()));
         let below = if shown.contains('#') { "abcdefghijkl" } else { "abcellshijkl" };

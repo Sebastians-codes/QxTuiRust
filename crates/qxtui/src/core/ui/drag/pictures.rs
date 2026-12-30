@@ -10,6 +10,13 @@ use crate::{Point, Rect, Size};
 /// A pixel with less alpha changes nothing one sees: a cell with no other is the page's.
 const FAINT: u8 = 10;
 
+/// A pixel with less lets most of what is under it through, as a soft shadow does.
+const SOLID: u8 = 128;
+
+/// The part of a cell, one in so many, that has to be solid for the picture to take the cell from
+/// a text or a picture: a corner that only just reaches into it would leave a hole beside it.
+const CORNER: usize = 16;
+
 /// The most cells a picture has either way, and the farthest it begins from the pointer.
 const MOST: i64 = 250;
 
@@ -35,8 +42,17 @@ struct Made {
 struct Laid {
     /// The cells it lies on, counted from the pointer's.
     area: Rect,
-    /// Which of them show something of it, row by row.
-    seen: Vec<bool>,
+    /// How much of it shows in each of them, row by row.
+    shows: Vec<Shows>,
+}
+
+/// How much of a picture shows in a cell, which can't hold it beside what the page has there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::core::ui) enum Shows {
+    Nothing,
+    /// Its shadow, or the tip of a corner: too little to take a text or a picture away for.
+    Little,
+    Enough,
 }
 
 impl OnCells {
@@ -46,16 +62,17 @@ impl OnCells {
         self.cell.is_some()
     }
 
-    /// The picture with the pointer at `at`: which one, the cells it lies on, and whether it
-    /// shows in one of them.
-    pub fn at(&self, at: Point) -> Option<(u32, Rect, impl Fn(i32, i32) -> bool)> {
+    /// The picture with the pointer at `at`: which one, the cells it lies on, and how much of it
+    /// shows in one.
+    pub fn at(&self, at: Point) -> Option<(u32, Rect, impl Fn(i32, i32) -> Shows)> {
         let Made { picture, laid, .. } = &self.made[self.shown?];
         let (x, y) = (at.x.saturating_add(laid.area.x), at.y.saturating_add(laid.area.y));
         let area = Rect { x, y, ..laid.area };
-        let seen = move |x: i32, y: i32| {
-            area.contains(x, y) && laid.seen[((y - area.y) * area.w + x - area.x) as usize]
+        let shows = move |x: i32, y: i32| match area.contains(x, y) {
+            true => laid.shows[((y - area.y) * area.w + x - area.x) as usize],
+            false => Shows::Nothing,
         };
-        Some((picture.id().0, area, seen))
+        Some((picture.id().0, area, shows))
     }
 }
 
@@ -131,16 +148,24 @@ fn lay_out(look: &DragPicture, cell: Size) -> Option<(Laid, Vec<u8>)> {
     }
     let stride = across * cell_w * 4;
     let mut rgba = vec![0; stride * down * cell_h];
-    let mut seen = vec![false; across * down];
+    // whether each cell has anything of it, and how many solid pixels
+    let mut seen = vec![(false, 0); across * down];
     for (y, from) in look.rgba.chunks_exact(line).enumerate().map(|(y, from)| (y + top, from)) {
         let start = y * stride + left * 4;
         rgba[start..start + line].copy_from_slice(from);
         let seen = &mut seen[y / cell_h * across..][..across];
         for (x, pixel) in from.as_chunks::<4>().0.iter().enumerate() {
-            seen[(x + left) / cell_w] |= pixel[3] >= FAINT;
+            let (any, solid) = &mut seen[(x + left) / cell_w];
+            *any |= pixel[3] >= FAINT;
+            *solid += usize::from(pixel[3] >= SOLID);
         }
     }
-    Some((Laid { area: Rect::new(x, y, columns, rows), seen }, rgba))
+    let shows = seen.into_iter().map(|(any, solid)| match any {
+        true if solid * CORNER >= cell_w * cell_h => Shows::Enough,
+        true => Shows::Little,
+        false => Shows::Nothing,
+    });
+    Some((Laid { area: Rect::new(x, y, columns, rows), shows: shows.collect() }, rgba))
 }
 
 #[cfg(test)]
