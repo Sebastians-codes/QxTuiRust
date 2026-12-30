@@ -26,6 +26,7 @@ use crate::{Color, Point, Rect, Size};
 mod beat;
 mod clipboard;
 mod drag;
+mod drops;
 mod held;
 mod hosted;
 mod input;
@@ -45,6 +46,7 @@ mod windows;
 mod work;
 
 pub use drag::{Drag, DragData, DropEffect, Lift};
+pub use drops::Offer;
 pub use hosted::{AppHost, Ended, HostSender, TimerId, ViewId};
 pub(crate) use menu::BarAsk;
 pub use menu::{ContextMenu, MenuItem, MenuPicked};
@@ -372,6 +374,7 @@ pub struct Ui<A: App> {
     /// Whether a paste nobody else takes goes to the focused widget.
     paste_into_inputs: bool,
     shift_mouse: bool,
+    drops: drops::Drops,
     /// Who gives the keyboard up once what was said has been heard, if it still has it.
     let_go: Option<WidgetId>,
     drag_serial: u32,
@@ -546,6 +549,7 @@ impl<A: App> Ui<A> {
             modes: Vec::new(),
             paste_into_inputs: false,
             shift_mouse: false,
+            drops: Default::default(),
             let_go: None,
             drag_serial: 0,
             drag_scroll: drag::AutoScroll::default(),
