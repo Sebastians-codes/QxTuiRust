@@ -24,7 +24,7 @@ struct Desk {
 
 impl Desk {
     fn new(cell: Option<(u16, u16)>) -> Self {
-        let mut ui = Ui::new(60, 14);
+        let mut ui = Ui::new(60, 24);
         (ui.shapes.assumed, ui.shapes.assumed_masks) = (true, cell);
         ui.set_clock(Clock::Virtual(Duration::ZERO));
         Self { ui, out: Vec::new() }
@@ -59,6 +59,7 @@ impl Desk {
 
 /// Signs beside a text of the test's choice.
 struct Signs {
+    ground: Color,
     signs: Vec<(Sign, Rect, &'static str)>,
 }
 
@@ -70,19 +71,23 @@ impl Widget<Quiet> for Signs {
     type Event = ();
 
     fn paint(&mut self, _cx: &View<'_, Quiet>, canvas: &mut Canvas<'_>) {
-        canvas.fill(Color::DEFAULT);
+        canvas.fill(self.ground);
         for &(sign, at, text) in &self.signs {
-            let part = Part::Mark { sign, ink: INK, ground: Color::DEFAULT };
+            let part = Part::Mark { sign, ink: INK, ground: self.ground };
             canvas.part(part, at, PartState::default());
-            let style = TextStyle { fg: INK, ..TextStyle::default() };
+            let style = TextStyle { fg: INK, bg: self.ground, bold: false };
             canvas.text(at.x, at.y, text, style);
         }
     }
 }
 
 fn signs(cell: Option<(u16, u16)>, signs: &[(Sign, Rect, &'static str)]) -> Desk {
+    signs_on(Color::DEFAULT, cell, signs)
+}
+
+fn signs_on(ground: Color, cell: Option<(u16, u16)>, signs: &[(Sign, Rect, &'static str)]) -> Desk {
     let mut desk = Desk::new(cell);
-    desk.ui.root(Signs { signs: signs.to_vec() });
+    desk.ui.root(Signs { ground, signs: signs.to_vec() });
     desk.turn();
     desk
 }
@@ -121,12 +126,14 @@ fn a_sign_whose_cells_say_something_else_is_drawn_as_without_masks() {
 
 #[test]
 fn a_sign_that_is_a_mask_alone_lays_nothing_elsewhere() {
-    let folder = [(Sign::Folder, Rect::new(4, 1, 1, 1), "▤")];
-    let bare = signs(None, &[]).shown();
+    let folder = (Sign::Folder, Rect::new(4, 1, 1, 1), "▤");
+    // beside a sign that is drawn, on a colour which the cells of one get laid under them
+    let (plus, ground) = ((Sign::Plus, Rect::new(4, 3, 1, 1), "+"), Color::rgb(30, 30, 60));
+    let today = signs_on(ground, None, &[plus]).shown();
     for cell in [None, Some((11, 23))] {
-        assert_eq!(signs(cell, &folder).shown(), bare, "{cell:?}");
+        assert_eq!(signs_on(ground, cell, &[folder, plus]).shown(), today, "{cell:?}");
     }
-    assert_eq!(signs(Some((12, 24)), &folder).masks(), [(3, 1, 3, 16, INK)]);
+    assert_eq!(signs(Some((12, 24)), &[folder]).masks(), [(3, 1, 3, 16, INK)]);
 }
 
 #[test]

@@ -91,6 +91,9 @@ without it, so parity stands unchanged.
 - Free text: `Canvas::free_text` writes a line at a point between cells, for a chart's axis, a
   diagram's box or a name beside a dot. The nearest cells have it on every terminal; one with `TEXT`
   draws it at its point (docs/GRAPHICS.md 5.3).
+- Icons: where the terminal paints masks and its cells are at least 12x24 pixels, the widgets' signs are
+  drawn from an icon set of the library's own (docs/GRAPHICS.md 5.5). The cells are the same with and
+  without. `Part::Mark` lays one in an app's own widget, `BarButton::sign` in a menu bar.
 
 ## Left out for now
 

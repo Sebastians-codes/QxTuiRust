@@ -186,7 +186,9 @@ What each widget and drawn element names. "Now" is what this step draws; "rest" 
 | label, other braille, pictures, plain text | none: text only | - | | |
 
 A menu bar's icons are characters the app gives. `‹ › ▴ ▾ × + ⌕ ◧ ◨ ⬓ ✓ ✗ ↑ ↓ ← → ↵` can be drawn
-from strokes and boxes; every other one (`▣ ◫ ⚙ ♪` and whatever else) stays its character.
+from strokes and boxes; every other one (`▣ ◫ ⚙ ♪` and whatever else) stays its character. Where the
+terminal paints masks, `⚙ ⚠ ℹ ⊗ ⎇ ✎ ▶` are drawn too, and any character for which the app names the
+sign in `BarButton::sign` (5.5).
 
 **What is in a box stands in its middle**, to the pixel, where the window draws it. A font puts `↵` or
 `↑` where it likes in its cell, and with an odd number of cells left over no cell is the middle one. So:
@@ -528,6 +530,38 @@ number of the app's own names the thing too, not its place.
 `ShapeLook::glide` is how long both take (0: none); the library's marks have it as their `fade`, and
 an app gives it to its own. An app without animation (`OverlaySettings::animate`) sends neither
 areas nor flags. The demo's page of own widgets has both in its list of choices.
+
+### 5.5 Icons
+
+QxTui has a set of 46 icons of its own (`core/canvas/icons.rs`): the signs above, the steps of the
+spinner's ring, and settings, folder, file, save, warning, info, error, git branch, terminal, bell,
+edit, delete and play, which strokes can't draw. Each is a mask, one byte of coverage for a pixel, drawn
+by hand for each of five sizes. It is sent as the protocol's mask record; neither the protocol nor a
+terminal knows that it is an icon, and an app's own widget lays a mask of its own in the same way
+(`canvas.shape`, for the size `View::mask_cell` gives).
+
+| cells of at least | 12x24 | 14x28 | 16x32 | 16x36 | 20x40 |
+|---|---|---|---|---|---|
+| height of the drawings | 16 | 20 | 22 | 24 | 28 |
+
+The largest that is no wider and no higher than the cell is taken, in device pixels. For smaller cells
+(10x22, 11x23), and where the terminal has not both features (cell size and masks), nothing changes: the
+same strokes, cells and records as without icons. Icons are never stretched. When the cell gets another
+size every widget paints again, with the masks for that.
+
+- **Place:** in the middle of the area the widget names; an odd pixel left over goes to the right and
+  below. The ink of most icons reaches a pixel or two into the cells beside it.
+- **The strokes stand by.** With each mask the list has the strokes that were drawn until now, marked
+  `spare`. They rest while the mask is sent, and are drawn in its place when it can't be: when its cells
+  say something else (something was written over them), when the cells it reaches into aren't blank or
+  lie off the screen, when a shape laid later covers it, or when the store of shared bytes is full. An
+  icon with no strokes then shows its character.
+- **By character or by name.** `Sign::of` takes a character only where it means one thing. `▤ ▯ ▣ ◔ ⌫`
+  and `>` say other things as well: for those the widget names the sign. `○` and `●` are a radio
+  button's as well as a switch's, so a switch gets its icon only from a widget that names it, and one
+  recognised in an app's own cells (4.1) keeps its strokes.
+- **Colour:** one ink, the sign's. A tick box, radio button or switch that is on has the accent. A
+  switch drawn as an icon goes from one end to the other at once; the strokes glide.
 
 ## 6. The protocol addition, and falling back
 
