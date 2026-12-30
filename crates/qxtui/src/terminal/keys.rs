@@ -92,6 +92,17 @@ impl KeyEvent {
         Self { ch, ..Self::of(Key::Char) }
     }
 
+    /// Ctrl with `letter`, however the terminal reports it: as the control character, or as
+    /// the letter with Ctrl held.
+    pub fn is_ctrl(self, letter: char) -> bool {
+        if self.key != Key::Char || !letter.is_ascii_alphabetic() {
+            return false;
+        }
+        let control = char::from(letter.to_ascii_lowercase() as u8 & 0x1F);
+        let same = |c: char| c.eq_ignore_ascii_case(&letter);
+        self.ch == control || self.ctrl && (same(self.ch) || same(self.base))
+    }
+
     pub fn is_release(self) -> bool {
         self.kind == KeyKind::Release
     }
