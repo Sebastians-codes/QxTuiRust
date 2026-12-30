@@ -18,6 +18,10 @@ pub enum SplitEvent {
 /// Two panes side by side, or one above the other, filled by [`Split::panes`]. The first takes
 /// [`Split::ratio`] of the space, never less than `min_first` and never leaving the second less
 /// than `min_second`. A double click on the line puts it back where it started.
+///
+/// With [`Split::hold_second`] it is the second pane that keeps its cells as the space changes,
+/// as a panel at the side does, and the first takes the whole space where the second is
+/// collapsed or both no longer have their fewest.
 #[derive(Debug)]
 pub struct Split {
     /// Fewest cells the first pane keeps.
@@ -36,6 +40,14 @@ pub struct Split {
     moved: bool,
     /// Where the paint under way puts the line.
     line: Rect,
+    held: Option<Held>,
+}
+
+/// The second pane's size in cells: the user's, or else half the space and no more than `usual`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Held {
+    usual: i32,
+    chosen: Option<i32>,
 }
 
 impl Split {
@@ -61,6 +73,7 @@ impl Split {
             pressed: Point::new(0, 0),
             moved: false,
             line: Rect::default(),
+            held: None,
         };
         split.styled(|s| {
             s.direction = if stacked { Direction::Column } else { Direction::Row };
@@ -106,24 +119,91 @@ impl Split {
         sizing.apply(ui, split.into());
     }
 
+    /// Has the second pane keep `chosen` cells from now on; `None` is half the space, no more
+    /// than `usual`, which a double click on the line goes back to.
+    pub fn hold_second<A: App>(ui: &mut Ui<A>, split: Id<Split>, usual: i32, chosen: Option<i32>) {
+        let held = Some(Held { usual, chosen });
+        if ui.get(split).is_none_or(|widget| widget.held == held) {
+            return;
+        }
+        let Some(widget) = ui.get_mut(split) else { return };
+        widget.held = held;
+        let sizing = widget.sizing();
+        sizing.apply(ui, split.into());
+    }
+
+    /// The cells the second pane was given by [`Split::hold_second`] or the user's line.
+    pub fn held(&self) -> Option<i32> {
+        self.held?.chosen
+    }
+
+    /// Turns the panes side by side into one above the other, or back.
+    pub fn set_stacked<A: App>(ui: &mut Ui<A>, split: Id<Split>, stacked: bool) {
+        if ui.get(split).is_none_or(|widget| widget.stacked == stacked) {
+            return;
+        }
+        let me: WidgetId = split.into();
+        let first = ui.children(me).next();
+        if let Some(first) = first {
+            ui.vacate(me, ui.get(split).map_or_else(Rect::default, |widget| widget.line));
+            if let Some(style) = ui.style_mut(first) {
+                (style.width, style.height) = (None, None);
+            }
+        }
+        if let Some(style) = ui.style_mut(split) {
+            style.direction = if stacked { Direction::Column } else { Direction::Row };
+        }
+        let Some(widget) = ui.get_mut(split) else { return };
+        widget.stacked = stacked;
+        let sizing = widget.sizing();
+        sizing.apply(ui, me);
+    }
+
     fn sizing(&self) -> Sizing {
         Sizing {
             stacked: self.stacked,
             ratio: self.ratio,
             min_first: self.min_first,
             min_second: self.min_second,
+            held: self.held,
         }
     }
 
     /// The user's move of the line.
     fn move_to<A: App>(&mut self, cx: &mut Cx<'_, A, SplitEvent>, ratio: f32) {
-        if self.ratio == ratio {
+        if let Some(held) = self.held {
+            let total = self.extent(cx.ui.rect());
+            if total < self.min_first.saturating_add(self.min_second) {
+                return;
+            }
+            let second = total - (ratio * total as f32).round_ties_even() as i32;
+            let second = second.clamp(self.min_second, total - self.min_first);
+            if held.chosen == Some(second) {
+                return;
+            }
+            self.held = Some(Held { chosen: Some(second), ..held });
+        } else if self.ratio == ratio {
             return;
         }
         self.ratio = ratio;
         let me = cx.ui.me();
         self.sizing().apply(&mut cx.ui, me);
         cx.ui.emit(SplitEvent::Moved(ratio));
+    }
+
+    /// Puts the line back where it started.
+    fn go_home<A: App>(&mut self, cx: &mut Cx<'_, A, SplitEvent>) {
+        let Some(held) = self.held else {
+            self.move_to(cx, self.home);
+            return;
+        };
+        if held.chosen.is_none() {
+            return;
+        }
+        self.held = Some(Held { chosen: None, ..held });
+        let me = cx.ui.me();
+        self.sizing().apply(&mut cx.ui, me);
+        cx.ui.emit(SplitEvent::Moved(self.ratio));
     }
 
     /// The cells between the two panes' room.
@@ -139,6 +219,7 @@ struct Sizing {
     ratio: f32,
     min_first: i32,
     min_second: i32,
+    held: Option<Held>,
 }
 
 impl Sizing {
@@ -158,13 +239,29 @@ impl Sizing {
     /// Hands the first pane its size, and asks for a layout when that changed.
     fn apply<A: App>(self, ui: &mut Ui<A>, me: WidgetId) {
         let total = self.extent(ui.rect(me));
-        let Some(first) = ui.children(me).next() else { return };
+        let mut panes = ui.children(me);
+        let Some(first) = panes.next() else { return };
+        let second = panes.next();
+        drop(panes);
         if total <= 0 {
             return;
         }
         let high = total.saturating_sub(self.min_second).max(0);
         let low = self.min_first.min(high);
-        let size = ((self.ratio * total as f32).round_ties_even() as i32).clamp(low, high.max(low));
+        let size = match self.held {
+            None => {
+                ((self.ratio * total as f32).round_ties_even() as i32).clamp(low, high.max(low))
+            }
+            // the line's cell too, when the first has it all
+            Some(_) if second.is_none_or(|id| ui.style(id).is_some_and(|s| s.collapsed)) => {
+                total + 1
+            }
+            Some(_) if total < self.min_first.saturating_add(self.min_second) => total + 1,
+            Some(held) => {
+                let cells = held.chosen.unwrap_or((total / 2).min(held.usual));
+                total - cells.clamp(self.min_second, total - self.min_first)
+            }
+        };
         let of = |style: &Style| if self.stacked { style.height } else { style.width };
         if ui.style(first).map(of) == Some(Some(size)) {
             return;
@@ -228,6 +325,10 @@ impl<A: App> Widget<A> for Split {
         };
         let style = TextStyle { fg, ..TextStyle::default() };
         let at = self.line;
+        // folded away: the first pane has the line's cell too
+        if at.x >= rect.right() || at.y >= rect.bottom() {
+            return;
+        }
         let line = Rect::new(at.x - rect.x, at.y - rect.y, at.w, at.h);
         let (hover, pressed, focus) = (cx.hovered(), self.dragging, cx.focused());
         let state = PartState { hover, pressed, focus, ..PartState::default() };
@@ -282,7 +383,7 @@ impl<A: App> Widget<A> for Split {
                 } else {
                     let me = cx.ui.me();
                     if cx.ui.pair_click(me, 0) {
-                        self.move_to(cx, self.home);
+                        self.go_home(cx);
                     }
                 }
                 true
@@ -297,7 +398,7 @@ impl<A: App> Widget<A> for Split {
     }
 
     fn double_click(&mut self, cx: &mut Cx<'_, A, SplitEvent>, _at: Point) {
-        self.move_to(cx, self.home);
+        self.go_home(cx);
     }
 
     fn key(&mut self, cx: &mut Cx<'_, A, SplitEvent>, key: &KeyEvent) -> bool {
@@ -309,7 +410,10 @@ impl<A: App> Widget<A> for Split {
         let ratio = match (key.key, self.stacked) {
             (Key::Left, false) | (Key::Up, true) => (self.ratio - step).clamp(0.0, 1.0),
             (Key::Right, false) | (Key::Down, true) => (self.ratio + step).clamp(0.0, 1.0),
-            (Key::Home, _) => self.home,
+            (Key::Home, _) => {
+                self.go_home(cx);
+                return true;
+            }
             _ => return false,
         };
         self.move_to(cx, ratio);
