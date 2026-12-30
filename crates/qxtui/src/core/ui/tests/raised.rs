@@ -307,3 +307,38 @@ fn a_dragged_row_shows_one_line_at_its_left_and_not_its_folders_guide_too() {
     }
     assert!(cells[0] == cells[1], "the cells say the same without free texts");
 }
+
+/// A card on a ground the widget lays itself.
+struct Card;
+
+impl crate::core::Styled for Card {}
+
+impl Widget<Told> for Card {
+    type Event = TreeEvent<&'static str>;
+
+    fn paint(&mut self, _: &View<'_, Told>, c: &mut Canvas<'_>) {
+        let (fill, fill_alpha, area) = (Color::rgb(0, 0, 0), 255, c.bounds());
+        c.shape(Shape { kind: Kind::Ground, area, fill, fill_alpha, ..Shape::default() });
+        let (area, radius) = (Rect::new(4, 2, 10, 3), 24);
+        let cast = Shape { kind: Kind::Shadow, area, radius, blur: 8, ..Shape::default() };
+        c.shape(Shape { fill: Color::rgb(255, 0, 0), fill_alpha, strength: 200, ..cast });
+        let fill = Color::rgb(0, 0, 255);
+        c.shape(Shape { kind: Kind::Box, area, fill, fill_alpha, radius, ..Shape::default() });
+    }
+}
+
+#[test]
+fn a_widget_painted_again_lays_the_same_shapes() {
+    let mut ui: Ui<Told> = Ui::new(20, 8);
+    ui.set_ground(None);
+    ui.shapes.assumed = true;
+    ui.set_clock(Clock::Virtual(Duration::ZERO));
+    ui.root(Card);
+    ui.frame(&mut Told, &mut Vec::new());
+    let first = ui.base.shapes().to_vec();
+    assert_eq!(first.len(), 3);
+    assert!(first.iter().any(|s| s.kind == Kind::Shadow && s.strength == 200));
+    ui.invalidate_all();
+    ui.frame(&mut Told, &mut Vec::new());
+    assert_eq!(ui.base.shapes(), first);
+}

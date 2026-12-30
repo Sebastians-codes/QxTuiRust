@@ -119,7 +119,10 @@ impl<'a> Canvas<'a> {
     /// Lays a shape under the widget's cells, its area in the widget's cells. To be called
     /// before those cells are painted: what lies behind them is read now.
     pub fn shape(&mut self, shape: Shape) {
-        if let Some(at) = self.lay_under(shape.area) {
+        // a ground with a colour leaves nothing of what is behind it open
+        let whole = shape.kind == Kind::Ground && !shape.fill.is_default();
+        let at = if whole { self.placed(shape.area) } else { self.lay_under(shape.area) };
+        if let Some(at) = at {
             self.push_shape(Shape { area: at, ..shape }, self.visible());
         }
     }
@@ -825,7 +828,8 @@ pub(super) fn lay_grounds(
         // a stroke for no ground, as a grip's, says nothing of what it was drawn on
         let says = |s: &&Shape| match s.kind {
             Kind::Stroke => s.stands.is_some(),
-            // it has the ground of what is under it
+            // these have the ground of what is under them
+            Kind::Shadow => s.stands.is_some(),
             kind => kind != Kind::Text,
         };
         let mut here = under.filter(|s| s.area.contains(x, y)).filter(says).peekable();
