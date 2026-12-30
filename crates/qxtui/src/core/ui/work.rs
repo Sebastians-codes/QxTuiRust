@@ -179,6 +179,17 @@ impl<A: App> Ui<A> {
         self.bring(still, cells, move |picture| Posted::Message(then(picture)));
     }
 
+    /// [`picture_then`](Self::picture_then) for a picture there is already, as a video is once
+    /// its first frame has been put: `then` gets it back once painting it shows it.
+    pub fn when_there(
+        &mut self,
+        picture: Picture,
+        cells: Size,
+        then: impl FnOnce(Picture) -> A::Msg + 'static,
+    ) {
+        self.await_picture(picture, cells, move |picture| Posted::Message(then(picture)));
+    }
+
     fn bring(
         &mut self,
         still: Still,
@@ -186,6 +197,15 @@ impl<A: App> Ui<A> {
         then: impl FnOnce(Picture) -> Posted<A> + 'static,
     ) {
         let picture = self.picture(still);
+        self.await_picture(picture, cells, then);
+    }
+
+    fn await_picture(
+        &mut self,
+        picture: Picture,
+        cells: Size,
+        then: impl FnOnce(Picture) -> Posted<A> + 'static,
+    ) {
         picture.tell_when_there(cells);
         let until = self.now() + PATIENCE;
         self.work.coming.push(Coming { picture, until, then: Box::new(then) });
@@ -266,5 +286,16 @@ impl<A: App, E: 'static> Tree<'_, A, E> {
     ) {
         let me = self.me();
         self.bring(still, cells, move |picture| Posted::To(me, then(picture)));
+    }
+
+    /// [`Ui::when_there`] for the widget's own.
+    pub fn when_there(
+        &mut self,
+        picture: Picture,
+        cells: Size,
+        then: impl FnOnce(Picture) -> Box<dyn Any + Send> + 'static,
+    ) {
+        let me = self.me();
+        self.await_picture(picture, cells, move |picture| Posted::To(me, then(picture)));
     }
 }
