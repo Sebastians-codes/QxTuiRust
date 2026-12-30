@@ -594,6 +594,9 @@ pub(crate) fn shapes(
             piece.fill_alpha = if state.current || state.hover { 255 } else { 0 };
             (piece.radius, piece.inset) = (u8::MAX, [2, 1, 2, 1]);
             (piece.stands, piece.blocks, piece.fade) = (Some(ground), Some(ground), look.fade);
+            if state.focus {
+                piece = lined(piece, toward(theme.accent, theme.text, 0.5), look.line_width);
+            }
             push(piece);
         }
         Part::Field(ground) => {
