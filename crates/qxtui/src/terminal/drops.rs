@@ -281,7 +281,7 @@ mod tests {
         assert_eq!(read(&["t=R:x=2;EPERM:no"]), [DropEvent::Failed { index: 2 }]);
         assert_eq!(
             read(&["", "t=r;abc", "t=r:x=0;", "t=m:x=z", "t=q;", "junk;junk"]),
-            [DropEvent::Supported]
+            [DropEvent::Supported, DropEvent::Supported]
         );
     }
 
