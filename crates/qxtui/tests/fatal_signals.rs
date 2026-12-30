@@ -82,6 +82,9 @@ fn app() {
     }
     let mut terminal = PosixTerminal::at(Path::new(&path)).unwrap();
     terminal.enter().unwrap();
+    if scene.starts_with("shift") {
+        terminal.asks_shift_mouse();
+    }
     match scene.as_str() {
         "chained" => {
             // ours, to be called on
@@ -95,6 +98,10 @@ fn app() {
             say("ready");
             let _ = terminal.exit(scene == "keeping");
         }
+        "shift-panics" => {
+            _ = std::thread::spawn(|| panic!("on purpose")).join();
+        }
+        "shift-exits" => terminal.exit(false).unwrap(),
         "panicking" => {
             block(&terminal);
             std::thread::spawn(|| panic!("on purpose"));
@@ -253,6 +260,20 @@ fn ends(scene: &str, signal: i32, last: &[u8]) {
 fn each_signal_puts_the_terminal_back_and_ends_the_app_by_itself() {
     for signal in SIGNALS {
         ends("entered", signal, &given_back());
+    }
+}
+
+#[test]
+fn shift_with_the_mouse_is_taken_back_by_a_signal_an_exit_and_a_panic() {
+    let taken_back: &[u8] = b"\x1b[>0s";
+    ends("shift", libc::SIGTERM, &[CUT, taken_back, sequences::EXIT].concat());
+    for (scene, last) in [
+        ("shift-exits", [taken_back, sequences::EXIT].concat()),
+        ("shift-panics", [CUT, taken_back, sequences::EXIT].concat()),
+    ] {
+        let app = App::start(scene);
+        let written = app.read();
+        assert!(written.ends_with(&last), "{scene}: {:?}", String::from_utf8_lossy(&written));
     }
 }
 

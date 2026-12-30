@@ -20,6 +20,11 @@ pub const ENTER: &[u8] = concat!(
 )
 .as_bytes();
 
+/// XTSHIFTESCAPE: asks for Shift with the mouse, which a terminal otherwise keeps for selecting
+/// its own text. Only an app that wants it sends it, and then leaving takes it back.
+pub(crate) const SHIFT_MOUSE_ON: &[u8] = b"\x1b[>1s";
+pub(crate) const SHIFT_MOUSE_OFF: &[u8] = b"\x1b[>0s";
+
 /// Ends an escape sequence cut in half, then the synchronized update a frame opened.
 pub(super) const CUT: &[u8] = b"\x18\x1b[?2026l";
 

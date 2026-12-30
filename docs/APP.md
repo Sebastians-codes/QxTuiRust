@@ -270,6 +270,10 @@ All ported from `App.cs` as it is, rule for rule, since parity is whole screens:
   and right release opens the menu unless a widget takes the right button; wheel climbs to the
   first scrollable; double click is the same widget and element within the window, timed by
   the `Ui`'s clock; drag and drop carries a `Box<dyn Any>`.
+- **Shift with the mouse** is the terminal's own, for selecting its text, unless the app says
+  `ui.shift_mouse(true)` (XTSHIFTESCAPE). Then a terminal that knows it sends Shift+click and
+  Shift+wheel on, and every way of leaving takes the wish back. One that doesn't keeps them, so
+  whatever Shift does must be reachable without it too.
 - **Overlays** are extra roots, each with its own cell buffer: `ui.open(widget) -> Id<W>`, then
   `ui.close(id)` (destroy) or `ui.hide(id)` (keep, `ui.show(id)` opens it again). What it does
   as an overlay (hides the base, closes on a press beside it, shadow, entrance, raising) the

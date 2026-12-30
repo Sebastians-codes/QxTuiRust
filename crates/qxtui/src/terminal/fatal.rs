@@ -169,6 +169,7 @@ fn put_back(held: &Held) {
     let _ = tcsetattr(&held.tty, OptionalActions::Now, &held.mode);
     if !held.gate.left() {
         write(&held.tty, sequences::CUT);
+        write(&held.tty, held.gate.owed());
         write(&held.tty, sequences::EXIT);
     }
 }

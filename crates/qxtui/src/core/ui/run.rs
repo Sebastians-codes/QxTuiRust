@@ -15,6 +15,7 @@ use crate::render::shapes::Named;
 use crate::render::{CellBuffer, FramePacer, RenderResult, Renderer};
 use crate::terminal::pictures::cells::{Pace, Screen, Way};
 use crate::terminal::pictures::monotonic;
+use crate::terminal::sequences::{SHIFT_MOUSE_OFF, SHIFT_MOUSE_ON};
 use crate::terminal::{KeyParser, Presenter, Terminal};
 
 /// How long a frame of the old screen may take before the terminal is handed on or entered
@@ -495,6 +496,23 @@ impl<A: App> Ui<A> {
         }
     }
 
+    /// Has the mouse come with Shift too (Shift+click, Shift+wheel), where the terminal knows
+    /// XTSHIFTESCAPE; others go on keeping it for selecting their own text, and lose nothing.
+    /// Off from the start.
+    pub fn shift_mouse(&mut self, on: bool) {
+        if self.shift_mouse == on {
+            return;
+        }
+        self.shift_mouse = on;
+        if let Some(host) = &mut self.host {
+            if on {
+                host.terminal.asks_shift_mouse();
+            }
+            let bytes = if on { SHIFT_MOUSE_ON } else { SHIFT_MOUSE_OFF };
+            host.presenter.submit_control(bytes);
+        }
+    }
+
     fn submit_modes(&mut self) {
         if let Some(host) = &mut self.host {
             for on in &self.modes {
@@ -502,6 +520,11 @@ impl<A: App> Ui<A> {
             }
             if self.paste_into_inputs && !self.modes.contains(&super::input::PASTE_ON) {
                 host.presenter.submit_control(super::input::PASTE_ON);
+            }
+            // an app may have asked before there was a terminal
+            if self.shift_mouse {
+                host.terminal.asks_shift_mouse();
+                host.presenter.submit_control(SHIFT_MOUSE_ON);
             }
         }
     }

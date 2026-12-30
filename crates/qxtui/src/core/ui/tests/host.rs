@@ -269,6 +269,29 @@ fn reattaching_enters_again_and_repaints_everything() {
     assert!(out.contains("steady"), "{out:?}");
 }
 
+#[test]
+fn shift_with_the_mouse_is_asked_for_only_when_wanted_and_taken_back_on_every_leaving() {
+    let terminal = HeadlessTerminal::new(Size { w: 20, h: 4 }).unwrap();
+    let handle = terminal.handle();
+    let mut b = Bench::new(20, 4);
+    let has = |out: &[u8], what: &[u8]| out.windows(what.len()).position(|w| w == what);
+    // asked before there is a terminal
+    b.ui.shift_mouse(true);
+    b.ui.connect(terminal).unwrap();
+    b.ui.drain();
+    assert!(has(&handle.take_output(), b"\x1b[>1s").is_some());
+
+    b.ui.run_external(&mut Command::new("true"), true);
+    b.ui.drain();
+    let out = handle.take_output();
+    let (off, on) = (has(&out, b"\x1b[>0s").unwrap(), has(&out, b"\x1b[>1s").unwrap());
+    assert!(off < on, "taken back for the other program, then asked again");
+
+    b.ui.shift_mouse(false);
+    b.ui.drain();
+    assert!(has(&handle.take_output(), b"\x1b[>0s").is_some());
+}
+
 /// Holds the writer thread inside the write of a frame showing "two".
 fn held(b: &mut Bench, seen: &Shared) {
     b.ui.drain();
