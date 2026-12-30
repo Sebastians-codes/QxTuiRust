@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::os::fd::BorrowedFd;
 use std::time::Duration;
 
-use crate::geom::Size;
+use crate::geom::{Point, Size};
 
 pub mod caps;
 pub mod cpr;
@@ -120,6 +120,14 @@ pub trait Terminal {
     /// computer's.
     fn is_local(&self) -> bool {
         false
+    }
+
+    /// The cell the pointer is on, asked of the desktop rather than the terminal, which says
+    /// nothing of a pointer that hasn't moved; `cell` is a cell's size in pixels. `None` where
+    /// that isn't known.
+    fn pointed_cell(&self, cell: (u16, u16)) -> Option<Point> {
+        let _ = cell;
+        None
     }
 
     /// Whether the size changed since the last call.

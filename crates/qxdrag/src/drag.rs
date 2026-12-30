@@ -26,9 +26,9 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{MemfdFlags, OFlags, fcntl_getfl, fcntl_setfl, memfd_create};
 use rustix::io::Errno;
 
-use crate::hyprland::Hyprland;
 use crate::wayland::{Arg, DISPLAY, Event, Wayland};
 use crate::{Pictures, icon};
+use qxdrag::hyprland::Hyprland;
 
 const LEFT: u32 = 0x110;
 /// The side of the surface laid under the pointer on Hyprland.

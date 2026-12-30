@@ -18,7 +18,7 @@ use super::restore::Gate;
 use super::wake::{Answer, Wake, look};
 use super::winch::Resizes;
 use super::{Terminal, Waker, restore, sequences};
-use crate::geom::Size;
+use crate::geom::{Point, Size};
 
 pub struct PosixTerminal {
     path: PathBuf,
@@ -106,6 +106,13 @@ fn reopen(path: &Path) -> io::Result<File> {
 impl Terminal for PosixTerminal {
     fn size(&self) -> Size {
         self.size
+    }
+
+    fn pointed_cell(&self, cell: (u16, u16)) -> Option<Point> {
+        let size = self.size();
+        let grid = (u16::try_from(size.w).ok()?, u16::try_from(size.h).ok()?);
+        let (x, y) = qxdrag::pointed_cell(grid, cell)?;
+        Some(Point::new(x.into(), y.into()))
     }
 
     fn is_local(&self) -> bool {

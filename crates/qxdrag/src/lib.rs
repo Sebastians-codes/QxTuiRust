@@ -9,6 +9,8 @@
 //! which it does before the drag they are for.
 
 mod client;
+pub mod hyprland;
+mod json;
 
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -39,6 +41,14 @@ impl Picture {
         [w, h, self.shown.0, self.shown.1].into_iter().all(fits)
             && self.pixels.len() == usize::from(w) * usize::from(h) * 4
     }
+}
+
+/// The cell of the terminal's window the pointer is on, asked of the compositor: for a terminal
+/// that shows `grid` cells of `cell` pixels. `None` where the compositor can't say, or the
+/// pointer is elsewhere.
+pub fn pointed_cell(grid: (u16, u16), cell: (u16, u16)) -> Option<(u16, u16)> {
+    let hyprland = hyprland::Hyprland::running()?;
+    hyprland.pointed_cell(&hyprland::family(), grid, cell).ok()?
 }
 
 /// What the app says.

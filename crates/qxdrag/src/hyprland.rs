@@ -98,6 +98,88 @@ impl Hyprland {
         let under = windows.list().iter().filter_map(mine).find(|w| w.contains(cursor));
         Ok(under.or_else(|| windows.list().iter().find_map(mine)))
     }
+
+    /// The cell the pointer is on, of the terminal window of one of these processes that shows
+    /// a grid of `grid` cells of `cell` pixels; `None` where the pointer is on no such window.
+    pub fn pointed_cell(
+        &self,
+        pids: &[u32],
+        grid: (u16, u16),
+        cell: (u16, u16),
+    ) -> io::Result<Option<(u16, u16)>> {
+        let asked = Asked {
+            cursor: self.cursor()?,
+            windows: self.ask("j/clients")?,
+            monitors: self.ask("j/monitors")?,
+            active: self.ask("j/activewindow")?,
+        };
+        Ok(asked.cell(pids, grid, cell))
+    }
+}
+
+struct Asked {
+    cursor: (f64, f64),
+    windows: Json,
+    monitors: Json,
+    active: Json,
+}
+
+impl Asked {
+    fn cell(&self, pids: &[u32], grid: (u16, u16), cell: (u16, u16)) -> Option<(u16, u16)> {
+        let on = |m: &&Json| monitor(m).is_some_and(|rect| rect.contains(self.cursor));
+        let shown = self.monitors.list().iter().find(on)?;
+        let scale = shown.get("scale").and_then(Json::number)?;
+        let workspaces = ["activeWorkspace", "specialWorkspace"]
+            .map(|name| shown.get(name).and_then(|w| w.get("id")).and_then(Json::number));
+        let flag = |w: &Json, name| w.get(name).is_some_and(Json::is_true);
+        let here = |window: &Json| {
+            let pid = window.get("pid").and_then(Json::number)?;
+            let workspace = window.get("workspace")?.get("id")?.number();
+            let seen = flag(window, "mapped")
+                && !flag(window, "hidden")
+                && (flag(window, "pinned") || workspaces.contains(&workspace));
+            let rect = rect(window).filter(|rect| rect.contains(self.cursor))?;
+            (seen && pids.contains(&(pid as u32))).then_some(rect)
+        };
+        let under: Vec<Rect> = self.windows.list().iter().filter_map(here).collect();
+        // of two that overlap, only the one with the keyboard is known to be above
+        let window = match under[..] {
+            [one] => one,
+            _ => here(&self.active)?,
+        };
+        cell_in(window, self.cursor, scale, grid, cell)
+    }
+}
+
+/// The cell of a grid that a window shows in its middle. `None` where the window is more than
+/// the grid and its padding: with splits or a bar of tabs the grid could be anywhere in it.
+fn cell_in(
+    window: Rect,
+    at: (f64, f64),
+    scale: f64,
+    grid: (u16, u16),
+    cell: (u16, u16),
+) -> Option<(u16, u16)> {
+    let cell = (f64::from(cell.0), f64::from(cell.1));
+    let around = (
+        window.w * scale - f64::from(grid.0) * cell.0,
+        window.h * scale - f64::from(grid.1) * cell.1,
+    );
+    let padding = |around: f64, cell: f64| (-1.0..cell + 64.0 * scale).contains(&around);
+    // padding is alike on all sides, so much more above and below than beside is a bar
+    if !padding(around.0, cell.0) || !padding(around.1, cell.1) || around.1 - around.0 >= cell.1 {
+        return None;
+    }
+    let of = |from: f64, around: f64, size: f64, count: u16| {
+        let cells = (from * scale - around / 2.0) / size;
+        (cells.max(0.0) as u16).min(count.saturating_sub(1))
+    };
+    window.contains(at).then(|| {
+        (
+            of(at.0 - window.x, around.0, cell.0, grid.0),
+            of(at.1 - window.y, around.1, cell.1, grid.1),
+        )
+    })
 }
 
 /// A version that can't be read is taken for a newer one.
@@ -174,5 +256,57 @@ mod tests {
             assert_eq!(window.cell(outside, 80, 24), None);
         }
         assert!(family().contains(&std::process::id()));
+    }
+
+    fn asked(cursor: (f64, f64), windows: &[String], active: &str) -> Asked {
+        let monitors = r#"[{"x": 0, "y": 0, "width": 2000, "height": 1000, "scale": 2,
+            "activeWorkspace": {"id": 1}, "specialWorkspace": {"id": 0}}]"#;
+        Asked {
+            cursor,
+            windows: Json::parse(&format!("[{}]", windows.join(","))).unwrap(),
+            monitors: Json::parse(monitors).unwrap(),
+            active: Json::parse(active).unwrap(),
+        }
+    }
+
+    fn window(pid: u32, workspace: u32, at: (u32, u32), size: (u32, u32)) -> String {
+        format!(
+            r#"{{"pid": {pid}, "mapped": true, "hidden": false, "pinned": false,
+                "workspace": {{"id": {workspace}}}, "at": [{}, {}], "size": [{}, {}]}}"#,
+            at.0, at.1, size.0, size.1
+        )
+    }
+
+    #[test]
+    fn the_pointed_cell_is_of_our_own_window_that_shows_under_the_pointer() {
+        // 80 by 24 cells of 10 by 20 pixels are 400 by 240 of the layout at this scale
+        let (grid, cell) = ((80, 24), (10, 20));
+        let at = (105.0, 60.0);
+        let ours = window(7, 1, (100, 50), (400, 240));
+        let found = |windows: &[String]| asked(at, windows, "{}").cell(&[7], grid, cell);
+        assert_eq!(found(std::slice::from_ref(&ours)), Some((1, 1)));
+        assert_eq!(found(&[window(8, 1, (100, 50), (400, 240))]), None);
+        assert_eq!(found(&[window(7, 2, (100, 50), (400, 240))]), None);
+        assert_eq!(found(&[window(7, 1, (600, 50), (400, 240))]), None);
+        // two of ours on top of each other: the one with the keyboard, else none
+        let other = window(7, 1, (90, 40), (400, 240));
+        let both = [ours.clone(), other.clone()];
+        assert_eq!(found(&both), None);
+        assert_eq!(asked(at, &both, &other).cell(&[7], grid, cell), Some((3, 2)));
+    }
+
+    #[test]
+    fn a_window_that_holds_more_than_the_grid_tells_no_cell() {
+        let found = |size: (f64, f64)| {
+            let window = Rect { x: 0.0, y: 0.0, w: size.0, h: size.1 };
+            cell_in(window, (105.0, 61.0), 1.0, (80, 24), (10, 20))
+        };
+        assert_eq!(found((800.0, 480.0)), Some((10, 3)));
+        // padding on all sides
+        assert_eq!(found((830.0, 510.0)), Some((9, 2)));
+        // a bar of tabs, a split beside, a split below, a grid that doesn't fit
+        for size in [(800.0, 517.0), (1610.0, 480.0), (800.0, 970.0), (700.0, 480.0)] {
+            assert_eq!(found(size), None, "{size:?}");
+        }
     }
 }

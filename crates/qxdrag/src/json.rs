@@ -5,8 +5,9 @@ use std::str::Chars;
 
 #[derive(Debug, PartialEq)]
 pub enum Json {
-    /// `null`, `true` and `false`, which nothing here asks about.
+    /// `null`
     Word,
+    Bool(bool),
     Number(f64),
     Text(String),
     List(Vec<Json>),
@@ -37,6 +38,10 @@ impl Json {
             Json::Text(text) => Some(text),
             _ => None,
         }
+    }
+
+    pub fn is_true(&self) -> bool {
+        matches!(self, Json::Bool(true))
     }
 
     pub fn list(&self) -> &[Json] {
@@ -97,7 +102,8 @@ fn value(chars: &mut Peekable<Chars<'_>>, depth: u32) -> Option<Json> {
                 word.push(c);
             }
             match word.as_str() {
-                "null" | "true" | "false" => Some(Json::Word),
+                "null" => Some(Json::Word),
+                "true" | "false" => Some(Json::Bool(word == "true")),
                 _ => word.parse().ok().map(Json::Number),
             }
         }
