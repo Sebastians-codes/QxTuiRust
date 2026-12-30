@@ -196,7 +196,10 @@ fn screen(ui: &mut Ui<app::Files>, files: &mut app::Files) -> String {
 ## Further
 
 - [APP.md](APP.md): how widgets, messages, focus, overlays, layout and repaint work, and how to
-  write a widget of your own.
+  write a widget of your own. It is the design, written before the code: where a name differs,
+  the code and the examples are right.
 - `crates/qxtui/examples/widgets.rs`: every widget on one page, among them the menu bar, tabs,
   finder, picker, split and toasts.
+- A right-click menu is `ui.set_menu(id, …)`. On a tree the click leaves the cursor where it is:
+  take the row from `tree.node_at(at.y)`.
 - `crates/qxtui/examples/demo.rs`: a whole notes app, with a settings page.

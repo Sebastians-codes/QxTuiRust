@@ -13,6 +13,7 @@ mod ui;
 pub mod watch;
 mod widget;
 
+pub use jobs::Cancel;
 pub use pictures::{Graphics, Picture, PictureId};
 pub(crate) use ui::BarAsk;
 pub(crate) use ui::FocusHeld;
