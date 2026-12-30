@@ -360,6 +360,10 @@ impl Pictures {
         self.0.with(|state| state.tell_when_there(id, cells));
     }
 
+    pub fn is_there(&self, id: u32) -> bool {
+        self.0.state().is_there(id)
+    }
+
     pub fn take_arrived(&self) -> Vec<u32> {
         std::mem::take(&mut self.0.state().arrived)
     }

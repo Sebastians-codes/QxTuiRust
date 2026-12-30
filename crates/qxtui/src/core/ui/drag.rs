@@ -11,6 +11,9 @@ use crate::terminal::MouseEvent;
 use crate::{Color, Point, Size};
 use std::fmt::Write as _;
 
+mod pictures;
+pub(super) use pictures::OnCells;
+
 /// What a drop would do, as the target decides it, usually from the modifiers held.
 /// [`DropEffect::None`]: not here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,9 +45,9 @@ impl Default for DragData {
     }
 }
 
-/// How an app draws what it drags: with a picture where the window system has the drag, and in
-/// cells where it is QxTui's own. Either may be left out: then it is the terminal's sheet of
-/// paper there, and the item or its label here.
+/// How an app draws what it drags: with a picture wherever one can be shown, by the window system
+/// or by the terminal in its cells, and painted in cells where not. Either may be left out: then
+/// it is the terminal's sheet of paper there, and the item or its label here.
 #[derive(Default)]
 pub struct DragLook {
     pub cells: Option<PaintDrag>,
@@ -280,6 +283,10 @@ impl<A: App> Ui<A> {
         let next = self.drag_scroll.next;
         self.drag_scroll = AutoScroll { every: next, next, from: now, heard: 0, hit: None };
         let lifted = data.lift.and_then(|lift| self.lift_cells(lift));
+        if !data.look.pictures.is_empty() {
+            // the terminal may not have been asked what it shows
+            self.pictures();
+        }
         self.overlays.changed = true;
         self.store.drag = Some(Drag {
             source,

@@ -1,0 +1,147 @@
+//! An app's own pictures of what it drags, on the screen's cells around the pointer: for as long
+//! as the drag is QxTui's own, where the terminal shows pictures as they are.
+
+use super::{DragPicture, fitting};
+use crate::core::pictures::{Graphics, Picture};
+use crate::core::{App, Ui};
+use crate::terminal::pictures::{Colors, Format, Still};
+use crate::{Point, Rect, Size};
+
+/// A pixel with less alpha changes nothing one sees: a cell with no other is the page's.
+const FAINT: u8 = 10;
+
+/// The most cells a picture has either way, and the farthest it begins from the pointer.
+const MOST: i64 = 250;
+
+/// The pictures of one drag, as far as they were needed.
+#[derive(Default)]
+pub(in crate::core::ui) struct OnCells {
+    /// The cells they are laid out for; `None` where the look in cells has to do.
+    cell: Option<Size>,
+    made: Vec<Made>,
+    /// Which of `made` is at the pointer: the last that fitted and had come to the terminal.
+    shown: Option<usize>,
+}
+
+struct Made {
+    /// Its place among the drag's pictures.
+    index: usize,
+    picture: Picture,
+    laid: Laid,
+}
+
+/// A picture on whole cells, the pointer in the middle of one.
+#[derive(Debug, PartialEq, Eq)]
+struct Laid {
+    /// The cells it lies on, counted from the pointer's.
+    area: Rect,
+    /// Which of them show something of it, row by row.
+    seen: Vec<bool>,
+}
+
+impl OnCells {
+    /// Whether nothing else is to be painted at the pointer. The picture itself may still be on
+    /// its way there.
+    pub fn takes_over(&self) -> bool {
+        self.cell.is_some()
+    }
+
+    /// The picture with the pointer at `at`: which one, the cells it lies on, and whether it
+    /// shows in one of them.
+    pub fn at(&self, at: Point) -> Option<(u32, Rect, impl Fn(i32, i32) -> bool)> {
+        let Made { picture, laid, .. } = &self.made[self.shown?];
+        let (x, y) = (at.x.saturating_add(laid.area.x), at.y.saturating_add(laid.area.y));
+        let area = Rect { x, y, ..laid.area };
+        let seen = move |x: i32, y: i32| {
+            area.contains(x, y) && laid.seen[((y - area.y) * area.w + x - area.x) as usize]
+        };
+        Some((picture.id().0, area, seen))
+    }
+}
+
+impl<A: App> Ui<A> {
+    /// Before a frame: has the terminal hold the picture for what a drop would do now. The one
+    /// before it stays at the pointer until then.
+    pub(in crate::core) fn follow_drag_pictures(&mut self) {
+        let Some(mut on_cells) = self.drag_pictures().map(std::mem::take) else { return };
+        let before = (on_cells.cell, on_cells.shown);
+        if !self.fit_drag_picture(&mut on_cells) {
+            on_cells = OnCells::default();
+        }
+        self.overlays.changed |= before != (on_cells.cell, on_cells.shown);
+        if let Some(kept) = self.drag_pictures() {
+            *kept = on_cells;
+        }
+    }
+
+    /// `false` where there is none to show, or nothing it could be shown on.
+    fn fit_drag_picture(&mut self, on_cells: &mut OnCells) -> bool {
+        let Graphics { colors, cell } = self.store.looks.graphics;
+        let shows = colors == Colors::Full && cell.w > 0 && cell.h > 0;
+        let Some(drag) = self.store.drag.as_ref().filter(|_| shows) else { return false };
+        if self.was_asked_for(drag) {
+            // the window system shows it, unless that says no
+            return on_cells.takes_over();
+        }
+        let index = fitting(drag.pictures(), drag.answer(), drag.makes_way);
+        let Some(look) = drag.pictures().get(index) else { return false };
+        if on_cells.cell != Some(cell) {
+            *on_cells = OnCells { cell: Some(cell), ..OnCells::default() };
+        }
+        let made = on_cells.made.iter().position(|made| made.index == index);
+        let at = match made {
+            Some(at) => at,
+            None => {
+                let Some((laid, rgba)) = lay_out(look, cell) else { return false };
+                let cells = Size::new(laid.area.w, laid.area.h);
+                let size = Size::new(cells.w * cell.w, cells.h * cell.h);
+                let picture = self.picture(Still::pixels(size, Format::Rgba, rgba));
+                picture.tell_when_there(cells);
+                on_cells.made.push(Made { index, picture, laid });
+                on_cells.made.len() - 1
+            }
+        };
+        if on_cells.made[at].picture.is_there() {
+            on_cells.shown = Some(at);
+        }
+        true
+    }
+}
+
+/// Lays `look` on cells of `cell` pixels. Its pixels come with a clear edge that fills the
+/// outer ones. `None` for one that has no size, not the pixels it says or is far too large.
+fn lay_out(look: &DragPicture, cell: Size) -> Option<(Laid, Vec<u8>)> {
+    let Size { w, h } = look.size;
+    // the first cell, the pixels in it before the picture begins, and how many cells it takes
+    let along = |hold: i32, length: i32, cell: i32| {
+        let (length, cell) = (i64::from(length), i64::from(cell));
+        let from = cell / 2 - i64::from(hold);
+        let (first, clear) = (from.div_euclid(cell), from.rem_euclid(cell));
+        let cells = (clear + length + cell - 1) / cell;
+        let fits = length > 0 && cells <= MOST && first.abs() <= MOST;
+        fits.then_some((first as i32, clear as usize, cells as i32))
+    };
+    let (x, left, columns) = along(look.hold.x, w, cell.w)?;
+    let (y, top, rows) = along(look.hold.y, h, cell.h)?;
+    let of_cells = [columns, rows, cell.w, cell.h].map(|n| n as usize);
+    let [across, down, cell_w, cell_h] = of_cells;
+    let line = w as usize * 4;
+    if look.rgba.len() != line * h as usize {
+        return None;
+    }
+    let stride = across * cell_w * 4;
+    let mut rgba = vec![0; stride * down * cell_h];
+    let mut seen = vec![false; across * down];
+    for (y, from) in look.rgba.chunks_exact(line).enumerate().map(|(y, from)| (y + top, from)) {
+        let start = y * stride + left * 4;
+        rgba[start..start + line].copy_from_slice(from);
+        let seen = &mut seen[y / cell_h * across..][..across];
+        for (x, pixel) in from.as_chunks::<4>().0.iter().enumerate() {
+            seen[(x + left) / cell_w] |= pixel[3] >= FAINT;
+        }
+    }
+    Some((Laid { area: Rect::new(x, y, columns, rows), seen }, rgba))
+}
+
+#[cfg(test)]
+mod tests;

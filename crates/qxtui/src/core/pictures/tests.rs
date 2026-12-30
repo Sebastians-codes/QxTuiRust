@@ -6,8 +6,11 @@ use std::time::Instant;
 use super::*;
 use crate::anim::Clock;
 use crate::core::canvas::Canvas;
-use crate::core::{AppHost, Cx, DragData, DragLook, Id, PaintDrag, View, ViewId, Widget};
-use crate::render::{CellBuffer, image};
+use crate::core::{
+    AppHost, Cx, Drag, DragData, DragLook, DragPicture, DropEffect, Id, PaintDrag, View, ViewId,
+    Widget,
+};
+use crate::render::{CellBuffer, TextStyle, image};
 use crate::terminal::pictures::tests::far::{Cards, Far, Fault, Manner, Seen, Zemes};
 use crate::terminal::pictures::{Wait, png};
 use crate::terminal::{HeadlessHandle, HeadlessTerminal};
@@ -40,6 +43,9 @@ struct Wall {
     bare: bool,
     /// Keeps one cell clear on every side.
     framed: bool,
+    /// Says a letter in every cell, on a ground of its own in the lower rows, and takes drops in
+    /// the right half.
+    letters: bool,
     /// What it was sent, which it paints rather than the app's.
     own: Option<Picture>,
 }
@@ -61,6 +67,14 @@ impl Widget<Mine> for Wall {
         if let Some(picture) = picture.filter(|_| !self.bare) {
             canvas.picture(all, picture.id(), Rect { w: size.w - 1, ..all }, BG);
         }
+        for y in (0..size.h).filter(|_| self.letters) {
+            let bg = if y < 3 { Color::DEFAULT } else { BG };
+            canvas.text(0, y, "abcdefghijkl", TextStyle { bg, ..TextStyle::default() });
+        }
+    }
+
+    fn drag_over(&mut self, _cx: &mut Cx<'_, Mine, ()>, _drag: &mut Drag, at: Point) -> DropEffect {
+        if self.letters && at.x >= 6 { DropEffect::Copy } else { DropEffect::None }
     }
 
     fn received(&mut self, _cx: &mut Cx<'_, Mine, ()>, what: Box<dyn Any + Send>) {
@@ -382,6 +396,76 @@ fn a_picture_in_what_a_drag_carries_is_painted_again_with_each_of_its_frames() {
         let color = Color::rgb(color[0], color[1], color[2]);
         b.until(|b| b.corner() == (color, color));
     }
+}
+
+/// A drag with a look of both kinds: "cells" beside the pointer, and pictures two cells wide and
+/// one high, their left half clear, held in the middle of that.
+fn both_looks() -> DragLook {
+    let picture = |answer| {
+        let half = |alpha| [200, 100, 0, alpha].repeat(10);
+        let rgba = [half(0), half(255)].concat().repeat(20);
+        let (size, hold) = (Size::new(20, 20), Point::new(5, 10));
+        DragPicture { answer, makes_way: false, size, hold, rgba }
+    };
+    let cells: PaintDrag = Box::new(|_, canvas| {
+        canvas.text(0, 1, "cells", TextStyle::default());
+        vec![Rect::new(0, 1, 5, 1)]
+    });
+    DragLook { cells: Some(cells), pictures: vec![picture(None), picture(Some(DropEffect::Copy))] }
+}
+
+fn row(b: &Bench, y: i32) -> String {
+    let cells = (0..SCREEN.w).filter_map(|x| b.ui.screen().get(x, y));
+    cells.map(|cell| if cell.place().is_some() { '#' } else { cell.ch() }).collect()
+}
+
+/// Moves the held pointer.
+fn hold(b: &mut Bench, x: i32, y: i32) {
+    b.handle.input(format!("\x1b[<32;{};{}M", x + 1, y + 1).as_bytes());
+}
+
+#[test]
+fn what_is_dragged_is_the_apps_picture_where_the_terminal_shows_one() {
+    let kitty = Manner { kitty: true, ..PLAIN };
+    let mut b = Bench::new(kitty, Wall { letters: true, ..Wall::default() });
+    let wall = b.wall;
+    b.handle.input(b"\x1b[6;20;10t");
+    b.turn();
+    let data = DragData { look: both_looks(), ..DragData::default() };
+    assert!(b.ui.begin_drag(wall, data, Point::new(2, 1)));
+    // the pointer's own cell shows nothing of it, and what the page says there stays
+    b.until(|b| row(b, 1) == "abc#efghijkl");
+    assert_eq!(row(&b, 2), "abcdefghijkl");
+    let there = |b: &Bench, x, y| b.ui.screen().get(x, y).unwrap();
+    let first = there(&b, 3, 1);
+    assert_eq!(first.bg, Color::DEFAULT);
+
+    // another place, on another ground
+    hold(&mut b, 4, 4);
+    b.until(|b| row(b, 4) == "abcde#ghijkl");
+    assert_eq!(row(&b, 1), "abcdefghijkl");
+    assert_eq!((there(&b, 5, 4).fg, there(&b, 5, 4).bg), (first.fg, BG));
+
+    // for another answer its own picture, and until that has come the last one
+    hold(&mut b, 7, 4);
+    b.until(|b| {
+        let cell = there(b, 8, 4);
+        assert!(cell.place().is_some() || there(b, 5, 4).place().is_some());
+        cell.place().is_some() && cell.fg != first.fg
+    });
+    b.ui.cancel_drag();
+    b.until(|b| row(b, 4) == "abcdefghijkl");
+}
+
+#[test]
+fn what_is_dragged_is_painted_in_cells_where_the_terminal_shows_no_pictures() {
+    let mut b = Bench::new(PLAIN, Wall { letters: true, ..Wall::default() });
+    let wall = b.wall;
+    b.handle.input(b"\x1b[6;20;10t");
+    let data = DragData { look: both_looks(), ..DragData::default() };
+    assert!(b.ui.begin_drag(wall, data, Point::new(2, 1)));
+    b.until(|b| row(b, 2) == "abcellshijkl");
+    assert_eq!(row(&b, 1), "abcdefghijkl");
 }
 
 #[test]

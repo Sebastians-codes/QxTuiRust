@@ -1,6 +1,7 @@
 //! Overlays: widgets open over the screen, each painted into cells of its own and laid over
 //! what is below. Closing one needs no repaint of it.
 
+use super::drag::OnCells;
 use super::shapes::{Carried, Gathered, Surface};
 use super::*;
 use crate::anim::Easing;
@@ -177,6 +178,7 @@ struct DragLayer {
     line: String,
     /// What pictures the app's own look of it showed on the last frame.
     pictures: Vec<u32>,
+    on_cells: OnCells,
     opened: Option<Duration>,
     reveal: f32,
     /// Nothing of it was on the last frame: the window system draws what is dragged.
@@ -668,6 +670,7 @@ impl<A: App> Ui<A> {
             buf,
             line: String::new(),
             pictures: Vec::new(),
+            on_cells: OnCells::default(),
             opened: animate.then(|| self.timers.clock.now()),
             reveal: if animate { 0.0 } else { 1.0 },
             hidden: false,
@@ -675,6 +678,10 @@ impl<A: App> Ui<A> {
         self.overlays.changed = true;
         // as for any overlay that comes or goes
         self.needs_layout = true;
+    }
+
+    pub(super) fn drag_pictures(&mut self) -> Option<&mut OnCells> {
+        self.overlays.drag.as_mut().map(|layer| &mut layer.on_cells)
     }
 
     /// These pictures look different now: what travels with the pointer may show one.
@@ -697,7 +704,8 @@ impl<A: App> Ui<A> {
         };
         self.overlays.changed = true;
         self.needs_layout = true;
-        if !self.overlays.settings.animate || layer.hidden {
+        let folds = !layer.hidden && !layer.on_cells.takes_over();
+        if !self.overlays.settings.animate || !folds {
             self.overlays.keep(layer.buf);
             return;
         }
@@ -1180,6 +1188,10 @@ impl<A: App> Ui<A> {
             return;
         }
         layer.pictures.clear();
+        if layer.on_cells.takes_over() {
+            self.lay_drag_picture(layer, drag.at(), back, band, rows, shapes);
+            return;
+        }
         let kept = (&mut layer.line, &mut layer.pictures);
         self.paint_drag_ghost(drag, &mut layer.buf, rects, kept);
         let shadow = self.shadows_under(rects);
@@ -1197,6 +1209,43 @@ impl<A: App> Ui<A> {
                 gathered.carried(cells, (at, rect, area), carried, theme, key);
             }
             lay(back, &layer.buf, area, band, shade, on, rows);
+        }
+    }
+
+    /// Lays the app's picture around the pointer. What shows through it is what the screen has
+    /// there, and cells it leaves clear keep all they say.
+    fn lay_drag_picture(
+        &self,
+        layer: &mut DragLayer,
+        at: Point,
+        back: &mut CellBuffer,
+        band: Rect,
+        rows: &mut [bool],
+        shapes: Option<&mut Gathered>,
+    ) {
+        let DragLayer { buf, pictures, on_cells, .. } = layer;
+        let Some((id, area, seen)) = on_cells.at(at) else { return };
+        let Some(brush) = self.gallery.lent(pictures) else { return };
+        brush.painted.push(id);
+        if let Some(gathered) = shapes {
+            gathered.cover(area);
+        }
+        let shown = area.intersect(band);
+        for y in shown.y..shown.bottom() {
+            let mut x = shown.x;
+            while x < shown.right() {
+                let ground = |x| back.get(x, y).filter(|_| seen(x, y)).map(|cell| cell.bg);
+                let Some(color) = ground(x) else {
+                    x += 1;
+                    continue;
+                };
+                let mut rest = x + 1..shown.right();
+                let end = rest.find(|&x| ground(x) != Some(color)).unwrap_or(shown.right());
+                let run = Rect::new(x, y, end - x, 1);
+                brush.pictures.paint(buf, area, id, run, color);
+                lay(back, buf, run, band, None, Ground { color, within: run }, rows);
+                x = end;
+            }
         }
     }
 }
