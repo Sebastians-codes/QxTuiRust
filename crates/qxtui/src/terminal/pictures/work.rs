@@ -143,7 +143,12 @@ impl Task {
                     let held = Held { memory, size, stride, format };
                     let began = monotonic();
                     let made = Made::Nothing;
-                    state.show_as(id, Done { serial, index, held, began, changed: &[], made });
+                    let done = Done { serial, index, held, began, changed: &[], made };
+                    match state.get(id).map(|p| &p.source) {
+                        // its file is what it is brought from again
+                        Some(Source::Still(_)) => state.show_as(id, done),
+                        _ => state.show(id, done, None),
+                    };
                 });
             }
         }
