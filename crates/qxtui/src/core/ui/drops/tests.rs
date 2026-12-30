@@ -340,7 +340,7 @@ impl Widget<Quiet> for Source {
     type Event = ();
 
     fn flags(&self) -> Flags {
-        Flags { captures_mouse: true, ..Flags::default() }
+        Flags { clickable: true, captures_mouse: true, ..Flags::default() }
     }
 
     fn paint(&mut self, _cx: &View<'_, Quiet>, _canvas: &mut Canvas<'_>) {}
@@ -431,13 +431,14 @@ fn a_gesture_before_the_widgets_drag_asks_too() {
 fn a_refused_drag_stays_in_the_window_and_one_let_go_of_is_called_off() {
     let mut rig = dragging_rig();
     drag_to(&mut rig, 15);
+    rig.log.borrow_mut().clear();
     rig.say(&[GESTURE]);
     rig.log.borrow_mut().clear();
     assert_eq!(rig.say(&["t=E;EPERM"]).1, [""; 0]);
     rig.terminal.input(b"\x1b[<0;15;2m");
     rig.turn();
     let heard = std::mem::take(&mut *rig.log.borrow_mut());
-    assert_eq!(heard, ["leave b", "drop b Move [\"/tmp/a b\"]", "ended Move"]);
+    assert_eq!(heard, ["over b 4,1", "leave b", "drop b Move [\"/tmp/a b\"]", "ended Move"]);
 
     drag_to(&mut rig, 15);
     rig.say(&[GESTURE]);
