@@ -78,8 +78,7 @@ struct Session {
     /// Scales a picture to the size it is shown in, where the desktop can.
     viewporter: u32,
     icon: Icon,
-    /// Whether what is under the pointer takes the files.
-    accepted: bool,
+    under: Under,
     device: u32,
     surface: u32,
     layer: u32,
@@ -103,6 +102,27 @@ struct Session {
     /// When the files were last read after the drop: a read before it, while hovering, says
     /// nothing about whether the drop's has come.
     read_after_drop: Option<Instant>,
+}
+
+/// What was last heard of what is under the pointer. A compositor says nothing of
+/// an action that stayed as it was, so each is kept until it is told otherwise.
+#[derive(Clone, Copy)]
+struct Under {
+    target: bool,
+    action: bool,
+}
+
+impl Default for Under {
+    /// Until told otherwise the files are taken.
+    fn default() -> Self {
+        Self { target: true, action: true }
+    }
+}
+
+impl Under {
+    fn takes(self) -> bool {
+        self.target && self.action
+    }
 }
 
 fn timed_out(what: &str) -> io::Error {
@@ -139,7 +159,7 @@ impl Session {
         Ok(Self {
             viewporter,
             icon: Icon::default(),
-            accepted: true,
+            under: Under::default(),
             wayland,
             compositor,
             shm,
@@ -265,13 +285,12 @@ impl Session {
                 2 => self.finished = Some(false),
                 // over nothing there is no target, and over one that refuses no action
                 0 => {
-                    if event.string().is_empty() {
-                        self.accept(false)?;
-                    }
+                    let target = !event.string().is_empty();
+                    self.hear(Under { target, ..self.under })?;
                 }
                 5 => {
-                    let action = event.uint();
-                    self.accept(action != 0)?;
+                    let action = event.uint() != 0;
+                    self.hear(Under { action, ..self.under })?;
                 }
                 3 => self.dropped = true,
                 4 => self.finished = Some(true),
@@ -281,11 +300,9 @@ impl Session {
         Ok(())
     }
 
-    fn accept(&mut self, accepted: bool) -> io::Result<()> {
-        if std::mem::replace(&mut self.accepted, accepted) != accepted
-            && self.icon.surface != 0
-            && self.icon.pictures.refused.is_some()
-        {
+    fn hear(&mut self, under: Under) -> io::Result<()> {
+        let was = std::mem::replace(&mut self.under, under).takes();
+        if was != under.takes() && self.icon.surface != 0 && self.icon.pictures.refused.is_some() {
             self.paint()?;
         }
         Ok(())
@@ -460,8 +477,8 @@ impl Session {
 
     /// Puts the picture that goes with what is under the pointer on the surface.
     fn paint(&mut self) -> io::Result<()> {
-        let refused = !self.accepted && self.icon.pictures.refused.is_some();
-        let picture = icon::chosen(&self.icon.pictures, self.accepted, self.icon.files);
+        let refused = !self.under.takes() && self.icon.pictures.refused.is_some();
+        let picture = icon::chosen(&self.icon.pictures, self.under.takes(), self.icon.files);
         let (w, h) = (i32::from(picture.size.0), i32::from(picture.size.1));
         log(if refused { "shows refused" } else { "shows" });
         let mut buffer = self.icon.buffers[usize::from(refused)];
@@ -641,6 +658,18 @@ mod tests {
     use std::io::Read;
 
     use super::*;
+
+    #[test]
+    fn a_target_heard_of_again_takes_the_files_with_the_action_it_had() {
+        let under = Under::default();
+        // out of every window, then over one, with no word of the action
+        let gone = Under { target: false, ..under };
+        assert!(!gone.takes());
+        assert!(Under { target: true, ..gone }.takes());
+        // one that refuses every action takes nothing, target or not
+        let refusing = Under { action: false, ..under };
+        assert!(!Under { target: true, ..refusing }.takes());
+    }
 
     #[test]
     fn a_target_that_never_reads_is_left_and_a_slow_one_gets_it_all() {
