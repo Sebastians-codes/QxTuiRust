@@ -46,7 +46,7 @@ mod windows;
 mod work;
 
 pub use drag::{Drag, DragData, DropEffect, Lift};
-pub use drops::Offer;
+pub use drops::{FileDrag, Offer};
 pub use hosted::{AppHost, Ended, HostSender, TimerId, ViewId};
 pub(crate) use menu::BarAsk;
 pub use menu::{ContextMenu, MenuItem, MenuPicked};
@@ -1365,7 +1365,10 @@ impl<A: App> Ui<A> {
             Task::FocusHeld(id) => {
                 self.call(id, |w, ui| w.asked(app, ui, id, &mut FocusHeld));
             }
-            Task::DragStarted => self.resolve_drag(app),
+            Task::DragStarted => {
+                self.resolve_drag(app);
+                self.ask_for_drag();
+            }
             Task::DragCancel(drag) => self.end_drag(app, *drag, DropEffect::None),
             Task::Update(message) => {
                 self.running += 1;
