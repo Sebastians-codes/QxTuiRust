@@ -973,8 +973,8 @@ fn what_a_box_holds_has_the_same_room_on_opposite_sides() {
 #[test]
 fn a_sign_is_drawn_about_the_middle_of_what_it_is_given() {
     let theme = Theme::very_vague();
-    for sign in ["▾", "▴", "‹", "›", "×", "+", "✓", "✗", "↑", "↓", "←", "→", "↵"]
-    {
+    let signs = "▾ ▴ ‹ › × + ◧ ◨ ⬓ ✓ ✗ ↑ ↓ ← → ↵";
+    for sign in signs.split(' ') {
         let part = |w| {
             let sign = Sign::of(sign).expect("a drawn sign");
             let part = Part::Mark { sign, ink: theme.text, ground: theme.panel_bg };
@@ -982,14 +982,34 @@ fn a_sign_is_drawn_about_the_middle_of_what_it_is_given() {
         };
         for w in [1, 4, 5] {
             let list = part(w);
-            // twice the middle of all strokes, in sixteenths of a cell
+            // twice the middle of all it is made of, in sixteenths of a cell
             let middle = |at: usize| {
-                let ends = || list.iter().filter(|s| s.kind == Kind::Stroke);
-                let ends = || ends().flat_map(|s| [s.ends[at], s.ends[at + 2]]);
+                let whole = [w as i16 * 16, 16][at];
+                let ends = |s: &Shape| match s.kind {
+                    Kind::Stroke => [s.ends[at], s.ends[at + 2]],
+                    _ => [i16::from(s.inset[at]), whole - i16::from(s.inset[at + 2])],
+                };
+                let ends = || list.iter().flat_map(ends);
                 ends().min().unwrap() + ends().max().unwrap()
             };
             assert_eq!([middle(0), middle(1)], [w as i16 * 16, 16], "{sign} in {w}");
         }
+    }
+}
+
+#[test]
+fn a_half_box_is_filled_on_its_side_up_to_the_middle() {
+    let theme = Theme::very_vague();
+    let halves = [("◧", [16, 4, 24, 4]), ("◨", [24, 4, 16, 4]), ("⬓", [16, 8, 16, 4])];
+    for (sign, inset) in halves {
+        let sign = Sign::of(sign).expect("a drawn sign");
+        let part = Part::Mark { sign, ink: theme.text, ground: theme.panel_bg };
+        let list = laid(part, Rect::new(0, 0, 3, 1), PartState::default(), &theme);
+        let [frame, half] = &list[..] else { panic!("{list:?}") };
+        assert_eq!((frame.inset, frame.fill_alpha), ([16, 4, 16, 4], 0), "{sign:?}");
+        assert_eq!((half.inset, half.fill_alpha), (inset, 255), "{sign:?}");
+        // or the character shows beside them
+        assert!(half.every, "{sign:?}");
     }
 }
 

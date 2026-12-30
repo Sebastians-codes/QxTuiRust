@@ -322,7 +322,8 @@ fn the_sign_of_a_label_goes_along_with_it_to_the_middle() {
 
 #[test]
 fn a_sign_alone_on_a_button_is_drawn_in_the_middle_of_it() {
-    for (label, sign) in [("×", Sign::Close), ("↑", Sign::ArrowUp)] {
+    let signs = [("◧", Sign::HalfLeft), ("×", Sign::Close), ("↑", Sign::ArrowUp)];
+    for (label, sign) in signs {
         for (w, x) in [(4, 1), (5, 2)] {
             let whole = Rect::new(0, 0, w, 1);
             let mark = Part::Mark { sign, ink: TEXT, ground: RAISED };

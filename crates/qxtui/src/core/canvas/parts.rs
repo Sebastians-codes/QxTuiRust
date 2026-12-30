@@ -127,6 +127,10 @@ pub enum Sign {
     Close,
     Plus,
     Search,
+    /// A box of which one half is filled: the panel on that side.
+    HalfLeft,
+    HalfRight,
+    HalfBottom,
     /// It went well, and it didn't.
     Tick,
     Cross,
@@ -153,6 +157,9 @@ impl Sign {
             "×" => Some(Self::Close),
             "+" => Some(Self::Plus),
             "⌕" => Some(Self::Search),
+            "◧" => Some(Self::HalfLeft),
+            "◨" => Some(Self::HalfRight),
+            "⬓" => Some(Self::HalfBottom),
             "✓" => Some(Self::Tick),
             "✗" => Some(Self::Cross),
             "↑" => Some(Self::ArrowUp),
@@ -937,6 +944,20 @@ fn mark(
             (ring.inset[3], ring.radius, ring.line_width) = (6, u8::MAX, width);
             push(ring);
             push(stroke([2, 1], [6, 3]));
+        }
+        Sign::HalfLeft | Sign::HalfRight | Sign::HalfBottom => {
+            push(about(16, 4, Color::DEFAULT, ink));
+            let mut half = about(16, 4, ink, ink);
+            // no stroke is there to take the character's place, and the last shape on a cell
+            // says what is left of it
+            half.every = true;
+            let (side, to) = match sign {
+                Sign::HalfLeft => (2, middle),
+                Sign::HalfRight => (0, middle),
+                _ => (1, 8),
+            };
+            half.inset[side] = to.clamp(0, 255) as u8;
+            push(half);
         }
         Sign::Tick => {
             for [from, to] in [[[-6, 0], [-2, 3]], [[-2, 3], [6, -3]]] {
