@@ -3,6 +3,7 @@
 mod suggestions;
 
 use crate::core::canvas::{Part, PartState};
+use crate::terminal::PointerShape;
 pub use suggestions::Suggestion;
 use suggestions::{Ask, Suggest, SuggestionPopup};
 
@@ -473,6 +474,10 @@ impl<A: App> Widget<A> for TextField {
 
     fn selected_text<'a>(&'a self, _view: &View<'a, A>) -> Option<Cow<'a, str>> {
         self.edit.selected_text().map(Cow::Borrowed)
+    }
+
+    fn pointer_shape(&self, _cx: &View<'_, A>, _at: Point) -> Option<PointerShape> {
+        Some(PointerShape::Text)
     }
 
     fn mouse(&mut self, cx: &mut Cx<'_, A, TextEvent>, event: &MouseEvent) -> bool {

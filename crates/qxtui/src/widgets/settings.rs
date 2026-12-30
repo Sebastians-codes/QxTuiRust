@@ -6,8 +6,9 @@ use std::ops::{Range, RangeInclusive};
 use crate::core::canvas::Canvas;
 use crate::core::{App, Cx, Flags, Styled, View, Widget};
 use crate::render::{Cell, TextStyle, chars, grapheme, wrap};
+use crate::terminal::PointerShape;
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
-use crate::{Color, Rect};
+use crate::{Color, Point, Rect};
 
 /// The options of a list in view at once.
 const LINES: usize = 7;
@@ -869,6 +870,13 @@ impl<A: App> Widget<A> for SettingsView<A> {
         filter.push(typed);
         self.set_filter(filter);
         true
+    }
+
+    fn pointer_shape(&self, cx: &View<'_, A>, at: Point) -> Option<PointerShape> {
+        let rect = cx.rect();
+        let (x, y) = (at.x - rect.x, at.y - rect.y);
+        let mut presses = self.presses.iter().chain(&self.under);
+        presses.any(|(r, _)| r.contains(x, y)).then_some(PointerShape::Hand)
     }
 
     fn mouse(&mut self, cx: &mut Cx<'_, A, SettingsEvent>, event: &MouseEvent) -> bool {

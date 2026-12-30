@@ -145,6 +145,10 @@ impl Terminal for PosixTerminal {
         self.gate.asked_shift_mouse();
     }
 
+    fn sets_pointer(&mut self) {
+        self.gate.set_pointer();
+    }
+
     fn direct_writer(&self) -> Option<Box<dyn Write + Send>> {
         let tty = reopen(&self.path).ok()?;
         Some(Box::new(Writer { tty: Ok(tty), gate: self.gate.clone() }))

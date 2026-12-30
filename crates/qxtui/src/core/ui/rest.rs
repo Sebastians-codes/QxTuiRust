@@ -232,9 +232,14 @@ impl<A: App> Ui<A> {
         if let Some(text) = text
             && self.rest.tip.is_none()
         {
+            let over = self.store.find(target).and_then(|index| {
+                let widget = self.store.slots[index].widget.as_deref()?;
+                widget.hover_rect(&self.view_of(app, index as u32, now), item)
+            });
+            let shadow = self.overlays.settings.original_look;
             let index = self.insert(Node {
                 style: Default::default(),
-                widget: TipBox::new(text, self.rest.anchor, self.overlays.settings.original_look),
+                widget: TipBox::new(text, self.rest.anchor, over, shadow),
             });
             self.rest.tip = Some(self.store.id(index));
             self.push_layer(index, None);
