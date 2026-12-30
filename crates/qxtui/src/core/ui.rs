@@ -1469,21 +1469,8 @@ impl<A: App> Ui<A> {
         self.ask_again = false;
         // after the order, so that a widget new in this frame is asked in it
         self.check_watches(app);
-        self.arrange_overlays(app);
-        let relayout = self.overlays.take_relayout();
-        let laid_out = self.needs_layout || relayout.is_some();
-        if self.needs_layout {
-            self.lay_out(app);
-            self.fit(app);
-            // an overlay may stand by a widget of the page, which has only now moved
-            self.arrange_overlays(app);
-            if let Some(first) = self.overlays.take_relayout() {
-                self.take_rects(first);
-            }
-        } else if let Some(first) = relayout {
-            // the base is where it was: a window dragged over it costs it nothing
-            self.take_rects(first);
-        }
+        let laid_out = self.place(app);
+        self.fit(app);
         let painted = self.paint(app);
         self.ask_for_pictures();
         let mut result = RenderResult::default();
@@ -1604,6 +1591,27 @@ impl<A: App> Ui<A> {
         }
     }
 
+    /// Gives the page and the overlays their places, where that is asked for: whether it was.
+    fn place(&mut self, app: &A) -> bool {
+        self.arrange_overlays(app);
+        let relayout = self.overlays.take_relayout();
+        if self.needs_layout {
+            self.lay_out(app);
+            // an overlay may stand by a widget of the page, which has only now moved
+            self.arrange_overlays(app);
+            if let Some(first) = self.overlays.take_relayout() {
+                self.take_rects(first);
+            }
+            true
+        } else if let Some(first) = relayout {
+            // the base is where it was: a window dragged over it costs it nothing
+            self.take_rects(first);
+            true
+        } else {
+            false
+        }
+    }
+
     fn lay_out(&mut self, app: &A) {
         self.needs_layout = false;
         if self.root == NONE {
@@ -1639,7 +1647,7 @@ impl<A: App> Ui<A> {
             if !self.needs_layout {
                 break;
             }
-            self.lay_out(app);
+            self.place(app);
         }
     }
 
