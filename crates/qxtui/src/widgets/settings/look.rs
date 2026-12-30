@@ -4,13 +4,16 @@
 
 use std::fmt::Write as _;
 
-use crate::core::canvas::parts::{HOVER_GREY, LIT_GREY, TRACK_GREY, chosen_ground, grey_on};
+use crate::core::canvas::parts::{HOVER_GREY, chosen_ground, grey_on};
 use crate::core::canvas::{Canvas, Part, PartState, Sign};
 use crate::core::theme::ThemeRole;
 use crate::core::{App, View};
 use crate::render::frame::BoxStyle;
 use crate::render::{TextStyle, text, width};
 use crate::{Color, Rect};
+
+use crate::widgets::segments::{Tones, caps};
+use crate::widgets::{Strip, paint_button};
 
 use super::{Control, Entry, LINES, Press, RowKind, Setting, SettingsView, fill, pieces, plain};
 
@@ -44,22 +47,21 @@ impl Colors {
         let theme = canvas.theme();
         let panel = canvas.color(ThemeRole::PanelBg);
         let ground = if panel.is_default() { theme.overlay_ground() } else { panel };
-        let accent = canvas.color(ThemeRole::Accent);
-        let bright = accent.to_rgb().luma() >= 128;
+        let Tones { track, lit, accent, ink, .. } = Tones::of(canvas);
         Self {
             ground,
             title: canvas.color(ThemeRole::Title),
             text: canvas.color(ThemeRole::Text),
             dim: canvas.color(ThemeRole::Dim),
             accent,
-            ink: Color::palette(if bright { 232 } else { 231 }),
+            ink,
             border: canvas.color(ThemeRole::Border),
             danger: canvas.color(ThemeRole::Danger),
             hover: grey_on(ground, HOVER_GREY),
             chosen: chosen_ground(ground, accent),
             field: theme.overlay_field(),
-            track: grey_on(ground, TRACK_GREY),
-            lit: grey_on(ground, LIT_GREY),
+            track,
+            lit,
         }
     }
 }
@@ -71,7 +73,7 @@ fn control_width<A: App>(setting: &Setting<A>, width: i32) -> i32 {
     let wanted = match &setting.control {
         Control::Toggle { .. } => 5,
         Control::Choice { options, .. } => {
-            let strip = strip_width(options);
+            let strip = Strip::width(options);
             if strip <= (width / 2).max(24).min(room) {
                 strip
             } else {
@@ -90,11 +92,6 @@ fn control_width<A: App>(setting: &Setting<A>, width: i32) -> i32 {
     wanted.min(room)
 }
 
-/// The options side by side, a blank at each side of each and a cap at each end.
-fn strip_width(options: &[String]) -> i32 {
-    options.iter().map(|o| width::of_text(o) + 2).sum::<i32>() + 2
-}
-
 pub(super) fn needs_row<A: App>(setting: &Setting<A>, width: i32) -> bool {
     let control = control_width(setting, width);
     control > 0 && control + width::of_text(&setting.title).min(TITLE) + 5 > width
@@ -107,13 +104,6 @@ fn cut(canvas: &mut Canvas<'_>, x: i32, y: i32, room: i32, line: &str, style: Te
     if !tail.is_empty() {
         canvas.text(x + width::of_text(kept), y, tail, style);
     }
-}
-
-/// A pill `inside` wide with half a cell's edge at each end, on a ground of `under`.
-fn caps(canvas: &mut Canvas<'_>, x: i32, y: i32, inside: i32, fill_with: Color, under: Color) {
-    canvas.text(x, y, "▐", plain(fill_with, under));
-    fill(canvas, Rect::new(x + 1, y, inside, 1), fill_with, fill_with);
-    canvas.text(x + 1 + inside, y, "▌", plain(fill_with, under));
 }
 
 impl<A: App> SettingsView<A> {
@@ -568,7 +558,7 @@ impl<A: App> SettingsView<A> {
             }
             Control::Choice { options, get, .. } => {
                 let current = get(cx.app).min(options.len().saturating_sub(1));
-                let strip = strip_width(options);
+                let strip = Strip::width(options);
                 // on a row of its own it has the whole width
                 let limit =
                     if needs_row(&self.sections[entry.section].items[entry.item], self.list.w) {
@@ -587,41 +577,19 @@ impl<A: App> SettingsView<A> {
                     return right - width;
                 }
                 let start = right - strip;
-                let track = Rect::new(start, y, strip, 1);
-                canvas.part(Part::Trough(c.track), track, PartState::default());
-                caps(canvas, start, y, strip - 2, c.track, under);
-                let mut x = start + 1;
-                for (i, option) in options.iter().enumerate() {
-                    let area = Rect::new(x, y, width::of_text(option) + 2, 1);
-                    let on = i == current;
-                    let back = match () {
-                        _ if on => c.accent,
-                        _ if over(area) => c.lit,
-                        _ => c.track,
-                    };
-                    // the end segments have their cap with them
-                    let caps = (i32::from(i == 0), i32::from(i + 1 == options.len()));
-                    let piece = Rect::new(area.x - caps.0, y, area.w + caps.0 + caps.1, 1);
-                    let state =
-                        PartState { hover: over(area), current: on, ..PartState::default() };
-                    canvas.part(Part::Segment(back), piece, state);
-                    fill(canvas, area, c.text, back);
-                    let fg = if on { c.ink } else { c.text };
-                    // in the middle of what is drawn, with the caps
-                    let spare = piece.w - width::of_text(option);
-                    let by = (piece.x - x - 1) as f32 + spare as f32 / 2.0;
-                    let style = TextStyle { fg, bg: back, bold: on };
-                    canvas.text_by((x + 1, by), y, option, style);
-                    // the caps beside the end segments take their colour
-                    if i == 0 {
-                        canvas.text(start, y, "▐", plain(back, under));
-                    }
-                    if i + 1 == options.len() {
-                        canvas.text(area.right(), y, "▌", plain(back, under));
-                    }
-                    self.presses.push((area, Press::Pick(entry, i)));
-                    x = area.right();
-                }
+                let shown = Strip {
+                    options,
+                    current,
+                    pointer,
+                    pressed: false,
+                    focused: false,
+                    disabled: false,
+                    under,
+                };
+                let presses = &mut self.presses;
+                shown.paint(canvas, (start, y), |i, area| {
+                    presses.push((area, Press::Pick(entry, i)));
+                });
                 start
             }
             Control::Number { min, max, unit, get, .. } => {
@@ -649,17 +617,9 @@ impl<A: App> SettingsView<A> {
                 let chosen = self.shown.get(self.selected).is_some_and(|e| {
                     (e.section, e.item) == (entry.section, entry.item) && self.foot.is_none()
                 });
-                let back = match () {
-                    _ if chosen => c.accent,
-                    _ if over(area) => c.lit,
-                    _ => c.track,
-                };
-                let state = PartState { hover: over(area), focus: chosen, ..PartState::default() };
-                canvas.part(Part::Button { ground: back, main: false }, area, state);
-                caps(canvas, area.x, y, width - 2, back, under);
-                let fg = canvas.button_ink(false, if chosen { c.ink } else { c.title });
-                let style = TextStyle { fg, bg: back, bold: chosen };
-                cut(canvas, area.x + 2, y, width - 4, label, style);
+                let state =
+                    PartState { hover: over(area), focus: chosen, ..PartState::default() };
+                paint_button(canvas, area, label, state, under);
                 self.presses.push((area, Press::Run(entry)));
                 area.x
             }
