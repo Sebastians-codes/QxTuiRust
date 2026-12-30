@@ -4,7 +4,7 @@
 
 ```toml
 [dependencies]
-qxtui = { git = "file:///home/pmp/source/projects/QxTuiRust", branch = "hyq/qxtui/team" }
+qxtui = { git = "file:///home/pmp/source/projects/QxTuiRust", branch = "main" }
 ```
 
 `cargo update -p qxtui` takes what is new on the branch.
