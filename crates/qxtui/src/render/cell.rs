@@ -173,6 +173,12 @@ impl Cell {
         }
     }
 
+    /// Tells what the cell shows from everything else one can show, whatever its colours and
+    /// style. Of a picture, nothing.
+    pub(super) const fn shown(&self) -> Option<u32> {
+        if self.glyph & CLUSTER == PLACE { None } else { Some(self.glyph & (CHAR | CLUSTER)) }
+    }
+
     /// The columns what the cell shows takes: 2 for a wide character (its pad follows).
     pub fn width(&self) -> i32 {
         match self.glyph & CLUSTER {

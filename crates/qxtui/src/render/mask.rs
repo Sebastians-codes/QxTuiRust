@@ -1,7 +1,7 @@
 //! Masks: small pictures of one colour that stand for some cells' characters where the terminal
 //! can paint them one pixel to a pixel (docs/PICTURE-PROTOCOL.md, A.11).
 
-use super::{CellBuffer, Kind, Shape, width};
+use super::{Cell, CellBuffer, Kind, Shape, width};
 use crate::{Rect, Size};
 
 /// Most masks of a screen that are sent.
@@ -36,6 +36,16 @@ pub enum Says {
     /// One of these, wherever in their one row and whatever blanks are in it. Of such a mask no
     /// part alone is sent.
     Any(&'static [&'static str]),
+    /// Whatever the widget has written there by the end of its paint, which the library puts
+    /// into the number; nothing where that is blank. Of such a mask no part alone is sent either.
+    Written(u32),
+}
+
+impl Says {
+    /// Whether the mask is sent only where none of its cells is cut away.
+    pub(super) const fn is_whole(self) -> bool {
+        matches!(self, Self::Any(_) | Self::Written(_))
+    }
 }
 
 impl Default for Says {
@@ -91,6 +101,15 @@ impl Shape {
     }
 }
 
+/// Has the masks of a widget that has just painted `cells` remember what it wrote in theirs.
+pub(crate) fn note(list: &mut [Shape], cells: &CellBuffer) {
+    for shape in list.iter_mut().filter(|shape| shape.kind == Kind::Mask) {
+        if let Says::Written(_) = shape.mask.says {
+            shape.mask.says = Says::Written(written(cells, shape.mask.cells));
+        }
+    }
+}
+
 /// Works out which masks of `list` may be sent: those whose cells still say what they did, with
 /// nothing laid over them: a mask lies over all shapes and grounds, so it would hide what has
 /// come since. And only those made for the size of cell the terminal `paints` them at. What was
@@ -132,7 +151,38 @@ fn says(cells: &CellBuffer, shape: &Shape) -> bool {
     match shape.mask.says {
         Says::Lines(lines) => says_lines(cells, shape, lines),
         Says::Any(texts) => says_one(cells, shape, texts),
+        Says::Written(what) => {
+            let own = shape.mask.cells;
+            let blank = |x, y| cells.get(x, y).is_some_and(|c| c.shown() == Cell::EMPTY.shown());
+            let mut rows = shape.area.y..shape.area.bottom();
+            what != 0
+                && shape.area.intersect(own) == own
+                && written(cells, own) == what
+                && rows.all(|y| {
+                    let mut columns = shape.area.x..shape.area.right();
+                    columns.all(|x| own.contains(x, y) || blank(x, y))
+                })
+        }
     }
+}
+
+/// A number for what the cells of `area` show; 0 for nothing, or what is not all in them.
+fn written(cells: &CellBuffer, area: Rect) -> u32 {
+    let blank = Cell::EMPTY.shown();
+    let (mut number, mut bare) = (0x811C_9DC5_u32, true);
+    for y in area.y..area.bottom() {
+        // half of a wide character is in the cell beside them
+        let halved = |x| cells.get(x, y).is_some_and(|cell| cell.is_pad());
+        if halved(area.x) || halved(area.right()) {
+            return 0;
+        }
+        for x in area.x..area.right() {
+            let Some(shown) = cells.get(x, y).and_then(|cell| cell.shown()) else { return 0 };
+            bare &= Some(shown) == blank;
+            number = (number ^ shown).wrapping_mul(0x0100_0193).rotate_left(5);
+        }
+    }
+    if bare { 0 } else { number.max(1) }
 }
 
 fn says_lines(cells: &CellBuffer, shape: &Shape, lines: &str) -> bool {

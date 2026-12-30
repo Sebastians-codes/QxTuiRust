@@ -145,6 +145,10 @@ impl<A: App> SettingsView<A> {
             } else {
                 plain(c.dim, c.ground)
             };
+            if canvas.has_icons() {
+                let mark = Part::Mark { sign: Sign::Close, ink: close.fg, ground: close.bg };
+                canvas.part(mark, area, state);
+            }
             canvas.text(area.x, area.y, " × ", close);
             self.presses.push((area, Press::Close));
             inner = Rect::new(b.x + 1, b.y + 1, b.w - 2, b.h - 2);

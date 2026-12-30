@@ -4,7 +4,7 @@
 
 use super::drawing::{Camera, Drawings};
 use super::free_text::{Anchor, FreeText, FreeTexts};
-use super::mask::{Masked, Says};
+use super::mask::Masked;
 use crate::{Color, Rect};
 
 /// Most records a screen can hold.
@@ -233,7 +233,7 @@ impl Shape {
     pub fn clipped(mut self, clip: Rect) -> Option<Self> {
         // it may reach into the blank cells around its own, whoever they belong to
         let own = self.mask.cells;
-        if matches!(self.mask.says, Says::Any(_)) && own.intersect(clip) == own {
+        if self.mask.says.is_whole() && own.intersect(clip) == own {
             return Some(self);
         }
         let whole = self.area;

@@ -41,8 +41,8 @@ impl<A: App> Menu<A> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BarButton {
     pub icon: String,
-    /// Drawn in place of the icon where the terminal can. The ones whose character has no other
-    /// meaning, as `◧`, are found without it.
+    /// Drawn in place of [`BarButton::icon`], whatever that is, where the terminal can. The ones
+    /// whose character has no other meaning, as `◧`, are found without it.
     pub sign: Option<Sign>,
     /// Shown instead while [`BarButton::on`] is `Some(false)`.
     pub icon_off: Option<String>,
@@ -358,21 +358,23 @@ impl<A: App> MenuBar<A> {
                 Some(false) if hot => text,
                 Some(false) => dim,
             };
-            let icon = match (&button.icon_off, button.on) {
-                (Some(off), Some(false)) => off,
-                _ => &button.icon,
+            let (icon, sign) = match (&button.icon_off, button.on) {
+                (Some(off), Some(false)) => (off, None),
+                _ => (&button.icon, button.sign),
             };
+            let sign = sign.or_else(|| Sign::of(icon));
             let at = Rect::new(x, 0, BUTTON, 1);
             let state = PartState { hover: hot, disabled: !button.enabled, ..PartState::default() };
             canvas.part(Part::Button { ground: bg, main: false }, at, state);
-            if let Some(sign) = button.sign.or_else(|| Sign::of(icon)) {
+            if let Some(sign) = sign {
                 let part = Part::Mark { sign, ink: fg, ground: bg };
                 canvas.part(part, at, state);
             }
             canvas.fill_rect(at, bg);
             // written from the second cell, however wide it is, and drawn in the middle
             let spare = (BUTTON - width::of_text(icon)).max(0);
-            let by = spare as f32 / 2.0 - 1.0;
+            let drawn = sign.is_some_and(|sign| canvas.draws(sign));
+            let by = if drawn { 0.0 } else { spare as f32 / 2.0 - 1.0 };
             canvas.text_by((x + 1, by), 0, icon, TextStyle { fg, bg, bold: false });
             x += BUTTON;
         }

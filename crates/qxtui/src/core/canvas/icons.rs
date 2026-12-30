@@ -161,6 +161,17 @@ impl Drawn {
     }
 }
 
+/// `icon` as the sign a widget names for all of `area`: it stands for whatever is written there.
+pub(super) fn named(mut icon: Shape, area: Rect) -> Shape {
+    let left = icon.area.x.min(area.x);
+    let right = icon.area.right().max(area.right());
+    let moved = (icon.area.x - left).saturating_mul(i32::from(icon.mask.made_for.0));
+    icon.mask.x = icon.mask.x.saturating_add(i16::try_from(moved).unwrap_or(i16::MAX));
+    icon.area = Rect::new(left, area.y, right - left, 1);
+    (icon.mask.cells, icon.mask.says) = (area, Says::Written(0));
+    icon
+}
+
 /// The mask of `drawn` in the middle of `area`, one row high, or `by` pixels to the right of
 /// there, where cells are as large as `cell`: it may reach into the cells beside the area. Its
 /// colour is still to be given.

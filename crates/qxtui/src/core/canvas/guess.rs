@@ -522,11 +522,7 @@ impl Guess<'_> {
             self.list.push(Shape { fill_alpha: 255, ..ground });
         }
         let state = PartState { disabled: self.known.state.disabled, ..state };
-        let Known { mut under, said, .. } = *self.known;
-        // a knob's character says other things too: only a widget that names a switch has its mask
-        if matches!(part, Part::Mark { sign: Sign::Switch(_), .. }) {
-            under.masks = None;
-        }
+        let Known { under, said, .. } = *self.known;
         parts::lay(part, (at, under.row_of(said, at)), state, self.theme, under, |mut shape| {
             with(&mut shape);
             self.list.extend(shape.clipped(shown));

@@ -5,7 +5,7 @@ use super::*;
 use crate::core::canvas::{Part, PartState, Sign};
 use crate::render::{Kind, Shape, TextStyle};
 use crate::widgets::{
-    BarButton, MenuBar, Setting, SettingsSection, SettingsView, Spinner, TabStrip, TreeItem,
+    BarButton, MenuBar, Modal, Setting, SettingsSection, SettingsView, Spinner, TabStrip, TreeItem,
     TreeView,
 };
 
@@ -111,10 +111,11 @@ fn a_sign_is_a_mask_where_one_fits_the_cell_and_strokes_where_none_does() {
 }
 
 #[test]
-fn a_sign_whose_cells_say_something_else_is_drawn_as_without_masks() {
-    // the ring of the search sign needs room beside its cell, which a letter has here
+fn a_sign_without_the_room_it_needs_is_drawn_as_without_masks() {
+    // the ring of the search sign needs room beside its cell, which a letter has here, or the
+    // other half of a wide character
     let at = Rect::new(4, 1, 1, 1);
-    for (text, masks) in [("⌕", 1), ("⌕ a", 1), ("⌕a", 0), ("x", 0)] {
+    for (text, masks) in [("⌕", 1), ("⌕ a", 1), ("⌕a", 0), ("x", 1), ("界", 0), ("", 0)] {
         let desk = signs(Some((14, 28)), &[(Sign::Search, at, text)]);
         assert_eq!(desk.masks().len(), masks, "{text}");
         if masks == 0 {
@@ -223,10 +224,113 @@ fn the_widgets_signs_are_masks_and_their_cells_stay_as_they_were() {
     // a ring is wider than its spinner, and at the screen's edge it would be cut
     let rings = desk.masks().into_iter().filter(|mask| mask.1 == 5);
     assert_eq!(rings.map(|mask| (mask.0, mask.2)).collect::<Vec<_>>(), [(3, 3)]);
-    // the search field's, two switches, the stepper's two arrows
+    // the search field's and the stepper's two arrows, but no switch
     let settings = rows.iter().filter(|row| **row > 5).count();
-    assert_eq!(settings, 5, "{:#?}\n{rows:?}", said(&desk));
+    assert_eq!(settings, 3, "{:#?}\n{rows:?}", said(&desk));
     assert!(widgets(None).masks().is_empty());
+}
+
+#[test]
+fn a_named_sign_stands_for_whatever_its_widget_wrote() {
+    let three = |y| Rect::new(2, y, 3, 1);
+    let named = [
+        (Sign::Folder, three(0), " F "),
+        (Sign::Folder, three(1), " 📁"),
+        (Sign::Search, three(2), " \u{F002} "),
+        (Sign::Radio(true), three(3), " ● "),
+        (Sign::Folder, three(4), " 👩‍🚀"),
+    ];
+    let mut desk = signs(Some((12, 24)), &named);
+    assert_eq!(desk.masks().iter().map(|mask| mask.1).collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
+    // what comes over it from elsewhere shows
+    desk.ui.base.write_text(3, 0, "G", TextStyle::default());
+    desk.ui.base.write_text(3, 1, "漢", TextStyle::default());
+    desk.ui.shapes.changed = true;
+    desk.turn();
+    assert_eq!(desk.masks().iter().map(|mask| mask.1).collect::<Vec<_>>(), [2, 3, 4]);
+}
+
+fn bar(cell: Option<(u16, u16)>, button: BarButton) -> Desk {
+    let mut desk = Desk::new(cell);
+    desk.ui.shapes.assumed_texts = true;
+    let root = desk.ui.root(Container::column());
+    let mut bar = MenuBar::new([]);
+    bar.trailing = vec![button];
+    desk.ui.add(root, bar);
+    desk.turn();
+    desk
+}
+
+#[test]
+fn a_bar_button_shows_its_sign_or_its_icon_and_never_both() {
+    let texts = |desk: &Desk| {
+        let list = desk.ui.screen().shapes().iter();
+        list.filter(|s| s.kind == Kind::Text && s.words()[2] != 0).count()
+    };
+    let button = |sign, icon: &str| BarButton { sign, ..BarButton::new(icon) };
+    for (sign, icon) in [(Sign::Folder, "F"), (Sign::Folder, "📁"), (Sign::Search, "🔎")] {
+        let desk = bar(Some((12, 24)), button(Some(sign), icon));
+        assert_eq!((desk.masks().len(), texts(&desk)), (1, 0), "{icon}");
+    }
+    // strokes take the place of an icon too, and one with no sign to it lies in the middle
+    assert_eq!(texts(&bar(None, button(Some(Sign::Search), "🔎"))), 0);
+    assert_eq!(texts(&bar(None, button(Some(Sign::Folder), "📁"))), 1);
+    assert_eq!(texts(&bar(Some((12, 24)), button(None, "🔎"))), 1);
+}
+
+#[test]
+fn the_named_sign_of_a_toggle_is_that_of_its_icon_not_of_the_one_shown_while_off() {
+    let toggle = |sign, off: &str, on| BarButton {
+        sign: Some(sign),
+        icon_off: Some(off.into()),
+        on: Some(on),
+        ..BarButton::new("◧")
+    };
+    for cell in [None, Some((12, 24))] {
+        let off = bar(cell, toggle(Sign::HalfLeft, "◨", false));
+        let plain = BarButton { sign: None, ..toggle(Sign::HalfLeft, "◨", false) };
+        assert_eq!(off.shown(), bar(cell, plain).shown(), "{cell:?}");
+        let on = bar(cell, toggle(Sign::HalfLeft, "◨", true));
+        assert_ne!(off.shown().0, on.shown().0, "{cell:?}");
+    }
+    let off = bar(Some((12, 24)), toggle(Sign::Folder, "F", false));
+    assert!(off.masks().is_empty());
+}
+
+#[test]
+fn a_switch_is_drawn_as_without_masks() {
+    for on in [false, true] {
+        let switch = [(Sign::Switch(on), Rect::new(2, 1, 5, 1), "▐●  ▌")];
+        let desk = signs(Some((14, 28)), &switch);
+        assert!(desk.masks().is_empty());
+        assert_eq!(desk.shown(), signs(None, &switch).shown());
+    }
+}
+
+#[test]
+fn a_modal_and_a_settings_window_close_with_the_sign_of_the_tabs() {
+    let show = |cell, settings: bool| {
+        let mut desk = Desk::new(cell);
+        desk.ui.root(Container::column());
+        if settings {
+            desk.ui.open(SettingsView::new("Settings", Vec::new()));
+        } else {
+            desk.ui.open(Modal::new("Title"));
+        }
+        desk.turn();
+        desk.ui.clock_mut().advance(Duration::from_secs(1));
+        desk.turn();
+        desk
+    };
+    // the settings' search field has one too
+    for (settings, masks) in [(false, 1), (true, 2)] {
+        assert_eq!(show(Some((12, 24)), settings).masks().len(), masks);
+        let today = show(None, settings);
+        assert_eq!(show(Some((11, 23)), settings).shown(), today.shown());
+        // where there are no icons the × stays a letter
+        let corner = |s: &&Shape| s.kind == Kind::Stroke && s.area.w == 3 && s.ends[0] == 20;
+        assert_eq!(today.ui.screen().shapes().iter().filter(corner).count(), 0);
+    }
 }
 
 #[test]

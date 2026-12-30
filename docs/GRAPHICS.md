@@ -187,8 +187,9 @@ What each widget and drawn element names. "Now" is what this step draws; "rest" 
 
 A menu bar's icons are characters the app gives. `‹ › ▴ ▾ × + ⌕ ◧ ◨ ⬓ ✓ ✗ ↑ ↓ ← → ↵` can be drawn
 from strokes and boxes; every other one (`▣ ◫ ⚙ ♪` and whatever else) stays its character. Where the
-terminal paints masks, `⚙ ⚠ ℹ ⊗ ⎇ ✎ ▶` are drawn too, and any character for which the app names the
-sign in `BarButton::sign` (5.5).
+terminal paints masks, `⚙ ⚠ ℹ ⊗ ⎇ ✎ ▶` are drawn too, and any icon, also an emoji or one of a font's
+own, for which the app names the sign in `BarButton::sign` (5.5). The name is that of `icon`; the
+`icon_off` of a toggle is drawn by its character.
 
 **What is in a box stands in its middle**, to the pixel, where the window draws it. A font puts `↵` or
 `↑` where it likes in its cell, and with an odd number of cells left over no cell is the middle one. So:
@@ -553,15 +554,16 @@ size every widget paints again, with the masks for that.
   below. The ink of most icons reaches a pixel or two into the cells beside it.
 - **The strokes stand by.** With each mask the list has the strokes that were drawn until now, marked
   `spare`. They rest while the mask is sent, and are drawn in its place when it can't be: when its cells
-  say something else (something was written over them), when the cells it reaches into aren't blank or
+  say something else (something was written over them, or nothing is there), when the cells it reaches into aren't blank or
   lie off the screen, when a shape laid later covers it, or when the store of shared bytes is full. An
   icon with no strokes then shows its character.
 - **By character or by name.** `Sign::of` takes a character only where it means one thing. `▤ ▯ ▣ ◔ ⌫`
-  and `>` say other things as well: for those the widget names the sign. `○` and `●` are a radio
-  button's as well as a switch's, so a switch gets its icon only from a widget that names it, and one
-  recognised in an app's own cells (4.1) keeps its strokes.
-- **Colour:** one ink, the sign's. A tick box, radio button or switch that is on has the accent. A
-  switch drawn as an icon goes from one end to the other at once; the strokes glide.
+  and `>` say other things as well: for those the widget names the sign. A sign that is named
+  (`Part::Mark`) stands for whatever the widget writes in its area, which the library notes once the
+  widget has painted; one found by its character stands for that alone.
+- **A switch has no icon.** It keeps its strokes at rest and on its way: they fill the room it has and
+  glide. The set's two drawings of one are not used.
+- **Colour:** one ink, the sign's. A tick box or radio button that is on has the accent.
 
 ## 6. The protocol addition, and falling back
 

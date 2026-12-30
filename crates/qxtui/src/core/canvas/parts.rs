@@ -42,7 +42,7 @@ pub enum Part {
     Grip,
     /// What is dragged along a track, drawn over the characters on this ground.
     Thumb(Color),
-    /// A small sign drawn in place of a character.
+    /// A small sign drawn in the middle of its area, in place of whatever is written there.
     Mark { sign: Sign, ink: Color, ground: Color },
     /// A count or a tag on a ground of its own.
     Badge(Color),
@@ -347,32 +347,20 @@ pub(super) fn lay(
     under: Under,
     mut push: impl FnMut(Shape),
 ) {
-    let icon = under.masks.and_then(|cell| icon(part, area, state, theme, cell));
+    let icon = under.masks.and_then(|cell| icon(part, area, theme, cell));
     let Some(icon) = icon else { return drawn(part, (area, row), state, theme, under, push) };
-    if let Part::Mark { sign: Sign::Switch(_), ground, .. } = part {
-        // its track is in the cells too, which a mask leaves as they are
-        let (stands, blocks) = (Some(ground), Some(ground));
-        push(Shape { every: true, stands, blocks, ..filled(area, Color::DEFAULT) });
-    }
     drawn(part, (area, row), state, theme, under, |shape| push(Shape { spare: true, ..shape }));
     push(icon);
 }
 
 /// The mask of `part`, if it is a sign that is drawn for cells as large as `cell`.
-fn icon(
-    part: Part,
-    area: Rect,
-    state: PartState,
-    theme: &Theme,
-    cell: (u16, u16),
-) -> Option<Shape> {
+fn icon(part: Part, area: Rect, theme: &Theme, cell: (u16, u16)) -> Option<Shape> {
     let (drawn, fill) = match part {
+        // its strokes fill the room it has, and its knob glides
+        Part::Mark { sign: Sign::Switch(_), .. } => return None,
         Part::Mark { sign, ink, .. } => {
-            let on = matches!(sign, Sign::Check(true) | Sign::Radio(true) | Sign::Switch(true));
-            let own = if on { theme.accent } else { ink };
-            let lit = state.hover && matches!(sign, Sign::Switch(_));
-            let own = if lit { hovered(own, theme.shapes.lift.hover) } else { own };
-            (Drawn::Sign(sign), own)
+            let on = matches!(sign, Sign::Check(true) | Sign::Radio(true));
+            (Drawn::Sign(sign), if on { theme.accent } else { ink })
         }
         Part::Folder { open, ink, .. } => {
             let sign = if open { Sign::ChevronDown } else { Sign::ChevronRight };

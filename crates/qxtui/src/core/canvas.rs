@@ -154,12 +154,20 @@ impl<'a> Canvas<'a> {
         }
         let row = under.row_of(self.said.as_deref().map_or(&[], Vec::as_slice), at);
         parts::lay(part, (at, row), state, theme, under, |mut shape| {
+            if shape.kind == Kind::Mask && matches!(part, Part::Mark { .. }) {
+                shape = icons::named(shape, at);
+            }
             // for the cells as they will be, so that what is laid next knows it
             if shape.stands == Some(Color::DEFAULT) && !under.theme.is_default() {
                 shape.stands = Some(under.theme);
             }
             self.push_shape(shape, visible);
         });
+    }
+
+    /// Whether `sign` is drawn here, so that the character it is named for isn't.
+    pub(crate) fn draws(&self, sign: Sign) -> bool {
+        self.shapes.as_ref().is_some_and(|laying| sign.is_drawn(laying.under.masks))
     }
 
     /// Whether every [`Sign`] is drawn here, also those that elsewhere are left to their

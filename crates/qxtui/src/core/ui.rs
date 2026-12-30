@@ -18,7 +18,7 @@ use crate::core::widget::{Cx, Erased, Flags, Node, Place, View, Widget};
 use crate::layout::{Content, Layout, NodeId, Style, take_out};
 use crate::render::shapes::Named;
 use crate::render::{
-    Cell, CellBuffer, RenderResult, Renderer, Shape, Style as CellStyle, TextStyle,
+    Cell, CellBuffer, RenderResult, Renderer, Shape, Style as CellStyle, TextStyle, mask,
 };
 use crate::terminal::{KeyEvent, MouseEvent, restore};
 use crate::{Color, Point, Rect, Size};
@@ -1792,6 +1792,9 @@ impl<A: App> Ui<A> {
             let failed = guarded::<A, ()>(|| widget.paint(&view, &mut canvas)).err();
             if let Some(what) = &failed {
                 paint_error(&mut canvas, widget.name(), what);
+            }
+            if masks.is_some() {
+                mask::note(new, cells);
             }
             let theme = &ui.store.theme;
             if ground.is_some() {
