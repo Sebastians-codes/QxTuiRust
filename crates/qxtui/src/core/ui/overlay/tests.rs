@@ -2660,3 +2660,21 @@ fn a_modal_leaves_tab_alone_where_the_app_wants_it_or_under_the_original_look() 
         assert_eq!(rig.ui.focused(), Some(a.raw()), "{original_look}");
     }
 }
+
+#[test]
+fn tab_stays_with_a_window_in_front_of_the_modal_that_has_the_keyboard() {
+    let mut rig = Rig::new(60, 20).0;
+    three_fields(&mut rig);
+    let mut front = floating("front", "line");
+    front.body_rows = 1;
+    let front = rig.open(front);
+    let field = rig.ui.add(front, TextField::new());
+    rig.frame();
+    for held in [front.raw(), field.raw()] {
+        for key in [Key::Tab, Key::BackTab] {
+            rig.ui.focus(held);
+            rig.key(&KeyEvent::of(key));
+            assert_eq!(rig.ui.focused(), Some(held), "{key:?}");
+        }
+    }
+}

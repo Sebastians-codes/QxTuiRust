@@ -102,8 +102,10 @@ impl<A: App> Ui<A> {
         let Some(slot) = self.store.find(root).map(|i| i as u32) else { return };
         let layer =
             |id: WidgetId| self.store.find(id).and_then(|i| self.overlays.layer_of(i as u32));
-        let around = self.focused().and_then(|id| self.overlay_around(id));
-        if !self.tab_cycles || around.and_then(layer) > layer(root) {
+        // a window may have the keyboard itself, or a widget in it
+        let front =
+            self.focused().and_then(|id| layer(id).or_else(|| layer(self.overlay_around(id)?)));
+        if !self.tab_cycles || front > layer(root) {
             return;
         }
         if self.tree_changed {
