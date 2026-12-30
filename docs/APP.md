@@ -276,6 +276,8 @@ All ported from `App.cs` as it is, rule for rule, since parity is whole screens:
   `ui.shift_mouse(true)` (XTSHIFTESCAPE). Then a terminal that knows it sends Shift+click and
   Shift+wheel on, and every way of leaving takes the wish back. One that doesn't keeps them, so
   whatever Shift does must be reachable without it too.
+- **Onto a tab**: `TabStrip::takes_on_tabs` lets a drag be dropped on a tab itself, and a
+  drag resting on one shows that tab (`drag_select_delay`).
 - **Drops from other programs** reach `drag_over` and `dropped` like the app's own drags, with
   an `Offer` as the payload, once the app says `ui.accept_drops(true)`. While a drag hovers,
   only its kinds and the operations it allows are known; `Offer::paths` and `data` answer in
