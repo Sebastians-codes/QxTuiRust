@@ -93,6 +93,11 @@ impl Gallery {
         self.wanted.then_some(Brush { pictures: &self.pictures, painted })
     }
 
+    /// A brush for what is no widget, which keeps count of what it painted by itself.
+    pub fn lent<'a>(&'a self, painted: &'a mut Vec<u32>) -> Option<Brush<'a>> {
+        self.wanted.then_some(Brush { pictures: &self.pictures, painted })
+    }
+
     /// The widget has painted: all of itself, or only what `changed`.
     pub fn painted_by(&mut self, id: WidgetId, changed: bool) {
         if !changed && !self.shown.is_empty() {
@@ -265,6 +270,7 @@ impl<A: App> Ui<A> {
                 self.repaint_whole(by);
             }
         }
+        self.drag_layer_follows(&news);
         news.clear();
         self.gallery.news = news;
         if !self.gallery.shown.is_empty() {

@@ -28,6 +28,8 @@ struct Box_ {
     log: Log,
     takes: bool,
     from: Option<Point>,
+    /// Whether it refuses and makes way.
+    says: (bool, bool),
 }
 
 impl Box_ {
@@ -74,6 +76,7 @@ impl Widget<Quiet> for Box_ {
 
     fn drag_over(&mut self, _cx: &mut Cx<'_, Quiet, ()>, drag: &mut Drag, at: Point) -> DropEffect {
         self.note(format!("over {} {},{}", self.name, at.x, at.y));
+        (drag.refused, drag.makes_way) = self.says;
         match (self.takes, drag.ctrl()) {
             (false, _) => DropEffect::None,
             (true, false) => DropEffect::Move,
@@ -115,7 +118,10 @@ impl Rig {
         ui.set_clock(Clock::Virtual(Duration::ZERO));
         let root = ui.root(Container::row());
         let mut add = |name, takes| {
-            let id = ui.add(root, Box_ { name, log: log.clone(), takes, from: None });
+            let id = ui.add(
+                root,
+                Box_ { name, log: log.clone(), takes, from: None, says: (false, false) },
+            );
             ui.style_mut(id).unwrap().grow = 1.0;
             id
         };
@@ -229,6 +235,71 @@ fn the_ghost_says_how_many_more_come_with_it() {
     let screen = rig.ui.screen();
     let row: String = (0..20).map(|x| screen.get(x, 1).expect("on screen").ch()).collect();
     assert!(row.contains(" +10 "), "{row:?}");
+}
+
+#[test]
+fn an_apps_own_look_is_painted_around_the_pointer_and_hides_nothing_else() {
+    let mut rig = Rig::new();
+    rig.ui.set_overlay_settings(OverlaySettings { animate: false, ..rig.ui.overlay_settings() });
+    let cells: PaintDrag = Box::new(|drag, canvas| {
+        let mark = match drag.answer() {
+            Some(DropEffect::None) => "no",
+            Some(_) => "yes",
+            None => "?",
+        };
+        canvas.text(-2, 1, mark, TextStyle::default());
+        // painted, and not said to be: it stays out
+        canvas.text(0, -1, "x", TextStyle::default());
+        vec![Rect::new(-2, 1, mark.len() as i32, 1)]
+    });
+    let look = DragLook { cells: Some(cells), pictures: Vec::new() };
+    let a = rig.a;
+    assert!(rig.ui.begin_drag(a, DragData { look, ..DragData::default() }, Point::new(5, 1)));
+    let mut shown = |x| {
+        rig.send(MouseKind::Motion, 0, x, false);
+        rig.ui.frame(&mut Quiet, &mut Vec::new());
+        let row = |y| (0..20).filter_map(|x| rig.ui.screen().get(x, y)).map(|c| c.ch()).collect();
+        [0, 1, 2].map(|y| <String as AsRef<str>>::as_ref(&row(y)).trim_end().to_owned())
+    };
+    assert_eq!(shown(5), ["", "", "   ?"]);
+    assert_eq!(shown(12), ["", "", "          yes"]);
+    // cut at the edge
+    assert_eq!(shown(1), ["", "", ""]);
+}
+
+#[test]
+fn a_target_says_no_or_asks_for_room_anew_at_every_step() {
+    let mut rig = Rig::new();
+    rig.pick_up();
+    let asked = |rig: &mut Rig, x, refused, makes_way| {
+        rig.ui.get_mut(rig.a).unwrap().says = (refused, makes_way);
+        rig.ui.get_mut(rig.b).unwrap().says = (refused, makes_way);
+        rig.send(MouseKind::Motion, 0, x, false);
+        let drag = rig.ui.drag().unwrap();
+        (drag.answer(), drag.makes_way)
+    };
+    assert_eq!(asked(&mut rig, 4, false, false), (None, false));
+    // it is refused, and who refuses has no say in the rest
+    assert_eq!(asked(&mut rig, 5, true, true), (Some(DropEffect::None), false));
+    assert_eq!(asked(&mut rig, 4, false, false), (None, false));
+    // what is taken is not refused
+    assert_eq!(asked(&mut rig, 14, true, true), (Some(DropEffect::Move), true));
+    assert_eq!(asked(&mut rig, 15, false, false), (Some(DropEffect::Move), false));
+}
+
+#[test]
+fn the_picture_for_an_answer_is_its_own_or_else_the_first() {
+    let picture = |answer, makes_way| {
+        let (size, hold) = (Size { w: 1, h: 1 }, Point::new(0, 0));
+        DragPicture { answer, makes_way, size, hold, rgba: vec![200, 100, 0, 128] }
+    };
+    let (copy, none) = (Some(DropEffect::Copy), Some(DropEffect::None));
+    let all = [picture(None, false), picture(copy, false), picture(copy, true)];
+    assert_eq!(fitting(&all, copy, false), 1);
+    assert_eq!(fitting(&all, copy, true), 2);
+    assert_eq!(fitting(&all, none, true), 0);
+    assert_eq!(fitting(&all[..2], copy, true), 1);
+    assert_eq!(all[0].argb(), 0x8064_3200_u32.to_ne_bytes());
 }
 
 /// Underlined words, each with its line's colour, one a row.
@@ -355,7 +426,8 @@ fn one_collapsed_under_a_resting_drag_is_not_scrolled_before_the_next_frame() {
         let root = rig.ui.parent(rig.b).unwrap();
         let holder = rig.ui.add(root, Container::row());
         rig.ui.style_mut(holder).unwrap().grow = 1.0;
-        let c = Box_ { name: 'c', log: rig.log.clone(), takes: true, from: None };
+        let c =
+            Box_ { name: 'c', log: rig.log.clone(), takes: true, from: None, says: (false, false) };
         let c = rig.ui.add(holder, c);
         rig.ui.style_mut(c).unwrap().grow = 1.0;
         rig.ui.set_collapsed(rig.b, true);

@@ -175,6 +175,8 @@ struct DragLayer {
     buf: CellBuffer,
     /// Where the ghost's words are put together, frame after frame.
     line: String,
+    /// What pictures the app's own look of it showed on the last frame.
+    pictures: Vec<u32>,
     opened: Option<Duration>,
     reveal: f32,
     /// Nothing of it was on the last frame: the window system draws what is dragged.
@@ -665,6 +667,7 @@ impl<A: App> Ui<A> {
             serial: self.drag_serial,
             buf,
             line: String::new(),
+            pictures: Vec::new(),
             opened: animate.then(|| self.timers.clock.now()),
             reveal: if animate { 0.0 } else { 1.0 },
             hidden: false,
@@ -672,6 +675,12 @@ impl<A: App> Ui<A> {
         self.overlays.changed = true;
         // as for any overlay that comes or goes
         self.needs_layout = true;
+    }
+
+    /// These pictures look different now: what travels with the pointer may show one.
+    pub(in crate::core) fn drag_layer_follows(&mut self, news: &[u32]) {
+        let shows = |layer: &DragLayer| layer.pictures.iter().any(|id| news.contains(id));
+        self.overlays.changed |= self.overlays.drag.as_ref().is_some_and(shows);
     }
 
     /// The window system draws the drag now: its ghost here goes at once.
@@ -695,7 +704,7 @@ impl<A: App> Ui<A> {
         let mut rects = Vec::new();
         // painted apart, so the last frame's cells stay what folds
         let mut unused = self.overlays.blank(self.size);
-        self.paint_drag_ghost(drag, &mut unused, &mut rects, &mut layer.line);
+        self.paint_drag_ghost(drag, &mut unused, &mut rects, (&mut layer.line, &mut Vec::new()));
         self.overlays.keep(unused);
         let shadow = self.shadows_under(&rects);
         let from = if layer.opened.take().is_some() { layer.reveal } else { 1.0 };
@@ -1170,7 +1179,9 @@ impl<A: App> Ui<A> {
         if layer.hidden {
             return;
         }
-        self.paint_drag_ghost(drag, &mut layer.buf, rects, &mut layer.line);
+        layer.pictures.clear();
+        let kept = (&mut layer.line, &mut layer.pictures);
+        self.paint_drag_ghost(drag, &mut layer.buf, rects, kept);
         let shadow = self.shadows_under(rects);
         let original = self.overlays.settings.original_look;
         let theme = &self.store.theme;

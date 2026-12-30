@@ -72,6 +72,19 @@ pub struct DragPicture {
     pub rgba: Vec<u8>,
 }
 
+impl DragPicture {
+    /// The pixels as window systems take them: premultiplied ARGB, 32 bits of the machine's
+    /// order each.
+    pub fn argb(&self) -> Vec<u8> {
+        let pixels = self.rgba.as_chunks::<4>().0.iter();
+        let argb = pixels.flat_map(|&[r, g, b, a]| {
+            let [r, g, b] = [r, g, b].map(|c| (u16::from(c) * u16::from(a) + 127) / 255);
+            u32::from_be_bytes([a, r as u8, g as u8, b as u8]).to_ne_bytes()
+        });
+        argb.collect()
+    }
+}
+
 /// Which of `pictures` fits best: the one for that answer, also when there is none that makes
 /// way, or else the first.
 pub(super) fn fitting(
@@ -198,7 +211,8 @@ impl Drag {
         (self.refused || self.effect != DropEffect::None).then_some(self.effect)
     }
 
-    pub(super) fn pictures(&self) -> &[DragPicture] {
+    /// The app's own [`DragLook::pictures`].
+    pub fn pictures(&self) -> &[DragPicture] {
         &self.data.look.pictures
     }
 
@@ -547,7 +561,7 @@ impl<A: App> Ui<A> {
         drag: &Drag,
         back: &mut CellBuffer,
         rects: &mut Vec<Rect>,
-        line: &mut String,
+        (line, painted): (&mut String, &mut Vec<u32>),
     ) {
         let theme = &self.store.theme;
         let screen = Rect::new(0, 0, back.width(), back.height());
@@ -555,7 +569,8 @@ impl<A: App> Ui<A> {
             // what it leaves out of its areas must not be the last frame's
             back.fill_rect(screen, Cell::EMPTY);
             let Point { x, y } = drag.at;
-            let mut canvas = Canvas::new(back, Rect::new(x, y, screen.w, screen.h), screen, theme);
+            let mut canvas = Canvas::new(back, Rect::new(x, y, screen.w, screen.h), screen, theme)
+                .with_pictures(self.gallery.lent(painted));
             let on_screen =
                 |r: Rect| Rect::new(r.x.saturating_add(x), r.y.saturating_add(y), r.w, r.h);
             rects.extend(paint(drag, &mut canvas).into_iter().map(on_screen));

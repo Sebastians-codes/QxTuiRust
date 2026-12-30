@@ -283,6 +283,17 @@ All ported from `App.cs` as it is, rule for rule, since parity is whole screens:
   protocol a paste of nothing but existing paths is offered as a drop, and stays a paste when no
   widget takes it. `Offer::is_pasted` tells such a drop: its place is a guess from where the
   pointer was last seen.
+- **How a drag looks** is the app's to say with `DragData::look`; without it, it is the lifted item
+  or the label here, and the terminal's own sheet elsewhere. `cells` paints it around the pointer
+  while the drag is QxTui's own, pictures included, and answers which areas it painted, so that
+  the page shows between them. `pictures` are for the window system, one for each answer a drop
+  can get: the first from the start, and then whichever fits what is under the pointer, over the
+  app's own window and others alike. Each is held at `hold` where the terminal can be told that,
+  and else at its upper left corner. `Drag::answer` is what a drop would do now. In `drag_over` a
+  target may add `refused` (it is the one meant and says no, which is not the same as being
+  nobody's place) and `makes_way` (what it shows there should stay to be seen: use the smaller
+  picture). An app with a helper of its own for the terminals without the protocol takes the
+  same pictures from `Drag::pictures`, as window systems want them from `DragPicture::argb`.
 - **Overlays** are extra roots, each with its own cell buffer: `ui.open(widget) -> Id<W>`, then
   `ui.close(id)` (destroy) or `ui.hide(id)` (keep, `ui.show(id)` opens it again). What it does
   as an overlay (hides the base, closes on a press beside it, shadow, entrance, raising) the

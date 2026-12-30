@@ -6,12 +6,12 @@ use std::time::Instant;
 use super::*;
 use crate::anim::Clock;
 use crate::core::canvas::Canvas;
-use crate::core::{AppHost, Cx, Id, View, ViewId, Widget};
+use crate::core::{AppHost, Cx, DragData, DragLook, Id, PaintDrag, View, ViewId, Widget};
 use crate::render::{CellBuffer, image};
 use crate::terminal::pictures::tests::far::{Cards, Far, Manner, Seen, Zemes};
 use crate::terminal::pictures::{Wait, png};
 use crate::terminal::{HeadlessHandle, HeadlessTerminal};
-use crate::{Color, Rect};
+use crate::{Color, Point, Rect};
 
 const SCREEN: Size = Size::new(12, 6);
 const BG: Color = Color::palette(4);
@@ -314,6 +314,26 @@ fn a_picture_in_an_overlay_moves_and_goes_with_it() {
     }
     b.ui.close(over);
     b.until(|b| b.ui.screen().get(0, 0).unwrap().is_blank());
+}
+
+#[test]
+fn a_picture_in_what_a_drag_carries_is_painted_again_with_each_of_its_frames() {
+    let size = Size::new(4, 4);
+    let mut b = Bench::new(PLAIN, Wall { bare: true, ..Wall::default() });
+    let (picture, mut frames) = b.ui.video(size, Format::Rgbx);
+    let cells: PaintDrag = Box::new(move |_, canvas| {
+        let area = Rect::new(0, 0, 4, 2);
+        canvas.picture(area, picture.id(), area, Color::DEFAULT);
+        vec![area]
+    });
+    let look = DragLook { cells: Some(cells), pictures: Vec::new() };
+    let wall = b.wall;
+    assert!(b.ui.begin_drag(wall, DragData { look, ..DragData::default() }, Point::new(0, 0)));
+    for color in [[1, 2, 3, 0], [4, 5, 6, 0]] {
+        b.until(|_| frames.put(&plain(color, size), 16));
+        let color = Color::rgb(color[0], color[1], color[2]);
+        b.until(|b| b.corner() == (color, color));
+    }
 }
 
 #[test]
