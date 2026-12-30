@@ -280,7 +280,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         _ => return Err("which scene?".into()),
     };
     let hz: f64 = args.next().ok_or("whole SCENE HZ")?.parse()?;
-    let escapes = args.next().is_some_and(|how| how == "escapes");
+    let how: Vec<String> = args.collect();
+    let escapes = how.iter().any(|word| word == "escapes");
+    let own_look = how.iter().any(|word| word == "own-look");
 
     let mut ui = Ui::new(80, 24);
     if escapes {
@@ -292,7 +294,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // the C# library's default, so that all columns show the same colours
     ui.set_theme(Theme::NIGHT);
     // and the same picture behind the pop-up: its flat ground, not the port's faded page
-    ui.set_overlay_settings(OverlaySettings { original_look: true, ..ui.overlay_settings() });
+    ui.set_overlay_settings(OverlaySettings { original_look: !own_look, ..ui.overlay_settings() });
     let root: Id<_> = ui.root(Container::column());
     ui.add(root, Header.height(1));
     let tree = if scene == Scene::Hover {

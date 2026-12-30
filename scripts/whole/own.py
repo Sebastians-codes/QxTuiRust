@@ -60,7 +60,7 @@ def configure(run, terminal, size):
 
 
 class Own:
-    def __init__(self, run, terminal, hyq, card, command, port, size, font, env=()):
+    def __init__(self, run, terminal, hyq, card, command, port, size, font, env=(), group=None):
         """command runs in the terminal's one pane, in the folder panes/a. `font` is in pixels,
         `size` the output's."""
         self.run, self.hyq, self.terminal = run, hyq, terminal
@@ -84,13 +84,14 @@ class Own:
             **CARD[card], **dict(env))
         self.log = open(f"{r}/log", "w")
         self.size, self.session, self.kwin, self.attached = size, 0, None, None
+        self.group = group  # a cgroup that everything started here goes into
 
     def __enter__(self):
         w, h = self.size
         self.kwin = subprocess.Popen(
             ["dbus-run-session", "sh", "-c", f"echo $DBUS_SESSION_BUS_ADDRESS > {self.run}/bus; exec kwin_wayland "
              f"--virtual --no-lockscreen --width {w} --height {h} --socket way"],
-            env=self.env, stdout=self.log, stderr=self.log, start_new_session=True)
+            env=self.env, stdout=self.log, stderr=self.log, start_new_session=True, preexec_fn=self.join)
         self.session = self.kwin.pid
         if not wait_for(lambda: os.path.exists(f"{self.run}/rt/way") and os.path.exists(f"{self.run}/bus"), 10):
             self.__exit__()
@@ -103,11 +104,17 @@ class Own:
                "DBUS_SESSION_BUS_ADDRESS": open(f"{self.run}/bus").read().strip()}
         argv = [self.hyq, "attach", "trial"] if self.argv is None else [*self.argv, "sh", f"{self.run}/panes/a/cmd"]
         self.attached = subprocess.Popen(
-            argv, env=env, cwd=f"{self.run}/panes/a", stdout=self.log, stderr=self.log, start_new_session=True)
+            argv, env=env, cwd=f"{self.run}/panes/a", stdout=self.log, stderr=self.log, start_new_session=True,
+            preexec_fn=self.join)
         if self.argv is None:
             why = f"{self.run}/rt/hyq/trial.log"
             if wait_for(lambda: os.path.exists(why) and "hyq: session" in open(why).read(), 1):
                 raise RuntimeError(f"hyq's session didn't start: {open(why).read().strip()}")
+
+    def join(self):
+        if self.group:
+            with open(f"{self.group}/cgroup.procs", "w") as f:
+                f.write("0")
 
     def mine(self):
         """{pid: command line} of every process of the run."""
