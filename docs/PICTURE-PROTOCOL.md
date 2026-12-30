@@ -480,7 +480,9 @@ protocol.
 
 - **T26.** A placement for a picture the terminal doesn't know yet MUST be kept: stream and
   connection are two ways, and either may be first. Until a frame is there, the cells show their
-  background.
+  background. To put a picture in another's place without a gap, a program therefore writes the new
+  one's cells only after the first `Free` or `Next` for it, and where cells go over a connection too
+  (appendix A) it sends the placement no later than the picture's first frame.
 - Ids are one space with kitty's images of the same screen: a picture of this protocol hides an
   image with the same id until it is dropped.
 - Deleting a placement (`a=d`) takes the picture off the screen; only `Drop` or hanging up ends it.

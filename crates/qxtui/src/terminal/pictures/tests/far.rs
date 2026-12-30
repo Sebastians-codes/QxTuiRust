@@ -104,6 +104,8 @@ pub enum Fault {
     HangUp,
     /// The next messages are not read for a while.
     Stall(u64),
+    /// Word of a frame is heard only so many milliseconds later from here on.
+    Lag(u64),
     /// Every picture is out of sight for a while.
     Hide,
     /// The next images sent as text or files are refused.
@@ -321,6 +323,11 @@ impl Far {
             _ => return None,
         };
         Some(Seen { size, rgba, cells: store.places.get(&id).copied() })
+    }
+
+    /// The cells it was told of for each picture, whether it has the picture or not.
+    pub fn places(&self) -> Vec<(u32, Size)> {
+        self.store().places.iter().map(|(&id, &cells)| (id, cells)).collect()
     }
 
     /// How many pictures it keeps.
@@ -685,6 +692,7 @@ impl Server {
                 refuse: 0,
                 refuse_card: None,
                 misfit: false,
+                lag: std::time::Duration::ZERO,
                 ignore: false,
             };
             thread = Some(std::thread::spawn(move || serving.run(&listener, &taken)));
@@ -727,6 +735,7 @@ struct Serving {
     refuse: u32,
     refuse_card: Option<u32>,
     misfit: bool,
+    lag: std::time::Duration,
     ignore: bool,
 }
 
@@ -984,6 +993,7 @@ impl Serving {
                 self.hang_up();
             }
             Fault::Stall(ms) => std::thread::sleep(std::time::Duration::from_millis(ms)),
+            Fault::Lag(ms) => self.lag = std::time::Duration::from_millis(ms),
             Fault::Hide => {
                 self.say(&message(0x8007, 0, &[0, 0]), &[]);
                 std::thread::sleep(std::time::Duration::from_millis(5));
@@ -1163,6 +1173,7 @@ impl Serving {
     }
 
     fn ready(&mut self, m: &[u8], fence: Option<&OwnedFd>) -> bool {
+        std::thread::sleep(self.lag);
         if let Some(fence) = fence {
             let limit = Timespec { tv_sec: 5, tv_nsec: 0 };
             if poll(&mut [PollFd::new(fence, PollFlags::IN)], Some(&limit)) != Ok(1) {
