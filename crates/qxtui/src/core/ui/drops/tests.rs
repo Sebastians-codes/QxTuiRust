@@ -409,10 +409,12 @@ fn a_drag_of_files_becomes_the_window_systems_and_its_end_reaches_the_source() {
 
     assert_eq!(rig.say(&["t=E;OK"]).1, ["leave b"]);
     assert!(!rig.ui.dragging);
-    // over this window it is now as anyone's drag
-    let (said, _) = rig.say(&[&format!("t=m:x=14:y=1:o=3;{LIST}")]);
+    // over this window it is still the drag it was, with its own files and effect
+    let (said, heard) = rig.say(&[&format!("t=m:x=14:y=1:o=3;{LIST}")]);
     assert_eq!(said, ["t=m:o=2;text/uri-list"]);
-    rig.say(&["t=m:x=-1:y=-1"]);
+    assert_eq!(heard, ["over b 4,1"]);
+    assert_eq!(rig.say(&["t=m:x=-1:y=-1"]).1, ["leave b"]);
+    assert!(!rig.ui.dragging);
     assert_eq!(rig.say(&["t=e:x=2:o=2", "t=e:x=3"]).1, [""; 0]);
     assert_eq!(rig.say(&["t=e:x=4:y=0"]).1, ["ended Move"]);
     assert_eq!(rig.say(&["t=e:x=4:y=0"]).1, [""; 0]);
@@ -462,4 +464,15 @@ fn a_new_press_ends_a_drag_whose_end_never_came() {
     assert_eq!(std::mem::take(&mut *rig.log.borrow_mut()), ["ended None"]);
     rig.ui.offer_file_drags(false);
     assert!(rig.turn().contains("t=o:x=2"));
+}
+
+#[test]
+fn a_drag_that_comes_home_and_is_dropped_needs_no_data() {
+    let mut rig = dragging_rig();
+    drag_to(&mut rig, 15);
+    rig.say(&[GESTURE, "t=E;OK"]);
+    let (said, heard) = rig.say(&[&format!("t=M:x=14:y=1:o=3;{LIST}")]);
+    assert_eq!(said, ["t=r:o=2"]);
+    assert_eq!(heard, ["over b 4,1", "leave b", "drop b Move [\"/tmp/a b\"]", "ended Move"]);
+    assert_eq!(rig.say(&["t=e:x=4:y=0"]).1, [""; 0]);
 }
