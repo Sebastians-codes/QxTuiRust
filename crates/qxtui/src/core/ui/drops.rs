@@ -1,0 +1,464 @@
+//! Drops from other programs. A drag from outside is a [`Drag`] as any other, so
+//! [`Widget::drag_over`] and [`Widget::dropped`] serve both; its payload is an [`Offer`].
+//!
+//! A terminal with kitty's drag protocol tells where the drag is and hands the data over
+//! after the drop. Any other pastes the paths of what was dropped: a paste of nothing but
+//! paths that exist is offered as a drop first, and stays a paste when no widget takes it.
+
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
+use std::path::PathBuf;
+
+use super::*;
+use crate::Point;
+use crate::terminal::drops::{self, COPY, DropEvent, MOVE};
+
+const URI_LIST: &str = "text/uri-list";
+
+/// The most data taken from one drop.
+const MOST_DATA: usize = 16 << 20;
+
+/// The most a paste can be and still be read as paths.
+const MOST_PASTED: usize = 64 << 10;
+
+/// What another program drags over the window, or has dropped on it.
+pub struct Offer {
+    kinds: Vec<String>,
+    allowed: u8,
+    wanted: usize,
+    data: Vec<u8>,
+    complete: bool,
+    local: bool,
+}
+
+impl Offer {
+    fn new(kinds: &str, allowed: u8, local: bool) -> Self {
+        let kinds: Vec<String> = kinds.split_ascii_whitespace().map(str::to_owned).collect();
+        let text = |kind: &String| kind.starts_with("text/plain");
+        let wanted = kinds.iter().position(|kind| kind == URI_LIST);
+        let wanted = wanted.or_else(|| kinds.iter().position(text)).unwrap_or(0);
+        Self { kinds, allowed, wanted, data: Vec::new(), complete: false, local }
+    }
+
+    /// The kinds of data on offer, as MIME types.
+    pub fn kinds(&self) -> &[String] {
+        &self.kinds
+    }
+
+    /// The kind the drop will bring: files before text, unless [`Drag::want`] said otherwise.
+    pub fn wanted(&self) -> &str {
+        self.kinds.get(self.wanted).map_or("", String::as_str)
+    }
+
+    pub(super) fn want(&mut self, kind: &str) {
+        if let Some(at) = self.kinds.iter().position(|offered| offered == kind) {
+            self.wanted = at;
+        }
+    }
+
+    /// Whether what is dragged is files. Which ones is not known before the drop.
+    pub fn has_files(&self) -> bool {
+        self.kinds.iter().any(|kind| kind == URI_LIST)
+    }
+
+    /// Whether whoever drags lets a drop do this.
+    pub fn allows(&self, effect: DropEffect) -> bool {
+        match effect {
+            DropEffect::Copy => self.allowed & COPY != 0,
+            DropEffect::Move => self.allowed & MOVE != 0,
+            DropEffect::None | DropEffect::Link => false,
+        }
+    }
+
+    /// The data of [`Offer::wanted`]: only in [`Widget::dropped`].
+    pub fn data(&self) -> Option<&[u8]> {
+        self.complete.then_some(&*self.data)
+    }
+
+    /// The dropped files of this machine: only in [`Widget::dropped`]. None when the app
+    /// runs on another machine than the terminal, where the same names are other files.
+    pub fn paths(&self) -> Vec<PathBuf> {
+        if !self.local || self.wanted() != URI_LIST {
+            return Vec::new();
+        }
+        let lines = self.data().unwrap_or_default().split(|&b| b == b'\n' || b == b'\r');
+        lines.filter_map(file_of).collect()
+    }
+}
+
+/// The path a line of a URI list names on this machine.
+fn file_of(uri: &[u8]) -> Option<PathBuf> {
+    let rest = uri.strip_prefix(b"file://")?;
+    let slash = rest.iter().position(|&b| b == b'/')?;
+    let (host, path) = rest.split_at(slash);
+    if !host.is_empty() && !host.eq_ignore_ascii_case(b"localhost") {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(path.len());
+    let mut rest = path;
+    while let Some((&b, tail)) = rest.split_first() {
+        rest = tail;
+        let hex = |b: u8| char::from(b).to_digit(16);
+        match (b, tail) {
+            (b'%', [high, low, after @ ..]) if hex(*high).is_some() && hex(*low).is_some() => {
+                bytes.push((hex(*high)? * 16 + hex(*low)?) as u8);
+                rest = after;
+            }
+            _ => bytes.push(b),
+        }
+    }
+    // a name can't hold a zero byte: whoever wrote one meant another file than it names
+    (!bytes.contains(&0)).then(|| PathBuf::from(OsString::from_vec(bytes)))
+}
+
+/// The words of pasted text, as a shell would read them: terminals quote dropped paths.
+fn words(text: &str) -> Option<Vec<Vec<u8>>> {
+    let mut words = Vec::new();
+    let mut word: Option<Vec<u8>> = None;
+    let mut quote = None;
+    let mut bytes = text.bytes();
+    while let Some(b) = bytes.next() {
+        match (quote, b) {
+            (None, b' ' | b'\t' | b'\r' | b'\n') => words.extend(word.take()),
+            (None, b'\'' | b'"') => {
+                quote = Some(b);
+                word.get_or_insert_default();
+            }
+            (Some(open), _) if b == open => quote = None,
+            (None | Some(b'"'), b'\\') => word.get_or_insert_default().push(bytes.next()?),
+            _ => word.get_or_insert_default().push(b),
+        }
+    }
+    words.extend(word);
+    quote.is_none().then_some(words)
+}
+
+/// The paths of a paste that quotes none of them, as foot's on the alternate screen: each
+/// is absolute, with a space before the next.
+fn bare_paths(text: &str) -> Option<Vec<Vec<u8>>> {
+    let paths = text.strip_prefix('/')?.split(" /");
+    Some(paths.map(|path| [b"/", path.as_bytes()].concat()).collect())
+}
+
+/// The URI list of words that all name files that exist.
+fn list_of(words: Vec<Vec<u8>>) -> Option<String> {
+    let mut list = String::new();
+    for word in words {
+        let uri = match word.strip_prefix(b"/") {
+            Some(_) => uri_of(&word),
+            None => String::from_utf8(word).ok()?,
+        };
+        std::fs::symlink_metadata(file_of(uri.as_bytes())?).ok()?;
+        list.push_str(&uri);
+        list.push_str("\r\n");
+    }
+    (!list.is_empty()).then_some(list)
+}
+
+/// The URI list of a paste that is nothing but files that exist.
+fn pasted_files(text: &str) -> Option<String> {
+    if text.len() > MOST_PASTED {
+        return None;
+    }
+    let text = text.trim();
+    words(text).and_then(list_of).or_else(|| list_of(bare_paths(text)?))
+}
+
+fn uri_of(path: &[u8]) -> String {
+    let mut uri = String::from("file://");
+    for &b in path {
+        match b {
+            b'/' | b'-' | b'_' | b'.' | b'~' => uri.push(b.into()),
+            _ if b.is_ascii_alphanumeric() => uri.push(b.into()),
+            _ => _ = std::fmt::Write::write_fmt(&mut uri, format_args!("%{b:02X}")),
+        }
+    }
+    uri
+}
+
+#[derive(Default)]
+pub(super) struct Drops {
+    on: bool,
+    /// Set by a test in place of asking the terminal and the environment.
+    local: Option<bool>,
+    /// The drag from outside that is in [`Store::drag`], by its serial.
+    over: Option<u32>,
+    /// What the terminal was last told of it.
+    said: Option<(u8, String)>,
+    /// Let go, and waiting for its data.
+    awaited: Option<Box<Drag>>,
+    /// The terminal reports drags itself: what it pastes was not dropped.
+    native: bool,
+}
+
+impl<A: App> Ui<A> {
+    /// Takes drags from other programs from here on, or no longer: see [`Offer`]. Off from
+    /// the start, when the terminal pastes what is dropped on it.
+    pub fn accept_drops(&mut self, on: bool) {
+        if self.drops.on == on {
+            return;
+        }
+        self.drops.on = on;
+        if let Some(host) = &mut self.host {
+            if !on && host.takes_drops {
+                host.presenter.submit_control(drops::REFUSE_ALL);
+            }
+            host.takes_drops = on;
+        }
+        if on {
+            self.ask_mode(drops::ACCEPT);
+            // or a terminal without the protocol pastes paths as typed keys
+            self.ask_mode(super::input::PASTE_ON);
+        } else {
+            self.modes.retain(|&mode| mode != drops::ACCEPT);
+        }
+    }
+
+    pub(super) fn accepts_drops(&self) -> bool {
+        self.drops.on
+    }
+
+    fn send_drop(&mut self, bytes: &[u8]) {
+        if let Some(host) = &mut self.host {
+            host.presenter.submit_control(bytes);
+        }
+    }
+
+    /// Whether the paths the terminal tells are this machine's: over ssh they are not.
+    fn drop_is_local(&self) -> bool {
+        let here = || std::env::var_os("SSH_CONNECTION").is_none();
+        let local = || self.host.as_ref().is_some_and(|host| host.terminal.is_local()) && here();
+        self.drops.local.unwrap_or_else(local)
+    }
+
+    fn outside_drag(&self) -> bool {
+        self.dragging && self.drops.over == Some(self.drag_serial)
+    }
+
+    /// Another terminal is there: what the last one was in the middle of is gone with it.
+    pub(super) fn forget_drops(&mut self) {
+        if self.outside_drag() {
+            self.cancel_drag();
+        }
+        (self.drops.awaited, self.drops.said, self.drops.native) = (None, None, false);
+    }
+
+    /// The pointer is the terminal's while another program drags: a report of it means that
+    /// drag ended without a word.
+    pub(super) fn end_lost_drop(&mut self, app: &mut A) {
+        if self.outside_drag() {
+            self.end_cancelled(app);
+        }
+    }
+
+    pub(super) fn dispatch_drop(&mut self, app: &mut A, event: DropEvent) {
+        if !self.drops.on {
+            return;
+        }
+        self.store.acts = self.store.acts.wrapping_add(1);
+        self.drops.native = true;
+        self.settle(app);
+        match event {
+            DropEvent::Over { x, y, allowed, kinds } => {
+                self.drag_from_outside(app, Point::new(x, y), allowed, kinds);
+            }
+            DropEvent::Left => {
+                if self.outside_drag() {
+                    self.end_cancelled(app);
+                }
+                self.drops.said = None;
+            }
+            DropEvent::Dropped { x, y, allowed, kinds } => {
+                self.drag_from_outside(app, Point::new(x, y), allowed, Some(kinds));
+                self.let_go_of_drop(app);
+            }
+            DropEvent::Data { index, bytes } => self.take_data(app, index, &bytes),
+            DropEvent::Complete { index } => self.finish_drop(app, index),
+            DropEvent::Failed { index } => {
+                if self.awaited(index).is_some() {
+                    self.give_up_drop(app);
+                }
+            }
+        }
+        self.settle(app);
+    }
+
+    fn drag_from_outside(&mut self, app: &mut A, at: Point, allowed: u8, kinds: Option<String>) {
+        self.give_up_drop(app);
+        if !self.outside_drag() {
+            // one of the app's own is running, or this one was called off
+            let Some(kinds) = kinds.as_deref().filter(|_| !self.dragging) else {
+                self.tell_drop(0, "");
+                return;
+            };
+            self.begin_outside_drag(Offer::new(kinds, allowed, self.drop_is_local()), at);
+        }
+        let Some(drag) = &mut self.store.drag else { return };
+        drag.at = at;
+        if let Some(offer) = drag.offer_mut() {
+            offer.allowed = allowed;
+            if let Some(kinds) = kinds
+                && !kinds.split_ascii_whitespace().eq(offer.kinds.iter())
+            {
+                *offer = Offer::new(&kinds, allowed, offer.local);
+            }
+        }
+        self.overlays.changed = true;
+        self.resolve_drag(app);
+    }
+
+    fn begin_outside_drag(&mut self, offer: Offer, at: Point) {
+        let data =
+            DragData { payload: Box::new(offer), label: String::new(), count: 1, lift: None };
+        // no widget is its source
+        let nobody = WidgetId { ui: 0, index: NONE, generation: 0 };
+        self.start_drag(nobody, data, at);
+        self.drops.over = Some(self.drag_serial);
+        self.drops.said = None;
+    }
+
+    /// Tells the terminal what a drop here would do, when that changed.
+    pub(super) fn answer_drop(&mut self) {
+        if self.drops.said.is_none() && !self.outside_drag() {
+            return;
+        }
+        let (operation, kind) = match &self.store.drag {
+            Some(drag) if self.outside_drag() => {
+                let operation = match drag.effect {
+                    DropEffect::Copy => COPY,
+                    DropEffect::Move => MOVE,
+                    DropEffect::None | DropEffect::Link => 0,
+                };
+                (operation, drag.offer().map_or("", Offer::wanted).to_owned())
+            }
+            // inside one of its handlers
+            None if self.outside_drag() => return,
+            _ => (0, String::new()),
+        };
+        self.tell_drop(operation, &kind);
+    }
+
+    fn tell_drop(&mut self, operation: u8, kind: &str) {
+        let said = self.drops.said.as_ref();
+        if said.is_some_and(|(was, what)| *was == operation && what == kind) {
+            return;
+        }
+        self.drops.said = Some((operation, kind.to_owned()));
+        self.send_drop(&drops::answer(operation, kind));
+    }
+
+    /// The drag is over its target and was let go: the target stands, and the data is asked
+    /// for. The app goes on meanwhile.
+    fn let_go_of_drop(&mut self, app: &mut A) {
+        if !self.outside_drag() {
+            self.send_drop(&drops::finish(0));
+            return;
+        }
+        let Some(mut drag) = self.store.drag.take() else { return };
+        self.dragging = false;
+        self.drops.said = None;
+        self.overlays.changed = true;
+        self.close_drag_layer(&drag);
+        self.reset_hover();
+        if let Some(target) = drag.target {
+            self.call(target, |w, ui| w.drag_leave(app, ui, target, &drag));
+        }
+        match drag.offer().map(|offer| offer.wanted) {
+            Some(wanted) if drag.target.is_some() => {
+                self.send_drop(&drops::ask(wanted as u32 + 1));
+                self.drops.awaited = Some(Box::new(drag));
+            }
+            _ => {
+                drag.target = None;
+                self.send_drop(&drops::finish(0));
+            }
+        }
+    }
+
+    fn awaited(&mut self, index: u32) -> Option<&mut Offer> {
+        let offer = self.drops.awaited.as_mut()?.offer_mut()?;
+        (offer.wanted as u32 + 1 == index).then_some(offer)
+    }
+
+    fn take_data(&mut self, app: &mut A, index: u32, bytes: &[u8]) {
+        let Some(offer) = self.awaited(index) else { return };
+        if offer.data.len() + bytes.len() > MOST_DATA {
+            self.give_up_drop(app);
+            return;
+        }
+        offer.data.extend_from_slice(bytes);
+    }
+
+    fn give_up_drop(&mut self, app: &mut A) {
+        if self.drops.awaited.take().is_some() {
+            self.send_drop(&drops::finish(0));
+            self.settle(app);
+        }
+    }
+
+    fn finish_drop(&mut self, app: &mut A, index: u32) {
+        let Some(offer) = self.awaited(index) else { return };
+        offer.complete = true;
+        let Some(drag) = self.drops.awaited.take() else { return };
+        let done = self.hand_over_drop(app, &drag);
+        self.send_drop(&drops::finish(match done {
+            DropEffect::Copy => COPY,
+            DropEffect::Move => MOVE,
+            DropEffect::None | DropEffect::Link => 0,
+        }));
+    }
+
+    fn hand_over_drop(&mut self, app: &mut A, drag: &Drag) -> DropEffect {
+        let Some(target) = drag.target.filter(|&id| self.is_mounted(id)) else {
+            return DropEffect::None;
+        };
+        let local = self.local(target, drag.at);
+        let effect = drag.effect;
+        self.call(target, |w, ui| w.dropped(app, ui, target, drag, local, effect));
+        self.invalidate(target);
+        effect
+    }
+
+    /// Offers a paste as a drop, where it is nothing but files. `true`: a widget took it.
+    pub(super) fn drop_pasted(&mut self, app: &mut A, text: &str) -> bool {
+        if !self.drops.on || self.drops.native || self.dragging || !self.drop_is_local() {
+            return false;
+        }
+        let Some(list) = pasted_files(text) else { return false };
+        let mut offer = Offer::new(URI_LIST, COPY, true);
+        offer.data = list.into_bytes();
+        // where the pointer was last seen, then where the keyboard is
+        let pointer = self.pointer();
+        let focused = self.focused().map(|id| {
+            let rect = self.rect(id);
+            Point::new(rect.x, rect.y)
+        });
+        self.begin_outside_drag(offer, Point::new(-1, -1));
+        for at in pointer.into_iter().chain(focused) {
+            let Some(drag) = &mut self.store.drag else { break };
+            drag.at = at;
+            self.resolve_drag(app);
+            if self.store.drag.as_ref().is_some_and(|drag| drag.target.is_some()) {
+                break;
+            }
+        }
+        let Some(mut drag) = self.store.drag.take() else { return false };
+        self.dragging = false;
+        self.overlays.changed = true;
+        self.close_drag_layer(&drag);
+        self.reset_hover();
+        if let Some(target) = drag.target {
+            self.call(target, |w, ui| w.drag_leave(app, ui, target, &drag));
+        }
+        if let Some(offer) = drag.offer_mut() {
+            offer.complete = true;
+        }
+        let taken = self.hand_over_drop(app, &drag) != DropEffect::None;
+        drag.target = None;
+        self.settle(app);
+        taken
+    }
+}
+
+#[cfg(test)]
+mod tests;
