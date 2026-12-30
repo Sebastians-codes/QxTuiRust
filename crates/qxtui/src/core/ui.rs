@@ -20,6 +20,7 @@ use crate::render::shapes::Named;
 use crate::render::{
     Cell, CellBuffer, RenderResult, Renderer, Shape, Style as CellStyle, TextStyle, mask,
 };
+use crate::terminal::PointerShape;
 use crate::terminal::{KeyEvent, MouseEvent, restore};
 use crate::{Color, Point, Rect, Size};
 
@@ -372,6 +373,8 @@ pub struct Ui<A: App> {
     /// Whether a paste nobody else takes goes to the focused widget.
     paste_into_inputs: bool,
     shift_mouse: bool,
+    /// The pointer's shape as the terminal was last told it.
+    pointer_shape: Option<PointerShape>,
     /// Who gives the keyboard up once what was said has been heard, if it still has it.
     let_go: Option<WidgetId>,
     drag_serial: u32,
@@ -546,6 +549,7 @@ impl<A: App> Ui<A> {
             modes: Vec::new(),
             paste_into_inputs: false,
             shift_mouse: false,
+            pointer_shape: None,
             let_go: None,
             drag_serial: 0,
             drag_scroll: drag::AutoScroll::default(),

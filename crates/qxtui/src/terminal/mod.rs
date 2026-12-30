@@ -42,6 +42,33 @@ pub struct Identity {
     pub cell: Size,
 }
 
+/// What the mouse pointer looks like over a thing, for terminals that know OSC 22; others
+/// drop the sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerShape {
+    /// A link or a button.
+    Hand,
+    /// Text that is typed in.
+    Text,
+    /// A line that moves left and right.
+    ResizeAcross,
+    /// A line that moves up and down.
+    ResizeDown,
+}
+
+impl PointerShape {
+    /// OSC 22 with the CSS name, or the empty one, which gives the terminal's own back.
+    pub(crate) fn sequence(shape: Option<Self>) -> &'static [u8] {
+        match shape {
+            None => sequences::POINTER_RESET,
+            Some(Self::Hand) => b"\x1b]22;pointer\x1b\\",
+            Some(Self::Text) => b"\x1b]22;text\x1b\\",
+            Some(Self::ResizeAcross) => b"\x1b]22;ew-resize\x1b\\",
+            Some(Self::ResizeDown) => b"\x1b]22;ns-resize\x1b\\",
+        }
+    }
+}
+
 /// A terminal as the frame loop sees it. One thread drives it; what other threads may do with
 /// it goes through its [`Waker`] and, for the writer thread, its [`writer`](Self::writer).
 pub trait Terminal {
@@ -57,6 +84,10 @@ pub trait Terminal {
     /// Shift with the mouse is about to be asked for: from now on every way of giving the
     /// terminal back, [`exit`](Self::exit) among them, takes it back first.
     fn asks_shift_mouse(&mut self) {}
+
+    /// The mouse pointer's shape is about to be set: every way of giving the terminal back
+    /// resets it first.
+    fn sets_pointer(&mut self) {}
 
     /// A second writer whose `write` never waits: it takes what the terminal has room for, or
     /// says `WouldBlock`. With one, a small frame can go out without the writer thread. `None`

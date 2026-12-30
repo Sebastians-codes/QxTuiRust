@@ -17,6 +17,7 @@ struct State {
     input: Vec<u8>,
     output: Vec<u8>,
     shift_mouse: bool,
+    pointer: bool,
 }
 
 #[derive(Clone)]
@@ -82,15 +83,18 @@ impl Terminal for HeadlessTerminal {
     fn exit(&mut self, keep_screen: bool) -> io::Result<()> {
         let bytes = if keep_screen { sequences::EXIT_MODES } else { sequences::EXIT };
         let mut state = lock(&self.state);
-        if state.shift_mouse {
-            state.output.extend_from_slice(sequences::SHIFT_MOUSE_OFF);
-        }
+        let owed = sequences::owed(state.shift_mouse, state.pointer);
+        state.output.extend_from_slice(owed);
         state.output.extend_from_slice(bytes);
         Ok(())
     }
 
     fn asks_shift_mouse(&mut self) {
         lock(&self.state).shift_mouse = true;
+    }
+
+    fn sets_pointer(&mut self) {
+        lock(&self.state).pointer = true;
     }
 
     fn writer(&self) -> Box<dyn Write + Send> {

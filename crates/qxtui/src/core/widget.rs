@@ -13,6 +13,7 @@ use crate::core::theme::Theme;
 use crate::core::ui::{App, Id, MenuItem, Overlay, Store, Ui, WidgetId};
 use crate::core::{Drag, DropEffect};
 use crate::layout::Style;
+use crate::terminal::PointerShape;
 use crate::terminal::{KeyEvent, MouseEvent};
 use crate::{Point, Rect, Size};
 
@@ -110,6 +111,13 @@ pub trait Widget<A: App>: Any {
     /// Whether the pointer is on the widget at a cell inside its rect.
     fn hit_test(&self, _cx: &View<'_, A>, _x: i32, _y: i32) -> bool {
         true
+    }
+
+    /// The mouse pointer's shape at a cell of the screen on it; `None` leaves it to what is
+    /// around the widget. Asked again after every turn, and of the widget that holds the
+    /// mouse wherever the pointer is.
+    fn pointer_shape(&self, _cx: &View<'_, A>, _at: Point) -> Option<PointerShape> {
+        None
     }
 
     /// The pointer moved from it onto `to`.
@@ -283,6 +291,7 @@ pub(crate) trait Erased<A: App>: Any {
     fn double_click(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, at: Point);
     fn click_element(&self, view: &View<'_, A>, at: Point) -> u64;
     fn hit_test(&self, view: &View<'_, A>, x: i32, y: i32) -> bool;
+    fn pointer_shape(&self, view: &View<'_, A>, at: Point) -> Option<PointerShape>;
     fn pointer_left(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, to: WidgetId);
     fn drag_over(
         &mut self,
@@ -408,6 +417,10 @@ impl<A: App, W: Widget<A>> Erased<A> for W {
 
     fn hit_test(&self, view: &View<'_, A>, x: i32, y: i32) -> bool {
         Widget::hit_test(self, view, x, y)
+    }
+
+    fn pointer_shape(&self, view: &View<'_, A>, at: Point) -> Option<PointerShape> {
+        Widget::pointer_shape(self, view, at)
     }
 
     fn pointer_left(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, to: WidgetId) {

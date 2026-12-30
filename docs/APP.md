@@ -274,6 +274,10 @@ All ported from `App.cs` as it is, rule for rule, since parity is whole screens:
   `ui.shift_mouse(true)` (XTSHIFTESCAPE). Then a terminal that knows it sends Shift+click and
   Shift+wheel on, and every way of leaving takes the wish back. One that doesn't keeps them, so
   whatever Shift does must be reachable without it too.
+- **The mouse pointer's shape** (OSC 22: foot, kitty, ghostty) follows what it is on: a
+  `Split`'s line, links, buttons and text fields say theirs already, and a widget of your own
+  says it in `Widget::pointer_shape`. It is sent only when it changes and reset on every way of
+  leaving. Elsewhere the pointer stays as it is, so it is never the only sign of anything.
 - **Overlays** are extra roots, each with its own cell buffer: `ui.open(widget) -> Id<W>`, then
   `ui.close(id)` (destroy) or `ui.hide(id)` (keep, `ui.show(id)` opens it again). What it does
   as an overlay (hides the base, closes on a press beside it, shadow, entrance, raising) the

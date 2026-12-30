@@ -4,7 +4,7 @@
 use super::menu::MenuAsk;
 use super::*;
 use crate::Point;
-use crate::terminal::{MouseEvent, MouseKind};
+use crate::terminal::{MouseEvent, MouseKind, PointerShape};
 
 const DOUBLE_CLICK: Duration = Duration::from_millis(450);
 
@@ -97,6 +97,33 @@ impl<A: App> Ui<A> {
             return Some(held);
         }
         self.widget_at(app, x, y)
+    }
+
+    /// The shape the pointer should have where it is: what the widget holding the mouse
+    /// says, else a hand on a link, else what the nearest widget there says.
+    pub(super) fn wanted_shape(&mut self, app: &A) -> Option<PointerShape> {
+        let at = self.store.pointer?;
+        if self.dragging || self.mouse.resizing.is_some() {
+            return None;
+        }
+        let held = self.store.pressed.filter(|&id| self.flags(id).captures_mouse);
+        if held.is_none() && self.screen().link(at.x, at.y).is_some() {
+            return Some(PointerShape::Hand);
+        }
+        let mut next = held.or_else(|| self.widget_at(app, at.x, at.y));
+        let now = self.timers.clock.now();
+        while let Some(id) = next {
+            let index = self.store.find(id)?;
+            let slot = &self.store.slots[index];
+            let widget = slot.widget.as_deref();
+            let view = self.view_of(app, index as u32, now);
+            if let Some(shape) = widget.and_then(|w| w.pointer_shape(&view, at)) {
+                return Some(shape);
+            }
+            let parent = slot.parent;
+            next = (parent != NONE).then(|| self.store.id(parent));
+        }
+        None
     }
 
     /// The last painted of these widgets that can be seen and hit at the cell.
