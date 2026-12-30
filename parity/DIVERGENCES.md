@@ -561,6 +561,16 @@ Pinned by `a_character_of_several_code_points_is_one_cell_and_reads_back_whole`
   is an undo step, the second is another, so one undo leaves half a character. The port takes
   the character whole, one step. The oracle joins the two steps (`parity/oracle/LineEdits.cs`).
   Test: `a_wide_character_over_a_selection_is_one_undo_step`. Agreed by the overseer.
+- **How far a field of one row scrolls** (`Widgets/TextField.cs:673`, a C# bug). The field
+  scrolls only to keep the cursor's cell in view, and never back: once the field has been too
+  narrow, or text at the end has been deleted, what is before the cursor stays out of view with
+  empty room beside it, a short text whole. The port scrolls no further than the text's end and
+  one cell for the cursor, as the field of several rows does with its rows. The oracle holds
+  the C# field to the same just before it paints (`HoldScroll` in `parity/oracle/LineEdits.cs`,
+  `HoldFields` in `parity/oracle/Screens.cs`), so where a field stands is still compared
+  everywhere.
+  Tests: `a_field_that_was_too_narrow_shows_all_its_text_once_there_is_room`,
+  `deleting_at_the_end_of_a_long_text_brings_back_what_is_before_it`. Agreed by the overseer.
 
 ## Whole screens
 

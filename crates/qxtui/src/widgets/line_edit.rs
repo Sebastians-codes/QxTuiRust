@@ -331,6 +331,12 @@ impl LineEdit {
     /// starts: never inside a wide character.
     pub fn scroll_to_cursor(&mut self, width: i32) -> usize {
         let width = width.max(1);
+        // no further than the text's end and a cell for the cursor: room that came back, or
+        // text that went, would else stay empty beside text out of view
+        if self.scroll > 0 {
+            let end = self.columns(0..self.text.len()).saturating_add(1);
+            self.scroll = self.scroll.min(end.saturating_sub(width).max(0));
+        }
         let column = self.columns(0..self.cursor);
         if column < self.scroll {
             self.scroll = column;

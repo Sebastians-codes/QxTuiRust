@@ -13,12 +13,24 @@ internal static class LineEdits
 {
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_viewCol")]
     private static extern ref int ViewCol(TextField field);
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "Width")]
+    private static extern int Columns(TextField field, int from, int to);
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_top")]
     private static extern ref int Top(TextField field);
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_typingRun")]
     private static extern ref bool TypingRun(TextField field);
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_dragging")]
     private static extern ref bool Dragging(TextField field);
+
+    /// <summary>Where the port differs on purpose (parity/DIVERGENCES.md): a field of one row
+    /// that is about to paint at <paramref name="width"/> columns is scrolled no further than
+    /// its text's end and a cell for the cursor.</summary>
+    public static void HoldScroll(TextField field, int width)
+    {
+        if (field.Multiline) return;
+        int most = Math.Max(0, Columns(field, 0, field.Text.Length) + 1 - Math.Max(1, width - 2));
+        ViewCol(field) = Math.Min(ViewCol(field), most);
+    }
 
     public static void Run(Script script, Reply reply)
     {
@@ -93,8 +105,11 @@ internal static class LineEdits
                     break;
                 case "double": field.OnDoubleClick(new Point(l.Int(), l.Int())); break;
                 case "paint":
+                    int columns = l.Int();
+                    if (columns != desk!.Terminal.Width) desk.Terminal.Resize(columns, desk.Terminal.Height);
+                    HoldScroll(field, columns);
                     field.Invalidate();
-                    desk!.App.RunFrame();
+                    desk.App.RunFrame();
                     log.Append($"view {ViewCol(field)} top {Top(field)} rows {field.RowsFor(desk.Terminal.Width)} ");
                     break;
                 default: throw new InvalidOperationException(l.Verb);

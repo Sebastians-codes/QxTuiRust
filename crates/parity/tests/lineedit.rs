@@ -137,6 +137,7 @@ impl Port {
                 self.field.select_word(at);
             }
             "paint" => {
+                self.width = l.int();
                 let (view, top, rows) = self.paint();
                 said.push_str(&format!("view {view} top {top} rows {rows} "));
             }
@@ -218,7 +219,11 @@ fn text(rng: &mut Rng, pieces: i32) -> String {
     out
 }
 
-fn step(rng: &mut Rng, width: i32) -> String {
+/// Widths of the whole field, a column on either side of the text's own.
+const WIDTHS: [i32; 9] = [1, 2, 3, 4, 6, 8, 12, 20, 40];
+
+/// One step, in a field `width` columns wide: painting may give it another width.
+fn step(rng: &mut Rng, width: &mut i32) -> String {
     let flag = |rng: &mut Rng, n: i32| i32::from(rng.one_in(n));
     match rng.below(24) {
         0..=5 => {
@@ -247,10 +252,15 @@ fn step(rng: &mut Rng, width: i32) -> String {
         14 => (*rng.pick(&["undo", "redo", "undo"])).to_owned(),
         15 => format!("select {} {}", rng.below(30), rng.range(-2, 30)),
         16 => (*rng.pick(&["all", "unselect"])).to_owned(),
-        17 => format!("press {} {} {}", rng.range(-2, width + 3), rng.range(-2, 6), flag(rng, 3)),
-        18 => format!("drag {} {}", rng.range(-2, width + 3), rng.range(-2, 6)),
-        19 => format!("double {} {}", rng.range(-2, width + 3), rng.range(-2, 6)),
-        _ => "paint".to_owned(),
+        17 => format!("press {} {} {}", rng.range(-2, *width + 3), rng.range(-2, 6), flag(rng, 3)),
+        18 => format!("drag {} {}", rng.range(-2, *width + 3), rng.range(-2, 6)),
+        19 => format!("double {} {}", rng.range(-2, *width + 3), rng.range(-2, 6)),
+        _ => {
+            if rng.one_in(6) {
+                *width = *rng.pick(&WIDTHS);
+            }
+            format!("paint {width}")
+        }
     }
 }
 
@@ -259,7 +269,7 @@ fn a_field_edits_as_the_csharp_text_field_does() {
     let mut rng = Rng::new(1);
     let mut script = Script::new("lineedit");
     for _ in 0..3000 {
-        let width = *rng.pick(&[1, 2, 3, 4, 6, 8, 12, 20, 40]);
+        let mut width = *rng.pick(&WIDTHS);
         let multiline = rng.one_in(2);
         script.push(format!(
             "new {} {} {} {width} {} {}",
@@ -270,7 +280,7 @@ fn a_field_edits_as_the_csharp_text_field_does() {
             Script::quote(&text(&mut rng, 16)),
         ));
         for _ in 0..rng.range(5, 60) {
-            script.push(step(&mut rng, width));
+            script.push(step(&mut rng, &mut width));
         }
     }
     // more steps than undo keeps

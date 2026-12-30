@@ -81,6 +81,39 @@ fn long_text_scrolls_around_the_cursor() {
 }
 
 #[test]
+fn a_field_that_was_too_narrow_shows_all_its_text_once_there_is_room() {
+    let mut field = LineEdit::new("co");
+    assert_eq!(field.scroll_to_cursor(1), 2);
+    assert_eq!(field.scroll_to_cursor(40), 0);
+    // as far back as the room allows, the last cell kept for the cursor
+    let mut field = LineEdit::new("0123456789");
+    assert_eq!(field.scroll_to_cursor(3), 8);
+    assert_eq!(field.scroll_to_cursor(6), 5);
+    // the cursor in the middle, the text whole
+    field.select(4, 0);
+    assert_eq!(field.scroll_to_cursor(2), 4);
+    assert_eq!(field.scroll_to_cursor(11), 0);
+}
+
+#[test]
+fn deleting_at_the_end_of_a_long_text_brings_back_what_is_before_it() {
+    let mut field = LineEdit::new("0123456789");
+    assert_eq!(field.scroll_to_cursor(5), 6);
+    key(&mut field, Key::Backspace);
+    assert_eq!(field.scroll_to_cursor(5), 5);
+    for _ in 0..5 {
+        key(&mut field, Key::Backspace);
+    }
+    assert_eq!(field.text(), "0123");
+    assert_eq!(field.scroll_to_cursor(5), 0);
+    // a wide character is not cut to show more
+    let mut field = LineEdit::new("a日本語");
+    assert_eq!(field.scroll_to_cursor(5), "a日".len());
+    key(&mut field, Key::Backspace);
+    assert_eq!(field.scroll_to_cursor(5), "a".len());
+}
+
+#[test]
 fn backspace_removes_a_whole_character_even_an_emoji_or_a_flag() {
     let mut field = LineEdit::new("");
     typed(&mut field, "a👍🇸🇪é");
@@ -217,7 +250,7 @@ fn a_wide_character_over_a_selection_is_one_undo_step() {
 fn any_width_scrolls_without_overflow() {
     let mut field = LineEdit::new("abcdef");
     assert_eq!(field.scroll_to_cursor(2), 5);
-    assert_eq!(field.scroll_to_cursor(i32::MAX), 5);
+    assert_eq!(field.scroll_to_cursor(i32::MAX), 0);
     assert_eq!(field.scroll_to_cursor(i32::MIN), 6);
 }
 

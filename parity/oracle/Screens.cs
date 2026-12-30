@@ -98,6 +98,21 @@ internal static class Screens
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_tipShownForItem")]
     private static extern ref bool TipShown(App app);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_roots")]
+    private static extern ref List<Widget> Roots(App app);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "RebuildFlat")]
+    private static extern void RebuildFlat(App app);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_widgets")]
+    private static extern ref List<Widget> Mounted(App app);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_needsLayout")]
+    private static extern ref bool NeedsLayout(App app);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "BoxRect")]
+    private static extern Rect BoxOf(Prompt prompt, Rect screen);
+
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_resizeSettleAt")]
     private static extern ref TimeSpan? ResizeSettleAt(App app);
 
@@ -116,16 +131,25 @@ internal static class Screens
     }
 
     /// <summary>Nothing on the screen: runs something in each frame between the timers and the
-    /// painting.</summary>
+    /// layout, and something once the layout is done, before the painting. It is painted only
+    /// where there is a layout: such a frame is composed in any case.</summary>
     private sealed class BeforePainting : Widget
     {
-        public BeforePainting(Action act) => Watch(() =>
-        {
-            act();
-            return 0;
-        });
+        private readonly Action _laidOut;
 
-        public override void Render(CellBuffer buffer) { }
+        public BeforePainting(Action act, Action laidOut)
+        {
+            _laidOut = laidOut;
+            Watch(() =>
+            {
+                act();
+                if (NeedsLayout(App!)) Invalidate();
+                else laidOut();
+                return 0;
+            });
+        }
+
+        public override void Render(CellBuffer buffer) => _laidOut();
     }
 
     /// <summary>Opens a menu where it is clicked, as an app's own widget would.</summary>
@@ -199,7 +223,12 @@ internal static class Screens
             };
             typeof(DesktopNotify).GetField("TestSink", BindingFlags.Static | BindingFlags.NonPublic)!
                 .SetValue(null, (Action<string, string>)((title, body) => _events.Add($"notice {title} {Hex(body)}")));
-            App.AddWidget(new BeforePainting(HintsInFront));
+            var first = new BeforePainting(HintsInFront, HoldFields);
+            App.AddWidget(first);
+            // painted before everything else
+            Roots(App).Remove(first);
+            Roots(App).Insert(0, first);
+            RebuildFlat(App);
             // no mouse has moved, so it is nowhere (parity/DIVERGENCES.md)
             SetPointer(App, new Point(-1, -1));
             App.OnMessage<Do>(m =>
@@ -1781,6 +1810,16 @@ internal static class Screens
             BeforeToast();
             App.PopOverlay(toast);
             AfterToast();
+        }
+
+        /// <summary>The fields about to paint are scrolled as the port's
+        /// (parity/DIVERGENCES.md). A prompt places its own as it paints.</summary>
+        private void HoldFields()
+        {
+            var screen = new Rect(0, 0, App.Back.Width, App.Back.Height);
+            foreach (var field in Mounted(App).OfType<TextField>())
+                if (field.Dirty || field.Parent is Prompt { Dirty: true })
+                    LineEdits.HoldScroll(field, field.Parent is Prompt prompt ? BoxOf(prompt, screen).W - 4 : field.Rect.W);
         }
 
         /// <summary>As the port has it: tooltips and toasts stay in front of what opens or is
