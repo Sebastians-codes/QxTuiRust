@@ -5,6 +5,7 @@ use std::any::Any;
 use std::time::Duration;
 
 use super::{App, Store, Ui, WidgetId};
+use crate::Size;
 use crate::core::jobs::{Cancel, Jobs};
 use crate::core::pictures::Picture;
 use crate::core::post::{Inbox, Post};
@@ -165,14 +166,27 @@ impl<A: App> Ui<A> {
     /// message of it once painting it shows it, for it takes a moment to get to the terminal.
     /// What was there can stay until then, and changes in a single frame.
     ///
+    /// `cells` is how many it is going to cover, for a terminal has to know that too before it
+    /// can show it. Where another number is painted it may be missing for a frame.
+    ///
     /// The message comes after five seconds at the latest, also where the terminal says nothing.
-    pub fn picture_then(&mut self, still: Still, then: impl FnOnce(Picture) -> A::Msg + 'static) {
-        self.bring(still, move |picture| Posted::Message(then(picture)));
+    pub fn picture_then(
+        &mut self,
+        still: Still,
+        cells: Size,
+        then: impl FnOnce(Picture) -> A::Msg + 'static,
+    ) {
+        self.bring(still, cells, move |picture| Posted::Message(then(picture)));
     }
 
-    fn bring(&mut self, still: Still, then: impl FnOnce(Picture) -> Posted<A> + 'static) {
+    fn bring(
+        &mut self,
+        still: Still,
+        cells: Size,
+        then: impl FnOnce(Picture) -> Posted<A> + 'static,
+    ) {
         let picture = self.picture(still);
-        picture.tell_when_there();
+        picture.tell_when_there(cells);
         let until = self.now() + PATIENCE;
         self.work.coming.push(Coming { picture, until, then: Box::new(then) });
     }
@@ -247,9 +261,10 @@ impl<A: App, E: 'static> Tree<'_, A, E> {
     pub fn picture_then(
         &mut self,
         still: Still,
+        cells: Size,
         then: impl FnOnce(Picture) -> Box<dyn Any + Send> + 'static,
     ) {
         let me = self.me();
-        self.bring(still, move |picture| Posted::To(me, then(picture)));
+        self.bring(still, cells, move |picture| Posted::To(me, then(picture)));
     }
 }
