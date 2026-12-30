@@ -124,6 +124,19 @@ impl Still {
         assert_eq!(bytes.len(), size.w.max(0) as usize * size.h.max(0) as usize * 4);
         Self::Pixels { size, format, bytes }
     }
+
+    /// The picture as [`Still::Pixels`], for a program that works on them: cuts a picture to
+    /// size, say, or takes a colour from it. Pixels come back as they are.
+    ///
+    /// `None` for a PNG file that is damaged, interlaced or of more than 67 million pixels
+    /// (8192 x 8192). The whole file is unpacked, into four bytes a pixel, and that takes its
+    /// time: not for the thread that draws.
+    pub fn decoded(&self) -> Option<Self> {
+        match self {
+            Self::Png(file) => png::decode(file),
+            Self::Pixels { .. } => Some(self.clone()),
+        }
+    }
 }
 
 struct Shared {

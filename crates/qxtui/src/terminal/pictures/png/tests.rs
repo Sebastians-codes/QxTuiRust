@@ -49,6 +49,79 @@ fn damaged_files_give_nothing_or_something_but_no_panic() {
     }
 }
 
+/// `file` with another header; its checksum isn't looked at.
+fn with_header(file: &[u8], change: impl FnOnce(&mut [u8])) -> Vec<u8> {
+    let mut file = file.to_vec();
+    change(&mut file[16..29]);
+    file
+}
+
+#[test]
+fn a_still_is_had_as_pixels() {
+    for (name, file, want) in all() {
+        let Some(Still::Pixels { size, bytes, .. }) = Still::png(file).decoded() else {
+            panic!("{name}")
+        };
+        assert_eq!((size, &bytes[..]), (Size::new(11, 7), &want[..]), "{name}");
+        let pixels = Still::pixels(size, Format::Bgrx, bytes.clone());
+        let Some(Still::Pixels { size: same, format, bytes: shared }) = pixels.decoded() else {
+            panic!("{name}")
+        };
+        assert_eq!((same, format), (size, Format::Bgrx));
+        assert!(std::sync::Arc::ptr_eq(&shared, &bytes), "pixels are not copied");
+    }
+}
+
+#[test]
+fn a_still_that_cant_be_read_is_nothing() {
+    let read = |file: Vec<u8>| Still::png(file).decoded().is_some();
+    let (_, file, _) = all().swap_remove(0);
+    assert!(read(with_header(&file, |_| {})));
+    assert!(!read(with_header(&file, |header| header[12] = 1)), "interlaced");
+    assert!(!read(file[..file.len() / 2].to_vec()), "cut short");
+    assert!(!read(Vec::new()));
+    let sized = |w: u32, h: u32| {
+        with_header(&file, |header| {
+            header[..4].copy_from_slice(&w.to_be_bytes());
+            header[4..8].copy_from_slice(&h.to_be_bytes());
+        })
+    };
+    // too few pixels for so large a picture, and the header alone is enough to say no
+    assert!(size(&sized(8192, 8192)).is_some());
+    assert!(!read(sized(8192, 8192)));
+    for (w, h) in [(8193, 8192), (1 << 26, 2), (1 << 31, 1), (u32::MAX, u32::MAX), (0, 9)] {
+        assert_eq!(size(&sized(w, h)), None, "{w} x {h}");
+        assert!(!read(sized(w, h)), "{w} x {h}");
+    }
+}
+
+#[test]
+fn no_bytes_make_it_panic() {
+    let mut noise = 11u32;
+    let mut next = |below: usize| {
+        noise = noise.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        (noise >> 16) as usize % below
+    };
+    let files = all();
+    for round in 0..20_000 {
+        let mut file = files[next(files.len())].1.clone();
+        // a few bytes changed, a piece moved, or nothing but noise after the start
+        match round % 3 {
+            0 => (0..1 + next(6)).for_each(|_| {
+                let at = next(file.len());
+                file[at] = next(256) as u8;
+            }),
+            1 => {
+                let (from, to) = (next(file.len()), next(file.len()));
+                let piece = file[from.min(to)..from.max(to)].to_vec();
+                file.splice(next(file.len()).., piece);
+            }
+            _ => file[8 + next(40)..].fill_with(|| next(256) as u8),
+        }
+        _ = Still::png(file).decoded();
+    }
+}
+
 #[test]
 fn what_is_packed_here_unpacks_to_the_same() {
     let mut noise = 7u32;
