@@ -593,6 +593,13 @@ Pinned by `a_character_of_several_code_points_is_one_cell_and_reads_back_whole`
 
 ## Whole screens
 
+- **The mouse pointer takes a shape.** Over a split's line, a text field, a link and what can be
+  pressed, the port tells the terminal the pointer's shape (OSC 22), so that the pointer tells
+  what can be dragged or clicked; the C# never does. It is written only when the shape changes
+  and given back on every leaving. The scripts turn off this alone (`Ui::set_pointer_shapes`).
+  Tests: `the_pointer_takes_the_shape_of_what_it_is_on_and_is_given_back_on_leaving` and
+  `with_pointer_shapes_the_bytes_are_otherwise_the_same`. Agreed by the overseer.
+
 - **A detached widget keeps its app** (`Core/Widget.cs:214`, `Core/App.cs:551`, a C# bug). A
   widget once on screen never forgets the app, so adding or removing under it, detached as it
   is, still registers the child and lays the whole screen out: a label whose text has changed

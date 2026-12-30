@@ -351,6 +351,40 @@ fn the_pointer_takes_the_shape_of_what_it_is_on_and_is_given_back_on_leaving() {
     assert!(off < on, "reset for the other program, then set again");
 }
 
+#[test]
+fn with_pointer_shapes_the_bytes_are_otherwise_the_same() {
+    let written = |shapes: bool| {
+        let terminal = HeadlessTerminal::new(Size { w: 20, h: 3 }).unwrap();
+        let handle = terminal.handle();
+        let mut b = Bench::new(20, 3);
+        b.ui.set_pointer_shapes(shapes);
+        let root = b.ui.root(Container::column());
+        b.ui.add(root, TextField::new().height(1));
+        b.ui.add(root, Linked.height(1));
+        b.ui.connect(terminal).unwrap();
+        b.ui.drain();
+        for (x, y) in [(3, 1), (3, 2), (3, 3), (4, 1)] {
+            handle.input(format!("\x1b[<35;{x};{y}M").as_bytes());
+            b.ui.turn(&mut b.app);
+            b.ui.drain();
+        }
+        String::from_utf8(handle.take_output()).unwrap()
+    };
+    let (with, without) = (written(true), written(false));
+    let mut rest = with.as_str();
+    let mut others = String::new();
+    let mut shapes = 0;
+    while let Some(at) = rest.find("\x1b]22;") {
+        others.push_str(&rest[..at]);
+        let end = at + rest[at..].find("\x1b\\").unwrap() + 2;
+        rest = &rest[end..];
+        shapes += 1;
+    }
+    others.push_str(rest);
+    assert!(shapes >= 3, "{shapes}");
+    assert_eq!(others, without);
+}
+
 /// Holds the writer thread inside the write of a frame showing "two".
 fn held(b: &mut Bench, seen: &Shared) {
     b.ui.drain();

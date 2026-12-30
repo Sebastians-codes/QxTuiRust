@@ -516,7 +516,7 @@ impl<A: App> Ui<A> {
 
     /// Tells the terminal the pointer's shape when it is another than it was told.
     fn shape_pointer(&mut self, app: &A) {
-        let shape = self.wanted_shape(app);
+        let shape = if self.pointer_shapes { self.wanted_shape(app) } else { None };
         if shape == self.pointer_shape {
             return;
         }
