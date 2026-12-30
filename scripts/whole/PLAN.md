@@ -65,8 +65,9 @@ not timed.
     timing.sh scripts/whole/run.py --installed COPY --main HYQ-MAIN --out DIR --samples 2
     timing.sh scripts/whole/full.sh COPY HYQ-MAIN HYQ-MAIN-COMMIT DIR
 
-`full.sh` is NVIDIA at 200×60 and 600×180, then AMD at 200×60, 20 samples a run: three rounds, each
-in an order shuffled anew, then up to three more (120 samples in all) of only those scenes and
+`full.sh` runs, in this order, NVIDIA at 200×60 (everything), NVIDIA at 600×180 (without old) and AMD
+at 200×60 (keys, scroll, hover, popup and picture, without old), 20 samples a run: three rounds, each
+in an order shuffled anew, then on NVIDIA up to three more (120 samples in all) of only those scenes and
 columns where two columns are between 3 % and 25 % apart and the difference is not yet larger than
 both columns' `+-` joined. `+-` is twice the standard error of the runs' middles; unlike low-to-high
 it gets smaller with more rounds.
