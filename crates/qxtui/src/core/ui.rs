@@ -371,6 +371,7 @@ pub struct Ui<A: App> {
     modes: Vec<&'static [u8]>,
     /// Whether a paste nobody else takes goes to the focused widget.
     paste_into_inputs: bool,
+    shift_mouse: bool,
     /// Who gives the keyboard up once what was said has been heard, if it still has it.
     let_go: Option<WidgetId>,
     drag_serial: u32,
@@ -544,6 +545,7 @@ impl<A: App> Ui<A> {
             notifier: None,
             modes: Vec::new(),
             paste_into_inputs: false,
+            shift_mouse: false,
             let_go: None,
             drag_serial: 0,
             drag_scroll: drag::AutoScroll::default(),

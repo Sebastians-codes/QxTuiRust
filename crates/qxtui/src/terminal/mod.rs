@@ -54,6 +54,10 @@ pub trait Terminal {
     /// program that is about to start.
     fn exit(&mut self, keep_screen: bool) -> io::Result<()>;
 
+    /// Shift with the mouse is about to be asked for: from now on every way of giving the
+    /// terminal back, [`exit`](Self::exit) among them, takes it back first.
+    fn asks_shift_mouse(&mut self) {}
+
     /// A second writer whose `write` never waits: it takes what the terminal has room for, or
     /// says `WouldBlock`. With one, a small frame can go out without the writer thread. `None`
     /// where writing without waiting cannot be had.

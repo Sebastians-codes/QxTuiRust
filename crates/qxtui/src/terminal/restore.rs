@@ -27,6 +27,8 @@ pub(super) struct Gate {
     left: AtomicBool,
     /// Held around each write, so that none lands after the restoring bytes.
     writing: Mutex<()>,
+    /// Shift with the mouse was asked for, so leaving has it to take back.
+    shift_mouse: AtomicBool,
 }
 
 impl Gate {
@@ -37,6 +39,18 @@ impl Gate {
     /// From here on nothing is written. Safe in a signal.
     pub(super) fn close(&self) {
         self.given_back.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn asked_shift_mouse(&self) {
+        self.shift_mouse.store(true, Ordering::SeqCst);
+    }
+
+    /// What leaving writes ahead of the usual sequences. Safe in a signal.
+    pub(super) fn owed(&self) -> &'static [u8] {
+        match self.shift_mouse.load(Ordering::SeqCst) {
+            true => sequences::SHIFT_MOUSE_OFF,
+            false => b"",
+        }
     }
 
     pub(super) fn left(&self) -> bool {
@@ -82,6 +96,7 @@ impl Gate {
             self.given_back.store(true, Ordering::SeqCst);
             write_soon(&tty, sequences::CUT)?;
         }
+        write_soon(&tty, self.owed())?;
         write_soon(&tty, bytes)?;
         if bytes == sequences::EXIT {
             self.left.store(true, Ordering::SeqCst);
@@ -166,6 +181,7 @@ fn restore() {
         // A frame may be cut in half: it is ended first. `tty` never waits, so that a full
         // terminal cannot keep the mode from being put back.
         let written = write_soon(&entry.tty, sequences::CUT)
+            .and_then(|()| write_soon(&entry.tty, entry.gate.owed()))
             .and_then(|()| write_soon(&entry.tty, sequences::EXIT));
         if written.is_ok() {
             entry.gate.left.store(true, Ordering::SeqCst);

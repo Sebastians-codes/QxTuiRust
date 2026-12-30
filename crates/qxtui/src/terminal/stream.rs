@@ -111,6 +111,7 @@ pub struct StreamTerminal {
     wake: Wake,
     shared: Arc<Shared>,
     suspended: bool,
+    shift_mouse: bool,
     /// The last wait found input: the next read need not ask again.
     ready: bool,
 }
@@ -132,7 +133,16 @@ impl StreamTerminal {
             waker: wake.waker(),
         });
         let output: Output = Arc::new(Mutex::new(Box::new(output)));
-        Ok(Self { input, output, direct: None, wake, shared, suspended: false, ready: false })
+        Ok(Self {
+            input,
+            output,
+            direct: None,
+            wake,
+            shared,
+            suspended: false,
+            shift_mouse: false,
+            ready: false,
+        })
     }
 
     /// Gives the terminal a second way to the far end that never waits, for small frames: it
@@ -176,7 +186,14 @@ impl Terminal for StreamTerminal {
 
     fn exit(&mut self, keep_screen: bool) -> io::Result<()> {
         let bytes = if keep_screen { sequences::EXIT_MODES } else { sequences::EXIT };
+        if self.shift_mouse {
+            self.send_or_leave(sequences::SHIFT_MOUSE_OFF)?;
+        }
         self.send_or_leave(bytes)
+    }
+
+    fn asks_shift_mouse(&mut self) {
+        self.shift_mouse = true;
     }
 
     fn direct_writer(&self) -> Option<Box<dyn Write + Send>> {
