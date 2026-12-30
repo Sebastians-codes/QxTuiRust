@@ -218,7 +218,8 @@ fn a_picture_takes_anothers_place_without_a_gap() {
                 // the terminal may come to draw the new cells only now
                 let cells = b.ui.screen().get(0, 0).unwrap().ch();
                 assert!(cells == '▀' || cells == '█' || b.far.sees(old.0).is_some(), "{manner:?}");
-                b.turn();
+                // and nothing but the old one brings the frame that takes it away
+                assert!(b.ui.gallery.deadline().is_some(), "{manner:?}");
                 b.ui.clock_mut().advance(Duration::from_secs(1));
                 b.until(|b| b.far.keeps() <= 1 && b.ui.gallery.deadline().is_none());
                 assert!(b.shows());
