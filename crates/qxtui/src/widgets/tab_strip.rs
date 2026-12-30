@@ -4,7 +4,7 @@ use std::any::Any;
 use std::time::Duration;
 
 use crate::anim::AnimId;
-use crate::core::canvas::{Canvas, Part, PartState, Sign};
+use crate::core::canvas::{Canvas, Part, PartState, Sign, ink_on};
 use crate::core::theme::ThemeRole;
 use crate::core::{
     App, Cx, Drag, DragData, DropEffect, Flags, Lift, Styled, View, Widget, WidgetId,
@@ -434,7 +434,7 @@ impl<A: App> Widget<A> for TabStrip {
                 (false, false) => strip,
             };
             let fg = match (on, cx.focused()) {
-                _ if lit => theme.get(ThemeRole::PanelBg),
+                _ if lit => ink_on(accent, canvas.has_shapes()),
                 (true, true) => accent,
                 (true, false) => title_fg,
                 _ if hot.is_some() => title_fg,
