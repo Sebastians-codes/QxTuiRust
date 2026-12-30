@@ -85,6 +85,10 @@ fn app() {
     if scene.starts_with("shift") {
         terminal.asks_shift_mouse();
     }
+    if scene == "pointer" {
+        terminal.asks_shift_mouse();
+        terminal.sets_pointer();
+    }
     match scene.as_str() {
         "chained" => {
             // ours, to be called on
@@ -275,6 +279,12 @@ fn shift_with_the_mouse_is_taken_back_by_a_signal_an_exit_and_a_panic() {
         let written = app.read();
         assert!(written.ends_with(&last), "{scene}: {:?}", String::from_utf8_lossy(&written));
     }
+}
+
+#[test]
+fn a_pointer_shape_is_reset_by_a_signal() {
+    let reset: &[u8] = b"\x1b[>0s\x1b]22;\x1b\\";
+    ends("pointer", libc::SIGTERM, &[CUT, reset, sequences::EXIT].concat());
 }
 
 #[test]

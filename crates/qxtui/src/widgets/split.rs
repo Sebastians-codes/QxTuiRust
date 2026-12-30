@@ -6,6 +6,7 @@ use crate::core::canvas::{Part, PartState};
 use crate::core::{App, Cx, Flags, Id, Node, Place, Styled, Ui, View, Widget, WidgetId};
 use crate::layout::{Align, Direction, Style};
 use crate::render::TextStyle;
+use crate::terminal::PointerShape;
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
 use crate::{Point, Rect};
 
@@ -294,6 +295,14 @@ impl<A: App> Widget<A> for Split {
             as_painted: true,
             ..Flags::default()
         }
+    }
+
+    fn pointer_shape(&self, _cx: &View<'_, A>, at: Point) -> Option<PointerShape> {
+        (self.dragging || self.line.contains(at.x, at.y)).then_some(if self.stacked {
+            PointerShape::ResizeDown
+        } else {
+            PointerShape::ResizeAcross
+        })
     }
 
     fn resized(&mut self, cx: &mut Cx<'_, A, SplitEvent>, _from: Rect, _to: Rect) {

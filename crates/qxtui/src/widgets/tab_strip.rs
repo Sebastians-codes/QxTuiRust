@@ -10,6 +10,7 @@ use crate::core::{
     App, Cx, Drag, DragData, DropEffect, Flags, Lift, Styled, View, Widget, WidgetId,
 };
 use crate::render::{Style, TextStyle, width};
+use crate::terminal::PointerShape;
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
 use crate::{Point, Rect, Size};
 
@@ -582,6 +583,11 @@ impl<A: App> Widget<A> for TabStrip {
             }
             _ => false,
         }
+    }
+
+    fn pointer_shape(&self, cx: &View<'_, A>, at: Point) -> Option<PointerShape> {
+        let spot = self.at(at.x.saturating_sub(cx.rect().x));
+        (!matches!(spot, Spot::Empty)).then_some(PointerShape::Hand)
     }
 
     fn click(&mut self, cx: &mut Cx<'_, A, TabsEvent>, at: Point) {

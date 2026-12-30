@@ -93,6 +93,7 @@ impl Offer {
 }
 
 /// Files dragged from a widget: the payload of a [`DragData`] that may leave the window.
+/// A drag with a payload of its own says its files with [`Ui::drag_files`].
 ///
 /// Where the terminal can start a drag of the window system for them
 /// ([`Ui::offer_file_drags`]), it does, and they can be dropped on other programs. Over this
@@ -103,14 +104,14 @@ pub struct FileDrag(pub Vec<PathBuf>);
 impl Drag {
     /// Whether files are dragged.
     pub fn has_files(&self) -> bool {
-        self.payload().is::<FileDrag>() || self.offer().is_some_and(Offer::has_files)
+        !self.out.is_empty() || self.offer().is_some_and(Offer::has_files)
     }
 
     /// The dragged files. Those of another program are known only in [`Widget::dropped`].
     pub fn files(&self) -> Vec<PathBuf> {
-        match self.payload().downcast_ref::<FileDrag>() {
-            Some(FileDrag(paths)) => paths.clone(),
-            None => self.offer().map_or_else(Vec::new, Offer::paths),
+        match self.offer() {
+            Some(offer) => offer.paths(),
+            None => self.out.clone(),
         }
     }
 }
@@ -264,6 +265,15 @@ impl<A: App> Ui<A> {
         }
     }
 
+    /// Says which files the drag begun with [`Ui::begin_drag`] stands for, as a
+    /// [`FileDrag`] would: they may leave the window.
+    pub fn drag_files(&mut self, paths: Vec<PathBuf>) {
+        let dragging = self.dragging;
+        if let Some(drag) = self.store.drag.as_mut().filter(|_| dragging) {
+            drag.out = paths;
+        }
+    }
+
     /// Lets a [`FileDrag`] leave the window from here on, or no longer. Off from the start.
     /// Terminals without kitty's drag protocol keep it inside.
     pub fn offer_file_drags(&mut self, on: bool) {
@@ -304,9 +314,8 @@ impl<A: App> Ui<A> {
             return;
         }
         let Some(drag) = &self.store.drag else { return };
-        let Some(FileDrag(paths)) = drag.payload().downcast_ref() else { return };
         let mut list = String::new();
-        for path in paths.iter().filter(|path| path.is_absolute()) {
+        for path in drag.out.iter().filter(|path| path.is_absolute()) {
             list.push_str(&uri_of(path.as_os_str().as_encoded_bytes()));
             list.push_str("\r\n");
         }
@@ -339,8 +348,7 @@ impl<A: App> Ui<A> {
 
     /// Whether the drag over the window is the one this window sent out.
     fn home(&self) -> bool {
-        self.outside_drag()
-            && self.store.drag.as_ref().is_some_and(|drag| drag.payload().is::<FileDrag>())
+        self.outside_drag() && self.store.drag.as_ref().is_some_and(|drag| !drag.out.is_empty())
     }
 
     /// Our own drag is over the window again: the widgets see it as the drag it was.
@@ -566,7 +574,7 @@ impl<A: App> Ui<A> {
             self.call(target, |w, ui| w.drag_leave(app, ui, target, &drag));
         }
         // our own needs no data from the terminal
-        if drag.payload().is::<FileDrag>() {
+        if !drag.out.is_empty() {
             let done = self.hand_over_drop(app, &drag);
             self.send_drop(&drops::finish(operation_of(done)));
             drag.target = None;

@@ -13,12 +13,14 @@ pub(super) struct TipBox {
     text: String,
     /// Where the pointer is.
     pub(super) anchor: Point,
+    /// What the hint is about, to lie clear of.
+    over: Option<Rect>,
     shadow: bool,
 }
 
 impl TipBox {
-    pub(super) fn new(text: String, anchor: Point, shadow: bool) -> Self {
-        Self { text, anchor, shadow }
+    pub(super) fn new(text: String, anchor: Point, over: Option<Rect>, shadow: bool) -> Self {
+        Self { text, anchor, over, shadow }
     }
 
     /// Below the pointer, above it near the bottom edge: by the widget it would seem to show
@@ -29,11 +31,12 @@ impl TipBox {
         let w = widest.saturating_add(4).min(screen.w.saturating_sub(2).max(1));
         let h = lines.saturating_add(2).min(screen.h.max(3));
         let Point { x, y } = self.anchor;
-        let y = if y.saturating_add(1).saturating_add(h) <= screen.h {
-            y + 1
-        } else {
-            y.saturating_sub(h).max(0)
+        // the rows to stay clear of, and where the box would begin
+        let (top, under, x) = match self.over {
+            Some(over) => (over.y, over.bottom(), over.x.saturating_add((over.w - w) / 2)),
+            None => (y, y.saturating_add(1), x),
         };
+        let y = if under.saturating_add(h) <= screen.h { under } else { (top - h).max(0) };
         Rect::new(x.clamp(0, (screen.w - w).max(0)), y, w, h)
     }
 }

@@ -6,8 +6,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 use super::*;
+use crate::core::canvas::Canvas;
+use crate::core::{Styled, View, Widget};
 use crate::geom::Size;
+use crate::render::TextStyle;
 use crate::terminal::{HeadlessTerminal, Terminal, Waker};
+use crate::widgets::{Segments, Split, TextField};
 
 const PASTE_ON: &[u8] = b"\x1b[?2004h";
 
@@ -290,6 +294,100 @@ fn shift_with_the_mouse_is_asked_for_only_when_wanted_and_taken_back_on_every_le
     b.ui.shift_mouse(false);
     b.ui.drain();
     assert!(has(&handle.take_output(), b"\x1b[>0s").is_some());
+}
+
+struct Linked;
+
+impl Styled for Linked {}
+
+impl Widget<Mine> for Linked {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, Mine>, canvas: &mut Canvas<'_>) {
+        canvas.text(0, 0, "here", TextStyle::default());
+        canvas.link(0, 0, 4, "https://example.org");
+    }
+}
+
+#[test]
+fn the_pointer_takes_the_shape_of_what_it_is_on_and_is_given_back_on_leaving() {
+    let terminal = HeadlessTerminal::new(Size { w: 20, h: 7 }).unwrap();
+    let handle = terminal.handle();
+    let mut b = Bench::new(20, 7);
+    let root = b.ui.root(Container::column());
+    let split = b.ui.add(root, Split::new(0.5).grow(1.0));
+    Split::panes(&mut b.ui, split, Container::column(), Container::column());
+    b.ui.add(root, TextField::new().height(1));
+    b.ui.add(root, Linked.height(1));
+    let choice = b.ui.add(root, Segments::new(["a", "b"]));
+    b.ui.connect(terminal).unwrap();
+    // the split hands its panes their sizes a frame after it first has its own
+    for _ in 0..2 {
+        b.ui.turn(&mut b.app);
+    }
+    b.ui.drain();
+    handle.take_output();
+
+    let line = (0..20).find(|&x| b.ui.screen().row_text(0).chars().nth(x) == Some('│')).unwrap();
+    let moved = |b: &mut Bench, x: usize, y: usize| {
+        handle.input(format!("\x1b[<35;{};{}M", x + 1, y + 1).as_bytes());
+        b.ui.turn(&mut b.app);
+        b.ui.drain();
+        let out = String::from_utf8_lossy(&handle.take_output()).into_owned();
+        out.match_indices("\x1b]22;")
+            .map(|(at, lead)| out[at + lead.len()..].split('\x1b').next().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(moved(&mut b, line, 1), ["ew-resize"]);
+    assert_eq!(moved(&mut b, line, 2), [""; 0], "said only when it changes");
+    assert_eq!(moved(&mut b, 0, 1), [""]);
+    assert_eq!(moved(&mut b, 1, 5), ["pointer"], "a link");
+    assert_eq!(moved(&mut b, 0, 1), [""]);
+    assert_eq!(moved(&mut b, 1, 6), ["pointer"], "a choice");
+    b.ui.get_mut(choice).unwrap().disabled = true;
+    assert_eq!(moved(&mut b, 2, 6), [""], "one that can't be changed");
+    assert_eq!(moved(&mut b, 3, 4), ["text"]);
+    b.ui.run_external(&mut Command::new("true"), true);
+    b.ui.turn(&mut b.app);
+    b.ui.drain();
+    let out = handle.take_output();
+    let has = |what: &[u8]| out.windows(what.len()).position(|w| w == what);
+    let (off, on) = (has(b"\x1b]22;\x1b\\").unwrap(), has(b"\x1b]22;text\x1b\\").unwrap());
+    assert!(off < on, "reset for the other program, then set again");
+}
+
+#[test]
+fn with_pointer_shapes_the_bytes_are_otherwise_the_same() {
+    let written = |shapes: bool| {
+        let terminal = HeadlessTerminal::new(Size { w: 20, h: 3 }).unwrap();
+        let handle = terminal.handle();
+        let mut b = Bench::new(20, 3);
+        b.ui.set_pointer_shapes(shapes);
+        let root = b.ui.root(Container::column());
+        b.ui.add(root, TextField::new().height(1));
+        b.ui.add(root, Linked.height(1));
+        b.ui.connect(terminal).unwrap();
+        b.ui.drain();
+        for (x, y) in [(3, 1), (3, 2), (3, 3), (4, 1)] {
+            handle.input(format!("\x1b[<35;{x};{y}M").as_bytes());
+            b.ui.turn(&mut b.app);
+            b.ui.drain();
+        }
+        String::from_utf8(handle.take_output()).unwrap()
+    };
+    let (with, without) = (written(true), written(false));
+    let mut rest = with.as_str();
+    let mut others = String::new();
+    let mut shapes = 0;
+    while let Some(at) = rest.find("\x1b]22;") {
+        others.push_str(&rest[..at]);
+        let end = at + rest[at..].find("\x1b\\").unwrap() + 2;
+        rest = &rest[end..];
+        shapes += 1;
+    }
+    others.push_str(rest);
+    assert!(shapes >= 3, "{shapes}");
+    assert_eq!(others, without);
 }
 
 /// Holds the writer thread inside the write of a frame showing "two".

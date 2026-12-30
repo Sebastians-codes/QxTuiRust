@@ -2,12 +2,14 @@
 
 use std::cell::Cell as Kept;
 
+use crate::Point;
 use crate::Rect;
 use crate::anim::Eased;
 use crate::core::canvas::{Canvas, Part, PartState, TITLE};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::core::{App, Cx, Flags, Overlay, OverlayKind, View, Widget};
 use crate::render::{TextStyle, grapheme, text, width};
+use crate::terminal::PointerShape;
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
 use crate::widgets::line_edit::{Edit, LineEdit};
 use crate::widgets::{card, extent};
@@ -46,6 +48,8 @@ pub struct Picker {
     /// Indices into `items`, the lines there are now.
     shown: Vec<u32>,
     query: LineEdit,
+    /// The query's line as last painted, from the widget's top left.
+    field: Rect,
     cursor: usize,
     /// The first line in sight.
     top: usize,
@@ -73,6 +77,7 @@ impl Picker {
             search: None,
             shown: Vec::new(),
             query: LineEdit::default(),
+            field: Rect::default(),
             cursor: 0,
             top: 0,
             original: false,
@@ -309,6 +314,7 @@ impl Picker {
             return;
         }
         let y = b.y + 2;
+        self.field = Rect::new(b.x + 1, y, b.w - 2, 1);
         let (bg, fg) = (canvas.color(ThemeRole::Field), canvas.color(ThemeRole::Text));
         let title = canvas.color(ThemeRole::Title);
         let state = PartState { focus: true, ..PartState::default() };
@@ -435,6 +441,11 @@ impl<A: App> Widget<A> for Picker {
 
     fn paste(&mut self, cx: &mut Cx<'_, A, PickerEvent>, text: &str) -> bool {
         self.paste_in(cx, text)
+    }
+
+    fn pointer_shape(&self, cx: &View<'_, A>, at: Point) -> Option<PointerShape> {
+        let rect = cx.rect();
+        self.field.contains(at.x - rect.x, at.y - rect.y).then_some(PointerShape::Text)
     }
 
     fn mouse(&mut self, cx: &mut Cx<'_, A, PickerEvent>, event: &MouseEvent) -> bool {

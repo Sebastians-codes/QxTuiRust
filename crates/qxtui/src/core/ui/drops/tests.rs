@@ -336,6 +336,8 @@ fn a_uri_names_a_file_of_this_machine_or_none() {
 /// Drags the file it names once the held pointer moves.
 struct Source {
     log: Log,
+    /// Carries a payload of its own and says its files.
+    own: bool,
 }
 
 impl Styled for Source {}
@@ -351,10 +353,14 @@ impl Widget<Quiet> for Source {
 
     fn mouse(&mut self, cx: &mut Cx<'_, Quiet, ()>, event: &MouseEvent) -> bool {
         if event.kind == MouseKind::Motion {
-            let payload = Box::new(FileDrag(vec!["/tmp/a b".into()]));
+            let files = vec!["/tmp/a b".into()];
+            let payload: Box<dyn std::any::Any> =
+                if self.own { Box::new(()) } else { Box::new(FileDrag(files.clone())) };
             let data = DragData { payload, label: "a b".into(), count: 1, lift: None };
             let me = cx.ui.me();
-            cx.ui.begin_drag(me, data, Point::new(event.x, event.y));
+            if cx.ui.begin_drag(me, data, Point::new(event.x, event.y)) && self.own {
+                cx.ui.drag_files(files);
+            }
         }
         true
     }
@@ -368,9 +374,13 @@ const ID: &str = "1:here";
 
 /// The source over the left ten columns of a [`Rig`], with drags offered.
 fn dragging_rig() -> Rig {
+    source_rig(false)
+}
+
+fn source_rig(own: bool) -> Rig {
     let mut rig = Rig::new();
     let root = rig.ui.root(Container::row());
-    let source = rig.ui.add(root, Source { log: rig.log.clone() });
+    let source = rig.ui.add(root, Source { log: rig.log.clone(), own });
     let target = Target { name: 'b', log: rig.log.clone(), takes: true, kind: None };
     let target = rig.ui.add(root, target);
     rig.ui.style_mut(source).unwrap().grow = 1.0;
@@ -468,11 +478,13 @@ fn a_new_press_ends_a_drag_whose_end_never_came() {
 
 #[test]
 fn a_drag_that_comes_home_and_is_dropped_needs_no_data() {
-    let mut rig = dragging_rig();
-    drag_to(&mut rig, 15);
-    rig.say(&[GESTURE, "t=E;OK"]);
-    let (said, heard) = rig.say(&[&format!("t=M:x=14:y=1:o=3;{LIST}")]);
-    assert_eq!(said, ["t=r:o=2"]);
-    assert_eq!(heard, ["over b 4,1", "leave b", "drop b Move [\"/tmp/a b\"]", "ended Move"]);
-    assert_eq!(rig.say(&["t=e:x=4:y=0"]).1, [""; 0]);
+    for own in [false, true] {
+        let mut rig = source_rig(own);
+        drag_to(&mut rig, 15);
+        rig.say(&[GESTURE, "t=E;OK"]);
+        let (said, heard) = rig.say(&[&format!("t=M:x=14:y=1:o=3;{LIST}")]);
+        assert_eq!(said, ["t=r:o=2"]);
+        assert_eq!(heard, ["over b 4,1", "leave b", "drop b Move [\"/tmp/a b\"]", "ended Move"]);
+        assert_eq!(rig.say(&["t=e:x=4:y=0"]).1, [""; 0]);
+    }
 }
