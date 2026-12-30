@@ -7,7 +7,9 @@ use crate::render::drawing::{BRAILLE_ROW, Camera, Drawings, Marks, Points, Units
 use crate::render::frame::{self, BoxStyle};
 use crate::render::free_text::{self, Anchor, FreeText, FreeTexts};
 use crate::render::key_hints::{self, HintColors, KeyHintStyle};
-use crate::render::{Cell, CellBuffer, Kind, Seen, Shape, Style, TextStyle, text, width, wrap};
+use crate::render::{
+    Cell, CellBuffer, Kind, Masked, Seen, Shape, Style, TextStyle, text, width, wrap,
+};
 use crate::{Color, Rect, Size};
 
 pub(crate) mod guess;
@@ -122,9 +124,12 @@ impl<'a> Canvas<'a> {
         // a ground with a colour leaves nothing of what is behind it open
         let whole =
             shape.kind == Kind::Ground && !shape.fill.is_default() && shape.fill_alpha == 255;
-        let at = if whole { self.placed(shape.area) } else { self.lay_under(shape.area) };
+        // nor does a mask lie on anything
+        let alone = whole || shape.kind == Kind::Mask;
+        let at = if alone { self.placed(shape.area) } else { self.lay_under(shape.area) };
         if let Some(at) = at {
-            self.push_shape(Shape { area: at, ..shape }, self.visible());
+            let mask = Masked { cells: self.on_screen(shape.mask.cells), ..shape.mask };
+            self.push_shape(Shape { area: at, mask, ..shape }, self.visible());
         }
     }
 
@@ -831,7 +836,7 @@ pub(super) fn lay_grounds(
             Kind::Stroke => s.stands.is_some(),
             // these have the ground of what is under them
             Kind::Shadow => s.stands.is_some(),
-            kind => kind != Kind::Text,
+            kind => !matches!(kind, Kind::Text | Kind::Mask),
         };
         let mut here = under.filter(|s| s.area.contains(x, y)).filter(says).peekable();
         // this very ground may be the last thing laid there
@@ -847,7 +852,7 @@ pub(super) fn lay_grounds(
             Some(before)
                 if !again()
                     && (before.iter().filter(holds))
-                        .any(|s| !matches!(s.kind, Kind::Ground | Kind::Text)) =>
+                        .any(|s| !matches!(s.kind, Kind::Ground | Kind::Text | Kind::Mask)) =>
             {
                 // only what lies under them all was behind: a ground higher up is on a shape.
                 // A sign on the theme's ground has none laid under it

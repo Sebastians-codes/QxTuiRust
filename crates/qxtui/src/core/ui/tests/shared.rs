@@ -12,7 +12,7 @@ use super::orders::Rng;
 use super::*;
 use crate::anim::Clock;
 use crate::core::{ContextMenu, MenuItem};
-use crate::render::{Anchor, Caret, CaretShape, GROUND, Kind, Style, TextStyle};
+use crate::render::{Anchor, Caret, CaretShape, GROUND, Kind, Mask, Shape, Style, TextStyle};
 use crate::terminal::pictures::tests::far::{Cards, Far, Fault, Manner, Zemes};
 use crate::terminal::pictures::tests::glass::Counts;
 use crate::terminal::{HeadlessHandle, HeadlessTerminal};
@@ -1236,4 +1236,68 @@ fn a_terminal_that_draws_shapes_and_no_free_texts_gets_cells_without_marks() {
     play.rest().unwrap();
     assert!(play.ui.screen().shapes().iter().all(|shape| shape.kind != Kind::Text));
     assert!(play.far.shows_cells() && play.far.placed().is_empty());
+}
+
+static MARK: Mask = Mask { bytes: &[200; 12], width: 3, height: 4, made_for: (8, 16), says: "()" };
+
+/// Two characters with a mask laid over them, which `over` writes on.
+struct Marked {
+    over: Option<&'static str>,
+}
+
+impl Styled for Marked {}
+
+impl<A: App> Widget<A> for Marked {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
+        canvas.shape(Shape::mask(Rect::new(2, 1, 2, 1), &MARK, 6, 5));
+        canvas.text(2, 1, "()", TextStyle::default());
+        if let Some(over) = self.over {
+            canvas.text(3, 1, over, TextStyle::default());
+        }
+    }
+}
+
+#[test]
+fn a_mask_reaches_a_terminal_that_paints_it_at_the_size_it_was_drawn_for() {
+    for zemes in [Zemes::Here, Zemes::Elsewhere] {
+        let mut play = Play::new(zemes, false);
+        play.far.paints_masks(8, 16);
+        let root = play.ui.root(Container::column());
+        let marked = play.ui.add(root, Marked { over: None }.grow(1.0));
+        play.shares = true;
+        play.rest().unwrap();
+        play.until(|play| play.far.painted().len() == 1).unwrap();
+        let painted = &play.far.painted()[0];
+        assert_eq!((painted.record[0], painted.record[1]), (2 | 1 << 16, 2 | 1 << 16));
+        assert_eq!((painted.record[3], painted.record[7]), (6 | 5 << 16, 8 | 16 << 16));
+        assert_eq!(painted.bytes, [200; 12]);
+        let sizes = (play.ui.device_cell(), play.ui.mask_cell());
+        assert_eq!(sizes, (Some(Size::new(8, 16)), Some(Size::new(8, 16))), "{zemes:?}");
+
+        // written over, the mask would hide it
+        play.ui.get_mut(marked).unwrap().over = Some("!");
+        play.until(|play| play.far.painted().is_empty()).unwrap();
+        play.ui.get_mut(marked).unwrap().over = None;
+        play.until(|play| play.far.painted().len() == 1).unwrap();
+
+        // another zoom: the mask is not for those cells
+        play.far.resizes_cells(9, 18);
+        play.until(|play| play.far.painted().is_empty()).unwrap();
+        assert_eq!(play.ui.device_cell(), Some(Size::new(9, 18)));
+        play.far.resizes_cells(8, 16);
+        play.until(|play| play.far.painted().len() == 1).unwrap();
+    }
+}
+
+#[test]
+fn a_terminal_that_says_no_cell_size_gets_no_mask() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_shapes();
+    let root = play.ui.root(Container::column());
+    play.ui.add(root, Marked { over: None }.grow(1.0));
+    play.shares = true;
+    play.rest().unwrap();
+    assert_eq!((play.far.painted().len(), play.ui.mask_cell()), (0, None));
 }

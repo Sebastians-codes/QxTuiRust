@@ -166,6 +166,9 @@ pub struct Cells {
     drawings: bool,
     texts: bool,
     glides: bool,
+    /// Whether it paints masks, and the size of its cells as it said it.
+    masks: bool,
+    cell: Option<(u16, u16)>,
     over: Over,
     /// The last one asked for, on any connection.
     generation: u32,
@@ -296,6 +299,34 @@ impl State {
         }
     }
 
+    /// Whether it paints masks too.
+    pub fn cells_masks(&mut self, session: u32, painted: bool) {
+        if self.is_link(session) && std::mem::replace(&mut self.cells.masks, painted) != painted {
+            self.look_at_cells();
+        }
+    }
+
+    /// How large it says its cells are.
+    pub fn cells_sized(&mut self, session: u32, width: u32, height: u32) {
+        // a cell too large for a record's numbers is one no mask is made for
+        let size = u16::try_from(width).ok().zip(u16::try_from(height).ok());
+        let size = size.filter(|&(width, height)| width > 0 && height > 0);
+        if self.is_link(session) && std::mem::replace(&mut self.cells.cell, size) != size {
+            self.look_at_cells();
+        }
+    }
+
+    /// The size of a cell of the terminal that what goes out from here on goes to, in its
+    /// display's pixels.
+    pub fn cells_size(&self) -> Option<(u16, u16)> {
+        self.cells.cell
+    }
+
+    /// The same where it paints masks: what they are to be made for.
+    pub fn cells_mask_size(&self) -> Option<(u16, u16)> {
+        self.cells.cell.filter(|_| self.cells.masks && self.cells_draw_shapes())
+    }
+
     /// Whether what goes out from here on goes to a terminal that draws free texts.
     pub fn cells_draw_texts(&self) -> bool {
         self.cells.texts && self.cells_draw_shapes()
@@ -340,6 +371,7 @@ impl State {
         }
         // the window that comes says so if nobody sees it either
         cells.hidden &= !matches!(over, Over::Nowhere);
+        cells.cell = None;
         (cells.over, cells.whole) = (over, true);
         self.look_at_cells();
     }

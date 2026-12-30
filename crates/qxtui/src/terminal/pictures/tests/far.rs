@@ -13,7 +13,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{MemfdFlags, SealFlags};
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 
-use super::glass::{Counts, Drawn, Glass, Placed, Sight, Trouble};
+use super::glass::{Counts, Drawn, Glass, Painted, Placed, Sight, Trouble};
 use crate::Size;
 use crate::terminal::pictures::memory::Mapped;
 use crate::terminal::pictures::packets::{Got, Packets, Sent};
@@ -145,6 +145,9 @@ struct Store {
     /// And free texts, likewise.
     writes: bool,
     placed: Vec<Placed>,
+    /// The size of a cell it says, and that it paints masks, and those of the last frame.
+    cell: Option<(u32, u32)>,
+    painted: Vec<Painted>,
     /// It says that rows and marks glide there.
     glides: bool,
     gliding: Vec<[u32; 10]>,
@@ -378,6 +381,24 @@ impl Far {
     pub fn draws_texts(&self) {
         self.draws_shapes();
         self.store().writes = true;
+    }
+
+    /// To be called before the app connects: it says that its cells are of this size, and
+    /// that it paints masks among the shapes.
+    pub fn paints_masks(&self, width: u32, height: u32) {
+        self.draws_shapes();
+        self.store().cell = Some((width, height));
+    }
+
+    /// Its cells are of another size from here on, and it says so.
+    pub fn resizes_cells(&self, width: u32, height: u32) {
+        self.store().cell = Some((width, height));
+        self.say(false, cell_size(width, height));
+    }
+
+    /// The masks of the last frame.
+    pub fn painted(&self) -> Vec<Painted> {
+        self.store().painted.clone()
     }
 
     /// The free texts of the last frame.
@@ -745,6 +766,12 @@ const SHAPES: u32 = 64;
 const DRAW: u32 = 128;
 const TEXT: u32 = 256;
 const GLIDE: u32 = 512;
+const CELL_SIZE: u32 = 1024;
+const MASK: u32 = 2048;
+
+fn cell_size(width: u32, height: u32) -> Vec<u8> {
+    message(0x800A, 0, &[width, height])
+}
 
 impl Serving {
     fn hello(&self, elsewhere: bool) -> Vec<u8> {
@@ -762,8 +789,15 @@ impl Serving {
         let more = if store.draws { more | DRAW } else { more };
         let more = if store.writes { more | TEXT } else { more };
         let more = if store.glides { more | GLIDE } else { more };
+        let more = if store.cell.is_some() { more | CELL_SIZE | MASK } else { more };
         let body = [1, PACE | more, 1 << 28, 0, longest, longest, 64, kind, low, high, 0, 0];
         message(0x8001, 0, &body)
+    }
+
+    fn say_cell(&self) {
+        if let Some((width, height)) = self.store.lock().unwrap().cell {
+            self.say(&cell_size(width, height), &[]);
+        }
     }
 
     fn run(mut self, listener: &OwnedFd, orders: &Receiver<Order>) {
@@ -838,6 +872,7 @@ impl Serving {
             (store.glass, store.counts) = (glass.shows(), glass.counts);
             store.drawn.clone_from(&glass.drawn);
             store.placed.clone_from(&glass.placed);
+            store.painted.clone_from(&glass.painted);
             store.gliding.clone_from(&glass.gliding);
         }
     }
@@ -1003,6 +1038,10 @@ impl Serving {
                     }
                 } else if on_first {
                     self.say(&self.hello(false), &[]);
+                    self.say_cell();
+                } else {
+                    // the window it moved to has the program's hello now
+                    self.say_cell();
                 }
                 true
             }
@@ -1018,6 +1057,7 @@ impl Serving {
                 let glass = self.glass.as_mut().unwrap();
                 let store = self.store.lock().unwrap();
                 (glass.draws, glass.writes) = (store.draws, store.writes);
+                glass.paints = store.cell.is_some();
                 drop(store);
                 match glass.ring(m, trouble) {
                     _ if !on_first => self.broken("a question for cells to the window".into()),

@@ -257,6 +257,8 @@ pub(crate) struct Store<A: App> {
     pub(crate) sharp: Option<f32>,
     /// Whether the terminal draws free texts at their places.
     pub(crate) texts: bool,
+    /// The size of cell the terminal paints masks at; `None`: it paints none.
+    pub(crate) masks: Option<(u16, u16)>,
     toasts: toast::Toasts<A>,
 }
 
@@ -511,6 +513,7 @@ impl<A: App> Ui<A> {
                 acts: 0,
                 sharp: None,
                 texts: false,
+                masks: None,
                 toasts: toast::Toasts::default(),
             },
             layout: Layout::new(),

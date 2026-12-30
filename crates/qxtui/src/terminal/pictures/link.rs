@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::message::{
-    self, CARD, CELLS, DRAW, ELSEWHERE, FENCE, GLIDE, LONGEST, PACE, SHAPES, Said, TEXT, Token,
-    VERSION,
+    self, CARD, CELL_SIZE, CELLS, DRAW, ELSEWHERE, FENCE, GLIDE, LONGEST, MASK, PACE, SHAPES, Said,
+    TEXT, Token, VERSION,
 };
 use super::packets::{Got, Packets, Sent};
 use super::state::cells::Over;
@@ -181,12 +181,15 @@ impl Talk<'_> {
                 let glides = shapes && features & GLIDE != 0;
                 let drawings = shapes && features & DRAW != 0;
                 let texts = shapes && features & TEXT != 0;
+                // a mask is made for a cell's size, so it takes the word about that too
+                let masks = shapes && features & (MASK | CELL_SIZE) == MASK | CELL_SIZE;
                 if on_first {
                     state.cells_offered(self.session, cells);
                     state.cells_shapes(self.session, shapes);
                     state.cells_drawings(self.session, drawings);
                     state.cells_texts(self.session, texts);
                     state.cells_glides(self.session, glides);
+                    state.cells_masks(self.session, masks);
                 }
                 if on_first && features & ELSEWHERE != 0 {
                     self.elsewhere = true;
@@ -212,6 +215,7 @@ impl Talk<'_> {
                     state.cells_drawings(self.session, drawings);
                     state.cells_texts(self.session, texts);
                     state.cells_glides(self.session, glides);
+                    state.cells_masks(self.session, masks);
                 }
                 (self.due, self.grace) = (None, None);
             }
@@ -227,6 +231,11 @@ impl Talk<'_> {
                 state.cells_go(self.session, Over::Nowhere);
                 self.due = Some(Instant::now() + ANSWER);
             }
+            // the one frames go over says it: after a move the first connection says nothing
+            Said::Cell { width, height } if !on_first || self.moved.is_none() => {
+                state.cells_sized(self.session, width, height);
+            }
+            Said::Cell { .. } => {}
             Said::Hidden(0) if on_first => {
                 // it says so instead of moving
                 (self.due, self.grace) = (None, None);

@@ -7,7 +7,7 @@ use crate::core::canvas::{Part, PartState, Said, Under, lay_grounds, parts};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::render::drawing::{BRAILLE_ROW, Units};
 use crate::render::shapes::Named;
-use crate::render::{CellBuffer, Kind, Scrolled, Shape, Style, free_text};
+use crate::render::{CellBuffer, Kind, Scrolled, Shape, Style, free_text, mask};
 use crate::{Color, Rect, Size};
 
 #[derive(Default)]
@@ -45,6 +45,8 @@ pub(super) struct Gathered {
     /// And of free texts.
     #[cfg(test)]
     pub assumed_texts: bool,
+    #[cfg(test)]
+    pub assumed_masks: Option<(u16, u16)>,
     /// The same of a terminal that lets what changes its place glide.
     #[cfg(test)]
     pub assumed_glides: bool,
@@ -83,7 +85,7 @@ impl Gathered {
             }
             if shape.stands.is_some_and(|ground| fills.contains(&ground)) {
                 shape.stands = Some(faint);
-                if !matches!(shape.kind, Kind::Stroke | Kind::Drawing | Kind::Text) {
+                if !matches!(shape.kind, Kind::Stroke | Kind::Drawing | Kind::Text | Kind::Mask) {
                     (shape.fill, shape.fill_to) = (faint, None);
                 }
             }
@@ -92,7 +94,7 @@ impl Gathered {
                 shape.tint(ink, 1.0);
                 continue;
             }
-            if shape.kind == Kind::Text {
+            if matches!(shape.kind, Kind::Text | Kind::Mask) {
                 (shape.fill, shape.text.bold) = (ink, false);
                 continue;
             }
@@ -129,8 +131,9 @@ impl Gathered {
         let same = self.old.len() == self.new.len() && self.new.iter().zip(&self.old).all(alike);
         self.changed |= !same;
         let mut next = 0;
-        // a free text never fades, and needs no key
-        for shape in self.new.iter_mut().filter(|shape| shape.kind != Kind::Text) {
+        // free texts and masks never fade, and need no key
+        let fades = |shape: &Shape| !matches!(shape.kind, Kind::Text | Kind::Mask);
+        for shape in self.new.iter_mut().filter(|shape| fades(shape)) {
             // mostly the list is the last one
             let (before, after) = self.old.split_at_mut(next);
             let found = after.iter_mut().chain(before);
@@ -144,7 +147,7 @@ impl Gathered {
         // with the key of one that glided, another would come from where that was
         let free = self.old.iter().filter(|old| old.key != 0 && old.glides.is_none());
         let mut free = free.map(|old| old.key);
-        let keyless = |shape: &&mut Shape| shape.key == 0 && shape.kind != Kind::Text;
+        let keyless = |shape: &&mut Shape| shape.key == 0 && fades(shape);
         for shape in self.new.iter_mut().filter(keyless) {
             shape.key = free.next().unwrap_or_else(|| {
                 self.key = self.key.wrapping_add(1).max(1);
@@ -161,7 +164,7 @@ impl Gathered {
         for shape in &mut self.over {
             match shape.kind {
                 Kind::Drawing => shape.tint(into, 0.5),
-                Kind::Text => {
+                Kind::Text | Kind::Mask => {
                     shape.fill = if shape.fill.is_default() { ink } else { faded(shape.fill) };
                     shape.text.bold = false;
                 }
@@ -398,6 +401,12 @@ impl<A: App> Ui<A> {
         if std::mem::replace(&mut self.store.texts, texts && drawn) != (texts && drawn) {
             self.lay_ground_again();
         }
+        let masks = self.host.as_ref().and_then(|host| host.mask_size()).filter(|_| drawn);
+        #[cfg(test)]
+        let masks = masks.or(self.shapes.assumed_masks);
+        if std::mem::replace(&mut self.store.masks, masks) != masks {
+            self.lay_ground_again();
+        }
     }
 
     /// Whether what changes its place glides there from here on.
@@ -560,6 +569,7 @@ impl<A: App> Ui<A> {
         if !named.texts.is_empty() {
             free_text::settle(list, &named.texts, screen);
         }
+        mask::settle(list, screen, self.store.masks);
         // a buffer with a list has or had marks
         let other = other && (self.store.shaped || !screen.shapes().is_empty());
         if other {

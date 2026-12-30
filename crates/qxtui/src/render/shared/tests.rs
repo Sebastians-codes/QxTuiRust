@@ -1,5 +1,5 @@
 use super::*;
-use crate::render::{CHARACTER, FreeText, Style, TextStyle};
+use crate::render::{CHARACTER, FreeText, Mask, Style, TextStyle};
 use crate::{Color, Rect};
 
 struct Random(u64);
@@ -567,4 +567,22 @@ fn a_free_text_that_finds_no_room_in_the_store_is_read_in_its_cells() {
     screen.shapes_mut().iter_mut().for_each(|shape| shape.seen.x += 0.25);
     texts.place_free(&mut screen, &free, &mut store, &mut places);
     assert!((store, places, texts.used) == (before, was, 24));
+}
+
+#[test]
+fn a_masks_bytes_lie_in_the_store_once_and_one_without_room_stays_in_its_cells() {
+    static ONE: [u8; 4] = [1, 2, 3, 4];
+    static TWO: [u8; 2] = [5, 6];
+    static FIRST: Mask = Mask { bytes: &ONE, width: 2, height: 2, made_for: (8, 16), says: "" };
+    static SECOND: Mask = Mask { bytes: &TWO, width: 2, height: 1, made_for: (8, 16), says: "" };
+    let mut screen = CellBuffer::new(10, 3);
+    for (y, mask) in (0..).zip([&FIRST, &FIRST, &SECOND]) {
+        screen.shapes_mut().push(Shape::mask(Rect::new(0, y, 1, 1), mask, 0, 0));
+    }
+    // for the first one alone, after the 8 bytes that stay empty
+    let (mut texts, mut store, mut places) = (Texts::default(), vec![0; 16], Vec::new());
+    texts.place_free(&mut screen, &FreeTexts::default(), &mut store, &mut places);
+    let plain: Vec<bool> = screen.shapes().iter().map(|shape| shape.mask.plain).collect();
+    assert_eq!((plain, places), (vec![false, false, true], vec![1, 1]));
+    assert_eq!(store[8..], [4, 0, 0, 0, 1, 2, 3, 4]);
 }

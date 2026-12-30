@@ -109,6 +109,14 @@ impl Host {
         self.screen.draws_texts()
     }
 
+    pub(super) fn cell_size(&self) -> Option<(u16, u16)> {
+        self.screen.cell_size()
+    }
+
+    pub(super) fn mask_size(&self) -> Option<(u16, u16)> {
+        self.screen.mask_size()
+    }
+
     pub(super) fn glides(&self) -> bool {
         self.screen.glides()
     }
@@ -212,6 +220,20 @@ impl<A: App> Ui<A> {
             let now = self.timers.clock.now();
             self.gallery.connect(&host.presenter, &*host.terminal, now);
         }
+    }
+
+    /// The size of a cell in the pixels of the display, where the terminal that shares the
+    /// screen's cells says it: what a picture shown one pixel to a pixel is made for.
+    pub fn device_cell(&self) -> Option<Size> {
+        let (width, height) = self.host.as_ref()?.cell_size()?;
+        Some(Size::new(width.into(), height.into()))
+    }
+
+    /// The same where that terminal paints masks too: what [`Mask`](crate::render::Mask)s
+    /// have to be made for to be painted.
+    pub fn mask_cell(&self) -> Option<Size> {
+        let (width, height) = self.host.as_ref()?.mask_size()?;
+        Some(Size::new(width.into(), height.into()))
     }
 
     /// The size of a cell in pixels, 0 by 0 where the terminal doesn't say.

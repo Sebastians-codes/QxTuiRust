@@ -21,6 +21,8 @@ pub const SHAPES: u32 = 1 << 6;
 pub const DRAW: u32 = 1 << 7;
 pub const TEXT: u32 = 1 << 8;
 pub const GLIDE: u32 = 1 << 9;
+pub const CELL_SIZE: u32 = 1 << 10;
+pub const MASK: u32 = 1 << 11;
 
 /// The kinds of buffers asked for: memory, and memory a graphics card draws into.
 pub const MEMORY: u32 = 1;
@@ -146,6 +148,11 @@ pub enum Said {
     Hidden(u32),
     /// With the descriptor of the connection to go on with.
     Move,
+    /// How large a cell of the screen is, in the display's pixels.
+    Cell {
+        width: u32,
+        height: u32,
+    },
     End(u32),
     /// Not known here: passed over.
     Unknown,
@@ -177,7 +184,7 @@ pub fn read(m: &[u8], attached: usize) -> Option<Said> {
         0x8003 | 0x8004 => 24,
         0x8005 => 32,
         0x8006 => 40,
-        0x8007..=0x8009 => 16,
+        0x8007..=0x800A => 16,
         _ => return Some(Said::Unknown),
     };
     if m.len() < shortest {
@@ -232,6 +239,7 @@ pub fn read(m: &[u8], attached: usize) -> Option<Said> {
         },
         0x8007 => Said::Hidden(picture),
         0x8008 => Said::Move,
+        0x800A => Said::Cell { width: u32_at(m, 8), height: u32_at(m, 12) },
         _ => Said::End(u32_at(m, 8)),
     })
 }
@@ -285,7 +293,7 @@ impl Bytes {
 pub fn hello(token: &Token) -> Bytes {
     Bytes::new(0x0001)
         .u32(VERSION.into())
-        .u32(CARD | FENCE | PACE | CELLS | SHAPES | DRAW | TEXT | GLIDE)
+        .u32(CARD | FENCE | PACE | CELLS | SHAPES | DRAW | TEXT | GLIDE | CELL_SIZE | MASK)
         .put(token)
         .done()
 }
@@ -390,7 +398,7 @@ mod tests {
     fn what_is_said_lies_where_the_protocol_has_it() {
         let m = hello(b"0123456789abcdef0123456789abcdef");
         assert_eq!((head(&m), m.len()), ((48, 1, 0), 48));
-        assert_eq!((u32_at(&m, 8), u32_at(&m, 12), &m[16..20]), (1, 983, &b"0123"[..]));
+        assert_eq!((u32_at(&m, 8), u32_at(&m, 12), &m[16..20]), (1, 4055, &b"0123"[..]));
 
         let wanted = Wanted {
             picture: 5,
@@ -529,6 +537,7 @@ mod tests {
             ),
             (0x8007, vec![5, 0], Said::Hidden(5)),
             (0x8009, vec![4, 3], Said::End(4)),
+            (0x800A, vec![11, 23], Said::Cell { width: 11, height: 23 }),
             (0x9000, vec![], Said::Unknown),
         ];
         for (kind, mut body, want) in short {

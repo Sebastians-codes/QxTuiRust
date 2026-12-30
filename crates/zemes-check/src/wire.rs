@@ -8,6 +8,7 @@ pub const FENCE: u32 = 1 << 1;
 pub const PACE: u32 = 1 << 2;
 pub const ENCODED: u32 = 1 << 3;
 pub const ELSEWHERE: u32 = 1 << 5;
+pub const CELL: u32 = 1 << 10;
 
 pub const XR24: u32 = 0x3432_5258;
 pub const AR24: u32 = 0x3432_5241;
@@ -133,6 +134,7 @@ pub enum Said {
     Next { id: u32, frame: u64, at: u64, refresh: u32 },
     Hidden(u32),
     Move(OwnedFd),
+    Cell { width: u32, height: u32 },
     End { why: u32, about: u32 },
     Unknown(u16),
 }
@@ -159,7 +161,7 @@ pub fn read(m: &[u8], mut attached: Vec<OwnedFd>) -> Result<Said, String> {
         0x8003 | 0x8004 => (24, 0),
         0x8005 => (32, 0),
         0x8006 => (40, 0),
-        0x8007 | 0x8009 => (16, 0),
+        0x8007 | 0x8009 | 0x800A => (16, 0),
         0x8008 => (16, 1),
         _ => return Ok(Said::Unknown(kind)),
     };
@@ -213,6 +215,7 @@ pub fn read(m: &[u8], mut attached: Vec<OwnedFd>) -> Result<Said, String> {
         0x8006 => Said::Next { id, frame: u64_at(16), at: u64_at(24), refresh: u32_at(32) },
         0x8007 => Said::Hidden(id),
         0x8008 => Said::Move(attached.pop().ok_or("Move without a connection")?),
+        0x800A => Said::Cell { width: id, height: generation },
         _ => Said::End { why: id, about: generation },
     })
 }

@@ -4,6 +4,7 @@
 
 use super::drawing::{Camera, Drawings};
 use super::free_text::{Anchor, FreeText, FreeTexts};
+use super::mask::Masked;
 use crate::{Color, Rect};
 
 /// Most records a screen can hold.
@@ -29,6 +30,8 @@ pub enum Kind {
     Drawing,
     /// A line of text at a place finer than the cells (A.10).
     Text,
+    /// A mask in place of some cells' characters (A.11).
+    Mask,
 }
 
 /// From where a drawing is seen, as its record says it: where its point (0, 0) lies in cells
@@ -92,6 +95,7 @@ impl Cut {
 /// The kinds of the records that have a layout of their own.
 const DRAWING: u32 = 6;
 const TEXT: u32 = 7;
+const MASK: u32 = 9;
 /// Of a free text: it is bold.
 const BOLD: u32 = 4;
 
@@ -119,6 +123,7 @@ pub struct Shape {
     /// A drawing's points and marks, by their versions.
     pub lists: [u32; 2],
     pub text: FreeText,
+    pub mask: Masked,
     pub fill: Color,
     pub fill_alpha: u8,
     /// With this, the fill goes from `fill` at the top to it at the bottom.
@@ -194,6 +199,7 @@ impl Default for Shape {
             seen: Seen::default(),
             lists: [0; 2],
             text: FreeText::default(),
+            mask: Masked::default(),
             fill: Color::DEFAULT,
             fill_alpha: 255,
             fill_to: None,
@@ -254,6 +260,14 @@ impl Shape {
         for (end, gone) in self.ends.iter_mut().zip(gone.iter().cycle()) {
             *end = i32::from(*end).saturating_sub(*gone).clamp(i16::MIN.into(), i16::MAX.into())
                 as i16;
+        }
+        if let Some(mask) = self.mask.mask {
+            let back = |at: i16, cells: i32, cell: u16| {
+                let at = i32::from(at).saturating_sub(cells.saturating_mul(cell.into()));
+                at.clamp(i16::MIN.into(), i16::MAX.into()) as i16
+            };
+            self.mask.x = back(self.mask.x, area.x - whole.x, mask.made_for.0);
+            self.mask.y = back(self.mask.y, area.y - whole.y, mask.made_for.1);
         }
         self.seen.x -= (area.x - whole.x) as f32;
         self.seen.y -= (area.y - whole.y) as f32;
@@ -318,6 +332,28 @@ impl Shape {
         [place[0], place[1], look, x, y, 0, ink, 0, alpha, 0]
     }
 
+    /// A mask's record, but for its place in the store; of one that is not sent, a record of
+    /// no kind.
+    fn masked(&self) -> [u32; WORDS] {
+        let Masked { mask: Some(mask), x, y, plain: false, .. } = self.mask else {
+            return [0; WORDS];
+        };
+        let [at, size] = place(self.area);
+        let (ink, alpha) = (self.fill.raw() as u32, u32::from(self.fill_alpha) << 16);
+        [
+            at,
+            size,
+            MASK,
+            pair(x as u16, y as u16),
+            pair(mask.width, mask.height),
+            0,
+            ink,
+            pair(mask.made_for.0, mask.made_for.1),
+            alpha,
+            u32::from(self.key) << 16,
+        ]
+    }
+
     /// The record as it lies in memory.
     pub fn words(&self) -> [u32; WORDS] {
         let four = |a: u8, b: u8, c: u8, d: u8| u32::from_le_bytes([a, b, c, d]);
@@ -329,6 +365,7 @@ impl Shape {
             Kind::Stroke => 5,
             Kind::Drawing => return self.drawn(),
             Kind::Text => return self.written(),
+            Kind::Mask => return self.masked(),
         };
         let mut flags = self.cut.bits();
         if self.strip {
