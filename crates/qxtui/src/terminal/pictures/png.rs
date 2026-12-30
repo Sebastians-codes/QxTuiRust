@@ -1,5 +1,5 @@
 //! Reads PNG files, for terminals that show pixels but not files. An interlaced one is not
-//! read; a damaged one gives nothing.
+//! read; one too damaged to unpack gives nothing.
 
 use super::{Format, Still};
 use crate::Size;
@@ -374,4 +374,4 @@ fn block(
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;

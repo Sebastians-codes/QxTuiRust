@@ -25,11 +25,16 @@ impl Picture {
     pub fn id(&self) -> PictureId {
         self.id
     }
+
+    /// Has it be among [`Gallery::take_arrived`] once painting it shows it.
+    pub(super) fn tell_when_there(&self) {
+        self.pictures.tell_when_there(self.id.0);
+    }
 }
 
 impl Drop for Picture {
     fn drop(&mut self) {
-        self.pictures.remove(self.id.0);
+        self.pictures.let_go(self.id.0);
     }
 }
 
@@ -51,6 +56,8 @@ pub(super) struct Gallery {
     printed: bool,
     /// When the terminal has had its time to answer.
     until: Option<Duration>,
+    /// When images of pictures that are gone are to leave the terminal.
+    clearing: Option<Duration>,
     /// Which widgets have which pictures on the screen.
     shown: Vec<(u32, WidgetId)>,
     /// What the widget being painted has painted so far.
@@ -147,13 +154,19 @@ impl Gallery {
         self.pictures.hear(parser, program.as_deref(), term.as_deref());
     }
 
-    /// When to look at the terminal's answers again.
+    /// The pictures that show by now, of those somebody waits for.
+    pub fn take_arrived(&self) -> Vec<u32> {
+        self.pictures.take_arrived()
+    }
+
+    /// When to look at the terminal's answers again, or to tidy up there.
     pub fn deadline(&self) -> Option<Duration> {
-        self.until
+        self.until.into_iter().chain(self.clearing).min()
     }
 
     /// Stops waiting for the terminal when its time is up.
     fn tick(&mut self, now: Duration) {
+        self.clearing = self.pictures.clear_away(now);
         let Some(until) = self.until else { return };
         let over = until <= now;
         if over {

@@ -191,6 +191,18 @@ pub struct Picture {
     unreadable: bool,
 }
 
+/// How long the image of a picture that was let go stays in the terminal: the frame that paints
+/// over its cells may go another way than the word that deletes it, and come after it.
+const LINGER: Duration = Duration::from_millis(100);
+
+/// The image of a picture that was let go.
+pub struct Leaving {
+    id: u32,
+    way: Way,
+    /// Not known before the next frame.
+    until: Option<Duration>,
+}
+
 /// What a frame is drawn into.
 pub struct Begun {
     pub way: Way,
@@ -320,6 +332,10 @@ pub struct State {
 
     /// Pictures whose cells have to be painted again.
     pub news: Vec<u32>,
+    /// Pictures somebody waits for, until painting them shows them, and those it does by now.
+    awaited: Vec<u32>,
+    pub arrived: Vec<u32>,
+    pub leaving: Vec<Leaving>,
     pub wake: bool,
     /// Something changed that a waiting thread may want to know.
     pub stirred: bool,
@@ -355,6 +371,9 @@ impl Default for State {
             serials: 0,
             sessions: 0,
             news: Vec::new(),
+            awaited: Vec::new(),
+            arrived: Vec::new(),
+            leaving: Vec::new(),
             wake: false,
             stirred: false,
             jobs: VecDeque::new(),
@@ -573,6 +592,34 @@ impl State {
             self.close_link();
             self.settle_if_known();
         }
+        if !self.awaited.is_empty() {
+            let awaited = std::mem::take(&mut self.awaited);
+            let (there, awaited) =
+                awaited.into_iter().partition::<Vec<_>, _>(|&id| self.is_there(id));
+            self.wake |= !there.is_empty();
+            self.arrived.extend(there);
+            self.awaited = awaited;
+        }
+    }
+
+    /// Whether its cells would show it.
+    fn is_there(&self, id: u32) -> bool {
+        let Some(p) = self.pictures.get(&id) else { return true };
+        match p.way {
+            Way::Waiting => false,
+            // it is only sent to a terminal somebody looks at
+            Way::Shared => {
+                !p.unsent || matches!(self.link, Some(Link { stage: Stage::Unwatched, .. }))
+            }
+            Way::Files | Way::Text => p.known.is_some(),
+            Way::Blocks => p.last.is_some(),
+            Way::Nothing => true,
+        }
+    }
+
+    /// Puts `id` among the [`arrived`](Self::arrived) once painting it shows it.
+    pub fn tell_when_there(&mut self, id: u32) {
+        self.awaited.push(id);
     }
 
     /// Asks for buffers of the picture's size, on the card that draws it if that may work.
@@ -931,34 +978,55 @@ impl State {
         self.pictures.get_mut(&id)
     }
 
-    pub fn remove(&mut self, id: u32) {
-        let Some(p) = self.pictures.get(&id) else { return };
-        if p.way == Way::Shared {
-            self.say(&message::drop(id));
+    /// The app has no more use for it. The terminal keeps its image until
+    /// [`clear_away`](Self::clear_away), for the screen still shows it.
+    pub fn let_go(&mut self, id: u32) {
+        let Some(p) = self.pictures.remove(&id) else { return };
+        if let Some(output) = &self.output {
+            output.cancel(id as i32);
         }
-        self.delete_image(id);
-        self.pictures.remove(&id);
+        self.awaited.retain(|&one| one != id);
+        self.leaving.push(Leaving { id, way: p.way, until: None });
         self.tell(id);
         self.stirred = true;
+    }
+
+    /// Before a frame: takes the images off the terminal whose cells have been painted over
+    /// for [`LINGER`]. Answers when there will be more to do.
+    pub fn clear_away(&mut self, now: Duration) -> Option<Duration> {
+        let mut leaving = std::mem::take(&mut self.leaving);
+        leaving.retain_mut(|one| {
+            let stays = *one.until.get_or_insert(now + LINGER) > now;
+            if !stays {
+                self.delete_image(one.id, one.way);
+            }
+            stays
+        });
+        self.leaving = leaving;
+        self.leaving.iter().filter_map(|one| one.until).min()
     }
 
     pub fn close(&mut self) {
         self.closed = true;
         let ids: Vec<u32> = self.pictures.keys().copied().collect();
         for id in ids {
-            self.remove(id);
+            self.let_go(id);
+        }
+        for one in std::mem::take(&mut self.leaving) {
+            self.delete_image(one.id, one.way);
         }
         self.close_link();
         self.files.close();
     }
 
     /// Takes the image and what is known of its place off the terminal, for good.
-    fn delete_image(&mut self, id: u32) {
-        let p = &self.pictures[&id];
+    fn delete_image(&mut self, id: u32, way: Way) {
+        if way == Way::Shared {
+            self.say(&message::drop(id));
+        }
         if let Some(output) = &self.output
-            && matches!(p.way, Way::Shared | Way::Files | Way::Text)
+            && matches!(way, Way::Shared | Way::Files | Way::Text)
         {
-            output.cancel(id as i32);
             output.control(&kitty::delete(id));
         }
     }

@@ -185,6 +185,8 @@ next. Two widgets that ask for each other every time never go idle, as in the C#
 Pictures need no subscriptions (docs/PICTURES.md). `ui.picture` and `ui.video` answer a handle,
 `canvas.picture` paints it, and the library sends the pixels, again when the terminal forgot
 them; a widget that shows a picture is painted anew by itself when that needs other cells.
+One that takes the place of another comes by `ui.picture_then`, as a message once the terminal has
+it, so nothing goes blank in between.
 `View` has `graphics()`: how true pictures look in this terminal (it answers a moment after the
 start) and the cell's size in pixels. A widget that lays itself out by those returns them from
 `watch`. `crates/qxtui/examples/video.rs` is a whole player.

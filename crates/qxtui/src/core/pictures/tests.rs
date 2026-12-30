@@ -1,13 +1,15 @@
+use std::any::Any;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::process::Command;
 use std::time::Instant;
 
 use super::*;
+use crate::anim::Clock;
 use crate::core::canvas::Canvas;
-use crate::core::{AppHost, Id, View, ViewId, Widget};
+use crate::core::{AppHost, Cx, Id, View, ViewId, Widget};
 use crate::render::{CellBuffer, image};
-use crate::terminal::pictures::Wait;
 use crate::terminal::pictures::tests::far::{Cards, Far, Manner, Seen, Zemes};
+use crate::terminal::pictures::{Wait, png};
 use crate::terminal::{HeadlessHandle, HeadlessTerminal};
 use crate::{Color, Rect};
 
@@ -20,9 +22,13 @@ struct Mine {
 }
 
 impl App for Mine {
-    type Msg = ();
+    /// Takes the place of the one there is.
+    type Msg = Picture;
 
-    fn update(&mut self, _ui: &mut Ui<Self>, _msg: ()) {}
+    fn update(&mut self, ui: &mut Ui<Self>, picture: Picture) {
+        self.picture = Some(picture);
+        ui.invalidate_all();
+    }
 }
 
 /// Paints one picture over all of itself but the last column.
@@ -34,6 +40,8 @@ struct Wall {
     bare: bool,
     /// Keeps one cell clear on every side.
     framed: bool,
+    /// What it was sent, which it paints rather than the app's.
+    own: Option<Picture>,
 }
 
 impl Widget<Mine> for Wall {
@@ -49,9 +57,14 @@ impl Widget<Mine> for Wall {
         canvas.fill(Color::DEFAULT);
         let inside = Rect::new(1, 1, size.w - 2, size.h - 2);
         let mut canvas = canvas.clipped(if self.framed { inside } else { all });
-        if let Some(picture) = cx.app.picture.as_ref().filter(|_| !self.bare) {
+        let picture = self.own.as_ref().or(cx.app.picture.as_ref());
+        if let Some(picture) = picture.filter(|_| !self.bare) {
             canvas.picture(all, picture.id(), Rect { w: size.w - 1, ..all }, BG);
         }
+    }
+
+    fn received(&mut self, _cx: &mut Cx<'_, Mine, ()>, what: Box<dyn Any + Send>) {
+        self.own = what.downcast().ok().map(|picture| *picture);
     }
 
     fn watch(&self, cx: &View<'_, Mine>) -> u64 {
@@ -118,6 +131,14 @@ impl Bench {
         }
     }
 
+    /// Whether the user sees the app's picture, and nothing else, after a turn.
+    fn shows(&self) -> bool {
+        let id = self.app.picture.as_ref().unwrap().id().0;
+        let cell = self.ui.screen().get(0, 0).unwrap();
+        // blocks of colour need nothing of the terminal
+        !cell.is_blank() && (cell.ch() == '▀' || cell.ch() == '█' || self.far.sees(id).is_some())
+    }
+
     fn painted(&self) -> u32 {
         self.ui.get(self.wall).unwrap().painted
     }
@@ -166,6 +187,96 @@ fn a_picture_is_on_the_screen_by_every_way_and_gone_with_its_handle() {
         b.app.picture = None;
         b.until(|b| b.far.keeps() == 0 && b.ui.screen().get(0, 0).unwrap().is_blank());
     }
+}
+
+#[test]
+fn a_picture_takes_anothers_place_without_a_gap() {
+    let kitty = Manner { kitty: true, ..PLAIN };
+    let elsewhere = Manner { zemes: Zemes::Elsewhere, ..PLAIN };
+    let files = png::tests::all();
+    for manner in [PLAIN, kitty, Manner { files: true, ..kitty }, elsewhere] {
+        for png in [false, true] {
+            let mut b = Bench::new(manner, Wall::default());
+            b.ui.set_clock(Clock::Virtual(Duration::ZERO));
+            let still = |n: u8| match png {
+                true => Still::png(files[n as usize].1.clone()),
+                false => {
+                    let size = Size::new(9, 5);
+                    Still::pixels(size, Format::Rgbx, plain([n + 1, 20, 30, 0], size))
+                }
+            };
+            b.ui.picture_then(still(0), |picture| picture);
+            b.until(|b| b.app.picture.is_some());
+            assert!(b.shows(), "{manner:?} {png}: the first");
+            for n in 1..3 {
+                let old = b.app.picture.as_ref().unwrap().id();
+                b.ui.picture_then(still(n), |picture| picture);
+                b.until(|b| {
+                    assert!(b.shows(), "{manner:?} {png} {n}");
+                    b.app.picture.as_ref().unwrap().id() != old
+                });
+                // the terminal may come to draw the new cells only now
+                let cells = b.ui.screen().get(0, 0).unwrap().ch();
+                assert!(cells == '▀' || cells == '█' || b.far.sees(old.0).is_some(), "{manner:?}");
+                b.turn();
+                b.ui.clock_mut().advance(Duration::from_secs(1));
+                b.until(|b| b.far.keeps() <= 1 && b.ui.gallery.deadline().is_none());
+                assert!(b.shows());
+            }
+            // blocks of colour leave nothing with the terminal
+            if !manner.kitty && !matches!(manner.zemes, Zemes::Elsewhere) {
+                continue;
+            }
+            // one the terminal has already takes its place in the very next frame
+            let next = b.ui.picture(still(0));
+            b.until(|b| b.far.sees(next.id().0).is_some());
+            let old = b.app.picture.replace(next).unwrap().id();
+            b.ui.invalidate_all();
+            b.turn();
+            assert!(b.shows() && b.far.sees(old.0).is_some(), "{manner:?}");
+        }
+    }
+}
+
+#[test]
+fn a_picture_the_terminal_says_nothing_about_comes_all_the_same() {
+    let mut b = Bench::new(Manner { kitty: true, ..PLAIN }, Wall::default());
+    b.ui.pictures_can();
+    b.until(|b| b.ui.gallery.colors() == Colors::Full);
+    b.ui.set_clock(Clock::Virtual(Duration::ZERO));
+    let size = Size::new(4, 4);
+    let bytes = plain([1, 2, 3, 0], size);
+    b.ui.picture_then(Still::pixels(size, Format::Rgbx, bytes), |picture| picture);
+    let turn = |b: &mut Bench, on: u64| {
+        b.ui.clock_mut().advance(Duration::from_millis(on));
+        b.ui.turn(&mut b.app);
+        b.ui.drain();
+        b.app.picture.is_some()
+    };
+    assert!(!turn(&mut b, 0) && !turn(&mut b, 4999));
+    // nothing else brings the frame that hands it out
+    assert!(b.ui.sleep_limit().is_some_and(|limit| limit <= Duration::from_millis(1)));
+    assert!(turn(&mut b, 1));
+}
+
+#[test]
+fn a_widgets_picture_comes_to_it_or_goes_with_it() {
+    let kitty = Manner { kitty: true, ..PLAIN };
+    let mut b = Bench::new(kitty, Wall::default());
+    let over = b.ui.open(Wall::default());
+    let size = Size::new(4, 4);
+    let ask = |b: &mut Bench, wall: Id<Wall>, color: [u8; 4]| {
+        let still = Still::pixels(size, Format::Rgbx, plain(color, size));
+        b.ui.with(&mut b.app, wall, |_, cx| cx.ui.picture_then(still, |own| Box::new(own)));
+    };
+    ask(&mut b, over, [1, 2, 3, 0]);
+    let wall = b.wall;
+    ask(&mut b, wall, [4, 5, 6, 0]);
+    b.ui.close(over);
+    b.until(|b| b.ui.get(b.wall).unwrap().own.is_some());
+    let id = b.ui.get(b.wall).unwrap().own.as_ref().unwrap().id().0;
+    assert_eq!(b.far.sees(id).unwrap().rgba, plain([4, 5, 6, 255], size));
+    b.until(|b| b.far.keeps() == 1);
 }
 
 #[test]
