@@ -2,7 +2,7 @@
 
 use std::cell::Cell as Kept;
 
-use crate::core::canvas::{Canvas, Part, PartState, TITLE};
+use crate::core::canvas::{Canvas, Part, PartState, Sign, TITLE};
 use crate::core::{App, Cx, Flags, Overlay, OverlayKind, View, Widget};
 use crate::render::TextStyle;
 use crate::render::text::ellipsize;
@@ -343,13 +343,18 @@ impl<A: App> Widget<A> for Modal<A> {
         let lit = original || (self.hover_close && cx.hovered());
         let under = if lit { danger } else { Color::DEFAULT };
         let state = PartState { hover: lit, ..PartState::default() };
-        canvas.part(Part::Row(under), Rect::new(b.right() - 4, b.y, 3, 1), state);
+        let corner = Rect::new(b.right() - 4, b.y, 3, 1);
+        canvas.part(Part::Row(under), corner, state);
         let close = if lit {
             TextStyle { fg: canvas.ink_on(danger), bg: danger, bold: true }
         } else {
             TextStyle { fg: dim, ..TextStyle::default() }
         };
-        canvas.text(b.right() - 4, b.y, " x ", close);
+        if canvas.has_icons() {
+            let mark = Part::Mark { sign: Sign::Close, ink: close.fg, ground: close.bg };
+            canvas.part(mark, corner, state);
+        }
+        canvas.text(corner.x, corner.y, " x ", close);
         let look = TextStyle { fg: text, bg: panel, bold: false };
         for (i, line) in self.lines.iter().enumerate() {
             let y = b.y + 2 + i as i32;

@@ -2,6 +2,7 @@
 //! is in, and how it becomes shapes is decided here and nowhere else.
 
 use super::Under;
+use super::icons::{self, Drawn};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::render::{Kind, Shape};
 use crate::{Color, Rect};
@@ -41,7 +42,7 @@ pub enum Part {
     Grip,
     /// What is dragged along a track, drawn over the characters on this ground.
     Thumb(Color),
-    /// A small sign drawn in place of a character.
+    /// A small sign drawn in the middle of its area, in place of whatever is written there.
     Mark { sign: Sign, ink: Color, ground: Color },
     /// A count or a tag on a ground of its own.
     Badge(Color),
@@ -144,10 +145,26 @@ pub enum Sign {
     Radio(bool),
     /// Unlike the others not a character's stand-in: it takes all of its cells.
     Switch(bool),
+    /// The rest are drawn only by a terminal that paints masks, where its cells are 12 pixels
+    /// wide or more; elsewhere their character stays.
+    Settings,
+    Folder,
+    File,
+    Save,
+    Warning,
+    Info,
+    Error,
+    GitBranch,
+    Terminal,
+    Bell,
+    Edit,
+    Delete,
+    Play,
 }
 
 impl Sign {
-    /// The sign drawn in place of `mark`, the character the text look has for it.
+    /// The sign drawn in place of `mark`, the character the text look has for it: of those
+    /// whose character says other things too, as `▣` or `>`, none.
     pub fn of(mark: &str) -> Option<Self> {
         match mark {
             "▴" => Some(Self::ChevronUp),
@@ -167,8 +184,39 @@ impl Sign {
             "←" => Some(Self::ArrowLeft),
             "→" => Some(Self::ArrowRight),
             "↵" => Some(Self::Enter),
+            "⚙" => Some(Self::Settings),
+            "⚠" => Some(Self::Warning),
+            "ℹ" => Some(Self::Info),
+            "⊗" => Some(Self::Error),
+            "⎇" => Some(Self::GitBranch),
+            "✎" => Some(Self::Edit),
+            "▶" => Some(Self::Play),
             _ => None,
         }
+    }
+
+    /// Whether it is drawn at all where masks are painted in cells of the size `masks`.
+    pub(super) fn is_drawn(self, masks: Option<(u16, u16)>) -> bool {
+        use Sign::{
+            Bell, Delete, Edit, Error, File, Folder, GitBranch, Info, Play, Save, Settings,
+            Terminal, Warning,
+        };
+        !matches!(
+            self,
+            Settings
+                | Folder
+                | File
+                | Save
+                | Warning
+                | Info
+                | Error
+                | GitBranch
+                | Terminal
+                | Bell
+                | Edit
+                | Delete
+                | Play
+        ) || masks.is_some_and(icons::fit)
     }
 
     /// Whether it stands for a key.
@@ -288,7 +336,49 @@ pub(crate) fn popup_ground(theme: &Theme, terminal: Color) -> Option<(Color, Col
 /// lets glide what changes its place, the mark of the current one of several and the knob of a
 /// switch are there once, over what each of them has at rest, and go from place to place. `row`
 /// is the one it is known by, as [`Under::row_of`] has it.
+///
+/// A sign is a mask where the terminal paints those: what else would be drawn stands by, for
+/// when its cells say something else.
 pub(super) fn lay(
+    part: Part,
+    (area, row): (Rect, i32),
+    state: PartState,
+    theme: &Theme,
+    under: Under,
+    mut push: impl FnMut(Shape),
+) {
+    let icon = under.masks.and_then(|cell| icon(part, area, theme, cell));
+    let Some(icon) = icon else { return drawn(part, (area, row), state, theme, under, push) };
+    drawn(part, (area, row), state, theme, under, |shape| push(Shape { spare: true, ..shape }));
+    push(icon);
+}
+
+/// The mask of `part`, if it is a sign that is drawn for cells as large as `cell`.
+fn icon(part: Part, area: Rect, theme: &Theme, cell: (u16, u16)) -> Option<Shape> {
+    let (drawn, fill) = match part {
+        // its strokes fill the room it has, and its knob glides
+        Part::Mark { sign: Sign::Switch(_), .. } => return None,
+        Part::Mark { sign, ink, .. } => {
+            let on = matches!(sign, Sign::Check(true) | Sign::Radio(true));
+            (Drawn::Sign(sign), if on { theme.accent } else { ink })
+        }
+        Part::Folder { open, ink, .. } => {
+            let sign = if open { Sign::ChevronDown } else { Sign::ChevronRight };
+            (Drawn::Sign(sign), ink)
+        }
+        // to the nearest of its ten steps
+        Part::Spin { turn, ink, .. } => {
+            (Drawn::Ring(((u16::from(turn) * 10 + 128) / 256 % 10) as u8), ink)
+        }
+        _ => return None,
+    };
+    // halfway between a row's left edge and the name, as where it is drawn
+    let by = if matches!(part, Part::Folder { .. }) { cell.0 / 8 } else { 0 };
+    Some(Shape { fill, ..icons::shape(drawn, (area, by), cell)? })
+}
+
+/// [`lay`] without masks.
+fn drawn(
     part: Part,
     (area, row): (Rect, i32),
     state: PartState,
@@ -1010,7 +1100,7 @@ fn mark(
                 push(dot);
             }
         }
-        // drawn by [`switch`], over all of its cells
-        Sign::Switch(_) => {}
+        // a switch is drawn by [`switch`], over all of its cells, and the others are masks alone
+        _ => {}
     }
 }

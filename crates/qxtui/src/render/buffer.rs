@@ -495,6 +495,7 @@ impl CellBuffer {
     /// `shape` is number `n` of the list.
     fn mark_row_of(&mut self, shape: &Shape, n: usize, y: usize) {
         match shape.kind {
+            _ if shape.rests => return,
             // a pop-up's has no colour of its own
             Kind::Shadow if shape.fill.is_default() => return self.mark_shadowed(shape, y),
             Kind::Shadow => return self.mark_cast(shape, n, y),

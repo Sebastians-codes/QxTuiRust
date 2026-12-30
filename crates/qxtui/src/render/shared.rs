@@ -10,7 +10,7 @@ use std::sync::Arc;
 use super::buffer::is_wide;
 use super::drawing::{self, MOST_DRAWINGS};
 use super::free_text::FreeTexts;
-use super::{Cell, CellBuffer, Kind, Scrolled, Shape, lines, shapes, width};
+use super::{Cell, CellBuffer, Kind, Scrolled, Shape, lines, mask, shapes, width};
 use crate::Size;
 
 /// Most runs told of a row: there is no room for more.
@@ -131,6 +131,8 @@ impl Texts {
                 match self.place_mask(store, mask.bytes) {
                     0 => {
                         cells.shapes_mut()[at].mask.plain = true;
+                        mask::rest_spare(&mut cells.shapes_mut()[..at], false);
+                        (shape.area.y..shape.area.bottom()).for_each(|y| cells.mark_row(y));
                         lost = true;
                     }
                     place => places.push(place),

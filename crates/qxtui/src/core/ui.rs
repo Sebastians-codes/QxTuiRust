@@ -18,7 +18,7 @@ use crate::core::widget::{Cx, Erased, Flags, Node, Place, View, Widget};
 use crate::layout::{Content, Layout, NodeId, Style, take_out};
 use crate::render::shapes::Named;
 use crate::render::{
-    Cell, CellBuffer, RenderResult, Renderer, Shape, Style as CellStyle, TextStyle,
+    Cell, CellBuffer, RenderResult, Renderer, Shape, Style as CellStyle, TextStyle, mask,
 };
 use crate::terminal::{KeyEvent, MouseEvent, restore};
 use crate::{Color, Point, Rect, Size};
@@ -1754,7 +1754,8 @@ impl<A: App> Ui<A> {
                 None => Color::DEFAULT,
             };
             let (terminal, glides) = (ui.shapes.terminal, ui.shapes.glides);
-            let under = Under { terminal, theme: theme_ground, popup, glides };
+            let masks = ui.store.masks;
+            let under = Under { terminal, theme: theme_ground, popup, glides, masks };
             let mut said = std::mem::take(&mut ui.shapes.said);
             said.clear();
             let (old, new, named, scratch) = ui.shapes.lend(&mut ui.store.slots[i].shapes);
@@ -1791,6 +1792,9 @@ impl<A: App> Ui<A> {
             let failed = guarded::<A, ()>(|| widget.paint(&view, &mut canvas)).err();
             if let Some(what) = &failed {
                 paint_error(&mut canvas, widget.name(), what);
+            }
+            if masks.is_some() {
+                mask::note(new, cells);
             }
             let theme = &ui.store.theme;
             if ground.is_some() {

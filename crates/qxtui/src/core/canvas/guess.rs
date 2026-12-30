@@ -508,7 +508,7 @@ impl Guess<'_> {
         if under.is_empty() {
             return;
         }
-        let covers = |s: &&Shape| s.area.intersect(under) == under;
+        let covers = |s: &&Shape| s.area.intersect(under) == under && s.kind != Kind::Mask;
         let mut here = self.list.iter().rev().filter(covers).peekable();
         // the overlay's box lies under all of it, or the page
         let boxed = self.known.outline.is_some() && behind == self.known.plain;
@@ -1927,7 +1927,7 @@ impl Guess<'_> {
             let Label { row, mut first, mut last, .. } = label;
             let mut signs = [None; 2];
             if first == last
-                && let Some(sign) = self.sheet.at(first, row).and_then(sign_of)
+                && let Some(sign) = self.sheet.at(first, row).and_then(|cell| self.sign_of(cell))
             {
                 self.sign((sign, Rect::new(place.area.x, row, place.area.w, 1)));
                 continue;
@@ -1935,7 +1935,7 @@ impl Guess<'_> {
             if last - first >= 2 {
                 signs[0] = self.sign_at(first, row);
                 if self.sheet.blank(last - 1, row)
-                    && let Some(sign) = self.sheet.at(last, row).and_then(sign_of)
+                    && let Some(sign) = self.sheet.at(last, row).and_then(|cell| self.sign_of(cell))
                 {
                     signs[1] = Some((sign, Rect::new(last, row, 1, 1)));
                 }
@@ -2047,13 +2047,21 @@ impl Guess<'_> {
                 };
                 (sign, 3)
             }
-            _ => (sign_of(cell)?, 1),
+            _ => (self.sign_of(cell)?, 1),
         };
         let wide = self.sheet.at(x + w, y).is_some_and(Cell::is_pad);
         let w = w + i32::from(wide);
         let before_text = self.sheet.blank(x + w, y)
             && self.sheet.at(x + w + 1, y).is_some_and(|cell| !cell.is_blank());
         before_text.then(|| (sign, Rect::new(x, y, w, 1)))
+    }
+
+    fn sign_of(&self, cell: &Cell) -> Option<Sign> {
+        if cell.cluster().is_some() {
+            return None;
+        }
+        let sign = Sign::of(cell.ch().encode_utf8(&mut [0; 4]))?;
+        sign.is_drawn(self.known.under.masks).then_some(sign)
     }
 
     fn sign(&mut self, (sign, area): (Sign, Rect)) {
@@ -2087,13 +2095,6 @@ fn is_braille(ch: char) -> bool {
 
 fn is_block(ch: char) -> bool {
     matches!(ch, '\u{2580}'..='\u{259F}') || is_braille(ch)
-}
-
-fn sign_of(cell: &Cell) -> Option<Sign> {
-    if cell.cluster().is_some() {
-        return None;
-    }
-    Sign::of(cell.ch().encode_utf8(&mut [0; 4]))
 }
 
 #[cfg(test)]

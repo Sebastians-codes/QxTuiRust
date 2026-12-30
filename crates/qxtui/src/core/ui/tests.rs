@@ -793,6 +793,7 @@ mod raised;
 mod remove_all;
 #[cfg(test)]
 mod shared;
+mod signs;
 mod told;
 
 #[test]

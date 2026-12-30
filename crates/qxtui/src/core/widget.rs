@@ -576,6 +576,13 @@ impl<'a, A: App> View<'a, A> {
         self.store.rect(self.slot)
     }
 
+    /// The width and height of a cell in the display's pixels, where the terminal paints
+    /// [`Mask`](crate::render::Mask)s: what they are to be made for. When it changes, every
+    /// widget paints again.
+    pub fn mask_cell(&self) -> Option<Size> {
+        self.store.masks.map(|(width, height)| Size::new(width.into(), height.into()))
+    }
+
     /// The `Ui`'s clock.
     pub fn time(&self) -> Duration {
         self.now

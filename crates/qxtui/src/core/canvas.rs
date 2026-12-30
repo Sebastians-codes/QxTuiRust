@@ -13,6 +13,7 @@ use crate::render::{
 use crate::{Color, Rect, Size};
 
 pub(crate) mod guess;
+mod icons;
 mod painters;
 pub(crate) mod parts;
 pub use parts::{Part, PartState, Sign};
@@ -135,6 +136,10 @@ impl<'a> Canvas<'a> {
     /// Draws `part` of the graphical look at `area`, in the widget's cells: where there is no
     /// such look, nothing. As [`Canvas::shape`], to be called before the cells are painted.
     pub fn part(&mut self, part: Part, area: Rect, state: PartState) {
+        let under = self.shapes.as_ref().map_or_else(Under::default, |laying| laying.under);
+        if matches!(part, Part::Mark { sign, .. } if !sign.is_drawn(under.masks)) {
+            return;
+        }
         // what lies on the widget's own paint names its ground, and a piece lies on its track:
         // the cells there are of the paint before
         let on = part.lies_on();
@@ -143,19 +148,33 @@ impl<'a> Canvas<'a> {
         let Some(at) = placed else { return };
         let visible = self.visible();
         let theme = self.theme;
-        let under = self.shapes.as_ref().map_or_else(Under::default, |laying| laying.under);
         // it keeps the ground it is on, which the widget may only be about to paint
         if let Some(on) = on {
             self.lay_own(on, at.intersect(visible));
         }
         let row = under.row_of(self.said.as_deref().map_or(&[], Vec::as_slice), at);
         parts::lay(part, (at, row), state, theme, under, |mut shape| {
+            if shape.kind == Kind::Mask && matches!(part, Part::Mark { .. }) {
+                shape = icons::named(shape, at);
+            }
             // for the cells as they will be, so that what is laid next knows it
             if shape.stands == Some(Color::DEFAULT) && !under.theme.is_default() {
                 shape.stands = Some(under.theme);
             }
             self.push_shape(shape, visible);
         });
+    }
+
+    /// Whether `sign` is drawn here, so that the character it is named for isn't.
+    pub(crate) fn draws(&self, sign: Sign) -> bool {
+        self.shapes.as_ref().is_some_and(|laying| sign.is_drawn(laying.under.masks))
+    }
+
+    /// Whether every [`Sign`] is drawn here, also those that elsewhere are left to their
+    /// character.
+    pub(crate) fn has_icons(&self) -> bool {
+        let masks = self.shapes.as_ref().and_then(|laying| laying.under.masks);
+        masks.is_some_and(icons::fit)
     }
 
     /// How large a cell is in the units of a drawing. It may differ from one paint to another,
@@ -485,7 +504,10 @@ impl<'a> Canvas<'a> {
         let Some(Laying { list, under, .. }) = &self.shapes else { return false };
         let ground = if ground.is_default() { under.theme } else { ground };
         let at = self.on_screen(area).intersect(self.visible());
-        let mut over = list.iter().rev().filter(|s| s.covers() && !s.area.intersect(at).is_empty());
+        let mut over = list.iter().rev().filter(|s| match s.kind {
+            Kind::Mask => !s.mask.cells.intersect(at).is_empty(),
+            _ => s.covers() && !s.area.intersect(at).is_empty(),
+        });
         over.next().is_some_and(|s| {
             s.kind == Kind::Box && s.stands == Some(ground) && s.area.intersect(at) == at
         })
@@ -758,6 +780,8 @@ pub(super) struct Under {
     pub popup: Color,
     /// What changes its place glides there.
     pub glides: bool,
+    /// The width and height of a cell in pixels, where the terminal paints masks.
+    pub masks: Option<(u16, u16)>,
 }
 
 impl Under {
