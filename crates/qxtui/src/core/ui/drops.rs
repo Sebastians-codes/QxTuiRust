@@ -26,6 +26,7 @@ pub struct Offer {
     data: Vec<u8>,
     complete: bool,
     local: bool,
+    pasted: bool,
 }
 
 impl Offer {
@@ -34,7 +35,7 @@ impl Offer {
         let text = |kind: &String| kind.starts_with("text/plain");
         let wanted = kinds.iter().position(|kind| kind == URI_LIST);
         let wanted = wanted.or_else(|| kinds.iter().position(text)).unwrap_or(0);
-        Self { kinds, allowed, wanted, data: Vec::new(), complete: false, local }
+        Self { kinds, allowed, wanted, data: Vec::new(), complete: false, local, pasted: false }
     }
 
     /// The kinds of data on offer, as MIME types.
@@ -65,6 +66,13 @@ impl Offer {
             DropEffect::Move => self.allowed & MOVE != 0,
             DropEffect::None | DropEffect::Link => false,
         }
+    }
+
+    /// Whether it is a pasted path that stands for a drop. Where that was dropped nobody
+    /// says, so the widget asked is the one the pointer was last seen over or the focused one:
+    /// let it do only what would be right wherever the files were let go.
+    pub fn is_pasted(&self) -> bool {
+        self.pasted
     }
 
     /// The data of [`Offer::wanted`]: only in [`Widget::dropped`].
@@ -435,6 +443,7 @@ impl<A: App> Ui<A> {
         let Some(list) = pasted_files(text) else { return false };
         let mut offer = Offer::new(URI_LIST, COPY, true);
         offer.data = list.into_bytes();
+        offer.pasted = true;
         // where the pointer was last seen, then where the keyboard is
         let pointer = self.pointer();
         let focused = self.focused().map(|id| {
