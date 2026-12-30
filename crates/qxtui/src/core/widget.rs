@@ -247,6 +247,12 @@ pub trait Widget<A: App>: Any {
         None
     }
 
+    /// The screen's cells a [`Widget::hover_item`] takes. Its hint then lies below them, or
+    /// above at the bottom edge, and covers none of them; without, it lies by the pointer.
+    fn hover_rect(&self, _cx: &View<'_, A>, _item: u64) -> Option<Rect> {
+        None
+    }
+
     /// The pointer has rested on it, at `at` from its top left; asked for with
     /// [`Flags::rests`].
     fn rested(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _at: Point) {}
@@ -343,6 +349,7 @@ pub(crate) trait Erased<A: App>: Any {
     fn set_box_size(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, size: Size);
     fn hover_item(&self, view: &View<'_, A>, x: i32, y: i32) -> Option<u64>;
     fn tooltip(&self, view: &View<'_, A>, item: u64) -> Option<String>;
+    fn hover_rect(&self, view: &View<'_, A>, item: u64) -> Option<Rect>;
     fn rested(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, at: Point);
     fn unrested(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, next: WidgetId);
     fn menu(&self, view: &View<'_, A>, at: Point) -> Vec<MenuItem<A::Msg>>;
@@ -538,6 +545,10 @@ impl<A: App, W: Widget<A>> Erased<A> for W {
 
     fn tooltip(&self, view: &View<'_, A>, item: u64) -> Option<String> {
         Widget::tooltip(self, view, item)
+    }
+
+    fn hover_rect(&self, view: &View<'_, A>, item: u64) -> Option<Rect> {
+        Widget::hover_rect(self, view, item)
     }
 
     fn rested(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, at: Point) {
