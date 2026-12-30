@@ -380,6 +380,11 @@ own and overlays stand on `#19191e`. A theme file that names no base starts from
 `"base": "night-rgb"` starts from night in 24-bit hues, as files did before. A file on VeryVague
 that sets `"panel"` gets pop-ups that follow that panel.
 
+Tab strips and menu bars stand on `ThemeRole::Bar` (key `"bar"`): a small step off the page in
+VeryVague, the faint colour in a theme that names none. A file on VeryVague with a `"panel"` or
+`"faint"` of its own has its bars in its faint colour, unless it names `"bar"`. A status line's
+ground is the app's own; give it `theme.get(ThemeRole::Bar)` to match them.
+
 `ui.set_ground(Some(ThemeRole::PanelBg))` stands the page on the theme's background, so a light
 theme can be read on a dark terminal. Off by default: most widgets leave the terminal's.
 

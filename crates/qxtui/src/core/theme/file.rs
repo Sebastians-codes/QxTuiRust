@@ -19,7 +19,9 @@
 //!
 //! A file that names no base starts from veryvague (`"base": "night-rgb"` asks for night in
 //! 24-bit hues). Where such a file, or one based on veryvague, sets `"panel"`, the grounds it
-//! would inherit (the overlay's and the named ones) follow the panel instead.
+//! would inherit (the overlay's and the named ones) follow the panel instead. `"bar"` is the ground
+//! of tab strips and menu bars: the faint colour where a theme names none, and also where such a
+//! file sets its own `"panel"` or `"faint"`.
 //!
 //! Comments and trailing commas are allowed. What can't be used is reported and skipped; only
 //! text that is not JSON gives no theme.
@@ -105,20 +107,28 @@ pub fn parse(
         }
     }
 
-    let own_panel = root.get("colors").or_else(|| root.get("colours")).is_some_and(|colors| {
-        matches!(colors.value, Value::Object)
-            && colors.members().any(|(key, value)| {
-                // "none" and what can't be read leave the panel as it was
-                canonical(&folded(key.trim())) == "panel"
+    let colors = root.get("colors").or_else(|| root.get("colours"));
+    let own = |role| {
+        colors.filter(|colors| matches!(colors.value, Value::Object)).is_some_and(|colors| {
+            colors.members().any(|(key, value)| {
+                // "none" and what can't be read leave the colour as it was
+                canonical(&folded(key.trim())) == role
                     && (value.str().is_some_and(|s| s.starts_with('@'))
                         || read_color(value).is_some_and(|c| !c.is_default()))
             })
-    });
+        })
+    };
     // a light panel under an inherited dark ground would be unreadable
-    if own_panel && theme == Theme::very_vague() {
-        theme.overlay = None;
-        for ground in NAMED.into_iter().filter(|&name| name != "FloatBorder") {
-            theme.custom.remove(ground);
+    if theme == Theme::very_vague() {
+        let (own_panel, own_faint) = (own("panel"), own("faint"));
+        if own_panel || own_faint {
+            theme.bar = None;
+        }
+        if own_panel {
+            theme.overlay = None;
+            for ground in NAMED.into_iter().filter(|&name| name != "FloatBorder") {
+                theme.custom.remove(ground);
+            }
         }
     }
 
@@ -150,7 +160,7 @@ pub fn parse(
                 brackets = Some(list);
                 continue;
             }
-            let role = ROLES.contains(&canonical(&low)) || low == "overlay";
+            let role = ROLES.contains(&canonical(&low)) || matches!(&*low, "overlay" | "bar");
             if !low.contains('.') && !role && !NAMED.contains(&key) {
                 problems.push(format!(
                     "\"{key}\" is not a colour of a theme{}; roles of your own have a dot (\"git.add\")",
@@ -243,8 +253,10 @@ pub fn write(theme: &Theme, name: Option<&str>) -> String {
             lines.push(format!("    \"{role}\": \"{}\"", format(color)));
         }
     }
-    if let Some(color) = theme.overlay {
-        lines.push(format!("    \"overlay\": \"{}\"", format(color)));
+    for (role, color) in [("overlay", theme.overlay), ("bar", theme.bar)] {
+        if let Some(color) = color {
+            lines.push(format!("    \"{role}\": \"{}\"", format(color)));
+        }
     }
     for &kind in &TokenKind::ALL[1..] {
         lines.push(format!("    \"{}\": \"{}\"", kind.role(), format(theme.syntax_color(kind))));
@@ -345,6 +357,7 @@ fn set(theme: &mut Theme, key: &str, color: Color) {
         "field" => theme.field = Some(color),
         "shadow" => theme.shadow = Some(color),
         "overlay" => theme.overlay = Some(color),
+        "bar" => theme.bar = Some(color),
         syntax if syntax.starts_with("syntax.") => theme.custom.set(syntax, color),
         // an app's or a plugin's role keeps its spelling
         _ => theme.custom.set(key, color),
@@ -367,6 +380,7 @@ fn lookup(theme: &Theme, role: &str) -> Option<Color> {
         "field" => ThemeRole::Field,
         "shadow" => return theme.shadow,
         "overlay" => return theme.overlay,
+        "bar" => ThemeRole::Bar,
         other => {
             return match TokenKind::of_role(other) {
                 Some(kind) if kind != TokenKind::Text => Some(theme.syntax_color(kind)),

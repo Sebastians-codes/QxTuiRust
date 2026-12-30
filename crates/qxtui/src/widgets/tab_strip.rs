@@ -335,7 +335,7 @@ impl<A: App> Widget<A> for TabStrip {
 
     fn paint(&mut self, cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
         let theme = canvas.theme();
-        let strip = theme.get(ThemeRole::Faint);
+        let strip = theme.get(ThemeRole::Bar);
         canvas.part(Part::Bar(strip), canvas.bounds(), PartState::default());
         canvas.fill(strip);
         let (columns, rows) = (canvas.width(), canvas.height());
@@ -354,6 +354,10 @@ impl<A: App> Widget<A> for TabStrip {
         let style = |fg, bg, bold| TextStyle { fg, bg, bold };
         let dim = theme.get(ThemeRole::Dim);
         let title_fg = theme.get(ThemeRole::Title);
+        // on a strip in the faint colour the close signs of idle tabs stay unseen; one close to
+        // it would show them as smudges
+        let faint = theme.get(ThemeRole::Faint);
+        let quiet = canvas.raised_ink(if strip == faint { faint } else { theme.faint_ink() });
         let area = self.area();
         if area.overflow {
             // here and not at a change: the titles may have become fewer since
@@ -394,7 +398,7 @@ impl<A: App> Widget<A> for TabStrip {
                 } else if on || hot.is_some() {
                     dim
                 } else {
-                    canvas.raised_ink(theme.get(ThemeRole::Faint))
+                    quiet
                 };
                 sign(canvas, Sign::Close, Rect::new(x + w - 2, 0, 2, 1), fg, bg, close_hot);
                 canvas.text(x + w - 2, 0, "× ", style(fg, bg, close_hot));

@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use super::{TabDrag, TabStrip, TabsEvent};
 use crate::anim::Clock;
+use crate::core::theme::{Theme, ThemeRole};
 use crate::core::{App, Cx, Drag, DropEffect, Id, Styled, Ui, View, Widget, canvas::Canvas};
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
 use crate::widgets::Container;
@@ -255,6 +256,23 @@ fn the_wheel_over_a_strip_with_no_tabs_leaves_the_selection() {
     desk.mouse(MouseKind::WheelDown, 0, 3, 0);
     assert_eq!(desk.selected(), 0);
     assert!(desk.app.said.is_empty(), "{:?}", desk.app.said);
+}
+
+#[test]
+fn the_strip_is_the_theme_s_bar_and_idle_close_signs_are_unseen_on_it_or_can_be_read() {
+    let mut desk = Desk::new(&["one", "two"], 20, |s| s.closable = true);
+    for theme in [Theme::NIGHT, Theme::very_vague()] {
+        desk.ui.set_theme(theme.clone());
+        desk.frames();
+        let cell = |x| desk.ui.screen().get(x, 0).unwrap();
+        let strip = theme.get(ThemeRole::Bar);
+        assert_eq!([1, 8, 18].map(|x| cell(x).bg), [theme.panel_bg, strip, strip]);
+        let close = cell(12);
+        assert_eq!((close.ch(), close.bg), ('×', strip));
+        let seen = close.fg != strip;
+        assert_eq!(seen, strip != theme.faint);
+        assert!(!seen || close.fg.contrast(strip) > 2.0, "{:?}", close.fg);
+    }
 }
 
 #[test]

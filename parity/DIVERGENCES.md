@@ -411,6 +411,14 @@ Pinned by `a_character_of_several_code_points_is_one_cell_and_reads_back_whole`
 - **A theme file may set `overlay`, and the general names without a dot** (`Line`, `Visual`,
   `Inactive`, `Search`, `FloatBorder`, `Backdrop`, `PopupBg`), so VeryVague written out reads
   back. Test: `very_vague_written_out_reads_back`.
+- **Bars have a colour of their own** (`Widgets/TabStrip.cs` and `Widgets/MenuBar.cs` fill their
+  row with `Faint`). In VeryVague that is a loud grey block, so the port asks the theme for
+  `ThemeRole::Bar`: `#1e1e22` there, the faint colour in every theme that names none, so the C#'s
+  own themes paint as before. The key is `bar`. Where the strip is not the faint colour, an idle
+  tab's close sign, unseen on it in the C#, is drawn in a quiet ink. Tests:
+  `bars_have_the_faint_colour_until_a_theme_gives_them_their_own`,
+  `the_strip_is_the_theme_s_bar_and_idle_close_signs_are_unseen_on_it_or_can_be_read`,
+  `it_stands_on_the_theme_s_bar`. Asked for by the overseer (TABS1).
 
 - **Ink that can be read on a fill** (`Core/Theme.cs`, `Control` and `RowColors`). The C# writes
   near black on every fill, hardly to be read on a dark one, as a strong blue accent on paper.

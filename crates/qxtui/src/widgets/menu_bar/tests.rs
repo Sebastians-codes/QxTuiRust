@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use super::{BarButton, BarEvent, Menu, MenuBar};
 use crate::anim::Clock;
+use crate::core::theme::{Theme, ThemeRole};
 use crate::core::{App, Id, MenuItem, Ui};
 use crate::terminal::{Key, KeyEvent, MouseEvent, MouseKind};
 use crate::widgets::Container;
@@ -413,4 +414,15 @@ fn an_open_menu_follows_a_bar_that_layout_moves() {
     desk.frames();
 
     assert!(desk.row(8).contains('╭'), "{:?}", desk.row(8));
+}
+
+#[test]
+fn it_stands_on_the_theme_s_bar() {
+    let mut desk = Desk::new(two(), 40, 4);
+    for theme in [Theme::NIGHT, Theme::very_vague()] {
+        desk.ui.set_theme(theme.clone());
+        desk.frames();
+        let bar = theme.get(ThemeRole::Bar);
+        assert!((0..40).all(|x| desk.ui.screen().get(x, 0).unwrap().bg == bar));
+    }
 }

@@ -2,6 +2,7 @@
 //! shapes are drawn the parts that go under them.
 
 use super::{Canvas, Part, PartState, parts};
+use crate::core::theme::ThemeRole;
 use crate::render::RingHistory;
 use crate::render::bar::Bar;
 use crate::render::sparkline::Sparkline;
@@ -72,7 +73,8 @@ impl Canvas<'_> {
         let theme = self.theme;
         let state = PartState::default();
         // a line in a colour that says something keeps it, flat as its cells are
-        if [Color::DEFAULT, theme.faint, theme.panel_bg].contains(&line.bg) {
+        let grounds = [Color::DEFAULT, theme.faint, theme.panel_bg, theme.get(ThemeRole::Bar)];
+        if grounds.contains(&line.bg) {
             self.part(Part::Bar(line.bg), Rect::new(x, y, width, 1), state);
         }
         let own = |bg: Color| !bg.is_default() && bg != line.bg;
