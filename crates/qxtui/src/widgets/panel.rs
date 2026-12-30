@@ -1,16 +1,15 @@
 //! A titled frame around its children, which may fold away.
 
-use crate::core::canvas::{Part, PartState, Sign};
 use std::any::Any;
 use std::cell::RefCell;
 
 use super::label::{LabelText, Read};
-use crate::core::canvas::Canvas;
+use crate::core::canvas::{Canvas, Part, PartState, Sign, TITLE};
 use crate::core::theme::ThemeRole;
 use crate::core::{App, Cx, Flags, Id, Node, Styled, Ui, View, Widget};
 use crate::layout::Style;
-use crate::render::frame::BoxStyle;
-use crate::render::{TextStyle, width};
+use crate::render::frame::{self, BoxStyle};
+use crate::render::{Shape, TextStyle, text, width};
 use crate::terminal::{MouseEvent, MouseKind};
 use crate::{Color, Point, Rect};
 
@@ -246,7 +245,22 @@ impl Panel {
         if !title.is_empty() && end - x > 4 {
             let fg = if focused { theme.accent } else { theme.get(self.title_role) };
             let style = TextStyle { fg, bg: Color::DEFAULT, bold: true };
-            x += canvas.text_fit(x, 0, end - x - 2, title, style) + 1;
+            let line = text::ellipsize(title, (end - x - 2).min(width - x));
+            // with nothing before it, it is drawn over the content
+            let over = x == 1 && canvas.places_texts();
+            let by = if over { TITLE - x } else { 0 };
+            x += canvas.text_by((x, by as f32), 0, &line, style) + 1;
+            if over && x < end {
+                // it ends a column later, and the rule begins as far from it as ever
+                let (area, stands) = (Rect::new(x, 0, 1, 1), Some(Color::DEFAULT));
+                canvas.shape(Shape {
+                    area,
+                    stands,
+                    every: true,
+                    fill_alpha: 0,
+                    ..Shape::default()
+                });
+            }
         }
         let fg = if focused { theme.accent } else { theme.faint };
         canvas.hline(x, 0, end - x, fg, '─');
@@ -347,10 +361,14 @@ impl<A: App> Widget<A> for Panel {
             self.header(canvas, title, focused);
         } else {
             let border = if focused { theme.accent } else { theme.get(self.border_role) };
-            let title = (!title.is_empty()).then_some(title);
+            // over the content, or behind a chip
+            let behind = self.lead_chip.is_some() && width > 6
+                || self.open_chip() && self.direction != CollapseDirection::Left;
+            let at = if behind { frame::TITLE } else { TITLE };
+            let title = (!title.is_empty()).then_some((title, at));
             let area = Rect::new(0, 0, width, height);
             let fg = theme.get(self.title_role);
-            canvas.frame(area, &BoxStyle::ROUNDED, Some(border), title, Some(fg));
+            canvas.frame_from(area, &BoxStyle::ROUNDED, Some(border), title, Some(fg));
         }
         if let Some(lead) = self.lead_chip
             && width > 6

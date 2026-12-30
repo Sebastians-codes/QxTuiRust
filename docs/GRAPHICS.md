@@ -172,21 +172,38 @@ What each widget and drawn element names. "Now" is what this step draws; "rest" 
 | picker, finder, suggestion list | field, row, line, spin | bg | current, hover | now |
 | settings | row (a setting is a card), field (search, lists), trough and segment (choice, stepper), thumb, sign (switch, chevrons), line | bg, ch | current, hover, disabled | now |
 | key guide, key caps in menus | cap | bg | | now |
-| toast, hint, tooltip | pop-up; a toast's strip and a disc behind its sign in the role's colour | bg, ch | | now |
-| what is dragged | pop-up with its strip, chips for the count and what a drop would do | bg, ch | folds away | now |
+| toast, hint, tooltip | pop-up; a toast's strip and a disc behind its sign in the role's colour; the sign, where it is `✓` or `✗` | bg, ch | | now |
+| what is dragged | pop-up with its strip in place of the list's own line at the row, its text in the middle (5.3), chips for the count and what a drop would do | bg, ch | folds away | now |
 | scroll hints | sign | bg, ch | | now |
 | selection, caret | none: hyq paints them over the shapes | - | | |
 | spinner | spin: a ring of dots, drawn anew at each of its steps | bg, ch | turns, with motion off too | now |
 | `canvas.bar` | meter: a slim rounded track and its fill, to a sixteenth of a column | bg, ch | | now |
 | `canvas.sparkline` | a column for each sample, round at its top, as high as the value to a sixteenth of a row; a record a sample, so screens full of them can reach the list's 4096 (section 6), and the columns cut there show blank | bg, ch | | now |
 | `canvas.status_line` | bar, and a badge for each piece on a ground of its own; a line in a colour of its own keeps its cells | bg | | now |
-| `canvas.key_hint` | cap, where the theme has key hints as caps | bg | | now |
+| `canvas.key_hint` | cap, where the theme has key hints as caps; sign (`↑ ↓ ← → ↵`), each in its own cell | bg, ch | | now |
 | `canvas.drawing` | a drawing: lines, discs and rings at the screen's pixels (5.2) | blank cells | | now |
 | `canvas.free_text` | a text at a place between cells (5.3) | bg, ch | | now |
 | label, other braille, pictures, plain text | none: text only | - | | |
 
-A menu bar's icons are characters the app gives. `‹ › ▴ ▾ + ⌕` can be drawn from strokes and a
-box; every other one (`▣ ◫ ⚙ ♪` and whatever else) stays its character.
+A menu bar's icons are characters the app gives. `‹ › ▴ ▾ × + ⌕ ✓ ✗ ↑ ↓ ← → ↵` can be drawn from
+strokes and boxes; every other one (`▣ ◫ ⚙ ♪` and whatever else) stays its character.
+
+**What is in a box stands in its middle**, to the pixel, where the window draws it. A font puts `↵` or
+`↑` where it likes in its cell, and with an odd number of cells left over no cell is the middle one. So:
+
+- **A sign takes the whole box it is in** (`Part::Mark` over the button's or field's area, not over one
+  cell of it) and is drawn in the middle of that.
+- **A label** is written with `canvas.text_centered`, or `canvas.text_within` for a part of a row. With an
+  odd number of columns left over its cells are half a column off, and the window draws it half a column
+  on as a free text (5.3). This is done only on a `Part` the widget laid before: elsewhere it may be the
+  label of a button that is recognised once it is painted (4.1), which then gets the same.
+- **What a box holds has the same room on opposite sides**: the insets of caps, counts, tabs and the
+  switch's knob are alike left and right, and a knob is as far from its track's end as from its top.
+- **A title** of a frame, pop-up or panel begins over the text in the box, two columns in, though its
+  cells begin a column later (or, for a panel without a frame, one earlier). Behind a chip, and over a
+  prompt's field, it stays where its cells are.
+
+Letters are taken to stand in the middle of their row; that they do is the window's part.
 
 **A button shows the pointer in every theme.** Where lifting its colour by the look's `hover` would
 move no channel by 10 of 255, as on a light theme's deep accent, it is lifted two, four or eight times
@@ -228,12 +245,12 @@ equal to that or to what is behind it is no ground of its own.
 | surface, title bar | a closed frame in one style, ink and ground, at least 3 by 3, that is the whole widget or has a ground of its own, unlike the one all round it. `├ ┤` in its sides are its own; no other junction is. Text in its top edge: title bar; text between blanks in its bottom edge: badge. The last corner may be `◢` | tables have junctions; a box in a diagram or code block is not the whole widget and has the ground of its surroundings. An overlay's outermost frame gets its title bar alone: its pop-up box stands for the rest already |
 | line | a row that holds only `─`, from side to side of the widget with the same 0 to 2 blanks at both ends, or from side to side of a frame. `│` down a widget one column wide (a sign may stand at its end), with a grip if it captures the mouse; or down the whole first or last column of a widget with no other `│` | indent guides, graph lanes and tree guides are in inner columns or broken by nodes; `━` and `═` are left (progress bars); a rule in a note as wide as its pane is a line either way |
 | row | one ground across the room, from at most one column in to at most three from the right, 1 to 3 rows, another ground above and below, and: `click_element` says rows; or `▌ ▍ ▎` in the accent in its first column, blank in all other rows (current); or the pointer is on it and the ground is `hover_band`'s; or the ground went with the pointer from one row to another (a list from then on) | an editor's current line moves with a press or a key, not with the pointer; a changed line and a code block of one line have none of these. Of several without a bar or the pointer nothing says what they are: they stay cells, and so does any other beside the one with the bar. A ground goes on behind the few things on it that have another, if two thirds of it show. The current one gets the look's strip where its first cell is blank or a bar in the accent, and none where something else is there |
-| button, control | the widget is `clickable`; one ground, 1 to 3 rows, one label in at most two inks, in the middle (one cell more or less). Either the whole widget, or set apart in a row that holds nothing else but such grounds | status and menu bars have several texts or one at the left; a big view with one ground is higher than 3 rows. A text field filled to its end: see below |
+| button, control | the widget is `clickable`; one ground, 1 to 3 rows, one label in at most two inks, in the middle (one cell more or less, and then drawn in the very middle if it is of one ink). Either the whole widget, or set apart in a row that holds nothing else but such grounds | status and menu bars have several texts or one at the left; a big view with one ground is higher than 3 rows. A text field filled to its end: see below |
 | switch | the widget is `clickable`; a ground of 4 to 6 cells with its rounded ends, whose one character is `●` or `⬤` (turned off also `○`): at one end, with at least two cells more at the other. One ground on both sides, and a blank beside it | a dot with a word is a state, one in the middle or on a longer ground a slider |
 | trough, segments | the widget is `clickable` and does not capture the mouse; labels on one ground, about as far apart all along and from the ends, one of them alone on another ground (and one more under the pointer). `click_element` tells the labels apart, or there are three or more and it says nothing. Of two, the chosen one is in the accent | bars of menus and of states have room at one end or uneven gaps; the head of a table goes from side to side |
 | badge | the same ground, one row and at most two blanks beside the text, where the widget is not `clickable` or the row holds other text too. At the end of a list's rows also right above one another, if `click_element` says rows, all have the same room left and right, and nothing follows them. Of those in one column with one ground all are badges, or none. Digits with a blank either side get the count's shape, in the ground they have | a column of a table on one ground has more room on one side in some row; a word selected with its blanks: see selections below |
 | field | the widget has the keyboard and one ground holds one cell of another ground, or `▏` in the accent: the caret. The ground is the whole widget, or has a ground of its own beside it and nothing right above or below it but a frame's edge; what is typed begins at the left. Or the ground is the theme's own field colour, unlike the panel's, at least 8 wide, with its room at the right. In a form, where one field is known, also the grounds in the same column that have a label to their left | an editor's text has the ground of its surroundings, or other lines above and below; line numbers are no label |
-| sign | chevrons: first or last in a control's label, beside a blank; or first in a row that `click_element` calls an element. Tick boxes and radio signs `☐ ☑ [ ] [x] ( ) (•)`, before a blank and a text: in the same places, behind the row's bar or chevron, or first in a clickable widget one row high that does not capture the mouse. `×`, `+` and `⌕`: only first or last in a control's label | a `+` before a row's text is text, as in a diff; `›` between words, bullets, folds in an editor's gutter; the tasks of a note, which is clicked as one whole; `[x]` alone, which closes. `● ○` and `■ □` stay, also where they are the theme's `glyphs`: they say other things too (`■` is a stop button) |
+| sign | chevrons: first or last in a control's label, beside a blank; or first in a row that `click_element` calls an element. Tick boxes and radio signs `☐ ☑ [ ] [x] ( ) (•)`, before a blank and a text: in the same places, behind the row's bar or chevron, or first in a clickable widget one row high that does not capture the mouse. `× + ⌕ ✓ ✗ ↑ ↓ ← → ↵`: only first or last in a control's label; one that is a button's whole label is drawn in the button's middle | a `+` before a row's text is text, as in a diff; `›` between words, bullets, folds in an editor's gutter; the tasks of a note, which is clicked as one whole; `[x]` alone, which closes. `● ○` and `■ □` stay, also where they are the theme's `glyphs`: they say other things too (`■` is a stop button) |
 | thumb | the last column of the widget, of a frame in it or of its overlay's box. On a track of `│` in one ink, 3 rows or more together: one run of `█`, `▐`, `┃` or of the braille a thumb is made of, in one ink, partly filled in its first and last row alone. Without a track: such braille, 3 rows or more, or 2 rows or more of the others in the theme's accent, border, dim or faint, where the rest of the column is blank. With a track it is the library's scrollbar, its thumb where the cells have it, to the quarter row; without one a thumb alone, as round. In the accent it is held; in a grey of lines it has the look's own colour, in any other its own | a chart has more of its kind to the left; the sides of boxes and tables end in corners and junctions; a ring round what has the keyboard has its other half; one row alone may mark that row |
 
 **Buttons and fields have one look (§4), also those written by hand.** A button in the accent is the main
@@ -459,6 +476,8 @@ units into such a point.
 
 - **It is always in the cells**, at the place nearest to its own, on every terminal and in both
   looks. So copy, search, links, the pointer and agents find it as any text.
+- **The library uses it itself** for labels, titles and values whose place no cell has (§4). Their
+  cells are those the text look has.
 - **Where the window draws it** (`TEXT`), those cells are marked, ground and character, and the text
   stands at its point, in the cell's size, as wide as its columns.
 - **It is drawn only while its cells show exactly it.** Written over or lit up in part, or on a

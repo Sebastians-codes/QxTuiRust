@@ -939,6 +939,60 @@ fn a_count_takes_its_row_s_hue_and_keeps_off_the_row_s_edge() {
     }
 }
 
+#[test]
+fn what_a_box_holds_has_the_same_room_on_opposite_sides() {
+    let theme = Theme::very_vague();
+    let own = theme.panel_bg;
+    let state = PartState { current: true, ..PartState::default() };
+    let own_box = |part: Part| {
+        let boxes = laid(part, Rect::new(0, 0, 5, 1), state, &theme);
+        boxes.into_iter().rfind(|s| s.kind == Kind::Box && s.stands.is_some()).expect("a box")
+    };
+    for part in [
+        Part::Count { ground: own, tight: false, own: false },
+        Part::Count { ground: own, tight: false, own: true },
+        Part::Button { ground: own, main: false },
+        Part::Badge(own),
+        Part::Cap { ground: own, on: own },
+        Part::Tab(own),
+    ] {
+        let [left, _, right, _] = own_box(part).inset;
+        assert_eq!(left, right, "{part:?}");
+    }
+    // a knob is as far from its end as from the top: a cell is twice as high as wide
+    for on in [false, true] {
+        let part = Part::Mark { sign: Sign::Switch(on), ink: theme.text, ground: own };
+        let track = laid(part, Rect::new(0, 0, 5, 1), state, &theme);
+        let knob = track[1 + usize::from(on)];
+        let [left, top, right, bottom] = knob.inset;
+        let [track_top, end] = [track[0].inset[1], if on { right } else { left }];
+        assert_eq!((top, end), (bottom, 2 * (top - track_top)), "{knob:?}");
+    }
+}
+
+#[test]
+fn a_sign_is_drawn_about_the_middle_of_what_it_is_given() {
+    let theme = Theme::very_vague();
+    for sign in ["▾", "▴", "‹", "›", "×", "+", "✓", "✗", "↑", "↓", "←", "→", "↵"]
+    {
+        let part = |w| {
+            let sign = Sign::of(sign).expect("a drawn sign");
+            let part = Part::Mark { sign, ink: theme.text, ground: theme.panel_bg };
+            laid(part, Rect::new(0, 0, w, 1), PartState::default(), &theme)
+        };
+        for w in [1, 4, 5] {
+            let list = part(w);
+            // twice the middle of all strokes, in sixteenths of a cell
+            let middle = |at: usize| {
+                let ends = || list.iter().filter(|s| s.kind == Kind::Stroke);
+                let ends = || ends().flat_map(|s| [s.ends[at], s.ends[at + 2]]);
+                ends().min().unwrap() + ends().max().unwrap()
+            };
+            assert_eq!([middle(0), middle(1)], [w as i16 * 16, 16], "{sign} in {w}");
+        }
+    }
+}
+
 /// What `paint` leaves in the cells and among the shapes of a page of one ground, at a widget
 /// that lies partly off the screen; `texts`: the terminal draws free texts.
 fn labelled(texts: bool, paint: impl FnOnce(&mut Canvas<'_>)) -> (CellBuffer, Vec<Shape>) {
@@ -1071,4 +1125,81 @@ fn a_part_painted_after_a_free_text_finds_the_ground_that_is_under_both() {
     };
     let first = paint(None);
     assert_eq!(paint(Some(&first)), first);
+}
+
+/// The free texts among `list`: the cells each has, and the column it is drawn from.
+fn moved(list: &[Shape]) -> Vec<(Rect, f32)> {
+    let texts = list.iter().filter(|s| s.kind == Kind::Text);
+    texts.map(|s| (s.text.cells, s.area.x as f32 + s.seen.x)).collect()
+}
+
+#[test]
+fn a_label_is_drawn_in_the_very_middle_of_the_part_it_is_on() {
+    let ground = Color::rgb(60, 60, 74);
+    let on = TextStyle { bg: ground, ..LABEL };
+    // nine cells from the screen's (1, 1)
+    let button = Rect::new(3, 2, 9, 1);
+    let paint = |texts: bool, label: &str, part: Option<Part>, sign: bool| {
+        labelled(texts, |c| {
+            if let Some(part) = part {
+                c.part(part, button, PartState::default());
+            }
+            c.fill_rect(button, ground);
+            if sign {
+                let part = Part::Mark { sign: Sign::Plus, ink: on.fg, ground };
+                c.part(part, button, PartState::default());
+            }
+            c.text_within(button.x, button.y, button.w, label, on);
+        })
+    };
+    let part = Some(Part::Button { ground, main: false });
+    let (cells, list) = paint(true, "name", part, false);
+    assert_eq!(moved(&list), [(Rect::new(3, 1, 4, 1), 3.5)]);
+    // the same cells as anywhere else, and what they do not have twice is in the text's area
+    assert_eq!(cells.cells(), paint(false, "name", part, false).0.cells());
+    assert_eq!(list.last().unwrap().area, Rect::new(3, 1, 5, 1));
+
+    // an even number left over: its cells are in the middle
+    assert_eq!(moved(&paint(true, "names", part, false).1), []);
+    // no part to be in the middle of, or one that is drawn there in its place
+    assert_eq!(moved(&paint(true, "name", None, false).1), []);
+    assert_eq!(moved(&paint(true, "+-+-", part, true).1), []);
+    assert_eq!(moved(&paint(false, "name", part, false).1), []);
+}
+
+#[test]
+fn a_title_begins_over_the_text_in_its_box() {
+    let framed = |area: Rect, title: &str, column: i32| {
+        let fg = Some(LABEL.fg);
+        let paint = |c: &mut Canvas<'_>| {
+            c.frame_from(area, &BoxStyle::ROUNDED, None, Some((title, column)), fg);
+        };
+        let [plain, drawn] = [false, true].map(|texts| labelled(texts, paint));
+        assert_eq!(plain.0.cells(), drawn.0.cells());
+        assert_eq!(moved(&plain.1), []);
+        moved(&drawn.1)
+    };
+    // the box begins at the screen's first cell
+    let area = Rect::new(2, 1, 10, 3);
+    assert_eq!(framed(area, "List", TITLE), [(Rect::new(3, 0, 4, 1), 2.0)]);
+    // behind a chip its cells are the place
+    assert_eq!(framed(area, "List", frame::TITLE), []);
+    // one that is too long for its box is not there at all
+    assert_eq!(framed(area, "A list", TITLE), []);
+}
+
+#[test]
+fn the_arrows_on_a_key_cap_are_drawn_in_their_cells() {
+    let theme = Theme { key_hints: KeyHintStyle::Caps, ..Theme::very_vague() };
+    let cap_bg = Color::rgb(60, 60, 74);
+    let colors = HintColors { fg: LABEL.fg, bg: Color::DEFAULT, cap_bg };
+    let mut b = CellBuffer::new(20, 1);
+    let list = shaped(&mut b, &theme, |c| _ = c.key_hint(0, 0, "ctrl+left enter tab", colors));
+    let mut cells: Vec<i32> =
+        list.iter().filter(|s| s.kind == Kind::Stroke).map(|s| s.area.x).collect();
+    cells.dedup();
+    let row = row(&b, 0);
+    let shown: Vec<char> = cells.iter().map(|&x| row.chars().nth(x as usize).unwrap()).collect();
+    assert_eq!(shown, ['←', '↵'], "{row}");
+    assert!(cells.iter().all(|&x| b.mark(x, 0) == GROUND | CHARACTER));
 }

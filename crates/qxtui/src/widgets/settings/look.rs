@@ -222,6 +222,8 @@ impl<A: App> SettingsView<A> {
         fill(canvas, line, c.text, c.field);
         let typed = !self.filter.is_empty();
         let mark = if typed { c.accent } else { c.dim };
+        let glass = Part::Mark { sign: Sign::Search, ink: mark, ground: c.field };
+        canvas.part(glass, Rect::new(x + 1, y, 1, 1), PartState::default());
         canvas.text(x + 1, y, "⌕", plain(mark, c.field));
         if !typed {
             cut(canvas, x + 3, y, w - 4, "Search settings", plain(c.dim, c.field));
@@ -599,7 +601,11 @@ impl<A: App> SettingsView<A> {
                     canvas.part(Part::Segment(back), piece, state);
                     fill(canvas, area, c.text, back);
                     let fg = if on { c.ink } else { c.text };
-                    canvas.text(x + 1, y, option, TextStyle { fg, bg: back, bold: on });
+                    // in the middle of what is drawn, with the caps
+                    let spare = piece.w - width::of_text(option);
+                    let by = (piece.x - x - 1) as f32 + spare as f32 / 2.0;
+                    let style = TextStyle { fg, bg: back, bold: on };
+                    canvas.text_by((x + 1, by), y, option, style);
                     // the caps beside the end segments take their colour
                     if i == 0 {
                         canvas.text(start, y, "▐", plain(back, under));
@@ -674,7 +680,13 @@ fn cycler(
     caps(canvas, x, y, width - 2, c.track, under);
     let style = TextStyle { fg: c.title, bg: c.track, bold: true };
     let spare = width - 6 - width::of_text(value);
-    cut(canvas, x + 3 + (spare + 1).max(0) / 2, y, width - 6, value, style);
+    if spare < 0 {
+        cut(canvas, x + 3, y, width - 6, value, style);
+    } else {
+        // its cells are half a column too far right where an odd number is left over
+        let by = if spare % 2 == 0 { 0.0 } else { -0.5 };
+        canvas.text_by((x + 3 + (spare + 1) / 2, by), y, value, style);
+    }
     for ((leads, press), (at, arrow)) in ends.into_iter().zip([(x, " ‹ "), (x + width - 3, " › ")])
     {
         let area = Rect::new(at, y, 3, 1);

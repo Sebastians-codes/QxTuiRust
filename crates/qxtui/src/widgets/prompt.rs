@@ -2,7 +2,7 @@
 
 use crate::Rect;
 use crate::core::WidgetId;
-use crate::core::canvas::Canvas;
+use crate::core::canvas::{Canvas, TITLE};
 use crate::core::{App, Cx, Flags, Id, Overlay, OverlayKind, View, Widget};
 use crate::terminal::{Key, KeyEvent};
 use crate::widgets::{TextEvent, TextField, card, extent};
@@ -151,6 +151,7 @@ impl<A: App> Widget<A> for Prompt {
     fn paint(&mut self, cx: &View<'_, A>, canvas: &mut Canvas<'_>) {
         let b = self.box_in(cx.rect(), cx.overlays_at_top(), cx.original_look());
         let border = canvas.theme().border;
-        card(canvas, b, &self.title, border);
+        // over what is typed: the field has a column of its own before that
+        card(canvas, b, (&self.title, TITLE + 1), border);
     }
 }

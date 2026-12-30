@@ -4,7 +4,7 @@ use std::cell::Cell as Kept;
 
 use crate::Rect;
 use crate::anim::Eased;
-use crate::core::canvas::{Canvas, Part, PartState};
+use crate::core::canvas::{Canvas, Part, PartState, TITLE};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::core::{App, Cx, Flags, Overlay, OverlayKind, View, Widget};
 use crate::render::{TextStyle, grapheme, text, width};
@@ -472,7 +472,7 @@ impl<A: App> Widget<A> for Picker {
         let original = cx.original_look();
         let b = self.box_in(cx.rect(), cx.overlays_at_top(), original);
         let border = canvas.theme().border;
-        card(canvas, b, &self.title, border);
+        card(canvas, b, (&self.title, TITLE), border);
         if self.search.is_some() {
             self.paint_query(canvas, b, original);
         }

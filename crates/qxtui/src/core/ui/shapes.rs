@@ -7,7 +7,7 @@ use crate::core::canvas::{Part, PartState, Said, Under, lay_grounds, parts};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::render::drawing::{BRAILLE_ROW, Units};
 use crate::render::shapes::Named;
-use crate::render::{CellBuffer, Kind, Scrolled, Shape, free_text};
+use crate::render::{CellBuffer, Kind, Scrolled, Shape, Style, free_text};
 use crate::{Color, Rect, Size};
 
 #[derive(Default)]
@@ -50,6 +50,8 @@ pub(super) struct Gathered {
     pub assumed_glides: bool,
     /// That is how it is: the terminal does, and nothing is `still`.
     pub glides: bool,
+    /// For putting a free text together.
+    line: String,
     /// The last key handed out, and the last one for what scrolls.
     key: u16,
     pub window_key: u16,
@@ -172,12 +174,13 @@ impl Gathered {
         }
     }
 
-    /// Piece `at` of what is dragged, at `area`: first the item or its label, then the chips that
-    /// say more of it.
+    /// Piece `at` of what is dragged, at `rect` with `area` of it to be seen: first the item or
+    /// its label, then the chips that say more of it. It lies over `cells`, and `said` has its
+    /// own.
     pub fn carried(
         &mut self,
-        cells: &CellBuffer,
-        (at, area): (usize, Rect),
+        (cells, said): (&CellBuffer, &CellBuffer),
+        (at, rect, area): (usize, Rect, Rect),
         carried: Carried,
         theme: &Theme,
         key: u16,
@@ -186,11 +189,17 @@ impl Gathered {
         let part = if at == 0 { Part::Popup(ground) } else { Part::Chip(theme.accent) };
         // what a drag carries is always off the page
         self.surface(cells, Surface { area, shadow: true, from: None, part, theme, key });
-        let Some(own) = carried.item else { return };
         if at > 0 || area.is_empty() {
             return;
         }
         let screen = Rect::new(0, 0, cells.width(), cells.height());
+        let texts = carried.texts;
+        let Some(own) = carried.item else {
+            if texts {
+                self.centre(said, rect, 0, area.intersect(screen), ground);
+            }
+            return;
+        };
         let mut push = |shape: Shape| {
             let shape = Shape { key: key | 0x8000, fade: 0, ..shape };
             self.over.extend(shape.clipped(screen));
@@ -201,7 +210,71 @@ impl Gathered {
         }
         let edge = Rect::new(area.x, area.y, 1, area.h);
         let strip = Part::Strip { ink: theme.accent, ground };
-        parts::shapes(strip, edge, PartState::default(), theme, self.terminal, push);
+        parts::shapes(strip, edge, PartState::default(), theme, self.terminal, &mut push);
+        // a list's own line at the row, a guide or a bar, would be a second one beside the strip
+        let beside = said.get(rect.x + 1, rect.y).filter(|cell| {
+            let after = said.get(rect.x + 2, rect.y);
+            let line = rect.h == 1 && matches!(cell.ch(), '▌' | '▍' | '▎' | '▏');
+            line && after.is_some_and(|cell| cell.is_blank())
+        });
+        if let Some(cell) = beside {
+            let stands = Some(if cell.bg.is_default() { ground } else { cell.bg });
+            let area = Rect::new(rect.x + 1, rect.y, 1, 1).intersect(area);
+            push(Shape { area, stands, every: true, fill_alpha: 0, ..Shape::default() });
+        }
+        if texts {
+            let edge = if beside.is_some() { 2 } else { 1 };
+            self.centre(said, rect, edge, area.intersect(screen), ground);
+        }
+    }
+
+    /// Draws what the one row `rect` of `cells` says in the middle of it: a lifted row's own
+    /// first cells, for a mark or an arrow, come along with it. `edge` cells at its left are not
+    /// part of what it says and are kept clear.
+    fn centre(&mut self, cells: &CellBuffer, rect: Rect, edge: i32, shown: Rect, ground: Color) {
+        let from = rect.x + edge;
+        let at = |x: i32| cells.get(x, rect.y);
+        let written = |x: &i32| at(*x).is_some_and(|cell| !cell.is_blank());
+        let mut across = from..rect.right();
+        let Some(first) = across.clone().find(written).filter(|_| rect.h == 1) else { return };
+        let last = across.rfind(written).unwrap_or(first);
+        // twice the columns it goes to the right
+        let by = (rect.right() - 1 - last) - (first - rect.x);
+        let clear = 2 * first + by >= 2 * from;
+        let Some(on) = at(first).map(|cell| cell.bg) else { return };
+        // a row that shows more than text goes as it is
+        let text = |x: i32| {
+            at(x).is_some_and(|cell| {
+                let weight = cell.style().without(Style::BOLD);
+                let line = cells.underline(x, rect.y);
+                (cell.bg == on && cell.place().is_none() && line.is_default())
+                    && (cell.is_blank() || weight == Style::NONE)
+            })
+        };
+        if by == 0 || !clear || !(first..=last).all(text) {
+            return;
+        }
+        let stands = Some(if on.is_default() { ground } else { on });
+        let mut line = std::mem::take(&mut self.line);
+        let mut x = first;
+        while x <= last {
+            let Some(look) = at(x).map(|cell| (cell.fg, cell.style())) else { break };
+            let alike = |x: &i32| at(*x).is_some_and(|c| c.is_blank() || (c.fg, c.style()) == look);
+            let end = (x..=last).take_while(alike).last().unwrap_or(x);
+            let end = (x..=end).rfind(written).unwrap_or(x);
+            line.clear();
+            line.extend((x..=end).filter_map(at).filter(|cell| !cell.is_pad()).map(|c| c.ch()));
+            if free_text::is_drawable(&line) {
+                let run = Rect::new(x, rect.y, end + 1 - x, 1);
+                let mut shape = free_text::moved(run, by as f32 / 2.0);
+                (shape.fill, shape.stands) = (look.0, stands);
+                shape.text.id = self.named.texts.keep(&line);
+                shape.text.bold = look.1 == Style::BOLD;
+                self.over.extend(shape.clipped(shown));
+            }
+            x = (end + 1..=last).find(written).unwrap_or(last + 1);
+        }
+        self.line = line;
     }
 
     /// The surface of what is to be laid over `cells` at `area`: the grounds it and its shadow
@@ -277,6 +350,8 @@ pub(super) fn stand_on(list: &mut [Shape], ground: Color) {
 pub(super) struct Carried {
     /// The ground of the lifted item's cells; `None` where a label stands for it.
     pub item: Option<Color>,
+    /// The terminal draws free texts.
+    pub texts: bool,
 }
 
 /// What [`Gathered::surface`] lays.

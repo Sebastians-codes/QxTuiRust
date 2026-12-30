@@ -357,10 +357,13 @@ impl<A: App> MenuBar<A> {
             canvas.part(Part::Button { ground: bg, main: false }, at, state);
             if let Some(sign) = Sign::of(icon) {
                 let part = Part::Mark { sign, ink: fg, ground: bg };
-                canvas.part(part, Rect::new(x + 1, 0, 1, 1), state);
+                canvas.part(part, at, state);
             }
             canvas.fill_rect(at, bg);
-            canvas.text(x + 1, 0, icon, TextStyle { fg, bg, bold: false });
+            // written from the second cell, however wide it is, and drawn in the middle
+            let spare = (BUTTON - width::of_text(icon)).max(0);
+            let by = spare as f32 / 2.0 - 1.0;
+            canvas.text_by((x + 1, by), 0, icon, TextStyle { fg, bg, bold: false });
             x += BUTTON;
         }
     }
@@ -461,26 +464,30 @@ impl<A: App> Widget<A> for MenuBar<A> {
         let state = PartState { hover: self.hover_search, ..PartState::default() };
         canvas.part(Part::Search(bg), Rect::new(x, 0, w, 1), state);
         canvas.fill_rect(Rect::new(x, 0, w, 1), bg);
-        let glass = |canvas: &mut Canvas<'_>, x, ink| {
+        let glass = |canvas: &mut Canvas<'_>, x, columns, ink| {
             let part = Part::Mark { sign: Sign::Search, ink, ground: bg };
-            canvas.part(part, Rect::new(x, 0, 1, 1), PartState::default());
+            canvas.part(part, Rect::new(x, 0, columns, 1), PartState::default());
         };
         let look = |fg| TextStyle { fg, bg, bold: false };
         if w < 10 {
             // too narrow for words: just the finder's icon
             let fg = if self.hover_search { title_fg } else { dim };
-            glass(canvas, x + (w - 1) / 2, fg);
+            glass(canvas, x, w, fg);
             canvas.text(x + (w - 1) / 2, 0, "⌕", look(fg));
             return;
         }
         // " ⌕ " before the label, a space after
         let (head, tail) = ellipsized(label, w - 4);
-        let at = x + (w - width::of_text(head) - width::of_text(tail) - 2) / 2;
-        glass(canvas, at, dim);
+        let spare = w - width::of_text(head) - width::of_text(tail) - 2;
+        let at = x + spare / 2;
+        // all of it half a column on is the very middle
+        let odd = spare % 2 != 0 && canvas.places_texts();
+        glass(canvas, at, 1 + i32::from(odd), dim);
         canvas.text(at, 0, "⌕ ", look(dim));
         let fg = if self.hover_search { title_fg } else { text };
-        let written = canvas.text(at + 2, 0, head, look(fg));
-        canvas.text(at + 2 + written, 0, tail, look(fg));
+        let by = if odd { 0.5 } else { 0.0 };
+        let written = canvas.text_by((at + 2, by), 0, head, look(fg));
+        canvas.text_by((at + 2 + written, by), 0, tail, look(fg));
     }
 
     fn mouse(&mut self, cx: &mut Cx<'_, A, BarEvent>, event: &MouseEvent) -> bool {

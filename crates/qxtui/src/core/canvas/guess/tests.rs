@@ -28,6 +28,8 @@ struct Look {
     selects: bool,
     outline: Option<Rect>,
     element: fn(Point) -> u64,
+    /// The terminal draws free texts.
+    texts: bool,
     memory: Option<Box<Memory>>,
     scratch: Scratch,
 }
@@ -47,6 +49,7 @@ impl Look {
             selects: false,
             outline: None,
             element: |_| 0,
+            texts: false,
             memory: None,
             scratch: Scratch::default(),
         }
@@ -82,7 +85,8 @@ impl Look {
         let canvas = Canvas::new(&mut cells, self.rect, area, &self.theme);
         let sharp = Sharp { drawings: &mut Drawings::default(), row: 4.0 };
         let canvas = canvas.with_shapes(&mut list, None, Under::default(), Some(sharp));
-        paint(&mut canvas.with_texts(&mut FreeTexts::default()));
+        let mut kept = FreeTexts::default();
+        paint(&mut canvas.with_texts(&mut kept));
         let selects = self.selects;
         let known = Known {
             flags: self.flags,
@@ -100,7 +104,8 @@ impl Look {
         };
         let before = cells.cells().to_vec();
         let Look { theme, memory, scratch, .. } = self;
-        guess(&cells, (self.rect, area), theme, &known, memory, scratch, &mut list);
+        let texts = self.texts.then_some(&mut kept);
+        guess(&cells, (self.rect, area), theme, &known, memory, scratch, (&mut list, texts));
         assert_eq!(cells.cells(), &before[..], "a guess changes no cell");
         let inside = |s: &Shape| s.area.intersect(area) == s.area;
         assert!(list.iter().all(inside), "a shape outside the widget: {list:?}");
@@ -262,6 +267,76 @@ fn a_chevron_at_the_end_of_a_buttons_label_is_drawn() {
         c.fill(RAISED);
         c.text(2, 0, "File ▾", on(RAISED));
     });
+}
+
+/// The free texts among `list`: the cells each has, and the column it is drawn from, counted
+/// from the widget.
+fn moved(list: &[Shape]) -> Vec<(Rect, f32)> {
+    let texts = list.iter().filter(|shape| shape.kind == Kind::Text);
+    let at = texts.map(|s| (s.text.cells, s.area.x as f32 + s.seen.x - 4.0));
+    at.map(|(cells, left)| (Rect::new(cells.x - 4, cells.y - 2, cells.w, cells.h), left)).collect()
+}
+
+#[test]
+fn a_label_that_no_cell_has_in_the_middle_is_drawn_there() {
+    let found = |label: &str, x: i32, paint: &dyn Fn(&mut Canvas<'_>)| {
+        let mut look = Look::pressable(9, 1);
+        look.texts = true;
+        look.paint(|c| {
+            c.fill(RAISED);
+            c.text(x, 0, label, on(RAISED));
+            paint(c);
+        })
+    };
+    let none = |_: &mut Canvas<'_>| {};
+    // four of nine: two and a half at either side, whichever way its cells are off
+    for x in [2, 3] {
+        assert_eq!(moved(&found("Save", x, &none)), [(Rect::new(x, 0, 4, 1), 2.5)]);
+    }
+    assert_eq!(moved(&found("Saved", 2, &none)), []);
+    // what a free text can't be said with stays as it is
+    let red = |c: &mut Canvas<'_>| _ = c.text(2, 0, "S", ink(Color::rgb(250, 90, 90), RAISED));
+    assert_eq!(moved(&found("Save", 2, &red)), []);
+    let mut look = Look::pressable(9, 1);
+    let plain = look.paint(|c| {
+        c.fill(RAISED);
+        c.text(2, 0, "Save", on(RAISED));
+    });
+    assert!(!plain.is_empty() && moved(&plain).is_empty(), "drawn by a terminal that can't");
+}
+
+#[test]
+fn the_sign_of_a_label_goes_along_with_it_to_the_middle() {
+    let mut look = Look::pressable(9, 1);
+    look.texts = true;
+    let list = look.paint(|c| {
+        c.fill(RAISED);
+        c.text(1, 0, "+ File", on(RAISED));
+    });
+    assert_eq!(moved(&list), [(Rect::new(3, 0, 4, 1), 3.5)]);
+    // the plus in the middle of its own cell and the next: half a cell on as well
+    let strokes: Vec<Rect> =
+        list.iter().filter(|s| s.kind == Kind::Stroke).map(|s| s.area).collect();
+    assert_eq!(strokes, [Rect::new(5, 2, 2, 1); 2]);
+}
+
+#[test]
+fn a_sign_alone_on_a_button_is_drawn_in_the_middle_of_it() {
+    for (label, sign) in [("×", Sign::Close), ("↑", Sign::ArrowUp)] {
+        for (w, x) in [(4, 1), (5, 2)] {
+            let whole = Rect::new(0, 0, w, 1);
+            let mark = Part::Mark { sign, ink: TEXT, ground: RAISED };
+            let mut look = Look::pressable(w, 1);
+            let list = look.paint(|c| {
+                c.fill(RAISED);
+                c.text(x, 0, label, on(RAISED));
+            });
+            let mut named = look.named(&[(button(RAISED), whole, REST), (mark, whole, REST)]);
+            // the boxes of a sign take the place of the character as its strokes do
+            named.iter_mut().skip(3).for_each(|shape| shape.every |= shape.kind == Kind::Box);
+            assert_eq!(list, named, "{label} in {w}");
+        }
+    }
 }
 
 #[test]
@@ -1090,6 +1165,7 @@ fn a_plus_and_a_cross_are_signs_on_a_button_and_text_in_a_row() {
     let mut look = Look::pressable(20, 5);
     look.element = |at| at.y as u64;
     look.stays(|c| rows(c, &["+ let a = 2;", "× 3 of them", "⌕ needle", "", "  text"]));
+    look.stays(|c| rows(c, &["⚙ inbox", "↑ a page up", "→ next", "↵ send", "  text"]));
 }
 
 #[test]
@@ -1318,7 +1394,8 @@ fn painting_again_needs_no_more_room_than_the_first_times() {
             c.text(20, 7, " tag ", ink(Color::DEFAULT, OTHER));
         });
         assert!(found.len() > 5, "{found:?}");
-        let Scratch { runs, rows, blocks, joined, corners, frames, bands, places } = &look.scratch;
+        let Scratch { runs, rows, blocks, joined, corners, frames, bands, places, line } =
+            &look.scratch;
         let kept = look.memory.as_ref().map_or(0, |memory| memory.places.capacity());
         rooms.push([
             runs.capacity(),
@@ -1331,6 +1408,7 @@ fn painting_again_needs_no_more_room_than_the_first_times() {
             // the two change places with one another
             places.capacity().min(kept),
             places.capacity().max(kept),
+            line.capacity(),
         ]);
     }
     assert!(rooms[3..].iter().all(|room| *room == rooms[2]), "{rooms:?}");

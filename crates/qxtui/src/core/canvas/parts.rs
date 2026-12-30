@@ -127,6 +127,15 @@ pub enum Sign {
     Close,
     Plus,
     Search,
+    /// It went well, and it didn't.
+    Tick,
+    Cross,
+    ArrowUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    /// The return key's.
+    Enter,
     Check(bool),
     Radio(bool),
     /// Unlike the others not a character's stand-in: it takes all of its cells.
@@ -144,8 +153,21 @@ impl Sign {
             "×" => Some(Self::Close),
             "+" => Some(Self::Plus),
             "⌕" => Some(Self::Search),
+            "✓" => Some(Self::Tick),
+            "✗" => Some(Self::Cross),
+            "↑" => Some(Self::ArrowUp),
+            "↓" => Some(Self::ArrowDown),
+            "←" => Some(Self::ArrowLeft),
+            "→" => Some(Self::ArrowRight),
+            "↵" => Some(Self::Enter),
             _ => None,
         }
+    }
+
+    /// Whether it stands for a key.
+    pub(super) fn is_key(self) -> bool {
+        use Sign::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Enter};
+        matches!(self, ArrowUp | ArrowDown | ArrowLeft | ArrowRight | Enter)
     }
 }
 
@@ -540,7 +562,7 @@ pub(crate) fn shapes(
         }
         Part::Count { ground, own: true, .. } => {
             let mut pill = lined(filled(area, seen(ground)), edge, look.line_width);
-            (pill.radius, pill.inset) = (look.control_radius, [4, 2, 4, 2]);
+            (pill.radius, pill.inset) = (look.control_radius, [2, 1, 2, 1]);
             pill.stands = Some(ground);
             push(pill);
         }
@@ -556,7 +578,7 @@ pub(crate) fn shapes(
             };
             let mut pill = filled(area, fill);
             // as far from the row's end as from its top: a cell is twice as high as wide
-            (pill.radius, pill.inset) = (look.control_radius, [if tight { 0 } else { 4 }, 2, 4, 2]);
+            (pill.radius, pill.inset) = (look.control_radius, [if tight { 0 } else { 2 }, 1, 2, 1]);
             (pill.stands, pill.fade) = (Some(ground), look.fade);
             push(pill);
         }
@@ -581,7 +603,7 @@ pub(crate) fn shapes(
             (front.radius, front.inset, front.stands) = (18, [3, 4, 3, 0], Some(ground));
             push(front);
             let mut top = lined(shaded(area, own, look.bevel), edge, look.line_width);
-            (top.radius, top.inset, top.stands) = (18, [3, 0, 3, 2], Some(ground));
+            (top.radius, top.inset, top.stands) = (18, [3, 1, 3, 2], Some(ground));
             push(top);
         }
         Part::Bar(ground) => {
@@ -598,7 +620,7 @@ pub(crate) fn shapes(
             let own = base.lifted(raised.saturating_add(strong));
             let shown = if state.current || state.hover { 255 } else { 0 };
             let mut body = lined(shaded(area, own, look.bevel), edge, look.line_width);
-            (body.fill_alpha, body.radius, body.inset) = (shown, look.control_radius, [1, 2, 1, 0]);
+            (body.fill_alpha, body.radius, body.inset) = (shown, look.control_radius, [1, 1, 1, 0]);
             body.line_alpha = if state.current { 255 } else { 0 };
             (body.cut.bottom, body.stands, body.fade) = (true, Some(ground), look.fade);
             push(body);
@@ -805,12 +827,14 @@ fn switch(
     (track.radius, track.inset, track.fade) = (u8::MAX, [0, 2, 0, 2], look.fade);
     (track.stands, track.blocks, track.every) = (Some(ground), Some(ground), true);
     push(track);
-    for (turned, x) in [(false, area.x), (true, area.right() - 2)] {
+    // as far from the track's end as from its top: a cell is twice as high as wide
+    let ends = [(false, area.x, [2, 3, 10, 3]), (true, area.right() - 2, [10, 3, 2, 3])];
+    for (turned, x, inset) in ends {
         // by its own end's track, so that it keeps its colour as it fades
         let color = knob(if turned { theme.accent } else { off });
         let mut dot = filled(Rect::new(x, area.y, 2, area.h), color);
         dot.fill_alpha = if turned == on { 255 } else { 0 };
-        (dot.radius, dot.inset, dot.fade) = (u8::MAX, [6, 3, 6, 3], look.fade);
+        (dot.radius, dot.inset, dot.fade) = (u8::MAX, inset, look.fade);
         push(dot);
     }
 }
@@ -869,6 +893,10 @@ fn mark(
         (shape.inset, shape.stands) = ([spare, top, spare, top], Some(ground));
         shape
     };
+    let thick = |more: u8, from: [i16; 2], to: [i16; 2]| {
+        let line_width = width.saturating_add(more);
+        Shape { line_width, ..stroke(from, to) }
+    };
     let turned = |on: bool| if on { theme.accent } else { Color::DEFAULT };
     match sign {
         Sign::ChevronDown => {
@@ -909,6 +937,35 @@ fn mark(
             (ring.inset[3], ring.radius, ring.line_width) = (6, u8::MAX, width);
             push(ring);
             push(stroke([2, 1], [6, 3]));
+        }
+        Sign::Tick => {
+            for [from, to] in [[[-6, 0], [-2, 3]], [[-2, 3], [6, -3]]] {
+                push(thick(2, from, to));
+            }
+        }
+        Sign::Cross => {
+            for [from, to] in [[[-6, -3], [6, 3]], [[-6, 3], [6, -3]]] {
+                push(thick(2, from, to));
+            }
+        }
+        Sign::ArrowUp | Sign::ArrowDown => {
+            let up = if sign == Sign::ArrowUp { 1 } else { -1 };
+            for [from, to] in [[[0, 4], [0, -4]], [[-5, -1], [0, -4]], [[0, -4], [5, -1]]] {
+                push(stroke([from[0], from[1] * up], [to[0], to[1] * up]));
+            }
+        }
+        Sign::ArrowLeft | Sign::ArrowRight => {
+            let left = if sign == Sign::ArrowLeft { 1 } else { -1 };
+            for [from, to] in [[[7, 0], [-7, 0]], [[-2, -3], [-7, 0]], [[-7, 0], [-2, 3]]] {
+                push(stroke([from[0] * left, from[1]], [to[0] * left, to[1]]));
+            }
+        }
+        Sign::Enter => {
+            for [from, to] in
+                [[[6, -3], [6, 1]], [[6, 1], [-6, 1]], [[-2, -1], [-6, 1]], [[-6, 1], [-2, 3]]]
+            {
+                push(stroke(from, to));
+            }
         }
         Sign::Check(on) => {
             let mut boxed = about(20, 3, turned(on), if on { theme.accent } else { ink });

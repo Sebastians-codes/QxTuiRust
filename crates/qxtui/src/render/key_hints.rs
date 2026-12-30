@@ -170,15 +170,14 @@ pub fn columns(hint: &str, style: KeyHintStyle) -> i32 {
     }
 }
 
-/// Hands `each` the columns of every cap, as [`draw`] places them: the first, from the
-/// shortcut's own, and how many.
-pub fn places(hint: &str, mut each: impl FnMut(i32, i32)) {
+/// Hands `each` every cap, as [`draw`] places them: its first column, from the shortcut's own,
+/// and what it has in it.
+pub fn places(hint: &str, mut each: impl FnMut(i32, &str)) {
     let mut taken = 0_i32;
     caps(hint, &mut String::new(), |i, cap| {
-        let columns = width::of_text(cap);
         taken = taken.saturating_add(i32::from(i > 0));
-        each(taken, columns);
-        taken = taken.saturating_add(columns);
+        each(taken, cap);
+        taken = taken.saturating_add(width::of_text(cap));
     });
 }
 
@@ -266,8 +265,11 @@ mod tests {
             let mut buf = CellBuffer::new(40, 1);
             draw(&mut buf, Rect::new(0, 0, 40, 1), 0, 0, hint, KeyHintStyle::Caps, colors);
             let mut placed = [false; 40];
-            places(hint, |from, columns| {
-                (from..from + columns).for_each(|x| placed[x as usize] = true);
+            places(hint, |from, cap| {
+                let cells = from as usize..(from + width::of_text(cap)) as usize;
+                placed[cells.clone()].fill(true);
+                let shown = buf.cells()[cells].iter().filter(|cell| !cell.is_pad());
+                assert_eq!(cap, shown.map(|cell| cell.ch()).collect::<String>(), "{hint}");
             });
             let drawn: Vec<bool> = buf.cells().iter().map(|cell| cell.bg == cap).collect();
             assert_eq!(drawn, placed, "{hint}");

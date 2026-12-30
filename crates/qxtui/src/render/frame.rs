@@ -33,19 +33,22 @@ impl BoxStyle {
     }
 }
 
+/// The column of a box its title has the first character in.
+pub(crate) const TITLE: i32 = 3;
+
 /// Draws the edge of `rect`, in the buffer and its clip; a rect narrower or lower than two
 /// cells has none. The title is left out when the edge is too short for it; one without a
-/// colour of its own takes the edge's.
+/// colour of its own takes the edge's. Answers whether there is a title.
 pub fn draw(
     buf: &mut CellBuffer,
     rect: Rect,
     style: &BoxStyle,
     fg: Color,
     title: Option<(&str, TextStyle)>,
-) {
+) -> bool {
     let Rect { x, y, w, h } = rect;
     if w < 2 || h < 2 {
-        return;
+        return false;
     }
     let (right, bottom) = (x.saturating_add(w - 1), y.saturating_add(h - 1));
     // as fills, which clear the other half of a wide character cut by the edge
@@ -68,9 +71,11 @@ pub fn draw(
         }
         let edge = Rect::new(x, y, w, 1);
         padded(&one_line(title), |text| {
-            buf.write_text_clipped(edge, x.saturating_add(2), y, text, look)
+            buf.write_text_clipped(edge, x.saturating_add(TITLE - 1), y, text, look)
         });
+        return true;
     }
+    false
 }
 
 /// Gives `write` the text between two blanks, as one string: a mark at its start joins the

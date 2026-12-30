@@ -1,8 +1,7 @@
 //! The context menu: a floating list, with submenus, that takes every key while open.
 
 use super::*;
-use crate::core::canvas::Canvas;
-use crate::core::canvas::{Part, PartState, Sign};
+use crate::core::canvas::{Canvas, Part, PartState, Sign, TITLE};
 use crate::core::widget::{Cx, View, Widget};
 use crate::render::frame::BoxStyle;
 use crate::render::key_hints::{self, HintColors};
@@ -400,7 +399,8 @@ impl<A: App> Widget<A> for ContextMenu<A> {
                 }
             }
         }
-        canvas.frame_clipped(b, &BoxStyle::ROUNDED, None, Some(&self.title), None);
+        let title = Some((self.title.as_str(), TITLE));
+        canvas.frame_clipped(b, &BoxStyle::ROUNDED, None, title, None);
         let rows = (b.h - 2).max(0) as usize;
         let mark = TextStyle { fg: dim, bg: panel, bold: false };
         let more = |canvas: &mut Canvas<'_>, y, sign, glyph| {

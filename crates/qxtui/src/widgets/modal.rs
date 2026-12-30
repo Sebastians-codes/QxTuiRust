@@ -2,7 +2,7 @@
 
 use std::cell::Cell as Kept;
 
-use crate::core::canvas::{Canvas, Part, PartState};
+use crate::core::canvas::{Canvas, Part, PartState, TITLE};
 use crate::core::{App, Cx, Flags, Overlay, OverlayKind, View, Widget};
 use crate::render::TextStyle;
 use crate::render::text::ellipsize;
@@ -335,7 +335,7 @@ impl<A: App> Widget<A> for Modal<A> {
             Backdrop::None => {}
         }
         let b = self.box_in(cx, screen);
-        card(canvas, b, &self.title, border);
+        card(canvas, b, (&self.title, TITLE), border);
         let ink = canvas.ink_on(accent);
         let original = cx.original_look();
         let hover_chip = self.hover_chip.filter(|_| original || cx.hovered());

@@ -51,8 +51,9 @@ fn extent(text: &str, original: bool) -> i32 {
     }
 }
 
-/// An overlay's box: its ground, a rounded border and the title in it.
-fn card(canvas: &mut Canvas<'_>, b: Rect, title: &str, border: Color) {
+/// An overlay's box: its ground, a rounded border and the title in it, which is drawn from the
+/// column `at` of the box.
+fn card(canvas: &mut Canvas<'_>, b: Rect, (title, at): (&str, i32), border: Color) {
     let theme = canvas.theme();
     let (text, panel, ink) = (theme.text, theme.panel_bg, theme.title);
     // before the cells are filled: the box under the band is the overlay's own
@@ -67,5 +68,5 @@ fn card(canvas: &mut Canvas<'_>, b: Rect, title: &str, border: Color) {
             }
         }
     }
-    canvas.frame_clipped(b, &BoxStyle::ROUNDED, Some(border), Some(title), Some(ink));
+    canvas.frame_clipped(b, &BoxStyle::ROUNDED, Some(border), Some((title, at)), Some(ink));
 }

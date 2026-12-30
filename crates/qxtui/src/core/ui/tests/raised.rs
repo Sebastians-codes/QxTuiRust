@@ -21,6 +21,7 @@ impl App for Told {
 struct Desk {
     app: Told,
     ui: Ui<Told>,
+    root: WidgetId,
 }
 
 impl Desk {
@@ -44,7 +45,7 @@ impl Desk {
         ui.set_overlay_settings(OverlaySettings { animate: true, shadows: true, ..settings });
         let tree = ui.root(tree);
         ui.on(tree, Some);
-        let mut desk = Self { app: Told, ui };
+        let mut desk = Self { app: Told, ui, root: tree.into() };
         desk.turn();
         desk
     }
@@ -54,10 +55,15 @@ impl Desk {
     }
 
     fn mouse(&mut self, kind: MouseKind, x: i32, y: i32) {
+        self.hand(kind, x, y);
+        self.turn();
+    }
+
+    /// [`Desk::mouse`] with more to come before the next frame.
+    fn hand(&mut self, kind: MouseKind, x: i32, y: i32) {
         let (shift, ctrl, alt) = (false, false, false);
         let event = MouseEvent { x, y, button: 0, kind, px: -1, py: -1, shift, ctrl, alt };
         self.ui.dispatch_mouse(&mut self.app, &event);
-        self.turn();
     }
 
     /// Lets what opens or closes come to its end.
@@ -143,7 +149,7 @@ fn the_list_of_a_field_casts_its_shadow_everywhere_but_on_the_field() {
         let offers = move |_: &Told, _: &str| (0..offered).map(|i| i.to_string().into()).collect();
         let field = ui.add(page, TextField::new().suggest(offers));
         ui.focus(field);
-        let mut desk = Desk { app: Told, ui };
+        let mut desk = Desk { app: Told, ui, root: page.into() };
         desk.turn();
         desk.ui.dispatch_key(&mut desk.app, &KeyEvent::of_char('a'));
         desk.turn();
@@ -220,4 +226,82 @@ fn disabled_bars_and_sparklines_go_dim_and_still_say_how_full() {
         }
         assert_eq!(drawn(2), [dim]);
     }
+}
+
+/// The middle of the texts drawn over `row`, doubled, and what they say.
+fn says(ui: &Ui<Told>, row: Rect) -> Option<(f32, String)> {
+    let screen = ui.screen();
+    let drawn = screen.shapes().iter().filter(|s| s.kind == Kind::Text && !s.text.plain);
+    let texts: Vec<_> = drawn.filter(|s| row.intersect(s.area) == s.area).collect();
+    let from = |s: &Shape| s.area.x as f32 + s.seen.x;
+    let (first, last) = (texts.first()?, texts.last()?);
+    let cells = first.text.cells.x..last.text.cells.right();
+    let read = cells.filter_map(|x| screen.get(x, row.y)).map(|cell| cell.ch()).collect();
+    Some((from(first) + from(last) + last.text.cells.w as f32, read))
+}
+
+fn cells_of(desk: &Desk) -> Vec<(char, Color, Color)> {
+    desk.ui.screen().cells().iter().map(|cell| (cell.ch(), cell.fg, cell.bg)).collect()
+}
+
+#[test]
+fn what_is_dragged_has_its_text_in_its_middle_where_free_texts_are_drawn() {
+    let theme = Theme::very_vague();
+    let mut cells = Vec::new();
+    for texts in [false, true] {
+        let mut desk = Desk::new(theme.clone());
+        desk.ui.shapes.assumed_texts = texts;
+        desk.mouse(MouseKind::Press, 4, 2);
+        desk.mouse(MouseKind::Motion, 4, 4);
+        desk.mouse(MouseKind::Motion, 10, 0);
+        desk.rest();
+        let row = desk.carried().expect("a row off the page");
+        // the tree's own blanks and bullet before the name go with it on the page only
+        let said = says(&desk.ui, row);
+        let middle = (2 * row.x + row.w) as f32;
+        assert_eq!(said.is_some(), texts);
+        let whole = |(at, name): (f32, String)| at == middle && name.ends_with("compost");
+        assert!(said.clone().is_none_or(whole), "{said:?} in {row:?}");
+        cells.push(cells_of(&desk));
+
+        // a label in place of the row
+        let mut desk = Desk::new(theme.clone());
+        desk.ui.shapes.assumed_texts = texts;
+        desk.mouse(MouseKind::Press, 4, 2);
+        let label = DragData { payload: Box::new(()), label: "beds".into(), count: 3, lift: None };
+        assert!(desk.ui.begin_drag(desk.root, label, Point::new(4, 2)));
+        desk.mouse(MouseKind::Motion, 6, 4);
+        desk.rest();
+        let row = desk.carried().expect("a label off the page");
+        let said = says(&desk.ui, row);
+        assert_eq!(said, texts.then(|| ((2 * row.x + row.w) as f32, "⧉ beds".to_owned())));
+        cells.push(cells_of(&desk));
+    }
+    assert!(cells[0] == cells[2] && cells[1] == cells[3], "the cells say the same without them");
+}
+
+#[test]
+fn a_dragged_row_shows_one_line_at_its_left_and_not_its_folders_guide_too() {
+    let mut cells = Vec::new();
+    for texts in [false, true] {
+        let mut desk = Desk::new(Theme::very_vague());
+        desk.ui.shapes.assumed_texts = texts;
+        desk.mouse(MouseKind::Press, 4, 0);
+        desk.mouse(MouseKind::Release, 4, 0);
+        desk.rest();
+        // within one frame, so the row goes as it was before the press chose it
+        desk.hand(MouseKind::Press, 4, 2);
+        desk.mouse(MouseKind::Motion, 4, 4);
+        desk.mouse(MouseKind::Motion, 10, 0);
+        desk.rest();
+        let row = desk.carried().expect("a row off the page");
+        let screen = desk.ui.screen();
+        let guide = screen.get(row.x + 1, row.y).map(|cell| cell.ch());
+        assert_eq!(guide, Some('▏'), "the folder is chosen");
+        assert_ne!(screen.mark(row.x + 1, row.y) & CHARACTER, 0);
+        let said = says(&desk.ui, row);
+        assert_eq!(said, texts.then(|| ((2 * row.x + row.w) as f32, "· compost".to_owned())));
+        cells.push(cells_of(&desk));
+    }
+    assert!(cells[0] == cells[1], "the cells say the same without free texts");
 }

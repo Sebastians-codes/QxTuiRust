@@ -430,7 +430,7 @@ impl<A: App> Ui<A> {
         let item = drag.lifted.as_ref().and_then(|item| item.cells.first());
         let raised = self.store.theme.panel_bg;
         let own = |cell: Cell| if cell.bg.is_default() { raised } else { cell.bg };
-        Carried { item: item.map(|&(cell, _)| own(cell)) }
+        Carried { item: item.map(|&(cell, _)| own(cell)), texts: self.store.texts }
     }
 
     /// What travels with the pointer: the item or its label, how many more come with it,

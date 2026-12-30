@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use crate::core::canvas::{Canvas, Part, PartState};
 use crate::core::theme::ThemeRole;
 use crate::core::{App, Flags, Overlay, Styled, View, Widget};
-use crate::render::frame::BoxStyle;
+use crate::render::frame::{self, BoxStyle};
 use crate::render::text::ellipsized;
 use crate::render::{Cell, TextStyle, width};
 use crate::{Color, Rect};
@@ -149,7 +149,8 @@ impl<A: App> Widget<A> for KeyGuide {
         if !self.title.is_empty() {
             let _ = write!(self.scratch, " {} ", self.title);
         }
-        let framed = (!self.scratch.is_empty()).then_some(self.scratch.as_str());
+        // where it is written: it has blanks of its own
+        let framed = (!self.scratch.is_empty()).then_some((self.scratch.as_str(), frame::TITLE));
         canvas.frame_clipped(area, &BoxStyle::ROUNDED, Some(border), framed, Some(title));
         // nothing past the border and its margin
         let inside = Rect::new(area.x + 2, area.y + 1, area.w - 4, area.h - 2);
@@ -166,6 +167,7 @@ impl<A: App> Widget<A> for KeyGuide {
             let cap = Rect::new(x.saturating_add(at.key - wide - 1), y, wide + 2, 1);
             if wide > 0 && cap.right() <= inside.right() {
                 canvas.part(Part::Cap { ground: panel, on: panel }, cap, PartState::default());
+                canvas.key_signs(cap.x + 1, y, &entry.key, accent, panel);
             }
         }
         let mut canvas = canvas.clipped(inside);

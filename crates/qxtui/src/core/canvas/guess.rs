@@ -14,7 +14,8 @@ use super::{Said, Theme, Under, bare, lit};
 use crate::core::theme::ThemeRole;
 use crate::core::widget::Flags;
 use crate::render::frame::BoxStyle;
-use crate::render::{Cell, CellBuffer, Kind, Shape};
+use crate::render::free_text::{self, FreeTexts};
+use crate::render::{Cell, CellBuffer, Kind, Shape, Style};
 use crate::{Color, Point, Rect, Size};
 
 /// More grounds than this in one row are a picture.
@@ -203,6 +204,7 @@ pub(crate) struct Scratch {
     frames: Vec<Frame>,
     bands: Vec<Band>,
     places: Vec<Place>,
+    line: String,
 }
 
 /// The grounds round the edge of a widget.
@@ -237,7 +239,7 @@ pub(crate) fn rim(cells: &CellBuffer, area: Rect, plain: Color) -> Rim {
 }
 
 /// Appends to `list`, which holds what the widget laid itself, the shapes of what it painted
-/// at `rect`, of which `area` shows.
+/// at `rect`, of which `area` shows. `texts` are those of a terminal that draws free texts.
 pub(crate) fn guess(
     cells: &CellBuffer,
     (rect, area): (Rect, Rect),
@@ -245,7 +247,7 @@ pub(crate) fn guess(
     known: &Known<'_>,
     memory: &mut Option<Box<Memory>>,
     scratch: &mut Scratch,
-    list: &mut Vec<Shape>,
+    (list, texts): (&mut Vec<Shape>, Option<&mut FreeTexts>),
 ) {
     let near = |n: i32| (-FAR..FAR).contains(&n);
     if area.is_empty() || ![rect.x, rect.y, rect.w, rect.h].into_iter().all(near) {
@@ -270,7 +272,8 @@ pub(crate) fn guess(
     }
     let named = list.len();
     let selects = Slot::new(None);
-    let mut guess = Guess { sheet, theme, known, list, named, selects, base: Color::DEFAULT };
+    let base = Color::DEFAULT;
+    let mut guess = Guess { sheet, theme, known, list, texts, named, selects, base };
     let uprights = guess.sheet.scan(scratch);
     guess.base = scratch.blocks.iter().max_by_key(|b| b.area.w * b.area.h).unwrap().ground;
     guess.frames(scratch);
@@ -451,6 +454,7 @@ struct Guess<'a> {
     theme: &'a Theme,
     known: &'a Known<'a>,
     list: &'a mut Vec<Shape>,
+    texts: Option<&'a mut FreeTexts>,
     /// How many of `list` the widget laid itself.
     named: usize,
     /// [`Known::selects`], once it was asked.
@@ -1914,22 +1918,43 @@ impl Guess<'_> {
     // ---- signs
 
     /// Chevrons at either end of a button's text, and before the text of a list's rows.
-    fn signs(&mut self, scratch: &Scratch) {
+    fn signs(&mut self, scratch: &mut Scratch) {
         for place in &scratch.places {
             let Some(label) = self.label(place.area).filter(|_| place.kind == Placed::Control)
             else {
                 continue;
             };
-            let Label { row, first, last, .. } = label;
+            let Label { row, mut first, mut last, .. } = label;
+            let mut signs = [None; 2];
+            if first == last
+                && let Some(sign) = self.sheet.at(first, row).and_then(sign_of)
+            {
+                self.sign((sign, Rect::new(place.area.x, row, place.area.w, 1)));
+                continue;
+            }
             if last - first >= 2 {
-                if let Some(at) = self.sign_at(first, row) {
-                    self.sign(at);
-                }
+                signs[0] = self.sign_at(first, row);
                 if self.sheet.blank(last - 1, row)
                     && let Some(sign) = self.sheet.at(last, row).and_then(sign_of)
                 {
-                    self.sign((sign, Rect::new(last, row, 1, 1)));
+                    signs[1] = Some((sign, Rect::new(last, row, 1, 1)));
                 }
+            }
+            let around = self.capped(place.area);
+            let by = (around.right() - 1 - last) - (first - around.x);
+            if let Some((_, at)) = signs[0] {
+                first = at.right() + 1;
+            }
+            if signs[1].is_some() {
+                last -= 2;
+            }
+            let run = Rect::new(first, row, last + 1 - first, 1);
+            // in the middle of its cells, but for the half column these can't have
+            let by =
+                if by.abs() == 1 && self.label_from(run, by, &mut scratch.line) { by } else { 0 };
+            for (sign, at) in signs.into_iter().flatten() {
+                // in the middle of its own cells and the one it is drawn half into
+                self.sign((sign, Rect::new(at.x + by.min(0), at.y, at.w + by.abs(), 1)));
             }
         }
         let Flags { clickable, captures_mouse, .. } = self.known.flags;
@@ -1937,6 +1962,7 @@ impl Guess<'_> {
             return;
         }
         let (bounds, shown) = (self.sheet.bounds(), self.sheet.shown);
+        use Sign::{ChevronDown, ChevronLeft, ChevronRight, ChevronUp};
         // what is not one thing to click is no tick box, but maybe a field with such a text
         let whole = bounds.h == 1 && !captures_mouse && scratch.places.is_empty();
         for y in shown.y..shown.bottom() {
@@ -1948,10 +1974,11 @@ impl Guess<'_> {
             for _ in 0..2 {
                 let Some((sign, at)) = self.sign_at(x, y) else { break };
                 // before the text of a row these are text, as in a diff
-                if matches!(sign, Sign::Plus | Sign::Close | Sign::Search) {
+                let chevron = [ChevronUp, ChevronDown, ChevronLeft, ChevronRight].contains(&sign);
+                let ticked = matches!(sign, Sign::Check(_) | Sign::Radio(_));
+                if !chevron && !ticked {
                     break;
                 }
-                let ticked = matches!(sign, Sign::Check(_) | Sign::Radio(_));
                 let area = Rect::new(x, y, shown.right() - x, 1);
                 let own = area.w >= 4 && self.is_element(area, bounds) || ticked && whole;
                 if !own || !self.free(area) {
@@ -1964,6 +1991,40 @@ impl Guess<'_> {
                 }
             }
         }
+    }
+
+    /// Draws the text that the cells of `run` have, of one ink and weight, half a column to the
+    /// left or right of them, as `by` says. Answers whether that was done.
+    fn label_from(&mut self, run: Rect, by: i32, line: &mut String) -> bool {
+        if self.texts.is_none() || run.is_empty() {
+            return false;
+        }
+        let Some(own) = self.sheet.at(run.x, run.y).copied() else { return false };
+        line.clear();
+        for x in run.x..run.right() {
+            let Some(cell) = self.sheet.at(x, run.y).filter(|cell| cell.bg == own.bg) else {
+                return false;
+            };
+            if !cell.is_blank() && (cell.fg, cell.style()) != (own.fg, own.style()) {
+                return false;
+            }
+            if !cell.is_pad() {
+                line.push(cell.ch());
+            }
+        }
+        let bold = own.style() == Style::BOLD;
+        if !(bold || own.style() == Style::NONE) || !free_text::is_drawable(line) {
+            return false;
+        }
+        let cells = self.on_screen(run);
+        let shown = self.on_screen(self.sheet.shown);
+        let ground = if own.bg.is_default() { self.known.under.theme } else { own.bg };
+        let Some(texts) = &mut self.texts else { return false };
+        let mut shape = free_text::moved(cells, by as f32 / 2.0);
+        (shape.fill, shape.stands) = (own.fg, Some(ground));
+        (shape.text.id, shape.text.bold) = (texts.keep(line), bold);
+        self.list.extend(shape.clipped(shown));
+        true
     }
 
     /// The sign before a text that begins at `x`, one blank between them.
@@ -1997,7 +2058,8 @@ impl Guess<'_> {
     }
 
     fn sign(&mut self, (sign, area): (Sign, Rect)) {
-        let Some(cell) = self.sheet.at(area.x, area.y).copied() else { return };
+        let mut cells = (area.x..area.right()).filter_map(|x| self.sheet.at(x, area.y));
+        let Some(cell) = cells.find(|cell| !cell.is_blank()).copied() else { return };
         let part = Part::Mark { sign, ink: cell.fg, ground: cell.bg };
         self.lay_as(part, area, cell.bg, PartState::default(), |shape| {
             // a box alone leaves the characters in it

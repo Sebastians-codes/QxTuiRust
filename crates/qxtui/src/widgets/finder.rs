@@ -15,7 +15,7 @@ use std::time::Duration;
 use super::spinner::{FRAMES, ring};
 use super::{card, extent};
 use crate::anim::AnimId;
-use crate::core::canvas::{Canvas, Part, PartState};
+use crate::core::canvas::{Canvas, Part, PartState, TITLE};
 use crate::core::jobs::{self, Cancel};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::core::{App, Cx, Flags, Overlay, OverlayKind, Sender, View, Widget};
@@ -1439,7 +1439,7 @@ where
         if b.h > 2 {
             canvas.part(Part::TitleBar(theme.overlay_ground()), b, PartState::default());
         }
-        card(canvas, b, "", border);
+        card(canvas, b, ("", TITLE), border);
         // the original puts two blanks around this title, one of them its own
         if b.h >= 2 && b.w - 4 > width::of_text(&self.title) + 2 {
             let style = TextStyle { fg: theme.title, bg: Color::DEFAULT, bold: true };

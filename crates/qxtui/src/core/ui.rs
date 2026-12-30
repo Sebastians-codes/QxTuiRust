@@ -1825,7 +1825,16 @@ impl<A: App> Ui<A> {
                     element: &element,
                     selects: &|| guarded::<A, _>(selected).unwrap_or(true),
                 };
-                guess::guess(cells, (rect, area), theme, &known, &mut memory, scratch, new);
+                let texts = ui.store.texts.then_some(&mut named.texts);
+                guess::guess(
+                    cells,
+                    (rect, area),
+                    theme,
+                    &known,
+                    &mut memory,
+                    scratch,
+                    (new, texts),
+                );
             }
             if off {
                 ui.shapes.dim(theme);

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::{CellBuffer, Kind, Shape, Style, width};
+use super::{CellBuffer, Kind, Seen, Shape, Style, width};
 use crate::Rect;
 
 /// Most texts of a screen that are drawn at their places, how long one of them may be, and all
@@ -107,6 +107,22 @@ impl FreeTexts {
         }
         let kept = &self.kept;
         self.places.retain(|_, at| !kept[*at as usize].free);
+    }
+}
+
+/// The shape of a line that `cells`, one row of them, have, drawn `by` columns to the right of
+/// them: with its id, colour and ground still to be given.
+pub(crate) fn moved(cells: Rect, by: f32) -> Shape {
+    let left = cells.x as f32 + by;
+    // its cells are in the area too, or they would show it a second time
+    let first = (left.floor() as i32).min(cells.x);
+    let end = ((left + cells.w as f32).ceil() as i32).max(cells.right());
+    Shape {
+        kind: Kind::Text,
+        area: Rect::new(first, cells.y, end - first, cells.h),
+        seen: Seen { x: left - first as f32, ..Seen::default() },
+        text: FreeText { cells, ..FreeText::default() },
+        ..Shape::default()
     }
 }
 

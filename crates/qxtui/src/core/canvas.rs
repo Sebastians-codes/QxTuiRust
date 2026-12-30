@@ -2,6 +2,7 @@
 
 use crate::core::pictures::{Brush, PictureId};
 use crate::core::theme::{RowColors, Theme, ThemeRole};
+use crate::render::chars::one_line;
 use crate::render::drawing::{BRAILLE_ROW, Camera, Drawings, Marks, Points, Units, draw_braille};
 use crate::render::frame::{self, BoxStyle};
 use crate::render::free_text::{self, Anchor, FreeText, FreeTexts};
@@ -13,6 +14,10 @@ pub(crate) mod guess;
 mod painters;
 pub(crate) mod parts;
 pub use parts::{Part, PartState, Sign};
+
+/// The column of a box in which a title begins where it is drawn at its place: over the text in
+/// the box, a column from its edge.
+pub(crate) const TITLE: i32 = 2;
 
 /// (0, 0) is the widget's top left cell wherever it stands on screen, and nothing drawn here
 /// lands outside the widget. The cell buffer's own clip applies too.
@@ -166,7 +171,7 @@ impl<'a> Canvas<'a> {
         ground: Color,
     ) {
         let visible = self.visible();
-        let at = Rect::new(self.screen_x(area.x), self.screen_y(area.y), area.w, area.h);
+        let at = self.on_screen(area);
         // where the dots are all there is, this also says that the widget is no control
         self.lay_own(ground, at.intersect(visible));
         let Some(Laying { list, under, sharp: Some(sharp), .. }) = &mut self.shapes else {
@@ -232,9 +237,13 @@ impl<'a> Canvas<'a> {
 
     /// `area` on the screen, where shapes are drawn and some of it shows.
     fn placed(&self, area: Rect) -> Option<Rect> {
-        let at = Rect::new(self.screen_x(area.x), self.screen_y(area.y), area.w, area.h);
+        let at = self.on_screen(area);
         let shows = self.shapes.is_some() && !at.intersect(self.visible()).is_empty();
         shows.then_some(at)
+    }
+
+    fn on_screen(&self, area: Rect) -> Rect {
+        Rect::new(self.screen_x(area.x), self.screen_y(area.y), area.w, area.h)
     }
 
     fn push_shape(&mut self, shape: Shape, visible: Rect) {
@@ -251,7 +260,7 @@ impl<'a> Canvas<'a> {
     /// This canvas with text and pictures also kept inside `area`: a widget's inside, when it
     /// has a margin.
     pub fn clipped(&mut self, area: Rect) -> Canvas<'_> {
-        let at = Rect::new(self.screen_x(area.x), self.screen_y(area.y), area.w, area.h);
+        let at = self.on_screen(area);
         let clip = self.clip.intersect(at);
         let (buf, said) = (&mut *self.buf, self.said.as_deref_mut());
         let brush = self.brush.as_mut().map(Brush::again);
@@ -268,7 +277,7 @@ impl<'a> Canvas<'a> {
     /// A widget with several such areas names them in the same order each time.
     pub fn scrolls(&mut self, area: Rect, offset: i32) {
         let visible = self.visible();
-        let area = Rect::new(self.screen_x(area.x), self.screen_y(area.y), area.w, area.h);
+        let area = self.on_screen(area);
         if let Some(said) = &mut self.said {
             said.push(Said { area, visible, offset });
         }
@@ -367,42 +376,63 @@ impl<'a> Canvas<'a> {
         let nearest = |at: f32| (at + 0.5).floor() as i32;
         let cells = Rect::new(nearest(left), nearest(y), columns, 1);
         self.text(cells.x, cells.y, line, style);
-        self.lay_text([x, y], left, line, style, FreeText { anchor, cells, ..Default::default() });
+        let [first, top] = [left, y].map(|at| at.floor() as i32);
+        let [last, end] = [left + columns as f32, y + 1.0].map(|at| at.ceil() as i32);
+        self.lay_text(
+            line,
+            style,
+            Shape {
+                kind: Kind::Text,
+                area: self.on_screen(Rect::new(first, top, last - first, end - top)),
+                seen: Seen { x: x - first as f32, y: y - top as f32, zoom: 0.0 },
+                text: FreeText { anchor, cells: self.on_screen(cells), ..FreeText::default() },
+                ..Shape::default()
+            },
+        );
         cells
+    }
+
+    /// [`Canvas::text`], drawn `by` columns to the right of its cells where the terminal draws
+    /// free texts: for one that begins or has its middle where no cell does.
+    pub(crate) fn text_by(
+        &mut self,
+        (x, by): (i32, f32),
+        y: i32,
+        line: &str,
+        style: TextStyle,
+    ) -> i32 {
+        let columns = self.text(x, y, line, style);
+        self.move_text((x, by), y, line, style);
+        columns
+    }
+
+    /// Draws the line that is written from (x, y) `by` columns to the right of there.
+    fn move_text(&mut self, (x, by): (i32, f32), y: i32, line: &str, style: TextStyle) {
+        if by != 0.0 && self.places_texts() {
+            let cells = self.on_screen(Rect::new(x, y, width::of_text(line), 1));
+            self.lay_text(line, style, free_text::moved(cells, by));
+        }
+    }
+
+    /// Whether free texts are drawn at their places, for what goes along with one.
+    pub(crate) fn places_texts(&self) -> bool {
+        self.shapes.as_ref().is_some_and(|laying| laying.texts.is_some())
     }
 
     /// The shape of the free text just written, and the ground it lies on where it reaches
     /// beyond its cells.
-    fn lay_text(
-        &mut self,
-        [x, y]: [f32; 2],
-        left: f32,
-        line: &str,
-        style: TextStyle,
-        text: FreeText,
-    ) {
-        let (visible, origin) = (self.visible(), [self.rect.x, self.rect.y]);
-        let own = text.cells;
-        let cells = Rect::new(self.screen_x(own.x), self.screen_y(own.y), own.w, own.h);
+    fn lay_text(&mut self, line: &str, style: TextStyle, shape: Shape) {
+        let visible = self.visible();
         let Some(Laying { list, under, texts: Some(texts), .. }) = &mut self.shapes else { return };
         if !free_text::is_drawable(line) {
             return;
         }
-        let [first, top] = [left, y].map(|at| at.floor() as i32);
-        let [last, end] = [left + own.w as f32, y + 1.0].map(|at| at.ceil() as i32);
-        let area = Rect::new(origin[0] + first, origin[1] + top, last - first, end - top);
-        let shape = Shape {
-            kind: Kind::Text,
-            area,
-            seen: Seen { x: x - first as f32, y: y - top as f32, zoom: 0.0 },
-            fill: style.fg,
-            stands: Some(if style.bg.is_default() { under.theme } else { style.bg }),
-            ..Shape::default()
-        };
-        let Some(shape) = shape.clipped(visible) else { return };
+        let Some(mut shape) = shape.clipped(visible) else { return };
+        shape.fill = style.fg;
+        shape.stands = Some(if style.bg.is_default() { under.theme } else { style.bg });
         lay_behind(self.buf, list, &shape, *under);
-        let text = FreeText { id: texts.keep(line), bold: style.bold, cells, ..text };
-        list.push(Shape { text, ..shape });
+        (shape.text.id, shape.text.bold) = (texts.keep(line), style.bold);
+        list.push(shape);
     }
 
     /// [`Canvas::text`] in at most `columns`: longer text ends in "…".
@@ -417,10 +447,40 @@ impl<'a> Canvas<'a> {
         self.text(x, y, line, style)
     }
 
-    /// Writes a line in the middle of its row.
+    /// Writes a line in the middle of its row, as [`Canvas::text_within`].
     pub fn text_centered(&mut self, y: i32, line: &str, style: TextStyle) -> i32 {
-        let x = (self.rect.w.saturating_sub(width::of_text(line)) / 2).max(0);
-        self.text(x, y, line, style)
+        self.text_within(0, y, self.rect.w, line, style)
+    }
+
+    /// Writes a line in the middle of `columns` from (x, y). With an odd number of them left
+    /// over its cells are half a column too far left; on a [`Part`] laid before, a button's, a
+    /// terminal that draws free texts has it in the very middle.
+    pub fn text_within(
+        &mut self,
+        x: i32,
+        y: i32,
+        columns: i32,
+        line: &str,
+        style: TextStyle,
+    ) -> i32 {
+        let spare = columns.saturating_sub(width::of_text(line)).max(0);
+        let at = x.saturating_add(spare / 2);
+        // elsewhere it may be the label of a button the widget only paints, whose box is laid
+        // once all of it is there
+        let odd = spare % 2 != 0 && self.is_on_part(Rect::new(x, y, columns, 1), style.bg);
+        self.text_by((at, if odd { 0.5 } else { 0.0 }), y, line, style)
+    }
+
+    /// Whether what is painted at `area` next, on `ground`, lies on a box of the widget's own,
+    /// with no sign drawn in it that takes the place of its characters.
+    fn is_on_part(&self, area: Rect, ground: Color) -> bool {
+        let Some(Laying { list, under, .. }) = &self.shapes else { return false };
+        let ground = if ground.is_default() { under.theme } else { ground };
+        let at = self.on_screen(area).intersect(self.visible());
+        let mut over = list.iter().rev().filter(|s| s.covers() && !s.area.intersect(at).is_empty());
+        over.next().is_some_and(|s| {
+            s.kind == Kind::Box && s.stands == Some(ground) && s.area.intersect(at) == at
+        })
     }
 
     /// Writes `body` wrapped at words into `columns` from (x, y) down, at most `max_lines`
@@ -456,6 +516,19 @@ impl<'a> Canvas<'a> {
         title: Option<&str>,
         title_fg: Option<Color>,
     ) {
+        self.frame_from(area, style, border, title.map(|title| (title, TITLE)), title_fg);
+    }
+
+    /// [`Canvas::frame`] whose title is drawn from a column of `area`, where the terminal draws
+    /// free texts.
+    pub(crate) fn frame_from(
+        &mut self,
+        area: Rect,
+        style: &BoxStyle,
+        border: Option<Color>,
+        title: Option<(&str, i32)>,
+        title_fg: Option<Color>,
+    ) {
         let Rect { x, y, w, h } = area;
         let inside = x >= 0
             && y >= 0
@@ -477,20 +550,28 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// [`Canvas::frame`] for a popup's box, which a small screen may cut: what shows is drawn.
+    /// [`Canvas::frame_from`] for a popup's box, which a small screen may cut: what shows is
+    /// drawn.
     pub(crate) fn frame_clipped(
         &mut self,
         area: Rect,
         style: &BoxStyle,
         border: Option<Color>,
-        title: Option<&str>,
+        title: Option<(&str, i32)>,
         title_fg: Option<Color>,
     ) {
-        let look =
-            TextStyle { fg: title_fg.unwrap_or(self.theme.title), bg: Color::DEFAULT, bold: true };
-        let at = Rect::new(self.screen_x(area.x), self.screen_y(area.y), area.w, area.h);
         let border = border.unwrap_or(self.theme.border);
-        frame::draw(self.buf, at, style, border, title.map(|t| (t, look)));
+        let fg = title_fg.unwrap_or(self.theme.title);
+        // one without a colour has the edge's
+        let fg = if fg.is_default() { border } else { fg };
+        let look = TextStyle { fg, bg: Color::DEFAULT, bold: true };
+        let at = self.on_screen(area);
+        let written = frame::draw(self.buf, at, style, border, title.map(|(t, _)| (t, look)));
+        if let Some((title, column)) = title.filter(|_| written) {
+            let x = area.x.saturating_add(frame::TITLE);
+            let by = (column - frame::TITLE) as f32;
+            self.move_text((x, by), area.y, &one_line(title), look);
+        }
     }
 
     /// A shortcut, as written or as key caps (see [`Theme::key_hints`]); answers its width.
@@ -500,13 +581,29 @@ impl<'a> Canvas<'a> {
         }
         if self.shapes.is_some() && self.theme.key_hints == KeyHintStyle::Caps {
             let part = Part::Cap { ground: colors.cap_bg, on: colors.bg };
-            key_hints::places(hint, |at, columns| {
-                let area = Rect::new(x.saturating_add(at), y, columns, 1);
+            key_hints::places(hint, |at, cap| {
+                let at = x.saturating_add(at);
+                let area = Rect::new(at, y, width::of_text(cap), 1);
                 self.part(part, area, PartState::default());
+                self.key_signs(at, y, cap, colors.fg, colors.cap_bg);
             });
         }
         let (x, y) = (self.screen_x(x), self.screen_y(y));
         key_hints::draw(self.buf, self.clip, x, y, hint, self.theme.key_hints, colors)
+    }
+
+    /// Draws the arrows and the return sign among the `keys` a cap has from (x, y), each in its
+    /// own cell: fonts have them at heights of their own.
+    pub(crate) fn key_signs(&mut self, x: i32, y: i32, keys: &str, ink: Color, ground: Color) {
+        let mut at = x;
+        for key in keys.chars() {
+            let sign = Sign::of(key.encode_utf8(&mut [0; 4]));
+            if let Some(sign) = sign.filter(|sign| sign.is_key()) {
+                let part = Part::Mark { sign, ink, ground };
+                self.part(part, Rect::new(at, y, 1, 1), PartState::default());
+            }
+            at = at.saturating_add(width::of(key));
+        }
     }
 
     /// A horizontal rule of `glyph`.

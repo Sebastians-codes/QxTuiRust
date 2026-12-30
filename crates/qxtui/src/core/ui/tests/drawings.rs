@@ -314,7 +314,11 @@ fn a_free_text_that_is_disabled_or_below_a_dialog_is_drawn_in_the_ink_of_its_cel
     desk.ui.get_mut(web).unwrap().camera = Camera { x: 20.0, y: -2.0, zoom: 1.0 };
     desk.turn();
     let ink = |desk: &mut Desk| {
-        let [text] = desk.texts()[..] else { panic!("{:?}", desk.texts()) };
+        // the dialog's title is one of its own
+        let texts = desk.texts();
+        let [text] = texts.iter().filter(|s| s.area.y == 0).collect::<Vec<_>>()[..] else {
+            panic!("{texts:?}")
+        };
         assert!(!text.text.plain, "{text:?}");
         let cell = desk.ui.screen().get(text.text.cells.x, text.text.cells.y).unwrap();
         assert_eq!((cell.ch(), cell.fg), ('a', text.fill));

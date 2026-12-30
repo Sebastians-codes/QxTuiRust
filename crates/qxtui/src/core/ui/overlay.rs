@@ -1068,7 +1068,8 @@ impl<A: App> Ui<A> {
                     let area = reveal(rect, ghost.reveal);
                     let (shadow, key) = (ghost.lifted, ghost.key);
                     if let Some(carried) = ghost.carried {
-                        self.shapes.carried(&back, (at, area), carried, theme, key);
+                        let cells = (&back, &ghost.buf);
+                        self.shapes.carried(cells, (at, rect, area), carried, theme, key);
                     } else {
                         let from = None;
                         let surface = Surface { area, shadow, from, part, theme, key };
@@ -1167,7 +1168,8 @@ impl<A: App> Ui<A> {
             let area = reveal(rect, layer.reveal);
             if let Some(gathered) = &mut shapes {
                 let key = layer.serial as u16;
-                gathered.carried(back, (at, area), self.carried(drag), theme, key);
+                let (cells, carried) = ((&*back, &layer.buf), self.carried(drag));
+                gathered.carried(cells, (at, rect, area), carried, theme, key);
             }
             lay(back, &layer.buf, area, band, shade, on, rows);
         }
