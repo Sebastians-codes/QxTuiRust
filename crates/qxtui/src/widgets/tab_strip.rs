@@ -636,13 +636,15 @@ impl<A: App> Widget<A> for TabStrip {
         self.rest_on(cx, tab);
         if let (Some(index), Some((over, _))) = (tab, &self.onto) {
             let effect = over(&*cx.app, drag, index);
-            let lit = (effect != DropEffect::None).then_some(index);
-            if lit != self.drop_on || self.drop_slot.is_some() {
-                (self.drop_on, self.drop_slot) = (lit, None);
-                cx.ui.repaint();
+            if effect != DropEffect::None {
+                if self.drop_on != Some(index) || self.drop_slot.is_some() {
+                    (self.drop_on, self.drop_slot) = (Some(index), None);
+                    cx.ui.repaint();
+                }
+                return effect;
             }
-            return effect;
         }
+        // what no tab takes may still be let go beside them
         if self.drop_on.take().is_some() {
             cx.ui.repaint();
         }
@@ -679,8 +681,9 @@ impl<A: App> Widget<A> for TabStrip {
         self.rest_on(cx, None);
         cx.ui.repaint();
         let own = drag.payload().downcast_ref::<TabDrag>().is_some_and(|t| t.strip == cx.ui.me());
-        if let (Some(index), Some((_, take))) = (self.tab_at(at.x), &self.onto)
+        if let (Some(index), Some((over, take))) = (self.tab_at(at.x), &self.onto)
             && !own
+            && over(&*cx.app, drag, index) != DropEffect::None
         {
             return take(&mut *cx.app, drag, index, effect);
         }

@@ -177,6 +177,8 @@ pub enum Sign {
     Usb,
     /// A machine on the network.
     Server,
+    /// What was used lately.
+    Clock,
 }
 
 impl Sign {
@@ -244,6 +246,7 @@ impl Sign {
                 | Drive
                 | Usb
                 | Server
+                | Clock
         ) || masks.is_some_and(icons::fit)
     }
 
