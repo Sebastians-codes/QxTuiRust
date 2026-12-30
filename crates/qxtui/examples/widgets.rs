@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use qxtui::Color;
 use qxtui::core::canvas::Canvas;
-use qxtui::core::theme::{Theme, ThemeRole};
+use qxtui::core::theme::{ShadowStyle, Theme, ThemeRole};
 use qxtui::core::{
     App, DragData, DropEffect, Id, MenuItem, OverlaySettings, Styled, Toast, ToastKind,
     ToastPlacement, Ui, View, Widget,
@@ -69,7 +69,11 @@ fn paper() -> Theme {
         0xc4c7cc, 0x202124, 0x2b2d31, 0x62666d, 0xd6d8dc, 0x0b63ce, 0x1a7f37, 0x9a6700, 0xc5221f,
         0xfbfbfc,
     ];
-    Theme::new(colors.map(rgb), None)
+    let mut theme = Theme::new(colors.map(rgb), None);
+    // a block of shadow is a grey slab on a light ground, and so is one that darkens to black
+    theme.shadow_style = ShadowStyle::Soft;
+    theme.shadow = Some(Color::rgb(0x9a, 0x9c, 0xa0));
+    theme
 }
 
 fn themes() -> [Theme; 4] {

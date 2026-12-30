@@ -147,7 +147,55 @@ impl Color {
     pub const fn luma(self) -> i32 {
         (299 * self.r() as i32 + 587 * self.g() as i32 + 114 * self.b() as i32) / 1000
     }
+
+    /// The light it gives off, from 0 for black to 1 for white, as xterm draws a palette
+    /// colour. The default has none of its own to tell.
+    fn luminance(self) -> f32 {
+        let rgb = self.to_rgb();
+        let of = |c: u8| LINEAR[usize::from(c)];
+        0.2126 * of(rgb.r()) + 0.7152 * of(rgb.g()) + 0.0722 * of(rgb.b())
+    }
+
+    /// How well text in one of two colours reads on the other, as the web's guidelines
+    /// (WCAG 2) count it: from 1, not at all, to 21, black on white. Neither may be the default.
+    pub(crate) fn contrast(self, other: Color) -> f32 {
+        let (a, b) = (self.luminance() + 0.05, other.luminance() + 0.05);
+        a.max(b) / a.min(b)
+    }
+
+    /// Whether text in `light` has more [`contrast`](Self::contrast) on this ground than text
+    /// in `dark`, which must be the darker of the two.
+    pub(crate) fn reads_better_under(self, light: Color, dark: Color) -> bool {
+        // light / ground > ground / dark, without the divisions
+        let ground = self.luminance() + 0.05;
+        ground * ground < (light.luminance() + 0.05) * (dark.luminance() + 0.05)
+    }
 }
+
+/// The light a channel of an sRGB colour gives off, for each of its values.
+const LINEAR: [f32; 256] = {
+    let mut table = [0.0; 256];
+    let mut at = 0;
+    while at < 256 {
+        let v = at as f64 / 255.0;
+        table[at] = if v <= 0.04045 {
+            (v / 12.92) as f32
+        } else {
+            // to the power of 2.4: the square times the fifth root of the square
+            let v = (v + 0.055) / 1.055;
+            let square = v * v;
+            let (mut root, mut step) = (1.0, 0);
+            while step < 24 {
+                let fourth = root * root * root * root;
+                root -= (fourth * root - square) / (5.0 * fourth);
+                step += 1;
+            }
+            (square * root) as f32
+        };
+        at += 1;
+    }
+    table
+};
 
 impl Default for Color {
     fn default() -> Self {
@@ -194,5 +242,24 @@ mod tests {
             assert_eq!(entry.lifted(20), entry.to_rgb().lifted(20));
             assert_ne!(entry.lifted(20), entry.to_rgb());
         }
+    }
+
+    #[test]
+    fn contrast_is_counted_as_the_webs_guidelines_do() {
+        for (v, light) in LINEAR.iter().enumerate() {
+            let v = v as f32 / 255.0;
+            let exact = if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            assert!((light - exact).abs() < 1e-6, "{v}: {light} {exact}");
+        }
+        let (black, white) = (Color::rgb(0, 0, 0), Color::rgb(255, 255, 255));
+        let near = |a: Color, b: Color, ratio: f32| {
+            assert!((a.contrast(b) - ratio).abs() < 0.01, "{}", a.contrast(b));
+            assert_eq!(a.contrast(b), b.contrast(a));
+        };
+        near(black, white, 21.0);
+        near(white, white, 1.0);
+        near(Color::rgb(0x77, 0x77, 0x77), white, 4.48);
+        near(Color::rgb(255, 0, 0), white, 4.0);
+        near(Color::palette(16), Color::palette(231), 21.0);
     }
 }

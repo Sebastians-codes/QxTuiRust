@@ -25,8 +25,6 @@ use crate::text::{fuzzy, syntax};
 use crate::{Color, Rect};
 
 const SPIN_EVERY: Duration = Duration::from_millis(80);
-/// Dark text on the accent background.
-const HIT_FG: Color = Color::palette(232);
 const PREVIEWS_KEPT: usize = 32;
 
 /// The keys of [`Widget::tick`].
@@ -892,7 +890,8 @@ impl Finder {
         let theme = canvas.theme();
         let (bg, text, accent) = (theme.panel_bg, theme.text, theme.accent);
         let dim = canvas.color(ThemeRole::Dim);
-        let faint = canvas.raised_ink(theme.faint);
+        let faint = if original { theme.faint } else { theme.faint_ink() };
+        let faint = canvas.raised_ink(faint);
         let y0 = list.y + 2;
         let rows = usize::try_from(list.bottom() - y0).unwrap_or(0);
         if rows == 0 {
@@ -1079,7 +1078,7 @@ impl Finder {
             if is_marked && preview.length > 0 && preview.column < line.len() {
                 let from = line.floor_char_boundary(preview.column);
                 let to = line.floor_char_boundary(line.len().min(from + preview.length));
-                let ink = if theme.accent.is_rgb() { bg } else { HIT_FG };
+                let ink = if theme.accent.is_rgb() { bg } else { canvas.ink_on(theme.accent) };
                 let style = TextStyle { fg: ink, bg: theme.accent, bold: true };
                 canvas.text(text_x + width::of_text(&line[..from]), y, &line[from..to], style);
             }

@@ -417,3 +417,55 @@ fn very_vague_written_out_reads_back() {
     assert_eq!(again.overlay_ground(), theme.overlay_ground());
     assert_eq!(again.custom.get("PopupBg"), theme.custom.get("PopupBg"));
 }
+
+#[test]
+fn text_on_a_fill_is_white_only_where_near_black_is_harder_to_read() {
+    let (dark, light) = (Color::palette(232), Color::palette(231));
+    let filled = |accent: Color| {
+        let theme = Theme { accent, current_row: RowMark::Fill, ..Theme::NIGHT };
+        let row = theme.row_colors(true, theme.dim);
+        let pressed = theme.control(WidgetState::PRESSED, ThemeRole::Accent, ThemeRole::Field);
+        assert_eq!((row.bg, pressed.bg, pressed.fg), (accent, accent, row.fg));
+        row.fg
+    };
+    for theme in [Theme::NIGHT, Theme::NIGHT_RGB, Theme::MONO, Theme::very_vague()] {
+        for fill in [theme.accent, theme.title, theme.success, theme.warning, theme.danger] {
+            assert_eq!(filled(fill), dark, "{fill:?}");
+        }
+    }
+    assert_eq!(filled(hex(0x0b63ce)), light);
+    assert_eq!(filled(Color::palette(238)), light);
+    // the two read alike on a grey of 0x76
+    assert_eq!([0x757575, 0x787878].map(|c| filled(hex(c))), [light, dark]);
+    // what these are the terminal says
+    assert_eq!([Color::DEFAULT, Color::palette(0), Color::palette(4)].map(filled), [dark; 3]);
+}
+
+#[test]
+fn faint_words_are_lifted_until_they_can_be_read_and_stay_fainter_than_dim_ones() {
+    let paper = Theme {
+        faint: hex(0xd6d8dc),
+        dim: hex(0x62666d),
+        panel_bg: hex(0xfbfbfc),
+        ..Theme::NIGHT_RGB
+    };
+    let vague = Theme::very_vague();
+    assert!(vague.panel_bg.is_default());
+    for theme in [Theme::NIGHT, Theme::NIGHT_RGB, Theme::MONO, vague, paper] {
+        let ground = match theme.panel_bg {
+            Color::DEFAULT => theme.overlay_ground(),
+            panel => panel,
+        };
+        let ink = theme.faint_ink();
+        let [faint, lifted, dim] = [theme.faint, ink, theme.dim].map(|c| c.contrast(ground));
+        assert!(faint < 1.5 && (2.2..2.6).contains(&lifted) && dim > 3.0, "{faint} {lifted} {dim}");
+        assert_eq!(ink.is_rgb(), theme.faint.is_rgb());
+    }
+    let clear = Theme { faint: Color::palette(245), ..Theme::NIGHT };
+    assert_eq!(clear.faint_ink(), clear.faint);
+    // no further than the dim colour, and not from or toward the terminal's own
+    let dark = Theme { dim: Color::palette(237), ..Theme::NIGHT };
+    assert_eq!(dark.faint_ink(), dark.dim);
+    let unknown = Theme { dim: Color::DEFAULT, ..Theme::NIGHT };
+    assert_eq!(unknown.faint_ink(), unknown.faint);
+}

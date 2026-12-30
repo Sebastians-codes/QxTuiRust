@@ -70,7 +70,7 @@ fn lookup(a: &mut Asked, frame: i32) {
         for state in 0..16u8 {
             let c = t.control(
                 WidgetState::from_bits(state),
-                ROLES[usize::from(state) % 11],
+                ROLES[(usize::from(state) + 1) % 11],
                 ThemeRole::PanelBg,
             );
             for colour in [c.fg, c.bg, c.border] {

@@ -192,14 +192,49 @@ public static class Themes
         for (int state = 0; state < 16; state++)
         {
             var c = t.Control((WidgetState)state, (ThemeRole)(state % 11), (ThemeRole)((state * 7 + 3) % 11));
-            b.Append($" {c.Fg},{c.Bg},{c.Border}");
+            bool filled = (state & (int)(WidgetState.Pressed | WidgetState.Disabled)) == (int)WidgetState.Pressed;
+            b.Append($" {(filled ? InkOn(c.Bg, c.Fg) : c.Fg)},{c.Bg},{c.Border}");
         }
         foreach (bool current in (bool[])[false, true])
         {
             var (fg, bg, bar) = t.RowColors(current, 99);
-            b.Append($" {fg},{bg},{(bar ? 1 : 0)}");
+            bool filled = current && t.CurrentRow == RowMark.Fill;
+            b.Append($" {(filled ? InkOn(bg, fg) : fg)},{bg},{(bar ? 1 : 0)}");
         }
         b.Append(' ').Append(t.Get("git.add", ThemeRole.Title));
         return b.ToString();
+    }
+
+    /// <summary>The ink agreed for a coloured fill: white where the original's near black reads
+    /// worse, else the original's (parity/DIVERGENCES.md, "Theme files").</summary>
+    private static int InkOn(int fill, int ink)
+    {
+        const int white = 231;
+        if (fill < 16) return ink;
+        double on = Light(fill) + 0.05;
+        double dark = Math.Max(on, Light(ink) + 0.05) / Math.Min(on, Light(ink) + 0.05);
+        return (Light(white) + 0.05) / on > dark ? white : ink;
+    }
+
+    private static double Light(int color)
+    {
+        var (r, g, b) = Rgb(color);
+        return 0.2126 * Of(r) + 0.7152 * Of(g) + 0.0722 * Of(b);
+
+        static double Of(int channel)
+        {
+            double v = channel / 255.0;
+            return v <= 0.04045 ? v / 12.92 : Math.Pow((v + 0.055) / 1.055, 2.4);
+        }
+    }
+
+    private static (int R, int G, int B) Rgb(int color)
+    {
+        if (Color.IsRgb(color)) return (Color.R(color), Color.G(color), Color.B(color));
+        if (color >= 232) return (8 + (color - 232) * 10, 8 + (color - 232) * 10, 8 + (color - 232) * 10);
+        int c = color - 16;
+        return (Step(c / 36), Step(c / 6 % 6), Step(c % 6));
+
+        static int Step(int level) => level == 0 ? 0 : 55 + level * 40;
     }
 }
