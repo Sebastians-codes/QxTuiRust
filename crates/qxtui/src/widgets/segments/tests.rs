@@ -46,8 +46,7 @@ fn every_column_of_the_strip_is_an_options_or_none() {
     assert_eq!(Strip::width(&options), 9);
     let at: Vec<_> = (-1..10).map(|x| Strip::at(&options, x)).collect();
     let (first, second) = (Some(0), Some(1));
-    let want =
-        [None, first, first, first, first, first, second, second, second, second, None];
+    let want = [None, first, first, first, first, first, second, second, second, second, None];
     assert_eq!(at, want);
     assert_eq!(Strip::<&str>::at(&[], 0), None);
 }

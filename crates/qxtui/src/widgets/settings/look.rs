@@ -617,8 +617,7 @@ impl<A: App> SettingsView<A> {
                 let chosen = self.shown.get(self.selected).is_some_and(|e| {
                     (e.section, e.item) == (entry.section, entry.item) && self.foot.is_none()
                 });
-                let state =
-                    PartState { hover: over(area), focus: chosen, ..PartState::default() };
+                let state = PartState { hover: over(area), focus: chosen, ..PartState::default() };
                 paint_button(canvas, area, label, state, under);
                 self.presses.push((area, Press::Run(entry)));
                 area.x
