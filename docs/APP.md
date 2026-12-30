@@ -278,6 +278,11 @@ All ported from `App.cs` as it is, rule for rule, since parity is whole screens:
   whatever Shift does must be reachable without it too.
 - **Onto a tab**: `TabStrip::takes_on_tabs` lets a drag be dropped on a tab itself, and a
   drag resting on one shows that tab (`drag_select_delay`).
+- **The mouse pointer's shape** (OSC 22: foot, kitty, ghostty) follows what it is on: a
+  `Split`'s line, links, buttons and text fields say theirs already, and a widget of your own
+  says it in `Widget::pointer_shape`. It is sent only when it changes and reset on every way of
+  leaving. Elsewhere the pointer stays as it is, so it is never the only sign of anything.
+  `Ui::set_pointer_shapes(false)` leaves the pointer alone.
 - **Drops from other programs** reach `drag_over` and `dropped` like the app's own drags, with
   an `Offer` as the payload, once the app says `ui.accept_drops(true)`. While a drag hovers,
   only its kinds and the operations it allows are known; `Offer::paths` and `data` answer in

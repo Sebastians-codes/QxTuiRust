@@ -13,6 +13,7 @@ use crate::core::theme::Theme;
 use crate::core::ui::{App, Id, MenuItem, Overlay, Store, Ui, WidgetId};
 use crate::core::{Drag, DropEffect};
 use crate::layout::Style;
+use crate::terminal::PointerShape;
 use crate::terminal::{KeyEvent, MouseEvent};
 use crate::{Point, Rect, Size};
 
@@ -112,6 +113,13 @@ pub trait Widget<A: App>: Any {
     /// Whether the pointer is on the widget at a cell inside its rect.
     fn hit_test(&self, _cx: &View<'_, A>, _x: i32, _y: i32) -> bool {
         true
+    }
+
+    /// The mouse pointer's shape at a cell of the screen on it; `None` leaves it to what is
+    /// around the widget. Asked again after every turn, and of the widget that holds the
+    /// mouse wherever the pointer is.
+    fn pointer_shape(&self, _cx: &View<'_, A>, _at: Point) -> Option<PointerShape> {
+        None
     }
 
     /// The pointer moved from it onto `to`.
@@ -245,6 +253,12 @@ pub trait Widget<A: App>: Any {
         None
     }
 
+    /// The screen's cells a [`Widget::hover_item`] takes. Its hint then lies below them, or
+    /// above at the bottom edge, and covers none of them; without, it lies by the pointer.
+    fn hover_rect(&self, _cx: &View<'_, A>, _item: u64) -> Option<Rect> {
+        None
+    }
+
     /// The pointer has rested on it, at `at` from its top left; asked for with
     /// [`Flags::rests`].
     fn rested(&mut self, _cx: &mut Cx<'_, A, Self::Event>, _at: Point) {}
@@ -289,6 +303,7 @@ pub(crate) trait Erased<A: App>: Any {
     fn double_click(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, at: Point);
     fn click_element(&self, view: &View<'_, A>, at: Point) -> u64;
     fn hit_test(&self, view: &View<'_, A>, x: i32, y: i32) -> bool;
+    fn pointer_shape(&self, view: &View<'_, A>, at: Point) -> Option<PointerShape>;
     fn pointer_left(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, to: WidgetId);
     fn drag_over(
         &mut self,
@@ -341,6 +356,7 @@ pub(crate) trait Erased<A: App>: Any {
     fn set_box_size(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, size: Size);
     fn hover_item(&self, view: &View<'_, A>, x: i32, y: i32) -> Option<u64>;
     fn tooltip(&self, view: &View<'_, A>, item: u64) -> Option<String>;
+    fn hover_rect(&self, view: &View<'_, A>, item: u64) -> Option<Rect>;
     fn rested(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, at: Point);
     fn unrested(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, next: WidgetId);
     fn menu(&self, view: &View<'_, A>, at: Point) -> Vec<MenuItem<A::Msg>>;
@@ -415,6 +431,10 @@ impl<A: App, W: Widget<A>> Erased<A> for W {
 
     fn hit_test(&self, view: &View<'_, A>, x: i32, y: i32) -> bool {
         Widget::hit_test(self, view, x, y)
+    }
+
+    fn pointer_shape(&self, view: &View<'_, A>, at: Point) -> Option<PointerShape> {
+        Widget::pointer_shape(self, view, at)
     }
 
     fn pointer_left(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, to: WidgetId) {
@@ -536,6 +556,10 @@ impl<A: App, W: Widget<A>> Erased<A> for W {
 
     fn tooltip(&self, view: &View<'_, A>, item: u64) -> Option<String> {
         Widget::tooltip(self, view, item)
+    }
+
+    fn hover_rect(&self, view: &View<'_, A>, item: u64) -> Option<Rect> {
+        Widget::hover_rect(self, view, item)
     }
 
     fn rested(&mut self, app: &mut A, ui: &mut Ui<A>, me: WidgetId, at: Point) {

@@ -19,7 +19,7 @@ fn desk() -> (Ui<Mine>, Mine, Id<Segments>) {
     let root = ui.root(Container::row());
     let segments = ui.add(root, Segments::new(["Names", "Contents"]));
     ui.on(segments, |event| match event {
-        SegmentsEvent::Chosen(option) => Some(option),
+        SegmentsEvent::Chosen { option, .. } => Some(option),
     });
     let mut app = Mine::default();
     ui.frame(&mut app, &mut Vec::new());

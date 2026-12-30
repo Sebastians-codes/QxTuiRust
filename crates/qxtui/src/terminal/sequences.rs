@@ -25,6 +25,21 @@ pub const ENTER: &[u8] = concat!(
 pub(crate) const SHIFT_MOUSE_ON: &[u8] = b"\x1b[>1s";
 pub(crate) const SHIFT_MOUSE_OFF: &[u8] = b"\x1b[>0s";
 
+/// OSC 22 with no name: the pointer is the terminal's own again.
+pub(crate) const POINTER_RESET: &[u8] = b"\x1b]22;\x1b\\";
+/// Both of the above, for leaving in one piece.
+pub(crate) const SHIFT_MOUSE_OFF_POINTER_RESET: &[u8] = b"\x1b[>0s\x1b]22;\x1b\\";
+
+/// What leaving writes ahead of the usual sequences, for what was asked of the terminal.
+pub(crate) const fn owed(shift_mouse: bool, pointer: bool) -> &'static [u8] {
+    match (shift_mouse, pointer) {
+        (true, true) => SHIFT_MOUSE_OFF_POINTER_RESET,
+        (true, false) => SHIFT_MOUSE_OFF,
+        (false, true) => POINTER_RESET,
+        (false, false) => b"",
+    }
+}
+
 /// Ends an escape sequence cut in half, then the synchronized update a frame opened.
 pub(super) const CUT: &[u8] = b"\x18\x1b[?2026l";
 
