@@ -321,6 +321,24 @@ parking.
 
 Pinned by `a_frame_written_in_bands_parks_the_cursor` (render/renderer/tests.rs).
 
+### A scroll begins with the default background
+
+`Render/Renderer.cs:225` sends the scroll (DECSTBM, then SU or SD) with whatever background
+the last frame left in the terminal's pen. Terminals fill the rows that come into view with it,
+while the front buffer has them blank: where the new frame is blank there, too, nothing is sent
+and the colour stays, a band across the screen until the next scroll. The port sets the default
+background (`ESC[49m`) right before a scroll when the pen has another, or when frames were dropped
+and nobody knows what it has. A frame without a scroll, or with the default in the pen, is the
+same bytes.
+
+Parity reads from the port's own bytes what the pen has, and takes the five bytes out of exactly
+those scrolls (`parity::Ground`).
+
+Pinned by `rows_a_scroll_uncovers_are_blank_whatever_the_pen_was`,
+`a_scroll_sets_the_background_only_where_the_pen_has_another` and
+`a_scroll_after_a_frame_in_bands_knows_the_pen` (render/renderer/tests.rs), on a test screen that
+fills those rows as terminals do. Agreed by the overseer.
+
 ### A blank whose text colour shows has its own
 
 `Render/Renderer.cs:691` (frames) and `:824` (plain lines) send a blank in the text colour the

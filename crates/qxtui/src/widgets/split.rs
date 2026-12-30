@@ -319,6 +319,10 @@ impl<A: App> Widget<A> for Split {
         let first = cx.ui.children(me).next();
         if let Some(first) = first {
             self.line = self.sizing().line(rect, cx.ui.rect_of(first));
+            // a first pane folded away leaves nothing for a line to part
+            if cx.ui.style(first).is_some_and(|s| s.collapsed) {
+                (self.line.x, self.line.y) = (rect.right(), rect.bottom());
+            }
         }
     }
 

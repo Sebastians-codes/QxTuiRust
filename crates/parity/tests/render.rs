@@ -1,4 +1,6 @@
-use parity::{Line, Oracle, Reply, Rng, Script};
+use std::ops::Range;
+
+use parity::{Ground, Line, Oracle, Reply, Rng, Script};
 use qxtui::render::{
     Caret, CaretShape, Cell, CellBuffer, Renderer, Style, TextStyle, image, width, write_lines,
 };
@@ -129,6 +131,8 @@ enum Part {
         halves: Vec<(char, char)>,
         may_park: bool,
         block: Option<Block>,
+        /// Where the frame sets the default background for its scroll.
+        ground: Option<Range<usize>>,
     },
     /// The numbers of the frame before them, the first of them its length.
     Numbers,
@@ -214,6 +218,7 @@ fn port(script: &Script, cores: usize) -> Answer {
     let mut reply = Reply::new();
     let mut parts = Vec::new();
     let mut last_caret = None;
+    let mut ground = Ground::default();
     for line in script.lines() {
         let mut l = Line::new(line);
         match l.verb() {
@@ -224,6 +229,7 @@ fn port(script: &Script, cores: usize) -> Answer {
                 r = Renderer::new(w, h);
                 r.synchronized_output = l.bool();
                 r.threads = cores;
+                ground = Ground::default();
             }
             "opts" => {
                 r.use_rep = l.bool();
@@ -289,7 +295,10 @@ fn port(script: &Script, cores: usize) -> Answer {
                 snap = CellBuffer::new(back.width(), back.height());
                 snap.blit_from(&back, Rect::new(0, 0, back.width(), back.height()));
             }
-            "adopt" => r.adopt_prev(&snap),
+            "adopt" => {
+                r.adopt_prev(&snap);
+                ground.unknown();
+            }
             "resync" => r.resync(),
             "request_clear" => r.request_clear(),
             "render" => {
@@ -302,9 +311,10 @@ fn port(script: &Script, cores: usize) -> Answer {
                 let caret = r.caret.filter(|_| !r.relative_rows);
                 let block = caret.and_then(|caret| Block::new(&back, caret, last_caret));
                 last_caret = caret;
-                parts.extend([Part::Frame { halves, may_park, block }, Part::Numbers]);
                 let mut out = Vec::new();
                 let res = r.render(&mut back, &mut out, l.bool());
+                let ground = ground.before_scroll(&out);
+                parts.extend([Part::Frame { halves, may_park, block, ground }, Part::Numbers]);
                 reply.push(out);
                 reply.push(
                     format!(
@@ -630,6 +640,8 @@ struct Taken {
     parkings: usize,
     /// Blanks under a block caret.
     blanks: usize,
+    /// Backgrounds set to the default before a scroll.
+    grounds: usize,
 }
 
 /// Runs `script` on both sides, and counts in `taken` what it takes out of the port's frames.
@@ -641,9 +653,14 @@ fn check(oracle: &mut Oracle, script: &Script, cores: usize, taken: &mut Taken) 
     let mut extra = 0;
     for ((theirs, ours), part) in want.iter().zip(&mut got.reply).zip(&got.parts) {
         match part {
-            Part::Frame { halves, may_park, block } => {
+            Part::Frame { halves, may_park, block, ground } => {
                 extra = block.as_ref().map_or(0, |block| block.take(ours));
                 taken.blanks += usize::from(extra > 0);
+                if let Some(set) = ground {
+                    extra += set.len();
+                    ours.drain(set.clone());
+                    taken.grounds += 1;
+                }
                 extra += allow_halves(theirs, ours, halves);
                 if *may_park && unpark(theirs, ours) {
                     extra += PARK.len();
@@ -679,6 +696,7 @@ fn frames_are_the_same_bytes() {
         check(&mut oracle, &Gen::scenario(seed, None), cores, &mut taken);
     }
     assert!(taken.blanks > 100, "only {} blanks under a block caret", taken.blanks);
+    assert!(taken.grounds > 100, "only {} scrolls with a coloured pen", taken.grounds);
 }
 
 #[test]

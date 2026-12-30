@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use parity::dump;
-use parity::{Line, Oracle, Reply, Rng, Script, assert_replies};
+use parity::{Ground, Line, Oracle, Reply, Rng, Script, assert_replies};
 use qxtui::anim::{AnimId, Easing, Repeat, Transition};
 use qxtui::core::canvas::Canvas;
 use qxtui::core::theme::{ShadowStyle, Theme, ThemeRole};
@@ -1644,6 +1644,7 @@ fn port(script: &Script) -> Reply {
     ui.set_theme(Theme::NIGHT);
     plain(&mut ui);
     let mut terminal: Option<HeadlessHandle> = None;
+    let mut ground = Ground::default();
     let mut reply = Reply::new();
     for line in script.lines() {
         let mut l = Line::new(line);
@@ -1718,7 +1719,9 @@ fn port(script: &Script) -> Reply {
                 app.log.say(format!("next {next} animating {}", u8::from(ui.animating())));
                 reply.push(std::mem::take(&mut *app.log.0.lock().unwrap()).into_bytes());
                 let handle = terminal.as_ref().expect("new comes first");
-                reply.push(unparked(handle.take_output()));
+                let mut frame = unparked(handle.take_output());
+                ground.take(&mut frame);
+                reply.push(frame);
                 reply.push(dump(ui.screen()).into_bytes());
             }
             _ => run(&mut app, &mut ui, &mut l),

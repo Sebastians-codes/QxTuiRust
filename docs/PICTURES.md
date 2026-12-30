@@ -119,6 +119,20 @@ bytes and sends them again when the terminal has forgotten them, so `GraphicsRes
 business any more. A widget still returns `graphics()` from `watch` (docs/APP.md), for the size of a
 cell and for drawing something else where pictures would only be blocks of colour.
 
+**A picture that takes the place of something** (another picture, a sign, a coarser version) comes by
+`picture_then`. Its cells are blank until the terminal has its pixels, so an app that paints it at once
+shows a gap. `then` makes a message of it when painting it shows it, and what was there stays until then:
+
+```rust
+cx.ui.picture_then(still, Msg::Cover);   // update: self.cover = Some(cover), and paint again
+```
+
+A widget's own comes to its `received` the same way (`cx.ui.picture_then(still, |own| Box::new(own))`
+from the widget), or goes with the widget. A terminal that says nothing is given five seconds. There is
+no cancelling: an app that no longer wants the picture drops it when it comes. The image of a picture
+that was dropped stays in the terminal for another 100 ms, since the frame that paints over its cells
+may arrive after the word that deletes it.
+
 `Frames` is `Send`: the decoder's or renderer's thread owns it, and the loop has no part in a frame.
 
 ```rust

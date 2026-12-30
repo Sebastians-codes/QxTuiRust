@@ -1,6 +1,7 @@
 //! The incremental input parser: feed it the bytes from the tty, drain keys, mouse events and
 //! pastes, and read what the terminal answered to probes.
 
+use super::drops::{self, DropEvent};
 use std::collections::VecDeque;
 use std::io::BufRead;
 
@@ -151,6 +152,9 @@ enum State {
     Paste,
     Osc,
     OscEsc,
+    /// An OSC string of the drag protocol, longer than the others.
+    Drag,
+    DragEsc,
 }
 
 /// A fixed buffer that drops what doesn't fit: a reply longer than any the parser reads.
@@ -210,6 +214,9 @@ pub struct KeyParser {
     dcs: Capped<512>,
     apc: bool,
     osc: Capped<128>,
+    drag: Vec<u8>,
+    drag_parts: drops::Assembler,
+    drops: VecDeque<(DropEvent, u64)>,
     paste: Vec<u8>,
     u8_seq: [u8; 4],
     u8_len: usize,
@@ -302,7 +309,7 @@ impl KeyParser {
 
     /// Whether a lone Esc is waiting.
     pub fn has_pending(&self) -> bool {
-        matches!(self.state, State::Esc | State::DcsEsc | State::OscEsc)
+        matches!(self.state, State::Esc | State::DcsEsc | State::OscEsc | State::DragEsc)
     }
 
     pub fn has_keys(&self) -> bool {
@@ -463,6 +470,28 @@ impl KeyParser {
         !self.replies.is_empty()
     }
 
+    /// The next thing said of a drag from another program, once every mouse event that
+    /// arrived before it has been read.
+    pub fn read_drop(&mut self) -> Option<DropEvent> {
+        let &(_, after_mouse) = self.drops.front()?;
+        if after_mouse > self.mouse_out {
+            return None;
+        }
+        self.drops.pop_front().map(|(event, _)| event)
+    }
+
+    fn finish_drag(&mut self) {
+        self.state = State::Ground;
+        let event = if self.drag.len() <= drops::LONGEST {
+            self.drag_parts.read(&self.drag)
+        } else {
+            Some(DropEvent::Lost)
+        };
+        if let Some(event) = event {
+            drops::queue(&mut self.drops, event, self.mouse_in);
+        }
+    }
+
     fn reply(&mut self, reply: Reply) {
         if self.replies.len() < MOST_REPLIES {
             self.replies.push_back(reply);
@@ -539,8 +568,29 @@ impl KeyParser {
                 }
                 0x1b => self.string_esc(State::OscEsc, now),
                 0x18 | 0x1a => self.state = State::Ground,
-                _ => self.osc.push(b),
+                _ => {
+                    self.osc.push(b);
+                    if self.osc.get() == drops::PREFIX {
+                        self.drag.clear();
+                        self.state = State::Drag;
+                    }
+                }
             },
+            State::Drag => match b {
+                0x07 => self.finish_drag(),
+                0x1b => self.string_esc(State::DragEsc, now),
+                0x18 | 0x1a => self.state = State::Ground,
+                // one too long to be of the protocol is read to its end and dropped
+                _ if self.drag.len() <= drops::LONGEST => self.drag.push(b),
+                _ => {}
+            },
+            State::DragEsc => {
+                if b == b'\\' {
+                    self.finish_drag();
+                } else {
+                    self.cut_off(b, now);
+                }
+            }
             State::OscEsc => {
                 if b == b'\\' {
                     self.finish_osc();

@@ -185,6 +185,8 @@ next. Two widgets that ask for each other every time never go idle, as in the C#
 Pictures need no subscriptions (docs/PICTURES.md). `ui.picture` and `ui.video` answer a handle,
 `canvas.picture` paints it, and the library sends the pixels, again when the terminal forgot
 them; a widget that shows a picture is painted anew by itself when that needs other cells.
+One that takes the place of another comes by `ui.picture_then`, as a message once the terminal has
+it, so nothing goes blank in between.
 `View` has `graphics()`: how true pictures look in this terminal (it answers a moment after the
 start) and the cell's size in pixels. A widget that lays itself out by those returns them from
 `watch`. `crates/qxtui/examples/video.rs` is a whole player.
@@ -279,6 +281,12 @@ All ported from `App.cs` as it is, rule for rule, since parity is whole screens:
   says it in `Widget::pointer_shape`. It is sent only when it changes and reset on every way of
   leaving. Elsewhere the pointer stays as it is, so it is never the only sign of anything.
   `Ui::set_pointer_shapes(false)` leaves the pointer alone.
+- **Drops from other programs** reach `drag_over` and `dropped` like the app's own drags, with
+  an `Offer` as the payload, once the app says `ui.accept_drops(true)`. While a drag hovers,
+  only its kinds and the operations it allows are known; `Offer::paths` and `data` answer in
+  `dropped`. Paths are local ones only, and none over SSH. Under a terminal without kitty's drag
+  protocol a paste of nothing but existing paths is offered as a drop, and stays a paste when no
+  widget takes it.
 - **Overlays** are extra roots, each with its own cell buffer: `ui.open(widget) -> Id<W>`, then
   `ui.close(id)` (destroy) or `ui.hide(id)` (keep, `ui.show(id)` opens it again). What it does
   as an overlay (hides the base, closes on a press beside it, shadow, entrance, raising) the

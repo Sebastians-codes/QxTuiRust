@@ -27,6 +27,7 @@ use crate::{Color, Point, Rect, Size};
 mod beat;
 mod clipboard;
 mod drag;
+mod drops;
 mod held;
 mod hosted;
 mod input;
@@ -46,6 +47,7 @@ mod windows;
 mod work;
 
 pub use drag::{Drag, DragData, DropEffect, Lift};
+pub use drops::Offer;
 pub use hosted::{AppHost, Ended, HostSender, TimerId, ViewId};
 pub(crate) use menu::BarAsk;
 pub use menu::{ContextMenu, MenuItem, MenuPicked};
@@ -376,6 +378,7 @@ pub struct Ui<A: App> {
     /// The pointer's shape as the terminal was last told it.
     pointer_shape: Option<PointerShape>,
     pointer_shapes: bool,
+    drops: drops::Drops,
     /// Who gives the keyboard up once what was said has been heard, if it still has it.
     let_go: Option<WidgetId>,
     drag_serial: u32,
@@ -552,6 +555,7 @@ impl<A: App> Ui<A> {
             shift_mouse: false,
             pointer_shape: None,
             pointer_shapes: true,
+            drops: Default::default(),
             let_go: None,
             drag_serial: 0,
             drag_scroll: drag::AutoScroll::default(),
@@ -1454,6 +1458,7 @@ impl<A: App> Ui<A> {
         self.tick_timers(app);
         self.drag_scroll_due(app);
         self.follow_pictures();
+        self.deliver_pictures(app);
         self.follow_shapes();
         self.rest_due(app);
         self.overlays.tick(self.timers.clock.now());

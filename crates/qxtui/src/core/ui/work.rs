@@ -1,12 +1,16 @@
-//! What reaches the frame thread from outside it: messages, and jobs with their answers.
+//! What reaches the frame thread from outside it: messages, jobs with their answers, and pictures
+//! that have got to the terminal.
 
 use std::any::Any;
+use std::time::Duration;
 
 use super::{App, Store, Ui, WidgetId};
 use crate::core::jobs::{Cancel, Jobs};
+use crate::core::pictures::Picture;
 use crate::core::post::{Inbox, Post};
 use crate::core::widget::Tree;
 use crate::terminal::Waker;
+use crate::terminal::pictures::Still;
 
 type Call<A> = Box<dyn FnOnce(&mut Ui<A>, &mut A) + Send>;
 
@@ -17,6 +21,16 @@ pub(super) enum Posted<A: App> {
     Fault(String),
 }
 
+/// How long the terminal has to take a picture somebody waits for.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// A picture on its way to the terminal.
+struct Coming<A: App> {
+    picture: Picture,
+    until: Duration,
+    then: Box<dyn FnOnce(Picture) -> Posted<A>>,
+}
+
 pub(super) struct Work<A: App> {
     inbox: Inbox<Posted<A>>,
     /// What the inbox is swapped with, kept for its room.
@@ -24,6 +38,8 @@ pub(super) struct Work<A: App> {
     /// Made with the first job: an app whose messages cannot cross threads has none.
     jobs: Option<Jobs<Posted<A>>>,
     held: bool,
+    /// The one asked for first is first.
+    coming: Vec<Coming<A>>,
     /// The jobs a widget started, which are given up with it.
     owned: Vec<(WidgetId, Cancel)>,
 }
@@ -35,6 +51,7 @@ impl<A: App> Default for Work<A> {
             arrived: Vec::new(),
             jobs: None,
             held: false,
+            coming: Vec::new(),
             owned: Vec::new(),
         }
     }
@@ -116,25 +133,66 @@ impl<A: App> Ui<A> {
         let mut arrived = std::mem::take(&mut self.work.arrived);
         while self.work.inbox.take(&mut arrived) {
             for posted in arrived.drain(..) {
-                match posted {
-                    Posted::Message(message) => self.update(app, message),
-                    Posted::To(id, what) => {
-                        if self.store.find(id).is_some() {
-                            self.invalidate(id);
-                            self.call(id, |w, ui| w.received(app, ui, id, what));
-                        }
-                    }
-                    Posted::Run(call) => call(self, app),
-                    Posted::Fault(what) => {
-                        self.running += 1;
-                        app.fault(self, what);
-                        self.running -= 1;
-                    }
-                }
-                self.settle(app);
+                self.hand_out(app, posted);
             }
         }
         self.work.arrived = arrived;
+    }
+
+    fn hand_out(&mut self, app: &mut A, posted: Posted<A>) {
+        match posted {
+            Posted::Message(message) => self.update(app, message),
+            Posted::To(id, what) => {
+                if self.store.find(id).is_some() {
+                    self.invalidate(id);
+                    self.call(id, |w, ui| w.received(app, ui, id, what));
+                }
+            }
+            Posted::Run(call) => call(self, app),
+            Posted::Fault(what) => {
+                self.running += 1;
+                app.fault(self, what);
+                self.running -= 1;
+            }
+        }
+        self.settle(app);
+    }
+}
+
+/// Pictures that take the place of something.
+impl<A: App> Ui<A> {
+    /// [`picture`](Self::picture) for one that takes the place of something: `then` makes a
+    /// message of it once painting it shows it, for it takes a moment to get to the terminal.
+    /// What was there can stay until then, and changes in a single frame.
+    ///
+    /// The message comes after five seconds at the latest, also where the terminal says nothing.
+    pub fn picture_then(&mut self, still: Still, then: impl FnOnce(Picture) -> A::Msg + 'static) {
+        self.bring(still, move |picture| Posted::Message(then(picture)));
+    }
+
+    fn bring(&mut self, still: Still, then: impl FnOnce(Picture) -> Posted<A> + 'static) {
+        let picture = self.picture(still);
+        picture.tell_when_there();
+        let until = self.now() + PATIENCE;
+        self.work.coming.push(Coming { picture, until, then: Box::new(then) });
+    }
+
+    /// When the first of them is no longer waited for.
+    pub(super) fn patience_ends(&self) -> Option<Duration> {
+        self.work.coming.first().map(|one| one.until)
+    }
+
+    /// Hands out the pictures the terminal has by now.
+    pub(super) fn deliver_pictures(&mut self, app: &mut A) {
+        if self.work.coming.is_empty() {
+            return;
+        }
+        let (now, there) = (self.now(), self.gallery.take_arrived());
+        let ready = |one: &mut Coming<A>| there.contains(&one.picture.id().0) || one.until <= now;
+        let ready: Vec<_> = self.work.coming.extract_if(.., ready).collect();
+        for Coming { picture, then, .. } in ready {
+            self.hand_out(app, then(picture));
+        }
     }
 }
 
@@ -180,5 +238,18 @@ where
         self.work.owned.push((me, cancel.clone()));
         self.start(cancel.clone(), move |cancel| Posted::To(me, work(cancel)));
         cancel
+    }
+}
+
+impl<A: App, E: 'static> Tree<'_, A, E> {
+    /// [`Ui::picture_then`] for the widget's own: what `then` makes of the picture arrives in its
+    /// [`Widget::received`](crate::core::widget::Widget::received), or goes with the widget.
+    pub fn picture_then(
+        &mut self,
+        still: Still,
+        then: impl FnOnce(Picture) -> Box<dyn Any + Send> + 'static,
+    ) {
+        let me = self.me();
+        self.bring(still, move |picture| Posted::To(me, then(picture)));
     }
 }

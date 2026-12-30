@@ -25,7 +25,7 @@ pub mod memory;
 pub mod message;
 pub mod packets;
 mod pixels;
-mod png;
+pub(crate) mod png;
 mod state;
 mod work;
 
@@ -123,6 +123,20 @@ impl Still {
         let bytes = bytes.into();
         assert_eq!(bytes.len(), size.w.max(0) as usize * size.h.max(0) as usize * 4);
         Self::Pixels { size, format, bytes }
+    }
+
+    /// The picture as [`Still::Pixels`], for a program that works on them: cuts a picture to
+    /// size, say, or takes a colour from it. Pixels come back as they are.
+    ///
+    /// `None` for a PNG file that is too damaged to unpack, interlaced or of more than 67 million
+    /// pixels (8192 x 8192). Checksums are not looked at: a damaged file that still unpacks gives
+    /// wrong pixels. The whole file is unpacked, into four bytes a pixel, and that takes its time:
+    /// not for the thread that draws.
+    pub fn decoded(&self) -> Option<Self> {
+        match self {
+            Self::Png(file) => png::decode(file),
+            Self::Pixels { .. } => Some(self.clone()),
+        }
     }
 }
 
@@ -252,6 +266,8 @@ impl Pictures {
             state.forget_images();
             if !same {
                 state.close_link();
+                // that one never had them
+                state.leaving.clear();
                 state.owed.clear();
                 state.ask_for(what);
             }
@@ -316,9 +332,27 @@ impl Pictures {
         (id, Frames::new(self.0.clone(), id, size, format))
     }
 
-    /// The picture `id` is over.
-    pub fn remove(&self, id: u32) {
-        self.0.with(|state| state.remove(id));
+    /// The picture `id` is over. The terminal keeps it a moment longer, for the frame without
+    /// its cells is yet to come.
+    pub fn let_go(&self, id: u32) {
+        self.0.with(|state| state.let_go(id));
+    }
+
+    /// Before a frame: takes images off the terminal that no cell shows any more. Answers when to
+    /// do so again.
+    pub fn clear_away(&self, now: Duration) -> Option<Duration> {
+        let nothing = self.0.state().leaving.is_empty();
+        if nothing { None } else { self.0.with(|state| state.clear_away(now)) }
+    }
+
+    /// Has the terminal's waker called once painting the picture `id` shows it, which
+    /// [`take_arrived`](Self::take_arrived) then says.
+    pub fn tell_when_there(&self, id: u32) {
+        self.0.with(|state| state.tell_when_there(id));
+    }
+
+    pub fn take_arrived(&self) -> Vec<u32> {
+        std::mem::take(&mut self.0.state().arrived)
     }
 
     pub fn can(&self) -> Can {
