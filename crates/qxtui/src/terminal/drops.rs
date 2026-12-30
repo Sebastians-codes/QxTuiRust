@@ -4,6 +4,8 @@
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 
+use super::pictures::kitty::base64;
+
 /// What opens a sequence of the protocol, behind `ESC ]`.
 pub(super) const PREFIX: &[u8] = b"72;";
 
@@ -30,6 +32,100 @@ pub const REFUSE_ALL: &[u8] = b"\x1b]72;t=A\x1b\\";
 pub const COPY: u8 = 1;
 pub const MOVE: u8 = 2;
 
+/// Says that no drag is started any more.
+pub const OFFER_OFF: &[u8] = b"\x1b]72;t=o:x=2\x1b\\";
+
+/// Calls off the drag that was asked for.
+pub const CANCEL: &[u8] = b"\x1b]72;t=E:y=-1\x1b\\";
+
+/// The most bytes a chunk carries: 4096 of base64.
+const CHUNK: usize = 3072;
+
+/// Says that drags of files can be started. A terminal hands files to other windows only
+/// from a program on its own machine, which `machine` shows: see [`machine_id`].
+pub fn offer_on(machine: Option<&str>) -> Vec<u8> {
+    format!("\x1b]72;t=o:x=1;{}\x1b\\", machine.unwrap_or("")).into_bytes()
+}
+
+/// Starts a drag of the files in `uri_list` from the press that is held, to copy or move.
+pub fn start(uri_list: &[u8]) -> Vec<u8> {
+    let mut out = b"\x1b]72;t=o:o=3;text/uri-list\x1b\\".to_vec();
+    for chunk in uri_list.chunks(CHUNK) {
+        out.extend_from_slice(b"\x1b]72;t=p:x=0:m=1;");
+        base64(chunk, &mut out);
+        out.extend_from_slice(b"\x1b\\");
+    }
+    out.extend_from_slice(b"\x1b]72;t=p:x=0:m=0\x1b\\\x1b]72;t=P:x=-1\x1b\\");
+    out
+}
+
+/// The machine id of the protocol, from what `/etc/machine-id` holds.
+pub fn machine_id(content: &[u8]) -> String {
+    const KEY: &[u8] = b"tty-dnd-protocol-machine-id";
+    let pad = |with: u8| {
+        let mut block = [with; 64];
+        KEY.iter().zip(&mut block).for_each(|(k, b)| *b ^= k);
+        block
+    };
+    let inner = sha256(&[&pad(0x36)[..], content.trim_ascii_end()].concat());
+    let outer = sha256(&[&pad(0x5c)[..], &inner].concat());
+    outer.iter().fold(String::from("1:"), |mut id, byte| {
+        _ = write!(id, "{byte:02x}");
+        id
+    })
+}
+
+#[rustfmt::skip]
+const ROUNDS: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+fn sha256(message: &[u8]) -> [u8; 32] {
+    let mut state: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let mut padded = message.to_vec();
+    padded.push(0x80);
+    padded.resize((padded.len() + 8).next_multiple_of(64) - 8, 0);
+    padded.extend_from_slice(&(message.len() as u64 * 8).to_be_bytes());
+    for block in padded.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for (word, bytes) in w.iter_mut().zip(block.as_chunks::<4>().0) {
+            *word = u32::from_be_bytes(*bytes);
+        }
+        for i in 16..64 {
+            let (a, b) = (w[i - 15], w[i - 2]);
+            let s0 = a.rotate_right(7) ^ a.rotate_right(18) ^ (a >> 3);
+            let s1 = b.rotate_right(17) ^ b.rotate_right(19) ^ (b >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let mut v = state;
+        for (word, round) in w.iter().zip(ROUNDS) {
+            let [a, b, c, d, e, f, g, h] = v;
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let one = h.wrapping_add(s1).wrapping_add((e & f) ^ (!e & g));
+            let one = one.wrapping_add(round).wrapping_add(*word);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let two = s0.wrapping_add((a & b) ^ (a & c) ^ (b & c));
+            v = [one.wrapping_add(two), a, b, c, d.wrapping_add(one), e, f, g];
+        }
+        state.iter_mut().zip(v).for_each(|(s, v)| *s = s.wrapping_add(v));
+    }
+    let mut out = [0; 32];
+    for (bytes, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(state) {
+        *bytes = word.to_be_bytes();
+    }
+    out
+}
+
 /// What the terminal says of a drag from another program. Cells count from 0.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DropEvent {
@@ -50,6 +146,16 @@ pub enum DropEvent {
     Supported,
     /// Something said of a drag could not be kept: what it is about can't be trusted.
     Lost,
+    /// The press on a cell has become the gesture that drags: a drag can be asked for.
+    Gesture,
+    /// The drag asked for is the window system's now.
+    Started,
+    /// There is none: the press was over, or it isn't allowed.
+    Refused,
+    /// What a drop of the dragged files would do where they are now (0: nothing).
+    Action(u8),
+    /// The drag asked for is over.
+    Finished { cancelled: bool },
 }
 
 /// What is answered to a drag over the window: the operation a drop would perform (0: none),
@@ -150,6 +256,11 @@ impl Assembler {
             }
             b'q' => Some(DropEvent::Supported),
             b'R' => Some(DropEvent::Failed { index: index()? }),
+            b'o' => Some(DropEvent::Gesture),
+            b'E' if payload == b"OK" => Some(DropEvent::Started),
+            b'E' => Some(DropEvent::Refused),
+            b'e' if keys.x == 2 => Some(DropEvent::Action(keys.allowed)),
+            b'e' if keys.x == 4 => Some(DropEvent::Finished { cancelled: keys.y != 0 }),
             _ => None,
         }
     }
@@ -282,6 +393,51 @@ mod tests {
         assert_eq!(
             read(&["", "t=r;abc", "t=r:x=0;", "t=m:x=z", "t=q;", "junk;junk"]),
             [DropEvent::Supported, DropEvent::Supported]
+        );
+    }
+
+    #[test]
+    fn what_is_said_of_a_drag_asked_for() {
+        let got = read(&[
+            "t=o:x=3:y=1:X=30:Y=20",
+            "t=E;OK",
+            "t=E;EPERM",
+            "t=e:x=2:o=2",
+            "t=e:x=4:y=0",
+            "t=e:x=4:y=1",
+            "t=e:x=3",
+        ]);
+        let finished = |cancelled| DropEvent::Finished { cancelled };
+        assert_eq!(
+            got,
+            [
+                DropEvent::Gesture,
+                DropEvent::Started,
+                DropEvent::Refused,
+                DropEvent::Action(2),
+                finished(false),
+                finished(true),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_list_is_sent_in_chunks_and_ended() {
+        let sent = String::from_utf8(start(&vec![b'a'; CHUNK + 1])).unwrap();
+        let parts: Vec<&str> = sent.split_terminator("\x1b\\").collect();
+        assert_eq!(parts.len(), 5);
+        assert_eq!(parts[0], "\x1b]72;t=o:o=3;text/uri-list");
+        assert_eq!(parts[1].len(), "\x1b]72;t=p:x=0:m=1;".len() + 4096);
+        assert_eq!(parts[2], "\x1b]72;t=p:x=0:m=1;YQ==");
+        assert_eq!(parts[3..], ["\x1b]72;t=p:x=0:m=0", "\x1b]72;t=P:x=-1"]);
+    }
+
+    #[test]
+    fn the_machine_id_is_the_protocols() {
+        // as `openssl dgst -sha256 -hmac tty-dnd-protocol-machine-id` has it
+        assert_eq!(
+            machine_id(b"0123456789abcdef0123456789abcdef\n"),
+            "1:a81b6c3c9d37b0caa4a9c6b7de41059238bc101829db2975223b93d39d663b08"
         );
     }
 
