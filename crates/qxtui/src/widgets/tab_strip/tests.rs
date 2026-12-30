@@ -301,7 +301,7 @@ fn carried_onto_a_tab() -> Desk {
     );
     desk.frames();
     let data =
-        DragData { payload: Box::new("a file"), label: "a file".to_owned(), count: 1, lift: None };
+        DragData { payload: Box::new("a file"), label: "a file".to_owned(), ..DragData::default() };
     desk.ui.begin_drag(desk.strip, data, Point::new(30, 2));
     desk.mouse(MouseKind::Motion, 0, 7, 0);
     desk
