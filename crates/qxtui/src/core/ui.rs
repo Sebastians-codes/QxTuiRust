@@ -361,6 +361,8 @@ pub struct Ui<A: App> {
     /// An update ran after the watches were asked: they are asked again at once.
     ask_again: bool,
     needs_layout: bool,
+    /// Widgets to size their children anew once layout is done.
+    fitting: Vec<WidgetId>,
 
     size: Size,
     tab_cycles: bool,
@@ -537,6 +539,7 @@ impl<A: App> Ui<A> {
             updates: 0,
             ask_again: false,
             needs_layout: false,
+            fitting: Vec::new(),
             size: Size::new(width, height),
             tab_cycles: true,
             keyboard: held::Protocol::default(),
@@ -1117,6 +1120,9 @@ impl<A: App> Ui<A> {
             && let Some(style) = self.style_mut(id)
         {
             style.collapsed = collapsed;
+            if let Some(parent) = self.parent(id) {
+                self.fit_later(parent);
+            }
         }
     }
 
@@ -1466,20 +1472,8 @@ impl<A: App> Ui<A> {
         self.ask_again = false;
         // after the order, so that a widget new in this frame is asked in it
         self.check_watches(app);
-        self.arrange_overlays(app);
-        let relayout = self.overlays.take_relayout();
-        let laid_out = self.needs_layout || relayout.is_some();
-        if self.needs_layout {
-            self.lay_out(app);
-            // an overlay may stand by a widget of the page, which has only now moved
-            self.arrange_overlays(app);
-            if let Some(first) = self.overlays.take_relayout() {
-                self.take_rects(first);
-            }
-        } else if let Some(first) = relayout {
-            // the base is where it was: a window dragged over it costs it nothing
-            self.take_rects(first);
-        }
+        let laid_out = self.place(app);
+        self.fit(app);
         let painted = self.paint(app);
         self.ask_for_pictures();
         let mut result = RenderResult::default();
@@ -1600,6 +1594,27 @@ impl<A: App> Ui<A> {
         }
     }
 
+    /// Gives the page and the overlays their places, where that is asked for: whether it was.
+    fn place(&mut self, app: &A) -> bool {
+        self.arrange_overlays(app);
+        let relayout = self.overlays.take_relayout();
+        if self.needs_layout {
+            self.lay_out(app);
+            // an overlay may stand by a widget of the page, which has only now moved
+            self.arrange_overlays(app);
+            if let Some(first) = self.overlays.take_relayout() {
+                self.take_rects(first);
+            }
+            true
+        } else if let Some(first) = relayout {
+            // the base is where it was: a window dragged over it costs it nothing
+            self.take_rects(first);
+            true
+        } else {
+            false
+        }
+    }
+
     fn lay_out(&mut self, app: &A) {
         self.needs_layout = false;
         if self.root == NONE {
@@ -1615,6 +1630,28 @@ impl<A: App> Ui<A> {
         }
 
         self.take_rects(0);
+    }
+
+    /// Asks `id` to size its children after the next layout, if they go by its room.
+    fn fit_later(&mut self, id: WidgetId) {
+        let widget = self.store.find(id).and_then(|at| self.store.slots[at].widget.as_ref());
+        if widget.is_some_and(|w| w.flags().fits_children) {
+            self.fitting.push(id);
+        }
+    }
+
+    /// Has children sized by their parents' room, and laid out so.
+    fn fit(&mut self, app: &mut A) {
+        // each pass settles one more level of them; one that never settles goes on next frame
+        for _ in 0..8 {
+            for id in std::mem::take(&mut self.fitting) {
+                self.call(id, |widget, ui| widget.fit(app, ui, id));
+            }
+            if !self.needs_layout {
+                break;
+            }
+            self.place(app);
+        }
     }
 
     /// Takes the last pass's rects to the widgets from `first` in the paint order on, and
@@ -1644,6 +1681,7 @@ impl<A: App> Ui<A> {
             let to = self.store.slots[index as usize].rect;
             self.mark(index as usize);
             if from != to {
+                self.fit_later(self.store.id(index));
                 // it may stand over rows that glide now, or no more
                 self.shapes.changed |= self.shapes.glides;
                 let parent = self.store.slots[index as usize].parent;
