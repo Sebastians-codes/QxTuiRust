@@ -276,6 +276,8 @@ impl<A: App> Ui<A> {
                     self.give_up_drop(app);
                 }
             }
+            // noted above, as any event is
+            DropEvent::Supported => {}
             DropEvent::Lost => {
                 self.drops.awaited = None;
                 if self.outside_drag() {

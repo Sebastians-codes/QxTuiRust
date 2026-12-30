@@ -307,6 +307,16 @@ fn a_mouse_report_ends_a_drag_only_when_it_came_after_it() {
 }
 
 #[test]
+fn a_terminal_with_the_protocol_pastes_nothing_that_was_dropped() {
+    let mut rig = Rig::new();
+    rig.say(&["t=q;"]);
+    rig.terminal.input(b"\x1b[<35;15;2M\x1b[200~/tmp\x1b[201~");
+    rig.turn();
+    assert_eq!(*rig.app.pastes.borrow(), ["/tmp"]);
+    assert!(rig.log.borrow().is_empty());
+}
+
+#[test]
 fn a_uri_names_a_file_of_this_machine_or_none() {
     let path = |uri: &str| file_of(uri.as_bytes());
     assert_eq!(path("file:///a%20b%2F%zz"), Some("/a b/%zz".into()));

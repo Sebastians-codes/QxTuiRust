@@ -19,8 +19,9 @@ pub(crate) const MOST_DATA: usize = 16 << 20;
 /// The most events kept unread.
 const MOST_WAITING: usize = 256;
 
-/// Says that drops are taken.
-pub const ACCEPT: &[u8] = b"\x1b]72;t=a\x1b\\";
+/// Says that drops are taken, and asks whether the terminal has the protocol at all: its
+/// answer is how a paste there is known to be none of a drop.
+pub const ACCEPT: &[u8] = b"\x1b]72;t=q\x1b\\\x1b]72;t=a\x1b\\";
 
 /// Says that they no longer are.
 pub const REFUSE_ALL: &[u8] = b"\x1b]72;t=A\x1b\\";
@@ -45,6 +46,8 @@ pub enum DropEvent {
     Complete { index: u32 },
     /// It can't be had: the drop is over.
     Failed { index: u32 },
+    /// The terminal has the protocol.
+    Supported,
     /// Something said of a drag could not be kept: what it is about can't be trusted.
     Lost,
 }
@@ -145,6 +148,7 @@ impl Assembler {
                 self.base64 = Base64::default();
                 Some(DropEvent::Complete { index: index()? })
             }
+            b'q' => Some(DropEvent::Supported),
             b'R' => Some(DropEvent::Failed { index: index()? }),
             _ => None,
         }
@@ -275,7 +279,10 @@ mod tests {
     #[test]
     fn errors_and_nonsense() {
         assert_eq!(read(&["t=R:x=2;EPERM:no"]), [DropEvent::Failed { index: 2 }]);
-        assert_eq!(read(&["", "t=r;abc", "t=r:x=0;", "t=m:x=z", "t=q;", "junk;junk"]), []);
+        assert_eq!(
+            read(&["", "t=r;abc", "t=r:x=0;", "t=m:x=z", "t=q;", "junk;junk"]),
+            [DropEvent::Supported]
+        );
     }
 
     #[test]
