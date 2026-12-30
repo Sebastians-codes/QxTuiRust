@@ -411,6 +411,46 @@ fn the_first_pane_takes_all_where_the_held_one_is_collapsed_or_has_no_room() {
 }
 
 #[test]
+fn a_held_pane_comes_and_goes_and_its_room_changes_in_one_frame() {
+    let mut desk = held(41);
+    let (first, second) = (desk.first, desk.second);
+    // what is folded away, the width, and the panes' widths in the very next frame
+    for (folded, width, panes) in [
+        ([false, true], 41, [41, 0]),
+        ([false, false], 41, [20, 20]),
+        ([false, false], 101, [70, 30]),
+        ([true, false], 101, [0, 101]),
+        ([false, true], 61, [61, 0]),
+        ([false, false], 81, [50, 30]),
+        ([false, false], 8, [8, 0]),
+    ] {
+        desk.ui.set_collapsed(first, folded[0]);
+        desk.ui.set_collapsed(second, folded[1]);
+        desk.ui.resize(width, 6);
+        desk.ui.frame(&mut Mine, &mut Vec::new());
+        assert_eq!([desk.first().w, desk.second().w], panes, "{folded:?} in {width}");
+        let line = (panes[0] > 0 && panes[1] > 0).then_some(panes[0]);
+        assert_eq!((0..width).find(|&x| desk.ch(x, 3) == '│'), line, "{folded:?} in {width}");
+    }
+}
+
+#[test]
+fn splits_in_one_another_are_sized_in_the_first_frame() {
+    let mut ui: Ui<Mine> = Ui::new(100, 6);
+    let outer = ui.root(Split::new(0.5));
+    let (inner, side) = Split::panes(&mut ui, outer, Split::new(0.5), Label::new("side"));
+    let (left, right) = Split::panes(&mut ui, inner, Label::new("left"), Label::new("right"));
+    Split::hold_second(&mut ui, outer, 19, None);
+    Split::hold_second(&mut ui, inner, 30, None);
+    ui.frame(&mut Mine, &mut Vec::new());
+    let widths = |ui: &Ui<Mine>| [ui.rect(left).w, ui.rect(right).w, ui.rect(side).w];
+    assert_eq!(widths(&ui), [49, 30, 19]);
+    ui.set_collapsed(side, true);
+    ui.frame(&mut Mine, &mut Vec::new());
+    assert_eq!(widths(&ui), [69, 30, 0]);
+}
+
+#[test]
 fn a_split_turns_and_each_way_keeps_what_it_is_told() {
     let mut desk = held(41);
     let split = desk.split;

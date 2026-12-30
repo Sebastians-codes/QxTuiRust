@@ -87,6 +87,7 @@ const GRAB: Flags = Flags {
     rests: false,
     keeps_size: false,
     paints_by_children: false,
+    fits_children: false,
     as_painted: false,
 };
 
