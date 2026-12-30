@@ -1,29 +1,49 @@
 #!/usr/bin/env python3
-"""The whole-package timing: the same program twice (C# and Rust), inside hyq, in a headless KWin of
-its own, timed from the input to what the compositor shows. See PLAN.md beside this file.
+"""The whole-package timing: the same scenes from the C# QxTui and the Rust port, in hyq, ghostty,
+foot and alacritty, each in a headless KWin of its own, timed from the input to what the compositor
+shows. See PLAN.md beside this file.
 
     scripts/whole.sh
     timing.sh scripts/whole/run.py --installed HYQ --main HYQ --out DIR
 
---installed is a copy of the hyq in use, --main a build of hyq's local main. Both run with folders of
-their own under --out and never see the running hyq."""
-import argparse, json, os, random, statistics, subprocess, sys, threading, time
+--installed is a copy of the hyq in use until now, --main a build of hyq's local main. Every
+terminal runs with folders of its own under --out and never sees the user's settings or windows.
+
+Stopped (Ctrl+C, a TERM, or a file `stop` in --out, which lets the run going on finish), it goes
+on where it was when started again with the same --out."""
+import argparse, csv, hashlib, json, os, random, signal, statistics, subprocess, sys, threading, time
 
 here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, here)
 import dbus
-from PIL import Image, ImageChops
+from PIL import Image
 from fake import Fake
-from own import Own, kind, wait_for
+from own import Own, wait_for
 
 root = os.path.dirname(os.path.dirname(here))
 PROGRAMS = {"cs": f"{root}/parity/.out-whole/whole", "rust": f"{root}/target/release/examples/whole"}
-COLUMNS = {"A": ("installed", "cs"), "B": ("main", "rust"), "C": ("installed", "rust")}
+# column: terminal, program, whether the program and the terminal share memory (Zemes)
+COLUMNS = {
+    "old": ("hyq-old", "cs", False),
+    "hc": ("hyq", "cs", False), "hr": ("hyq", "rust", False), "hz": ("hyq", "rust", True),
+    "gc": ("ghostty", "cs", False), "gr": ("ghostty", "rust", False),
+    "fc": ("foot", "cs", False), "fr": ("foot", "rust", False),
+    "ac": ("alacritty", "cs", False), "ar": ("alacritty", "rust", False),
+}
+# the plain program's log goes through no QxTui: once in each terminal
+LOG_COLUMNS = ["old", "hc", "gc", "fc", "ac"]
+TERMINALS = {"hyq-old": "hyq (until now)", "hyq": "hyq", "ghostty": "ghostty", "foot": "foot",
+             "alacritty": "alacritty"}
+NAMES = {"cs": "C#", "rust": "Rust", "plain": "plain"}
+# both libraries send pictures by kitty's protocol only, which these two don't take
+NO_PICTURES = ("foot", "alacritty")
 SCENES = ["keys", "scroll", "burst", "hover", "popup", "picture", "still", "log"]
 KEY = {"esc": 1, "o": 24, "j": 36, "k": 37, "b": 48}
-FONT, FONT_SIZE = "DejaVu Sans Mono", 9
+# pixels, as hyq counts its font-size; the others are told the same size in their own units
+FONT_SIZE = 18
 ENDS = [(40, 120, 230), (40, 200, 80)]
 ECHO = [(230, 230, 230), (230, 120, 40)]
+MAGENTA = (255, 0, 255)
 
 
 class Screen:
@@ -52,23 +72,27 @@ class Screen:
 
 class Run:
     def __init__(self, a, column, card, hz, cols, rows, cell, scene, tag):
-        hyq, program = COLUMNS[column]
-        self.hz, self.cols, self.rows, (self.cw, self.ch) = hz, cols, rows, cell
+        self.terminal, program, self.zemes = COLUMNS[column]
+        self.card, self.hz, self.cols, self.rows = card, hz, cols, rows
+        # the pane's first cell: where it starts, and its size
+        self.x, self.y, self.cw, self.ch = cell or (0, 0, 10, 20)
         self.scene, self.samples = scene, a.samples
-        size = (round(cols * self.cw), round(rows * self.ch)) if cols else (1920, 1080)
+        size = (1920, 1080)
+        if cell:
+            # KWin takes a mode of its own only in widths of eights: the few pixels over are less than a cell
+            size = ((cols * self.cw + 2 * self.x + 7) // 8 * 8, rows * self.ch + 2 * self.y)
         run = f"{a.out}/r/{tag}"
         # the program waits for a line, so that its start is timed from a moment known here
-        # log is a plain program's output through hyq, the same program in every column
-        started = f"python3 {here}/log.py" if scene == "log" else f"{PROGRAMS[program]} {scene} {hz}"
+        if scene == "log":
+            started = f"python3 {here}/log.py"
+        else:
+            started = f"{PROGRAMS[program]} {scene} {hz}"
+            if program == "rust" and self.terminal == "hyq" and not self.zemes:
+                started += " escapes"
         command = f"mkfifo go; read x < go; exec {started} 2> err"
-        self.own = Own(run, {"installed": a.installed, "main": a.main}[hyq], card, {"a": command},
-                       port=7700 + random.randrange(200), size=size,
+        self.own = Own(run, self.terminal, {"hyq-old": a.installed, "hyq": a.main}.get(self.terminal), card,
+                       command, port=7700 + random.randrange(200), size=size, font=FONT_SIZE,
                        env={"KWIN_WAYLAND_NO_PERMISSION_CHECKS": "1"})
-        os.makedirs(f"{run}/config/hyq")
-        open(f"{run}/config/hyq/config", "w").write("\n".join([
-            f"font = {FONT}", f"font-size = {FONT_SIZE}", "gaps = 0", "borders = off", "border-width = 0",
-            "padding = 0", "margin = 0", "column-width = 100%", "bar = off", "session-tabs = off",
-            "opacity = 100%", "blur = off"]) + "\n")
         open(f"{run}/config/kwinrulesrc", "w").write(
             "[General]\ncount=1\nrules=1\n\n[1]\nDescription=all\nfullscreen=true\nfullscreenrule=2\n"
             "noborder=true\nnoborderrule=2\nwmclass=.*\nwmclassmatch=3\n")
@@ -76,39 +100,66 @@ class Run:
 
     def __enter__(self):
         self.own.__enter__()
-        way = f"{self.own.run}/rt/way"
-        if self.hz != 60:
-            w, h = self.size
-            env = {**self.own.env, "WAYLAND_DISPLAY": way}
-            for change in (f"output.1.addCustomMode.{w}.{h}.{self.hz}000.full", f"output.1.mode.{w}x{h}@{self.hz}"):
-                subprocess.run(["timeout", "8", "kscreen-doctor", change], env=env, capture_output=True)
-        self.screen, self.fake = Screen(self.own), Fake(way)
-        go = f"{self.own.run}/panes/a/go"
-        if not wait_for(lambda: os.path.exists(go), 10):
-            raise RuntimeError("the pane never waited")
-        time.sleep(2)
-        self.start = time.monotonic()
-        open(go, "w").write("\n")
+        try:
+            way = f"{self.own.run}/rt/way"
+            # before the window, so that every terminal opens on the output as it stays
+            if self.hz != 60:
+                self.set_rate(way)
+            self.own.window()
+            self.screen, self.fake = Screen(self.own), Fake(way)
+            go = f"{self.own.run}/panes/a/go"
+            if not wait_for(lambda: os.path.exists(go), 60):
+                raise RuntimeError("the pane never waited")
+            time.sleep(2)
+            self.start = time.monotonic()
+            open(go, "w").write("\n")
+        except BaseException:
+            self.own.__exit__()
+            raise
         return self
+
+    def set_rate(self, way):
+        w, h = self.size
+        env = {**self.own.env, "WAYLAND_DISPLAY": way}
+        for change in (f"output.1.addCustomMode.{w}.{h}.{self.hz}000.full", f"output.1.mode.{w}x{h}@{self.hz}", "-j"):
+            said = subprocess.run(["timeout", "8", "kscreen-doctor", change], env=env, capture_output=True, text=True)
+        output = json.loads(said.stdout)["outputs"][0]
+        mode = next(m for m in output["modes"] if m["id"] == output["currentModeId"])
+        if (mode["size"]["width"], mode["size"]["height"]) != (w, h) or abs(mode["refreshRate"] - self.hz) > 1:
+            raise RuntimeError(f"the output is {mode['name']}, not {w}x{h}@{self.hz}")
 
     def __exit__(self, *_):
         self.own.__exit__()
 
+    def pids(self, kind):
+        return [p for p, (who, _) in self.own.who().items() if who == kind]
+
     def shared(self):
         """Whether the program draws into a screen it shares with hyq, as Zemes does."""
-        for p, cmd in self.own.mine().items():
-            if kind(cmd) == "program":
-                return "memfd:hyq" in open(f"/proc/{p}/maps").read()
+        for p in self.pids("program"):
+            return "memfd:hyq" in open(f"/proc/{p}/maps").read()
         raise RuntimeError("the program is gone")
+
+    def drew_on_card(self):
+        """Whether the terminal has used the card the run is for."""
+        pids = self.pids("terminal")
+        if self.card == "nvidia":
+            seen = subprocess.run(["nvidia-smi", "pmon", "-c", "1"], capture_output=True, text=True).stdout
+            used = {line.split()[1] for line in seen.splitlines() if line and not line.startswith("#")}
+            return any(str(p) in used for p in pids)
+        return any(amd_time(p) > 0 for p in pids)
 
     # where things are
 
     def point(self, col, row, w=1, h=1):
         """A few pixels in the middle of a cell, or of the first of several."""
-        return (int((col + 0.5) * self.cw) - 1, int((row + 0.5) * self.ch) - 1, w, h)
+        return (self.x + int((col + 0.5) * self.cw) - 1, self.y + int((row + 0.5) * self.ch) - 1, w, h)
 
     def cells(self, col, row, n):
-        return (int(col * self.cw), int(row * self.ch), int(n * self.cw), int(self.ch))
+        return (self.x + col * self.cw, self.y + row * self.ch, n * self.cw, self.ch)
+
+    def move(self, col, row):
+        self.fake.move(self.x + col * self.cw, self.y + row * self.ch)
 
     def shot(self, name=None):
         image = self.screen.grab(0, 0, *self.size)
@@ -148,6 +199,20 @@ class Run:
                 "missed_pct": 100 * missed / (missed + len(gaps)) if gaps else 100.0}
 
 
+def amd_time(pid):
+    """The nanoseconds the AMD card's drawing engine has worked for the process."""
+    most = 0
+    try:
+        for fd in os.listdir(f"/proc/{pid}/fdinfo"):
+            info = open(f"/proc/{pid}/fdinfo/{fd}").read()
+            if "amdgpu" in info:
+                most = max([most] + [int(line.split()[1]) for line in info.splitlines()
+                                     if line.startswith("drm-engine-gfx:")])
+    except OSError:
+        pass
+    return most
+
+
 def near(a, b, by=6):
     return all(abs(x - y) <= by for x, y in zip(a, b))
 
@@ -171,6 +236,11 @@ def measure(run):
         echoes(run, ms)
         got["mover"] = run.changes(run.cells(30, 0, cols - 31), 2)
     elif run.scene == "picture":
+        # a picture, not cells of two colours each: a few cells of it show many
+        seen = run.screen.grab(*run.cells(40, 11, 4))
+        if len(seen.getcolors(seen.width * seen.height)) <= 8:
+            run.shot("no-picture")
+            raise RuntimeError("the terminal shows no picture")
         echoes(run, ms)
         got["mover"] = run.changes(run.point(40, 6, 2, 2), 2)
     elif run.scene == "scroll":
@@ -193,7 +263,7 @@ def measure(run):
             row = targets[(i * 3) % 8]
             time.sleep(random.uniform(0.05, 0.12))
             at = time.monotonic()
-            run.fake.move((col + 0.5) * run.cw, (row + 0.5) * run.ch)
+            run.move(col + 0.5, row + 0.5)
             ms.append(run.until(run.point(col, row), lambda s: s.tobytes() != base[row], at, 1))
     elif run.scene == "popup":
         corner = run.point(cols // 2 - 30, rows // 2)
@@ -217,10 +287,10 @@ def drag(run):
     run.shot("popup")
     # both libraries centre the same box, of 40 by 12 cells, for these lines
     left, top = (run.cols - 40) // 2, (run.rows - 12) // 2
-    x, y = (left + 20.5) * run.cw, (top + 0.5) * run.ch
+    x, y = left + 20.5, top + 0.5
     probe = run.point(left + 42, run.rows // 2)
     outside = run.screen.grab(*probe).tobytes()
-    run.fake.move(x, y)
+    run.move(x, y)
     time.sleep(0.2)
     run.fake.button(1)
     time.sleep(0.2)
@@ -229,7 +299,7 @@ def drag(run):
         there = i % 2 == 0
         time.sleep(random.uniform(0.05, 0.12))
         at = time.monotonic()
-        run.fake.move(x + (4 * run.cw if there else 0), y)
+        run.move(x + (4 if there else 0), y)
         ms.append(run.until(probe, lambda s: (s.tobytes() != outside) == there, at, 1))
         if i == 0:
             run.shot("dragged")
@@ -239,20 +309,19 @@ def drag(run):
 
 def one(a, column, card, hz, cols, rows, cell, scene, tag):
     with Run(a, column, card, hz, cols, rows, cell, scene, tag) as run:
-        magenta = (255, 0, 255)
-        startup = run.until(run.point(0, 0), colour(magenta), run.start, 15)
-        result = {"column": column, "card": card, "hz": hz, "size": f"{cols}x{rows}", "scene": scene,
-                  "startup_ms": startup}
+        startup = run.until(run.point(0, 0), colour(MAGENTA), run.start, 30)
+        result = {"startup_ms": startup}
         if startup is None:
             run.shot("no-start")
             return result
         time.sleep(1.5)
         result["shared"] = run.shared()
-        if result["shared"] != (column == "B" and scene != "log"):
-            raise RuntimeError(f"column {column} {'shares' if result['shared'] else 'does not share'} a screen with hyq")
+        if result["shared"] != run.zemes:
+            raise RuntimeError(f"Zemes is {'on' if result['shared'] else 'off'} where it shouldn't be")
         result["asked"] = open(f"{run.own.run}/panes/a/size").read()
         run.shot("first")
-        result["first"], result["row"] = f"{run.own.run}/first.png", run.ch
+        if result["asked"] != f"{cols} {rows}":
+            raise RuntimeError(f"the program saw {result['asked']}, not {cols} {rows}")
         before, began = run.own.cpu(), time.monotonic()
         if scene == "still":
             time.sleep(5)
@@ -267,20 +336,55 @@ def one(a, column, card, hz, cols, rows, cell, scene, tag):
         else:
             result["cpu"], result["per"] = {who: ran / lasted for who, ran in cpu.items()}, "ms a second"
         result["pss_mib"] = run.own.memory()
+        result["processes"] = sorted({f"{who}: {cmd.split(' ')[0].rsplit('/', 1)[-1]}"
+                                      for who, cmd in run.own.who().values() if who != "kwin"})
+        # foot draws on the processor
+        if run.terminal != "foot" and not run.drew_on_card():
+            raise RuntimeError(f"the terminal did not draw on the {card} card")
         run.shot("last")
         return result
 
 
-def cell_of(a, card):
-    """The font's cell in pixels, read off the magenta cell the program puts in the corner."""
-    with Run(a, "A", card, 60, 0, 0, (10, 20), "still", f"probe-{card}") as run:
-        time.sleep(4)
+def cell_of(a, column, card, hz):
+    """Where the terminal's first cell lies and its size in pixels, read off the magenta cell the
+    program puts in the corner."""
+    with Run(a, column, card, hz, 0, 0, None, "still", f"probe-{card}-{column}") as run:
+        wait_for(lambda: os.path.exists(f"{run.own.run}/panes/a/size"), 30)
+        time.sleep(3)
         image = run.shot("probe")
         mask = Image.new("L", image.size)
-        mask.putdata([255 if p == (255, 0, 255) else 0 for p in image.get_flattened_data()])
+        mask.putdata([255 if near(p, MAGENTA) else 0 for p in image.get_flattened_data()])
         left, top, right, bottom = mask.getbbox()
-        assert (left, top) == (0, 0), (left, top, right, bottom)
-        return right, bottom
+        width, height = right - left, bottom - top
+        # foot centres what a window has over its grid; the output made for the grid has nothing over
+        if run.terminal == "foot":
+            left = top = 0
+        return left, top, width, height
+
+
+def versions(a):
+    def said(*argv):
+        try:
+            return subprocess.run(argv, capture_output=True, text=True, timeout=30).stdout.strip()
+        except OSError as e:
+            return str(e)
+
+    def file(path):
+        return f"{path}  sha256 {hashlib.sha256(open(path, 'rb').read()).hexdigest()[:16]}"
+
+    return "\n".join([
+        f"when         {time.strftime('%Y-%m-%d %H:%M')}",
+        f"hyq old      {file(a.installed)}",
+        f"hyq          {file(a.main)}  {a.main_commit}",
+        f"ghostty      {said('ghostty', '--version').splitlines()[0]}",
+        f"foot         {said('foot', '--version')}",
+        f"alacritty    {said('alacritty', '--version')}",
+        f"QxTui C#     {open(f'{root}/parity/REFERENCE').read().split()[0]}  {file(PROGRAMS['cs'])}",
+        f"QxTui Rust   {said('git', '-C', root, 'rev-parse', 'HEAD')}  {file(PROGRAMS['rust'])}",
+        f"KWin         {said('kwin_wayland', '--version')}",
+        f"NVIDIA       {said('nvidia-smi', '--query-gpu=name,driver_version', '--format=csv,noheader')}",
+        f"kernel       {os.uname().release}",
+    ]) + "\n"
 
 
 def middle(values, part=0.5):
@@ -288,118 +392,199 @@ def middle(values, part=0.5):
     return values[min(len(values) - 1, int(len(values) * part))] if values else None
 
 
-def unlike(one, other, row):
-    """The pixels of the body, between header and footer, that two first screens differ in, %."""
-    a, b = (Image.open(path) for path in (one, other))
-    body = (0, row, a.width, a.height - row)
-    apart = ImageChops.difference(a.crop(body), b.crop(body)).convert("L").point(lambda d: 255 if d > 16 else 0)
-    return 100 * apart.histogram()[255] / (apart.width * apart.height)
-
-
-def starts(results):
-    """The start is the same work in every scene, so all runs of a setting count as its samples."""
+def rows_of(results):
+    """One row per scene, size, card and column: what the table and the CSV show."""
+    by_tag = {r["tag"]: r for r in results}  # a run done again counts as its last
     groups = {}
-    for r in results:
-        if r["scene"] == "log":
-            continue  # another program's start
-        groups.setdefault((r["card"], r["hz"], r["size"]), {}).setdefault(r["column"], []).append(r["startup_ms"])
-    for (card, hz, size), by in groups.items():
-        print(f"\nstart to KWin  {size}  {hz} Hz  {card}")
-        print(f"  {'':28}" + "".join(f"{c:>12}" for c in by))
-        for name, part in (("ms, middle", 0.5), ("ms, largest", 1.0)):
-            print(f"  {name:28}" + "".join(f"{middle(v, part) or 0:>12.1f}" for v in by.values()))
-        print(f"  {'samples':28}" + "".join(f"{len(v):>12}" for v in by.values()))
+    for r in by_tag.values():
+        if r.get("cant") or r.get("startup_ms") is not None:
+            groups.setdefault((r["card"], r["size"], r["scene"], r["column"]), []).append(r)
+    starts = {}
+    rows = []
+
+    def row(card, size, scene, column, runs, key):
+        terminal, program, zemes = COLUMNS[column]
+        out = {"scene": scene, "size": size, "card": card, "terminal": TERMINALS[terminal],
+               "program": NAMES["plain" if runs[0]["scene"] == "log" else program],
+               "zemes": "yes" if zemes else "no"}
+        if runs[0].get("cant"):
+            return {**out, "middle": "can't"}
+        if key:
+            values = [v for r in runs for v in r.get(key) or []]
+            each = [m for m in (middle(r.get(key) or []) for r in runs) if m is not None]
+            if values:
+                out.update(middle=middle(values), p95=middle(values, 0.95) if len(values) >= 20 else None,
+                           lowest_run_middle=min(each, default=None), highest_run_middle=max(each, default=None),
+                           samples=len(values), never_seen=sum(v is None for v in values))
+        for who, cpu, memory in (("terminal", "cpu", "memory"), ("program", "cpu_program", "memory_program")):
+            out[cpu] = statistics.median(r["cpu"].get(who, 0) for r in runs)
+            out[memory] = statistics.median(r["pss_mib"].get(who, 0) for r in runs)
+        out["cpu_unit"] = runs[0]["per"]
+        movers = [r["mover"] for r in runs if "mover" in r]
+        if movers:
+            out["new_pictures_a_second"] = statistics.median(m["changes_s"] for m in movers)
+            out["periods_without_pct"] = statistics.median(m["missed_pct"] for m in movers)
+        return out
+
+    order = list(COLUMNS)
+    for card, size, scene, column in sorted(groups, key=lambda k: (k[0] != "nvidia", int(k[1].split("x")[0]),
+                                                                   SCENES.index(k[2]), order.index(k[3]))):
+        runs = groups[card, size, scene, column]
+        rows.append(row(card, size, scene, column, runs, "ms"))
+        if scene == "popup":
+            rows.append(row(card, size, "drag", column, runs, "drag"))
+        # the start is the same work in every scene, so all runs of a column count as its samples
+        if scene != "log" and not runs[0].get("cant"):
+            starts.setdefault((card, size, column), []).extend(runs)
+
+    for (card, size, column), runs in sorted(starts.items(), key=lambda k: (k[0][0] != "nvidia",
+                                             int(k[0][1].split("x")[0]), order.index(k[0][2]))):
+        values = [r["startup_ms"] for r in runs]
+        scenes = {}
+        for r in runs:
+            scenes.setdefault(r["round"], []).append(r["startup_ms"])
+        each = [middle(v) for v in scenes.values()]
+        terminal, program, zemes = COLUMNS[column]
+        rows.append({"scene": "start", "size": size, "card": card, "terminal": TERMINALS[terminal],
+                     "program": NAMES[program], "zemes": "yes" if zemes else "no", "middle": middle(values),
+                     "p95": middle(values, 0.95) if len(values) >= 20 else None,
+                     "lowest_run_middle": min(each), "highest_run_middle": max(each), "samples": len(values)})
+    return rows
 
 
-def table(results):
-    """One block per card, rate, size and scene: a line per measure, a column per column."""
-    starts(results)
-    groups = {}
-    for r in results:
-        groups.setdefault((r["card"], r["hz"], r["size"], r["scene"]), {}).setdefault(r["column"], []).append(r)
-    for (card, hz, size, scene), by in groups.items():
-        print(f"\n{scene}  {size}  {hz} Hz  {card}")
-        lines = {}
-        for column, runs in by.items():
-            def put(name, value):
-                lines.setdefault(name, {})[column] = value
-            all_of = lambda key: [v for r in runs for v in r.get(key) or []]
-            for key, name in (("ms", "to KWin"), ("drag", "drag to KWin")):
-                values = all_of(key)
-                if values:
-                    put(f"{name} ms, middle", middle(values))
-                    # of fewer than 20 the 95th is only the largest
-                    put(f"{name} ms, 95 %", middle(values, 0.95) if len(values) >= 20 else None)
-                    put(f"{name} ms, largest", max((v for v in values if v is not None), default=None))
-                    put(f"{name}, samples", len(values))
-                    # a whole run can come out slower than the next, whatever its column
-                    each = [middle(r[key]) for r in runs if r.get(key)]
-                    each = [v for v in each if v is not None]
-                    put(f"{name}, lowest run's middle", min(each, default=None))
-                    put(f"{name}, highest run's middle", max(each, default=None))
-                    put(f"{name}, never seen", sum(v is None for v in values))
-            movers = [r["mover"] for r in runs if "mover" in r]
-            if movers:
-                put("new pictures a second", statistics.median(m["changes_s"] for m in movers))
-                put("periods with none, %", statistics.median(m["missed_pct"] for m in movers))
-            for who in ("program", "hyq"):
-                values = [r["cpu"].get(who, 0) for r in runs if "cpu" in r]
-                if values:
-                    put(f"CPU {who}, {runs[0]['per']}", statistics.median(values))
-                    put(f"memory {who}, MiB", statistics.median(r["pss_mib"].get(who, 0) for r in runs if "pss_mib" in r))
-            if scene != "picture" and "A" in by and column != "A" and runs[0].get("first"):
-                put("pixels unlike A, %", unlike(by["A"][0]["first"], runs[0]["first"], runs[0]["row"]))
-            put("size the program saw", " ".join(sorted({r.get("asked", "-").replace(" ", "x") for r in runs})))
-        print(f"  {'':28}" + "".join(f"{c:>12}" for c in by))
-        for name, values in lines.items():
-            def show(v):
-                return "-" if v is None else v if isinstance(v, str) else f"{v:.1f}" if isinstance(v, float) else str(v)
-            print(f"  {name:28}" + "".join(f"{show(values.get(c)):>12}" for c in by))
+CSV = ["scene", "size", "card", "terminal", "program", "zemes", "middle", "p95", "lowest_run_middle",
+       "highest_run_middle", "cpu", "memory", "cpu_unit", "cpu_program", "memory_program", "samples",
+       "never_seen", "new_pictures_a_second", "periods_without_pct"]
+# the table's columns: the row's key and the heading
+SHOWN = [("middle", "ms"), ("p95", "95 %"), ("lowest_run_middle", "low run"),
+         ("highest_run_middle", "high run"), ("cpu", "CPU term"), ("memory", "MiB term"),
+         ("cpu_program", "CPU prog"), ("memory_program", "MiB prog"), ("new_pictures_a_second", "pict/s"),
+         ("periods_without_pct", "without %")]
+NOTES = """ms: from the input to the compositor's picture that shows it (start: from the program's start to
+its first screen). low and high run: the lowest and highest of the runs' own middles. CPU: processor
+time, ms a second of the scene, in burst and log ms each. term: the whole terminal (hyq: server and
+window); prog: the program inside it. MiB: proportional set size. foot draws on the processor, the
+others on the graphics card. can't: the terminal takes no pictures by the protocol both libraries
+send them with; not counted as slow. A difference counts only where the ranges from low to high run
+lie apart."""
+
+
+def show(value, digits=1):
+    return "-" if value is None else value if isinstance(value, str) else f"{value:.{digits}f}"
+
+
+def table(rows):
+    lines = [NOTES]
+    block = None
+    for r in rows:
+        if block != (r["card"], r["size"], r["scene"]):
+            block = (r["card"], r["size"], r["scene"])
+            lines.append(f"\n{r['scene']}  {r['size']}  {r['card']}")
+            lines.append(f"  {'terminal':16}{'program':8}{'Zemes':6}" + "".join(f"{h:>10}" for _, h in SHOWN))
+        lines.append(f"  {r['terminal']:16}{r['program']:8}{r['zemes']:6}"
+                     + "".join(f"{show(r.get(k)) if k in r else '':>10}" for k, _ in SHOWN))
+    return "\n".join(lines)
+
+
+def report(a):
+    results = [json.loads(line) for line in open(f"{a.out}/results.jsonl")]
+    rows = rows_of(results)
+    with open(f"{a.out}/summary.csv", "w", newline="") as f:
+        out = csv.DictWriter(f, CSV)
+        out.writeheader()
+        for r in rows:
+            out.writerow({k: f"{v:.2f}" if isinstance(v, float) else v for k, v in r.items()})
+    text = table(rows)
+    if os.path.exists(f"{a.out}/versions.txt"):
+        text += "\n\n" + open(f"{a.out}/versions.txt").read()
+    open(f"{a.out}/table.txt", "w").write(text + "\n")
+    print(text)
+
+
+def stop_on(signum, _):
+    raise KeyboardInterrupt
 
 
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--installed")
     p.add_argument("--main")
+    p.add_argument("--main-commit", default="")
     p.add_argument("--out", required=True)
-    p.add_argument("--table", action="store_true", help="only print what results.jsonl holds")
+    p.add_argument("--table", action="store_true", help="only write the table and CSV of what results.jsonl holds")
     p.add_argument("--sizes", default="200x60")
-    p.add_argument("--hz", default="60")
+    p.add_argument("--hz", type=int, default=144)
     p.add_argument("--cards", default="nvidia")
     p.add_argument("--scenes", default=",".join(SCENES))
-    p.add_argument("--columns", default="ABC")
+    p.add_argument("--columns", default=",".join(COLUMNS))
     p.add_argument("--rounds", type=int, default=1)
-    p.add_argument("--samples", type=int, default=20)
+    p.add_argument("--samples", type=int, default=40)
     a = p.parse_args()
     a.out = os.path.abspath(a.out)
+    if a.table:
+        return report(a)
+    signal.signal(signal.SIGTERM, stop_on)
+    os.makedirs(a.out, exist_ok=True)
+    a.installed, a.main = os.path.abspath(a.installed), os.path.abspath(a.main)
+    with open(f"{a.out}/versions.txt", "a") as f:
+        f.write(versions(a) + "\n")
     path = f"{a.out}/results.jsonl"
-    if not a.table:
-        os.makedirs(a.out, exist_ok=True)
-        cells = {card: cell_of(a, card) for card in a.cards.split(",")}
-        print("cells", cells, flush=True)
-        with open(path, "a") as results:
-            for round_ in range(a.rounds):
-                order = a.columns if round_ % 2 == 0 else a.columns[::-1]
-                for card in a.cards.split(","):
-                    for hz in map(int, a.hz.split(",")):
-                        for size in a.sizes.split(","):
-                            cols, rows = map(int, size.split("x"))
-                            for scene in a.scenes.split(","):
-                                for column in order:
-                                    # C runs in the same hyq as A, and this program is no QxTui's
-                                    if scene == "log" and column == "C":
-                                        continue
-                                    tag = f"{card[0]}{hz}-{cols}-{scene}-{column}{round_}"
-                                    try:
-                                        got = one(a, column, card, hz, cols, rows, cells[card], scene, tag)
-                                    except Exception as e:  # one run lost must not lose the rest
-                                        print(f"{tag}: {e!r}", flush=True)
-                                        continue
-                                    results.write(json.dumps(got) + "\n")
-                                    results.flush()
-                                    print(tag, "ok" if got["startup_ms"] else "NO START", flush=True)
-    table([json.loads(line) for line in open(path)])
+    done = set()
+    if os.path.exists(path):
+        done = {r["tag"] for r in map(json.loads, open(path)) if r.get("cant") or r.get("startup_ms") is not None}
+    cells_path = f"{a.out}/cells.json"
+    cells = json.load(open(cells_path)) if os.path.exists(cells_path) else {}
+    columns = a.columns.split(",")
+    failed = 0
+    with open(path, "a") as results:
+        def keep(result):
+            results.write(json.dumps(result) + "\n")
+            results.flush()
+
+        for round_ in range(a.rounds):
+            order = columns if round_ % 2 == 0 else columns[::-1]
+            for card in a.cards.split(","):
+                for size in a.sizes.split(","):
+                    cols, rows = map(int, size.split("x"))
+                    for scene in a.scenes.split(","):
+                        for column in order:
+                            if scene == "log" and column not in LOG_COLUMNS:
+                                continue
+                            tag = f"{card[0]}-{cols}-{scene}-{column}{round_}"
+                            if tag in done:
+                                continue
+                            if os.path.exists(f"{a.out}/stop"):
+                                os.remove(f"{a.out}/stop")
+                                print("stopped; start again with the same --out to go on")
+                                return report(a)
+                            terminal = COLUMNS[column][0]
+                            about = {"tag": tag, "column": column, "card": card, "hz": a.hz, "size": size,
+                                     "scene": scene, "round": round_}
+                            if scene == "picture" and terminal in NO_PICTURES:
+                                keep({**about, "cant": True})
+                                continue
+                            try:
+                                key = f"{card} {terminal}"
+                                if key not in cells:
+                                    cells[key] = cell_of(a, column, card, a.hz)
+                                    json.dump(cells, open(cells_path, "w"))
+                                    print("cell", key, cells[key], flush=True)
+                                began = time.monotonic()
+                                got = one(a, column, card, a.hz, cols, rows, cells[key], scene, tag)
+                            except Exception as e:  # one run lost must not lose the rest
+                                failed += 1
+                                print(f"{tag}: FAILED {e!r}", flush=True)
+                                continue
+                            keep({**about, **got, "cell": cells[key]})
+                            ok = got["startup_ms"] is not None
+                            failed += not ok
+                            print(tag, "ok" if ok else "NO START", f"{time.monotonic() - began:.0f} s", flush=True)
+    report(a)
+    print(f"{failed} runs failed" if failed else "every run went through")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit("stopped; start again with the same --out to go on")
