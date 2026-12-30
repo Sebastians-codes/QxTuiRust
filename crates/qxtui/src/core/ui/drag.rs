@@ -1,6 +1,7 @@
 //! Drag and drop between widgets: one gesture at a time, asked of what lies under the
 //! pointer at every step.
 
+use super::drops::Offer;
 use super::shapes::Carried;
 use super::*;
 use crate::core::canvas::ink_on;
@@ -54,12 +55,12 @@ struct Lifted {
 pub struct Drag {
     source: WidgetId,
     data: DragData,
-    at: Point,
+    pub(super) at: Point,
     shift: bool,
     ctrl: bool,
     alt: bool,
-    target: Option<WidgetId>,
-    effect: DropEffect,
+    pub(super) target: Option<WidgetId>,
+    pub(super) effect: DropEffect,
     lifted: Option<Lifted>,
     /// Which drag of the [`Ui`] this is: one that was cancelled may still be in a handler's
     /// hands while the next runs.
@@ -78,6 +79,23 @@ impl Drag {
 
     pub fn payload(&self) -> &dyn Any {
         &*self.data.payload
+    }
+
+    /// What another program drags, when it is one of those; also [`Drag::payload`].
+    pub fn offer(&self) -> Option<&Offer> {
+        self.data.payload.downcast_ref()
+    }
+
+    pub(super) fn offer_mut(&mut self) -> Option<&mut Offer> {
+        self.data.payload.downcast_mut()
+    }
+
+    /// Has a drop from another program bring `kind`, one of [`Offer::kinds`], in place of
+    /// the one it would. Said in [`Widget::drag_over`].
+    pub fn want(&mut self, kind: &str) {
+        if let Some(offer) = self.offer_mut() {
+            offer.want(kind);
+        }
     }
 
     pub fn label(&self) -> &str {
@@ -165,6 +183,13 @@ impl<A: App> Ui<A> {
         if self.dragging || self.store.find(source).is_none() {
             return false;
         }
+        self.start_drag(source, data, at);
+        self.tasks.push_back(Task::DragStarted);
+        true
+    }
+
+    /// [`Ui::begin_drag`] without its questions: `source` may be nobody.
+    pub(super) fn start_drag(&mut self, source: WidgetId, data: DragData, at: Point) {
         self.cancel_tooltip();
         self.release_pressed();
         self.forget_right_press();
@@ -193,8 +218,6 @@ impl<A: App> Ui<A> {
         self.invalidate(source);
         // the pointer is the drag's now: what it was over is no longer under it
         self.reset_hover();
-        self.tasks.push_back(Task::DragStarted);
-        true
     }
 
     /// The drag in progress. `None` inside the handlers that are handed it.
@@ -251,6 +274,15 @@ impl<A: App> Ui<A> {
             drag.hint = None;
             let local = self.local(id, drag.at);
             let answer = self.call(id, |w, ui| w.drag_over(app, ui, id, &mut drag, local));
+            // another program may not let its drag be moved, only copied
+            let answer = answer.map(|answer| match drag.offer() {
+                Some(offer) if offer.allows(answer) => answer,
+                Some(offer) if answer == DropEffect::Move && offer.allows(DropEffect::Copy) => {
+                    DropEffect::Copy
+                }
+                Some(_) => DropEffect::None,
+                None => answer,
+            });
             if let Some(answer) = answer
                 && answer != DropEffect::None
             {
@@ -450,7 +482,10 @@ impl<A: App> Ui<A> {
         // a space, the plus, the digits and a space
         let badge_w = more.checked_ilog10().map_or(0, |log| log as i32 + 4);
         let at = drag.at;
+        // the program that drags draws what it carries, and the desktop what a drop does
+        let outside = drag.offer().is_some();
         let (body, badge_at) = match &drag.lifted {
+            None if outside => (Rect::new(at.x, at.y, 0, 1), None),
             Some(item) => {
                 let (x, y) = (at.x.saturating_sub(item.grab.x), at.y.saturating_sub(item.grab.y));
                 let body = Rect::new(x, y, item.w, item.h);
@@ -504,6 +539,7 @@ impl<A: App> Ui<A> {
         }
         let hint = drag.hint.as_deref().filter(|h| !h.is_empty());
         let chip = match drag.effect {
+            _ if outside && hint.is_none() => None,
             DropEffect::Copy => Some("+ copy"),
             DropEffect::Move => Some("→ move"),
             DropEffect::Link => Some("↗ link"),
@@ -525,7 +561,7 @@ impl<A: App> Ui<A> {
         }
     }
 
-    fn local(&self, id: WidgetId, at: Point) -> Point {
+    pub(super) fn local(&self, id: WidgetId, at: Point) -> Point {
         let rect = self.rect(id);
         Point::new(at.x.wrapping_sub(rect.x), at.y.wrapping_sub(rect.y))
     }
