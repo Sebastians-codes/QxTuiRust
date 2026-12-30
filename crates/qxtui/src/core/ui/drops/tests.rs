@@ -270,6 +270,43 @@ fn pasted_files_are_offered_as_a_drop() {
 }
 
 #[test]
+fn a_large_drop_read_at_once_stays_whole() {
+    let mut rig = Rig::new();
+    rig.say(&[&format!("t=M:x=15:y=1:o=1;{LIST}")]);
+    // 1.5 MB: far more sequences than are kept one by one
+    let chunk = format!("t=r:x=2:m=1;{}", "QUFB".repeat(1024));
+    let mut bodies = vec![chunk.as_str(); 512];
+    bodies.push("t=r:x=2:m=0");
+    let (said, heard) = rig.say(&bodies);
+    assert_eq!(said.last().unwrap(), "t=r:o=1");
+    assert_eq!(heard.len(), 1);
+    assert_eq!(heard[0].matches('A').count(), 512 * 3072);
+}
+
+#[test]
+fn a_drop_that_lost_something_fails() {
+    let mut rig = Rig::new();
+    rig.say(&[&format!("t=M:x=15:y=1:o=1;{LIST}")]);
+    let long = format!("t=r:x=2:m=1;{}", "QUFB".repeat(2000));
+    let (said, heard) = rig.say(&[&long, "t=r:x=2:m=0"]);
+    assert_eq!(said, ["t=r:o=0"]);
+    assert_eq!(heard, [""; 0]);
+}
+
+#[test]
+fn a_mouse_report_ends_a_drag_only_when_it_came_after_it() {
+    let mut rig = Rig::new();
+    rig.terminal.input(b"\x1b[<35;3;2M");
+    let (said, _) = rig.say(&[&format!("t=m:x=14:y=1:o=3;{LIST}")]);
+    assert_eq!(said, ["t=m:o=2;text/uri-list"]);
+    assert_eq!(rig.say(&["t=m:x=15:y=1:o=3"]).1, ["over b 5,1"]);
+
+    rig.terminal.input(b"\x1b]72;t=m:x=16:y=1:o=3\x1b\\\x1b[<35;3;2M");
+    rig.turn();
+    assert_eq!(rig.log.borrow().last().unwrap(), "leave b");
+}
+
+#[test]
 fn a_uri_names_a_file_of_this_machine_or_none() {
     let path = |uri: &str| file_of(uri.as_bytes());
     assert_eq!(path("file:///a%20b%2F%zz"), Some("/a b/%zz".into()));

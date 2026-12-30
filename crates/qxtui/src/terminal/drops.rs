@@ -1,6 +1,7 @@
 //! Drops from other programs, by kitty's drag protocol (OSC 72): what the terminal says of one,
 //! and what is said back.
 
+use std::collections::VecDeque;
 use std::fmt::Write as _;
 
 /// What opens a sequence of the protocol, behind `ESC ]`.
@@ -11,6 +12,12 @@ pub(super) const LONGEST: usize = 4096 + 256;
 
 /// The longest list of kinds kept, however many chunks say it.
 const LONGEST_LIST: usize = 64 * 1024;
+
+/// The most data taken from one drop.
+pub(crate) const MOST_DATA: usize = 16 << 20;
+
+/// The most events kept unread.
+const MOST_WAITING: usize = 256;
 
 /// Says that drops are taken.
 pub const ACCEPT: &[u8] = b"\x1b]72;t=a\x1b\\";
@@ -38,6 +45,8 @@ pub enum DropEvent {
     Complete { index: u32 },
     /// It can't be had: the drop is over.
     Failed { index: u32 },
+    /// Something said of a drag could not be kept: what it is about can't be trusted.
+    Lost,
 }
 
 /// What is answered to a drag over the window: the operation a drop would perform (0: none),
@@ -139,6 +148,40 @@ impl Assembler {
             b'R' => Some(DropEvent::Failed { index: index()? }),
             _ => None,
         }
+    }
+}
+
+/// Adds `event` to what waits to be read, `after` so many mouse events. Data and moves are
+/// joined to what they follow on, so a large drop read at once stays whole.
+pub(super) fn queue(waiting: &mut VecDeque<(DropEvent, u64)>, event: DropEvent, after: u64) {
+    use DropEvent::{Data, Over};
+    let event = match (waiting.back_mut(), event) {
+        (Some((Data { index, bytes }, at)), Data { index: next, bytes: more })
+            if *index == next && *at == after =>
+        {
+            // past the most that is taken it is refused anyway
+            if bytes.len() <= MOST_DATA {
+                bytes.extend_from_slice(&more);
+            }
+            return;
+        }
+        (
+            Some((Over { x, y, allowed, kinds }, at)),
+            Over { x: nx, y: ny, allowed: na, kinds: nk },
+        ) if *at == after => {
+            (*x, *y, *allowed) = (nx, ny, na);
+            if nk.is_some() {
+                *kinds = nk;
+            }
+            return;
+        }
+        (_, event) => event,
+    };
+    if waiting.len() < MOST_WAITING {
+        waiting.push_back((event, after));
+    } else {
+        waiting.clear();
+        waiting.push_back((DropEvent::Lost, after));
     }
 }
 

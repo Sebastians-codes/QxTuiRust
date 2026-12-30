@@ -387,13 +387,7 @@ impl<A: App> Ui<A> {
     fn hand_out_input(&mut self, app: &mut A, now: u64) {
         let Some(host) = &mut self.host else { return };
         host.parser.flush(now);
-        while !self.quitting {
-            let Some(event) = self.host.as_mut().and_then(|host| host.parser.read_drop()) else {
-                break;
-            };
-            self.dispatch_drop(app, event);
-        }
-        self.hand_out_pastes(app);
+        self.hand_out_between(app);
         self.begin_keys(app);
         while !self.quitting {
             self.hear_focus_loss(app);
@@ -406,12 +400,23 @@ impl<A: App> Ui<A> {
             }
         }
         while !self.quitting {
-            self.hand_out_pastes(app);
+            self.hand_out_between(app);
             let Some(event) = self.host.as_mut().and_then(|host| host.parser.read_mouse()) else {
                 break;
             };
             self.dispatch_mouse(app, &event);
         }
+    }
+
+    /// What was said of drags, and pasted, since the last mouse event handed out.
+    fn hand_out_between(&mut self, app: &mut A) {
+        while !self.quitting {
+            let Some(event) = self.host.as_mut().and_then(|host| host.parser.read_drop()) else {
+                break;
+            };
+            self.dispatch_drop(app, event);
+        }
+        self.hand_out_pastes(app);
     }
 
     /// Pastes nobody takes are typed as keys.

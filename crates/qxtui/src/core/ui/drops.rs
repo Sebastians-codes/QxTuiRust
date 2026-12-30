@@ -11,12 +11,9 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::Point;
-use crate::terminal::drops::{self, COPY, DropEvent, MOVE};
+use crate::terminal::drops::{self, COPY, DropEvent, MOST_DATA, MOVE};
 
 const URI_LIST: &str = "text/uri-list";
-
-/// The most data taken from one drop.
-const MOST_DATA: usize = 16 << 20;
 
 /// The most a paste can be and still be read as paths.
 const MOST_PASTED: usize = 64 << 10;
@@ -278,6 +275,15 @@ impl<A: App> Ui<A> {
                 if self.awaited(index).is_some() {
                     self.give_up_drop(app);
                 }
+            }
+            DropEvent::Lost => {
+                self.drops.awaited = None;
+                if self.outside_drag() {
+                    self.end_cancelled(app);
+                }
+                self.drops.said = None;
+                // the source may be waiting to hear
+                self.send_drop(&drops::finish(0));
             }
         }
         self.settle(app);

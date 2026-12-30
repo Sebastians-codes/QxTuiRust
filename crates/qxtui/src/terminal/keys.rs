@@ -216,7 +216,7 @@ pub struct KeyParser {
     osc: Capped<128>,
     drag: Vec<u8>,
     drag_parts: drops::Assembler,
-    drops: VecDeque<DropEvent>,
+    drops: VecDeque<(DropEvent, u64)>,
     paste: Vec<u8>,
     u8_seq: [u8; 4],
     u8_len: usize,
@@ -470,18 +470,25 @@ impl KeyParser {
         !self.replies.is_empty()
     }
 
-    /// The next thing said of a drag from another program.
+    /// The next thing said of a drag from another program, once every mouse event that
+    /// arrived before it has been read.
     pub fn read_drop(&mut self) -> Option<DropEvent> {
-        self.drops.pop_front()
+        let &(_, after_mouse) = self.drops.front()?;
+        if after_mouse > self.mouse_out {
+            return None;
+        }
+        self.drops.pop_front().map(|(event, _)| event)
     }
 
     fn finish_drag(&mut self) {
         self.state = State::Ground;
-        if self.drag.len() <= drops::LONGEST
-            && let Some(event) = self.drag_parts.read(&self.drag)
-            && self.drops.len() < MOST_REPLIES
-        {
-            self.drops.push_back(event);
+        let event = if self.drag.len() <= drops::LONGEST {
+            self.drag_parts.read(&self.drag)
+        } else {
+            Some(DropEvent::Lost)
+        };
+        if let Some(event) = event {
+            drops::queue(&mut self.drops, event, self.mouse_in);
         }
     }
 
