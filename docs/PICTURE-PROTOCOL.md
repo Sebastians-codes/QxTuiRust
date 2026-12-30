@@ -794,7 +794,7 @@ glides (below).
 
 A gradient runs over the box the record says, less its insets. A program that cuts such a box at
 the top or bottom gives the two colours the whole box has at the cuts, so what is left looks as
-it did.
+it did. The colours are mixed in sRGB values, evenly from top to bottom.
 
 A record with a fade says where to go from what is shown, in that time, if the list before had a
 record of the same key, kind, place and size; any other is there at once. A terminal may leave out
