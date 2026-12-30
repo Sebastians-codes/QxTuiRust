@@ -124,10 +124,12 @@ cell and for drawing something else where pictures would only be blocks of colou
 shows a gap. `then` makes a message of it when painting it shows it, and what was there stays until then:
 
 ```rust
-cx.ui.picture_then(still, Msg::Cover);   // update: self.cover = Some(cover), and paint again
+cx.ui.picture_then(still, cells, Msg::Cover);   // update: self.cover = Some(cover), and paint again
 ```
 
-A widget's own comes to its `received` the same way (`cx.ui.picture_then(still, |own| Box::new(own))`
+`cells` is how many it is going to cover: the terminal has to know that too before it can show it.
+
+A widget's own comes to its `received` the same way (`cx.ui.picture_then(still, cells, |own| Box::new(own))`
 from the widget), or goes with the widget. A terminal that says nothing is given five seconds. There is
 no cancelling: an app that no longer wants the picture drops it when it comes. The image of a picture
 that was dropped stays in the terminal for another 100 ms, since the frame that paints over its cells
@@ -353,7 +355,7 @@ What else could come in from outside, and what stops it:
 | hyq's server ends | The pane ends with it, as now. |
 | Several windows on one session | hyq attaches one at a time today. With more, the server would send the program to one of them, which shares with the others: the protocol sees one terminal. |
 | tmux inside hyq | tmux doesn't pass the question on (**guess**; the library never wraps it, P2), so another way is used. |
-| The size changes | The old ring stays and the terminal scales its last frame until the first frame of the new one (T15), so nothing flickers. The library asks for a new ring once the size has rested for 100 ms; the window makes it on the picture thread: on NVIDIA, making and freeing buffers holds up other threads' submits for some milliseconds (known from an earlier project). |
+| The size changes | The old ring stays and the terminal scales its last frame until the first frame of the new one (T15), so nothing flickers. The library asks for a new ring at once; a size that comes within 100 ms of another first has to rest as long, so a window dragged by its edge costs a ring at the first step and one at the last. The window makes it on the picture thread: on NVIDIA, making and freeing buffers holds up other threads' submits for some milliseconds (known from an earlier project). A frame `put` meanwhile is kept, and shown when the ring is there: what stands still need not be put again. |
 
 ### 4.5 What is taken from Wayland and PipeWire
 

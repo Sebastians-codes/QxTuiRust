@@ -1453,6 +1453,7 @@ impl<A: App> Ui<A> {
         self.follow_shapes();
         self.rest_due(app);
         self.overlays.tick(self.timers.clock.now());
+        self.gallery.tidy(now);
         if held {
             self.settle(app);
             // whatever this turn did may show in a watch

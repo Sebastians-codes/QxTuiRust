@@ -26,9 +26,9 @@ impl Picture {
         self.id
     }
 
-    /// Has it be among [`Gallery::take_arrived`] once painting it shows it.
-    pub(super) fn tell_when_there(&self) {
-        self.pictures.tell_when_there(self.id.0);
+    /// Has it be among [`Gallery::take_arrived`] once painting it into `cells` shows it.
+    pub(super) fn tell_when_there(&self, cells: Size) {
+        self.pictures.tell_when_there(self.id.0, cells);
     }
 }
 
@@ -169,9 +169,16 @@ impl Gallery {
         self.until.into_iter().chain(self.clearing).min()
     }
 
+    /// Takes images off the terminal that no cell shows any more, and sees when to do so again.
+    /// Goes after whatever lets go of pictures in a frame, for that may be the last frame for long.
+    pub fn tidy(&mut self, now: Duration) {
+        if self.wanted {
+            self.clearing = self.pictures.look_after(now);
+        }
+    }
+
     /// Stops waiting for the terminal when its time is up.
     fn tick(&mut self, now: Duration) {
-        self.clearing = self.pictures.clear_away(now);
         let Some(until) = self.until else { return };
         let over = until <= now;
         if over {

@@ -6,7 +6,7 @@
 //! as cells of two colours. docs/PICTURES.md §3 says why no app needs to know which.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::render::CellBuffer;
 use crate::terminal::keys::{KITTY_FILE_QUERY_ID, KITTY_QUERY_ID, KeyParser, Reply};
@@ -338,17 +338,26 @@ impl Pictures {
         self.0.with(|state| state.let_go(id));
     }
 
-    /// Before a frame: takes images off the terminal that no cell shows any more. Answers when to
-    /// do so again.
-    pub fn clear_away(&self, now: Duration) -> Option<Duration> {
-        let nothing = self.0.state().leaving.is_empty();
-        if nothing { None } else { self.0.with(|state| state.clear_away(now)) }
+    /// Before a frame, whose time is `now`: takes images off the terminal that no cell shows any
+    /// more, and has memory made for videos whose new size has rested. Answers when to do so
+    /// again.
+    pub fn look_after(&self, now: Duration) -> Option<Duration> {
+        let state = self.0.state();
+        if state.leaving.is_empty() && state.resting.is_empty() {
+            return None;
+        }
+        drop(state);
+        self.0.with(|state| {
+            let clock = Instant::now();
+            let rests = state.end_rests(clock).map(|until| now + (until - clock));
+            state.clear_away(now).into_iter().chain(rests).min()
+        })
     }
 
-    /// Has the terminal's waker called once painting the picture `id` shows it, which
+    /// Has the terminal's waker called once painting the picture `id` into `cells` shows it, which
     /// [`take_arrived`](Self::take_arrived) then says.
-    pub fn tell_when_there(&self, id: u32) {
-        self.0.with(|state| state.tell_when_there(id));
+    pub fn tell_when_there(&self, id: u32, cells: Size) {
+        self.0.with(|state| state.tell_when_there(id, cells));
     }
 
     pub fn take_arrived(&self) -> Vec<u32> {

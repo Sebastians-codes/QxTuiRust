@@ -8,7 +8,7 @@ use crate::anim::Clock;
 use crate::core::canvas::Canvas;
 use crate::core::{AppHost, Cx, DragData, DragLook, Id, PaintDrag, View, ViewId, Widget};
 use crate::render::{CellBuffer, image};
-use crate::terminal::pictures::tests::far::{Cards, Far, Manner, Seen, Zemes};
+use crate::terminal::pictures::tests::far::{Cards, Far, Fault, Manner, Seen, Zemes};
 use crate::terminal::pictures::{Wait, png};
 use crate::terminal::{HeadlessHandle, HeadlessTerminal};
 use crate::{Color, Point, Rect};
@@ -205,12 +205,12 @@ fn a_picture_takes_anothers_place_without_a_gap() {
                     Still::pixels(size, Format::Rgbx, plain([n + 1, 20, 30, 0], size))
                 }
             };
-            b.ui.picture_then(still(0), |picture| picture);
+            b.ui.picture_then(still(0), SCREEN, |picture| picture);
             b.until(|b| b.app.picture.is_some());
             assert!(b.shows(), "{manner:?} {png}: the first");
             for n in 1..3 {
                 let old = b.app.picture.as_ref().unwrap().id();
-                b.ui.picture_then(still(n), |picture| picture);
+                b.ui.picture_then(still(n), SCREEN, |picture| picture);
                 b.until(|b| {
                     assert!(b.shows(), "{manner:?} {png} {n}");
                     b.app.picture.as_ref().unwrap().id() != old
@@ -218,7 +218,8 @@ fn a_picture_takes_anothers_place_without_a_gap() {
                 // the terminal may come to draw the new cells only now
                 let cells = b.ui.screen().get(0, 0).unwrap().ch();
                 assert!(cells == '▀' || cells == '█' || b.far.sees(old.0).is_some(), "{manner:?}");
-                b.turn();
+                // and nothing but the old one brings the frame that takes it away
+                assert!(b.ui.gallery.deadline().is_some(), "{manner:?}");
                 b.ui.clock_mut().advance(Duration::from_secs(1));
                 b.until(|b| b.far.keeps() <= 1 && b.ui.gallery.deadline().is_none());
                 assert!(b.shows());
@@ -239,6 +240,53 @@ fn a_picture_takes_anothers_place_without_a_gap() {
 }
 
 #[test]
+fn a_shared_picture_takes_anothers_place_once_the_terminal_has_taken_it_in() {
+    let size = Size::new(9, 5);
+    let still = |n: u8| Still::pixels(size, Format::Rgbx, plain([n, 20, 30, 0], size));
+    let mut b = Bench::new(Manner { zemes: Zemes::Elsewhere, ..PLAIN }, Wall::default());
+    b.ui.picture_then(still(1), SCREEN, |picture| picture);
+    b.until(|b| b.app.picture.is_some());
+    let mut then = |lag: u64, seen: bool| {
+        b.far.fail(Fault::Lag(lag));
+        let old = b.app.picture.as_ref().unwrap().id();
+        b.ui.picture_then(still(lag as u8), SCREEN, |picture| picture);
+        b.until(|b| {
+            assert!(!seen || b.shows(), "its cells came before it");
+            b.app.picture.as_ref().unwrap().id() != old
+        });
+        assert_eq!(b.shows(), seen);
+        b.until(Bench::shows);
+    };
+    then(30, true);
+    // one that gives no word of it is not waited for long
+    then(250, false);
+}
+
+#[test]
+fn a_terminal_hears_a_pictures_place_before_its_cells() {
+    let size = Size::new(9, 5);
+    let still = |n: u8| Still::pixels(size, Format::Rgbx, plain([n, 20, 30, 0], size));
+    let mut b = Bench::new(Manner { zemes: Zemes::Elsewhere, ..PLAIN }, Wall::default());
+    b.far.fail(Fault::Lag(20));
+    for n in 0..3 {
+        let old = b.app.picture.as_ref().map(Picture::id);
+        b.ui.picture_then(still(n), SCREEN, |picture| picture);
+        // what it knew before the turn that paints it
+        let mut before = Vec::new();
+        b.until(|b| {
+            let now = b.app.picture.as_ref().map(Picture::id);
+            if now == old {
+                before = b.far.places();
+            }
+            now != old
+        });
+        let id = b.app.picture.as_ref().unwrap().id().0;
+        assert!(before.contains(&(id, SCREEN)), "{n}: {before:?}");
+        assert_eq!(b.far.sees(id).unwrap().cells, Some(SCREEN));
+    }
+}
+
+#[test]
 fn a_picture_the_terminal_says_nothing_about_comes_all_the_same() {
     let mut b = Bench::new(Manner { kitty: true, ..PLAIN }, Wall::default());
     b.ui.pictures_can();
@@ -246,7 +294,7 @@ fn a_picture_the_terminal_says_nothing_about_comes_all_the_same() {
     b.ui.set_clock(Clock::Virtual(Duration::ZERO));
     let size = Size::new(4, 4);
     let bytes = plain([1, 2, 3, 0], size);
-    b.ui.picture_then(Still::pixels(size, Format::Rgbx, bytes), |picture| picture);
+    b.ui.picture_then(Still::pixels(size, Format::Rgbx, bytes), SCREEN, |picture| picture);
     let turn = |b: &mut Bench, on: u64| {
         b.ui.clock_mut().advance(Duration::from_millis(on));
         b.ui.turn(&mut b.app);
@@ -267,7 +315,7 @@ fn a_widgets_picture_comes_to_it_or_goes_with_it() {
     let size = Size::new(4, 4);
     let ask = |b: &mut Bench, wall: Id<Wall>, color: [u8; 4]| {
         let still = Still::pixels(size, Format::Rgbx, plain(color, size));
-        b.ui.with(&mut b.app, wall, |_, cx| cx.ui.picture_then(still, |own| Box::new(own)));
+        b.ui.with(&mut b.app, wall, |_, cx| cx.ui.picture_then(still, SCREEN, |own| Box::new(own)));
     };
     ask(&mut b, over, [1, 2, 3, 0]);
     let wall = b.wall;

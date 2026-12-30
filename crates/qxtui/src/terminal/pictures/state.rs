@@ -24,7 +24,8 @@ pub mod cells;
 
 use cells::Cells;
 
-/// A new size has to rest this long before buffers of it are made.
+/// A size that follows another within this time has to rest as long before buffers of it are made:
+/// a window dragged by its edge would have them made at every step.
 const REST: Duration = Duration::from_millis(100);
 
 /// The largest video that goes as text, and as cells: more would only take longer.
@@ -152,6 +153,8 @@ pub struct Picture {
     /// As the app wants it.
     size: Size,
     resized: Option<Instant>,
+    /// Buffers of this size are not made before it has rested.
+    rests: bool,
     pub way: Way,
     /// Raised whenever what was begun before no longer fits.
     pub serial: u32,
@@ -166,11 +169,13 @@ pub struct Picture {
     cells: Option<Size>,
     /// The terminal showed the last frame, or never had one.
     seen: bool,
+    /// How far the terminal is with the first frame of a picture it shares.
+    first: First,
     hidden: bool,
     shown: Option<Shown>,
 
     /// The last one asked for: the ring in use may still be an earlier one.
-    generation: u32,
+    pub generation: u32,
     asked: Option<Asked>,
     refused: bool,
     /// The app draws it with this card.
@@ -191,6 +196,19 @@ pub struct Picture {
     unreadable: bool,
 }
 
+/// Cells go another way to the terminal than the word of a shared frame, and may be there before
+/// it: until the terminal has taken a first frame in, they show nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum First {
+    Unsent,
+    Sent(Instant),
+    Taken,
+}
+
+/// How long a terminal may be silent about a picture's first frame before it counts as taken: one
+/// that reads the buffer itself gives it back only for the next.
+const SILENT: Duration = Duration::from_millis(100);
+
 /// How long the image of a picture that was let go stays in the terminal: the frame that paints
 /// over its cells may go another way than the word that deletes it, and come after it.
 const LINGER: Duration = Duration::from_millis(100);
@@ -201,6 +219,15 @@ pub struct Leaving {
     way: Way,
     /// Not known before the next frame.
     until: Option<Duration>,
+}
+
+/// The buffers are not of the size the app wants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Outgrown {
+    /// What the next ones will be of.
+    pub size: Size,
+    /// They are on their way.
+    pub soon: bool,
 }
 
 /// What a frame is drawn into.
@@ -336,6 +363,8 @@ pub struct State {
     awaited: Vec<u32>,
     pub arrived: Vec<u32>,
     pub leaving: Vec<Leaving>,
+    /// Pictures whose size may have to rest.
+    pub resting: Vec<u32>,
     pub wake: bool,
     /// Something changed that a waiting thread may want to know.
     pub stirred: bool,
@@ -374,6 +403,7 @@ impl Default for State {
             awaited: Vec::new(),
             arrived: Vec::new(),
             leaving: Vec::new(),
+            resting: Vec::new(),
             wake: false,
             stirred: false,
             jobs: VecDeque::new(),
@@ -564,6 +594,7 @@ impl State {
         p.serial = next(&mut self.serials);
         (p.ring, p.asked) = (None, None);
         (p.hidden, p.seen, p.unsent) = (false, true, true);
+        p.first = First::Unsent;
         self.stirred = true;
     }
 
@@ -609,7 +640,8 @@ impl State {
             Way::Waiting => false,
             // it is only sent to a terminal somebody looks at
             Way::Shared => {
-                !p.unsent || matches!(self.link, Some(Link { stage: Stage::Unwatched, .. }))
+                p.first == First::Taken
+                    || matches!(self.link, Some(Link { stage: Stage::Unwatched, .. }))
             }
             Way::Files | Way::Text => p.known.is_some(),
             Way::Blocks => p.last.is_some(),
@@ -617,9 +649,26 @@ impl State {
         }
     }
 
-    /// Puts `id` among the [`arrived`](Self::arrived) once painting it shows it.
-    pub fn tell_when_there(&mut self, id: u32) {
+    /// Puts `id` among the [`arrived`](Self::arrived) once painting it into `cells` shows it.
+    pub fn tell_when_there(&mut self, id: u32, cells: Size) {
+        // its place goes by the text stream and may be read after cells that go another way, so
+        // it is told as early as can be
+        if let Some(p) = self.pictures.get_mut(&id).filter(|p| p.cells.is_none())
+            && cells.w > 0
+            && cells.h > 0
+        {
+            p.cells = Some(at_most(cells));
+            self.place(id);
+        }
         self.awaited.push(id);
+        self.look_again();
+    }
+
+    /// Has the link's thread ask for what is [`overdue`](Self::overdue) anew.
+    fn look_again(&self) {
+        if let Some(Link { asked: Some(asked), .. }) = &self.link {
+            asked.wake();
+        }
     }
 
     /// Asks for buffers of the picture's size, on the card that draws it if that may work.
@@ -629,7 +678,7 @@ impl State {
         let on_card = does.cards && p.on_card == OnCard::Yes && p.card.is_some();
         p.generation += 1;
         p.asked = Some(Asked { at: Instant::now(), size: p.size, on_card });
-        p.resized = None;
+        p.rests = false;
         let alpha = p.alpha();
         let wanted = Wanted {
             picture: id,
@@ -645,9 +694,7 @@ impl State {
         };
         let message = message::picture(&wanted, p.card.as_ref().filter(|_| on_card));
         self.say(&message);
-        if let Some(Link { asked: Some(asked), .. }) = &self.link {
-            asked.wake();
-        }
+        self.look_again();
     }
 
     pub fn buffers_came(&mut self, came: &message::Ring, attached: &mut Vec<OwnedFd>) {
@@ -753,6 +800,7 @@ impl State {
             && let Some(slot) = p.ring.as_mut().and_then(|r| r.slots.get_mut(buffer as usize))
         {
             slot.taken = false;
+            p.first = First::Taken;
             self.stirred = true;
         }
     }
@@ -763,6 +811,7 @@ impl State {
         }
         let Some(p) = self.pictures.get_mut(&id).filter(|p| p.way == Way::Shared) else { return };
         p.hidden = false;
+        p.first = First::Taken;
         p.gone = 0;
         p.seen |= frame >= p.frame;
         let refresh = (refresh > 0).then(|| Duration::from_nanos(refresh.into()));
@@ -780,9 +829,19 @@ impl State {
         }
     }
 
-    /// Goes another way with pictures whose buffers don't come. Answers when to look again.
+    /// Goes another way with pictures whose buffers don't come, and waits no longer for word of
+    /// first frames. Answers when to look again.
     pub fn overdue(&mut self, now: Instant, limit: Duration) -> Option<Instant> {
         let mut first = self.cells_overdue(now, limit);
+        for id in &self.awaited {
+            let Some(p) = self.pictures.get_mut(id) else { continue };
+            let First::Sent(at) = p.first else { continue };
+            if at + SILENT <= now {
+                p.first = First::Taken;
+            } else {
+                first = Some(first.map_or(at + SILENT, |first| first.min(at + SILENT)));
+            }
+        }
         let mut late = Vec::new();
         for (&id, p) in &mut self.pictures {
             let Some(at) = p.asked.map(|asked| asked.at + limit) else { continue };
@@ -861,7 +920,7 @@ impl State {
         p.way = way;
         p.forget();
         if had == Way::Shared {
-            p.resized = None;
+            p.rests = false;
         }
         match way {
             Way::Shared => {
@@ -879,7 +938,7 @@ impl State {
     /// Memory of our own to draw a video into.
     fn make_ring(&mut self, id: u32) {
         let p = self.pictures.get_mut(&id).expect("a picture");
-        p.resized = None;
+        p.rests = false;
         if matches!(p.source, Source::Still(_)) {
             return;
         }
@@ -945,6 +1004,7 @@ impl State {
             source,
             size: size.unwrap_or(Size::new(1, 1)),
             resized: None,
+            rests: false,
             way: Way::Waiting,
             serial: next(&mut self.serials),
             ring: None,
@@ -953,6 +1013,7 @@ impl State {
             unsent: true,
             cells: None,
             seen: true,
+            first: First::Unsent,
             hidden: false,
             shown: None,
             generation: 0,
@@ -1053,7 +1114,7 @@ impl State {
             blank(buffer);
             return;
         };
-        let cells = Size::new(rect.w.min(image::MAX_CELLS), rect.h.min(image::MAX_CELLS));
+        let cells = at_most(Size::new(rect.w, rect.h));
         let moved = p.cells != Some(cells);
         p.cells = Some(cells);
         match p.way {
@@ -1085,18 +1146,107 @@ impl State {
             && p.size != size
         {
             p.size = size;
-            p.resized = Some(Instant::now());
             p.refused = false;
             if p.on_card == OnCard::NotAtThisSize {
                 p.on_card = OnCard::Yes;
             }
+            let now = Instant::now();
+            p.rests = p.resized.replace(now).is_some_and(|at| now < at + REST);
+            if !p.rests {
+                self.fit(id);
+            } else if !self.resting.contains(&id) {
+                self.resting.push(id);
+                self.wake = true;
+            }
         }
+    }
+
+    /// Has buffers made of the size the app wants, unless there are some or they are coming.
+    fn fit(&mut self, id: u32) {
+        let Some(p) = self.pictures.get_mut(&id) else { return };
+        p.rests = false;
+        // what was asked for last takes the place of what is there
+        let ring = p.ring.as_ref().map(|ring| ring.size);
+        let size = p.way.fit(p.size);
+        let fits = p.asked.map(|asked| asked.size).or(ring) == Some(size);
+        let way = p.way;
+        self.choose_for(id);
+        if self.pictures[&id].way != way || fits {
+            return;
+        }
+        match way {
+            Way::Shared => self.want_buffers(id),
+            Way::Files | Way::Text | Way::Blocks => {
+                self.make_ring(id);
+                let p = self.pictures.get_mut(&id).expect("just found");
+                if p.last.as_ref().is_some_and(|last| last.size == size) {
+                    p.unsent = true;
+                    self.jobs.push_back(id);
+                }
+            }
+            Way::Waiting | Way::Nothing => {}
+        }
+    }
+
+    /// Has buffers made of the sizes that have rested by now. Answers when to look again.
+    pub fn end_rests(&mut self, now: Instant) -> Option<Instant> {
+        let mut resting = std::mem::take(&mut self.resting);
+        let mut first: Option<Instant> = None;
+        resting.retain(|&id| {
+            let until = self.end_rest(id, now);
+            first = first.into_iter().chain(until).min();
+            until.is_some()
+        });
+        self.resting = resting;
+        first
+    }
+
+    fn end_rest(&mut self, id: u32, now: Instant) -> Option<Instant> {
+        let until = self.pictures.get(&id)?.rests_until()?;
+        if until > now {
+            return Some(until);
+        }
+        self.fit(id);
+        None
+    }
+
+    /// Whether a frame of the size the app wants goes into no buffer that is there now.
+    pub fn outgrown(&self, id: u32) -> Option<Outgrown> {
+        let p = self.pictures.get(&id)?;
+        let size = p.way.fit(p.size);
+        if p.comes() {
+            Some(Outgrown { size, soon: true })
+        } else {
+            let ring = p.ring.as_ref()?;
+            (ring.size != size).then_some(Outgrown { size, soon: false })
+        }
+    }
+
+    /// The memory of the last frame, if it is of no use but as memory. Cells are painted from
+    /// that frame at any time.
+    pub fn spare_memory(&mut self, id: u32) -> Vec<u8> {
+        let last = self.pictures.get_mut(&id).filter(|p| p.way != Way::Blocks);
+        match last.and_then(|p| p.last.take()).and_then(|last| Arc::into_inner(last.memory)) {
+            Some(Memory::Own(bytes)) => bytes,
+            _ => Vec::new(),
+        }
+    }
+
+    /// Shows `held` when there are buffers of its size.
+    pub fn show_later(&mut self, id: u32, held: Held) {
+        let Some(p) = self.pictures.get_mut(&id) else { return };
+        p.last = Some(held);
+        p.frame += 1;
+        p.unsent = true;
+        self.jobs.push_back(id);
+        self.stirred = true;
     }
 
     /// The size to draw at.
     pub fn size(&self, id: u32) -> Option<Size> {
         let p = self.pictures.get(&id)?;
-        Some(p.ring.as_ref().map_or_else(|| p.way.fit(p.size), |ring| ring.size))
+        let ring = p.ring.as_ref().filter(|_| !p.comes());
+        Some(ring.map_or_else(|| p.way.fit(p.size), |ring| ring.size))
     }
 
     pub fn shown(&self, id: u32) -> Option<Shown> {
@@ -1128,26 +1278,11 @@ impl State {
             p.keep_few_lost();
             self.stirred = true;
         }
-        let rested = p.resized.map(|at| at + REST);
-        if rested.is_some_and(|at| at <= now) {
-            p.resized = None;
-            // what was asked for last takes the place of what is there
-            let ring = p.ring.as_ref().map(|ring| ring.size);
-            let fits = p.asked.map(|asked| asked.size).or(ring) == Some(p.way.fit(p.size));
-            let way = p.way;
-            self.choose_for(id);
-            if self.pictures[&id].way == way && !fits {
-                match way {
-                    Way::Shared => self.want_buffers(id),
-                    Way::Files | Way::Text | Way::Blocks => self.make_ring(id),
-                    Way::Waiting | Way::Nothing => {}
-                }
-            }
-        }
+        let rests = self.end_rest(id, now);
         let p = &self.pictures[&id];
         let owed = p.sending.iter().find(|sent| !sent.lost);
         let lost = owed.map(|sent| sent.at + p.way.patience());
-        [lost, p.resized.map(|at| at + REST)].into_iter().flatten().min()
+        lost.into_iter().chain(rests).min()
     }
 
     /// Whether a frame is worth drawing.
@@ -1168,7 +1303,7 @@ impl State {
 
     /// The buffer to draw the next frame into.
     fn free(&self, p: &Picture) -> Option<usize> {
-        let ring = p.ring.as_ref()?;
+        let ring = p.ring.as_ref().filter(|_| !p.comes())?;
         if p.way.kitty() && (self.away || p.owed() >= p.way.unanswered().0) {
             return None;
         }
@@ -1268,6 +1403,10 @@ impl State {
         let paced = self.ready_link().is_some_and(|(_, does)| does.paced);
         let Some(p) = self.pictures.get_mut(&id) else { return };
         (p.unsent, p.seen) = (false, !paced);
+        let is_first = p.first == First::Unsent;
+        if is_first {
+            p.first = First::Sent(Instant::now());
+        }
         let told = Told {
             picture: id,
             generation: p.ring.as_ref().and_then(|ring| ring.shared).unwrap_or(0),
@@ -1278,6 +1417,9 @@ impl State {
             fenced: done.is_some(),
         };
         self.say_with(&message::ready(&told), done);
+        if is_first && self.awaited.contains(&id) {
+            self.look_again();
+        }
     }
 
     /// A frame was begun and not shown.
@@ -1292,9 +1434,10 @@ impl State {
     }
 
     /// Shows a frame, by the way it was made for if that is still the way. Answers its number.
-    pub fn show(&mut self, id: u32, done: Done<'_>) -> u64 {
+    /// `whole` is the same frame at the size the app wants, where the buffers are of another.
+    pub fn show(&mut self, id: u32, done: Done<'_>, whole: Option<Held>) -> u64 {
         let Some(p) = self.pictures.get_mut(&id) else { return 0 };
-        p.last = Some(done.held.clone());
+        p.last = Some(whole.unwrap_or_else(|| done.held.clone()));
         self.show_as(id, done)
     }
 
@@ -1545,6 +1688,18 @@ impl Picture {
         }
     }
 
+    /// Whether buffers of the size the app wants are on their way, and there are none yet: soon
+    /// enough for a frame to wait for them.
+    fn comes(&self) -> bool {
+        self.asked.is_some_and(|asked| asked.size == self.size)
+            && self.ring.as_ref().is_none_or(|ring| ring.size != self.size)
+    }
+
+    /// When its size has rested, if it does.
+    fn rests_until(&self) -> Option<Instant> {
+        self.resized.filter(|_| self.rests).map(|at| at + REST)
+    }
+
     /// Whether it is drawn into the buffers of this generation.
     fn has_ring(&self, generation: u32) -> bool {
         self.ring.as_ref().is_some_and(|ring| ring.shared == Some(generation))
@@ -1586,6 +1741,11 @@ impl Picture {
     fn holds(&self, memory: &Arc<Memory>) -> bool {
         self.last.as_ref().is_some_and(|last| Arc::ptr_eq(&last.memory, memory))
     }
+}
+
+/// As many cells as a picture can cover.
+fn at_most(cells: Size) -> Size {
+    Size::new(cells.w.min(image::MAX_CELLS), cells.h.min(image::MAX_CELLS))
 }
 
 fn next(count: &mut u32) -> u32 {
