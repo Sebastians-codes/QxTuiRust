@@ -80,6 +80,7 @@ impl<A: App> Ui<A> {
             self.drag_scroll_deadline(),
             self.settle_at,
             self.gallery.deadline(),
+            self.patience_ends(),
         ];
         due.into_iter().flatten().min()
     }

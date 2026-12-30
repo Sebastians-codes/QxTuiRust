@@ -38,6 +38,7 @@ struct Screen {
     pictures: Pictures,
     buffers: std::collections::HashMap<u32, CellBuffer>,
     news: Vec<u32>,
+    began: Instant,
 }
 
 impl Screen {
@@ -47,6 +48,7 @@ impl Screen {
             pictures: Pictures::default(),
             buffers: Default::default(),
             news: Vec::new(),
+            began: Instant::now(),
         };
         screen.pictures.allow(ways);
         screen.far.connect(&screen.pictures);
@@ -66,6 +68,7 @@ impl Screen {
 
     fn turn(&mut self) {
         self.far.pump(&self.pictures);
+        self.pictures.clear_away(self.began.elapsed());
         let mut news = std::mem::take(&mut self.news);
         self.pictures.take_news(&mut news);
         for id in news.drain(..) {
@@ -384,7 +387,7 @@ fn every_way_is_taken_and_shows_the_picture() {
             assert_eq!(screen.far.broken(), [""; 0]);
             assert_eq!(screen.way(video.id), way);
 
-            screen.pictures.remove(still);
+            screen.pictures.let_go(still);
             screen.pictures.close();
             assert!(screen.until(|s| s.far.keeps() == 0), "{manner:?}");
             assert_eq!(video.frames.wait(Duration::ZERO), Wait::Over);
@@ -485,7 +488,9 @@ fn what_is_said_to_a_window_that_has_just_gone_does_not_end_the_screens_connecti
         // as long as this holds the lock, nobody else finds out
         screen.far.fail(Fault::Vanish);
         screen.far.looked();
-        state.remove(other.id);
+        state.let_go(other.id);
+        state.clear_away(Duration::ZERO);
+        assert_eq!(state.clear_away(Duration::from_secs(1)), None);
     });
     screen.far.fail(Fault::Move);
     assert!(video.finish(&mut screen, &mut rng));
@@ -869,7 +874,7 @@ fn scenario(seed: u64) {
             }
             15 if !stills.is_empty() => {
                 let (id, _) = stills.swap_remove(rng.next(stills.len() as u32) as usize);
-                screen.pictures.remove(id);
+                screen.pictures.let_go(id);
                 screen.buffers.remove(&id);
             }
             16 => {

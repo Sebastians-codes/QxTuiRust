@@ -1442,6 +1442,7 @@ impl<A: App> Ui<A> {
         self.tick_timers(app);
         self.drag_scroll_due(app);
         self.follow_pictures();
+        self.deliver_pictures(app);
         self.follow_shapes();
         self.rest_due(app);
         self.overlays.tick(self.timers.clock.now());
