@@ -405,6 +405,12 @@ ground is the app's own; give it `theme.get(ThemeRole::Bar)` to match them.
 `ui.set_ground(Some(ThemeRole::PanelBg))` stands the page on the theme's background, so a light
 theme can be read on a dark terminal. Off by default: most widgets leave the terminal's.
 
+## A choice, a button
+
+`Segments` is a choice between a few options side by side; it sends `SegmentsEvent::Chosen`. A
+widget that draws such a thing among others of its own paints a `Strip`, or a button with
+`paint_button`: the settings page draws with the same two.
+
 ## A settings page
 
 `SettingsView` shows the app's values: it asks `get` as it draws and sends what `set` makes of a

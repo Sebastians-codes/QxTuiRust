@@ -649,11 +649,11 @@ fn holds(text: &str, word: &str) -> bool {
     })
 }
 
-fn plain(fg: Color, bg: Color) -> TextStyle {
+pub(super) fn plain(fg: Color, bg: Color) -> TextStyle {
     TextStyle { fg, bg, bold: false }
 }
 
-fn fill(canvas: &mut Canvas<'_>, area: Rect, fg: Color, bg: Color) {
+pub(super) fn fill(canvas: &mut Canvas<'_>, area: Rect, fg: Color, bg: Color) {
     for y in area.y..area.bottom() {
         for x in area.x..area.right() {
             if let Some(cell) = canvas.cell(x, y) {
