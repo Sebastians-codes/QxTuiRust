@@ -63,6 +63,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "qxdrag"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+]
+
+[[package]]
 name = "qxtui"
 version = "0.1.0"
 dependencies = [
