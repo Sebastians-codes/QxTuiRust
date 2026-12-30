@@ -17,6 +17,9 @@ use rustix::net::{
 /// The display object every connection starts with.
 pub const DISPLAY: u32 = 1;
 
+/// What the registry offers: its number for it, the interface and the newest version.
+pub type Global = (u32, String, u32);
+
 pub struct Wayland {
     socket: UnixStream,
     next: u32,
@@ -93,6 +96,28 @@ impl Wayland {
 
     fn over(socket: UnixStream) -> Self {
         Self { socket, next: 2, received: Vec::new(), fds: VecDeque::new() }
+    }
+
+    /// The registry, and the number, interface and version of everything it offers.
+    pub fn globals(&mut self) -> io::Result<(u32, Vec<Global>)> {
+        let registry = self.id();
+        self.send(DISPLAY, 1, &[Arg::Uint(registry)])?;
+        let done = self.id();
+        self.send(DISPLAY, 0, &[Arg::Uint(done)])?;
+        let mut globals = Vec::new();
+        loop {
+            let mut event = self
+                .next(Duration::from_secs(2))?
+                .ok_or_else(|| io::Error::other("the compositor doesn't answer"))?;
+            if event.object == done {
+                return Ok((registry, globals));
+            }
+            if event.object == registry && event.opcode == 0 {
+                let name = event.uint();
+                let interface = event.string();
+                globals.push((name, interface, event.uint()));
+            }
+        }
     }
 
     /// A number for a new object; the compositor wants them used in order.
