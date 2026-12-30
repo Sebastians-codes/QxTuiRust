@@ -322,6 +322,19 @@ fn a_lost_release_is_no_click() {
 }
 
 #[test]
+fn no_line_is_drawn_where_the_first_pane_is_folded_away() {
+    let mut desk = held(41);
+    let first = desk.first;
+    desk.ui.set_collapsed(first, true);
+    desk.frames();
+    assert!((0..41).all(|x| desk.ch(x, 3) != '│'));
+    desk.ui.set_collapsed(first, false);
+    desk.frames();
+    let line = desk.first().right();
+    assert_eq!(desk.ch(line, 3), '│');
+}
+
+#[test]
 fn a_pane_shown_again_after_both_were_hidden_has_its_line_beside_it() {
     // what the terminal shows after these panes were folded or opened, a frame after each
     let shows = |steps: &[(bool, bool)]| {
