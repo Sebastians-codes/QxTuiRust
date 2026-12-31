@@ -309,6 +309,9 @@ All ported from `App.cs` as it is, rule for rule, since parity is whole screens:
   moves the files itself, the source hears `Move` and deletes nothing. The mark says what the
   receiver needs to decide, such as the app's name; without one the files are anybody's and are
   copied. Keys held over another window are known only where the terminal reports them.
+  The target says at the pointer what a drop would do, under the dragger's picture. It leaves that
+  out where the drag says that its pictures carry the sign, which it does when they have one for
+  `Copy` and one for `Move` and the terminal shows pictures; a hint of the target's own stays.
 - **How a drag looks** is the app's to say with `DragData::look`; without it, it is the lifted item
   or the label here, and the terminal's own sheet elsewhere. `pictures` has one for each answer a
   drop can get: the first from the start, and then whichever fits what is under the pointer. It

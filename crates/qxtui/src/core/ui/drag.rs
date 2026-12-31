@@ -65,7 +65,9 @@ pub type PaintDrag = Box<dyn Fn(&Drag, &mut Canvas<'_>) -> Vec<Rect>>;
 /// What the window system shows at the pointer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DragPicture {
-    /// The answer it is for: see [`Drag::answer`].
+    /// The answer it is for: see [`Drag::answer`]. Those for [`DropEffect::Copy`] and
+    /// [`DropEffect::Move`] carry a sign that says so: over another window of a QxTui app the
+    /// window system shows them, and that app then says nothing of its own.
     pub answer: Option<DropEffect>,
     /// Whether it is for over targets that say [`Drag::makes_way`].
     pub makes_way: bool,
@@ -704,6 +706,8 @@ impl<A: App> Ui<A> {
         let hint = drag.hint.as_deref().filter(|h| !h.is_empty());
         // one app's other window says it itself: not every terminal has the dragger's picture
         let kin = drag.offer().is_some_and(|offer| offer.mark().is_some());
+        // a picture that says it is over this window: once is enough
+        let signed = drag.offer().is_some_and(Offer::has_signs);
         let chip = match drag.effect {
             _ if outside && !kin && hint.is_none() => None,
             DropEffect::Copy => Some("+ copy"),
@@ -711,11 +715,18 @@ impl<A: App> Ui<A> {
             DropEffect::Link => Some("↗ link"),
             DropEffect::None => None,
         };
-        if let Some(chip) = chip {
+        // the target's own words are in no picture
+        let said = match (chip, hint) {
+            (Some(_), Some(hint)) if signed => Some((hint, None)),
+            (Some(_), None) if signed => None,
+            (Some(chip), hint) => Some((chip, hint)),
+            (None, _) => None,
+        };
+        if let Some((first, rest)) = said {
             line.clear();
-            _ = match hint {
-                Some(hint) => write!(line, " {chip} {hint} "),
-                None => write!(line, " {chip} "),
+            _ = match rest {
+                Some(rest) => write!(line, " {first} {rest} "),
+                None => write!(line, " {first} "),
             };
             // under the item, or above it at the bottom edge
             let y = if body.bottom() < screen.h { body.bottom() } else { body.y - 1 };

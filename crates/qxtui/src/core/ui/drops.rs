@@ -59,6 +59,11 @@ impl Offer {
         self.kinds.iter().find_map(|kind| kind.strip_prefix(drops::MARK_COPY))
     }
 
+    /// Whether the picture the other program drags says itself what a drop will do.
+    pub(super) fn has_signs(&self) -> bool {
+        self.kinds.iter().any(|kind| kind == drops::SIGNS)
+    }
+
     /// The kind the drop will bring: files before text, unless [`Drag::want`] said otherwise.
     pub fn wanted(&self) -> &str {
         self.kinds.get(self.wanted).map_or("", String::as_str)
@@ -382,7 +387,15 @@ impl<A: App> Ui<A> {
             list.push_str("\r\n");
         }
         if !list.is_empty() {
-            let mut asking = drops::offer(list.as_bytes(), &drag.mark);
+            // the window system shows the pictures over other windows too, unless the terminal
+            // shows none: then their targets have to say it
+            let signed = |effect| {
+                let says = |look: &DragPicture| look.answer == Some(effect) && !look.makes_way;
+                drag.pictures().iter().any(says)
+            };
+            let signs =
+                !self.drops.no_pictures && signed(DropEffect::Copy) && signed(DropEffect::Move);
+            let mut asking = drops::offer(list.as_bytes(), &drag.mark, signs);
             for (at, look) in drag.pictures().iter().enumerate() {
                 let hold = self.drops.holds.then_some(look.hold);
                 drops::picture(&mut asking, at, look.size, hold, &look.rgba);
