@@ -437,6 +437,10 @@ impl<A: App> Ui<A> {
         #[cfg(test)]
         let sharp = sharp.or(self.shapes.assumed_sharp);
         self.set_sharp(sharp.filter(|_| drawn));
+        let room = self.host.as_ref().map_or(usize::MAX, |host| host.drawing_room());
+        if std::mem::replace(&mut self.store.room, room) != room {
+            self.invalidate_all();
+        }
         let texts = self.host.as_ref().is_some_and(|host| host.draws_texts());
         #[cfg(test)]
         let texts = texts || self.shapes.assumed_texts;

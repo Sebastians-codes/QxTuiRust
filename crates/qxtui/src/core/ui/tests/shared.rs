@@ -868,6 +868,67 @@ fn frames(play: &Play) -> usize {
     counts.whole + counts.parts
 }
 
+/// So many marks on the web, and the app at rest with `there` of them at the terminal.
+fn many_marks(play: &mut Play, web: Id<Web>, marks: usize, there: &[usize]) {
+    let shown = play.ui.get_mut(web).unwrap();
+    let one = shown.marks[0];
+    shown.marks.edit().resize(marks, one);
+    play.turn().unwrap();
+    // the cells are blank either way: only the drawings tell
+    play.until(|play| !play.ui.unsent && marks_there(play) == there).unwrap();
+    play.rest().unwrap();
+}
+
+/// The marks of the web's drawings as the terminal has them.
+fn marks_there(play: &Play) -> Vec<usize> {
+    play.far.drawn().iter().map(|drawn| drawn.marks.len()).collect()
+}
+
+#[test]
+fn a_drawing_larger_than_the_buffers_gets_larger_ones() {
+    let (mut play, web) = drawing_web();
+    let rings = play.far.counts().rings;
+    many_marks(&mut play, web, 200_000, &[200_000, 1]);
+    assert_eq!((play.far.counts().rings, dots(&play)), (rings + 1, 0));
+    // a few more find room in them
+    many_marks(&mut play, web, 201_000, &[201_000, 1]);
+    assert_eq!(play.far.counts().rings, rings + 1);
+}
+
+#[test]
+fn a_drawing_the_terminal_refuses_the_room_for_is_made_of_dots() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_drawings();
+    play.far.draws_no_more_than(1 << 20);
+    let root = play.ui.root(Container::column());
+    let web = play.ui.add(root, Web::new().grow(1.0));
+    play.shares = true;
+    play.rest().unwrap();
+    assert_eq!((marks_there(&play).len(), dots(&play)), (2, 0));
+    // the small one is still drawn, and the large one shows
+    many_marks(&mut play, web, 200_000, &[1]);
+    assert!(dots(&play) > 0);
+    assert_eq!(play.ui.get(web).map(|web| web.marks.len()), Some(200_000));
+    // small again, it is drawn again
+    many_marks(&mut play, web, 2, &[2, 1]);
+    assert_eq!(dots(&play), 0);
+}
+
+#[test]
+fn an_older_terminal_is_given_what_it_takes() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_drawings();
+    play.far.is_older();
+    let root = play.ui.root(Container::column());
+    let web = play.ui.add(root, Web::new().grow(1.0));
+    play.shares = true;
+    play.rest().unwrap();
+    let rings = play.far.counts().rings;
+    many_marks(&mut play, web, 200_000, &[1 << 16, 0]);
+    assert_eq!((play.far.counts().rings, dots(&play)), (rings, 0));
+    assert!(play.far.drawn()[0].marks.iter().all(|mark| mark.len() == 5));
+}
+
 #[test]
 fn a_drawing_comes_to_the_terminal_as_the_app_has_it_in_every_frame() {
     let (mut play, web) = drawing_web();
@@ -907,7 +968,10 @@ fn a_drawing_comes_to_the_terminal_as_the_app_has_it_in_every_frame() {
             for (drawn, marks) in drawn.iter().zip([&web.marks, &web.ring]) {
                 let points = web.points.iter().map(|point| point.map(f32::to_bits));
                 assert_eq!(drawn.points, points.collect::<Vec<_>>());
-                assert_eq!(drawn.marks, marks.iter().map(|m| m.words()).collect::<Vec<_>>());
+                assert_eq!(
+                    drawn.marks,
+                    marks.iter().map(|m| m.words().to_vec()).collect::<Vec<_>>()
+                );
                 assert_eq!(drawn.record[5], web.camera.zoom.to_bits());
             }
         }
@@ -929,7 +993,7 @@ fn a_still_drawing_sends_nothing_and_a_list_alone_makes_a_frame() {
     play.turn().unwrap();
     play.rest().unwrap();
     assert_eq!(frames(&play), before + 1);
-    assert_eq!(play.far.drawn()[1].marks[0][4] >> 8 & 0xFF, 100);
+    assert_eq!(play.far.drawn()[1].marks[0][5] >> 8 & 0xFF, 100);
 }
 
 #[test]

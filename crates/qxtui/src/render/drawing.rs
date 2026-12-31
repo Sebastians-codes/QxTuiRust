@@ -17,15 +17,15 @@ mod kept;
 pub(crate) use braille::draw as draw_braille;
 pub(crate) use kept::Drawings;
 
-/// Most points in a list; what is behind them is not drawn.
-pub const MOST_POINTS: usize = 1 << 15;
-/// Most marks on a screen, those of all its drawings together.
-pub const MOST_MARKS: usize = 1 << 16;
 /// Most drawings on a screen.
 pub const MOST_DRAWINGS: usize = 8;
 
 /// Units a cell is high where they are the dots of braille.
 pub const BRAILLE_ROW: f32 = 4.0;
+
+/// Numbers of four bytes a mark takes, and one for a terminal that numbers points in 16 bits.
+pub(crate) const MARK_WORDS: usize = 6;
+pub(crate) const NARROW_WORDS: usize = 5;
 
 /// The last version given to a list.
 static VERSION: AtomicU32 = AtomicU32::new(0);
@@ -134,9 +134,9 @@ fn steps(of: f32, to_one: f32) -> u16 {
 pub struct Mark {
     pub kind: MarkKind,
     /// A line's first end, or the middle.
-    pub a: u16,
+    pub a: u32,
     /// A line's other end; how wide the line of a ring is, in sixteenths of a unit; 0 for a disc.
-    pub b: u16,
+    pub b: u32,
     /// A line's width, or the radius.
     pub measure: Measure,
     pub color: Color,
@@ -147,31 +147,45 @@ pub struct Mark {
 }
 
 /// Numbers of four bytes in a mark.
-pub(crate) const MARK_WORDS: usize = 5;
 
 impl Mark {
     /// A line from point `a` to point `b`.
-    pub const fn line(a: u16, b: u16, width: Measure, color: Color) -> Self {
+    pub const fn line(a: u32, b: u32, width: Measure, color: Color) -> Self {
         Self { kind: MarkKind::Line, a, b, measure: width, color, alpha: 255, soft: 0 }
     }
 
     /// A filled circle around point `at`.
-    pub const fn disc(at: u16, radius: Measure, color: Color) -> Self {
+    pub const fn disc(at: u32, radius: Measure, color: Color) -> Self {
         Self { kind: MarkKind::Disc, a: at, b: 0, measure: radius, color, alpha: 255, soft: 0 }
     }
 
     /// A circle around point `at`, its line `width` units wide however near one looks.
-    pub fn ring(at: u16, radius: Measure, width: f32, color: Color) -> Self {
-        let b = steps(width, 16.0);
+    pub fn ring(at: u32, radius: Measure, width: f32, color: Color) -> Self {
+        let b = u32::from(steps(width, 16.0));
         Self { kind: MarkKind::Ring, a: at, b, measure: radius, color, alpha: 255, soft: 0 }
     }
 
     /// The mark as it lies in memory.
     pub(crate) fn words(&self) -> [u32; MARK_WORDS] {
+        let [color, size, bounds, rest] = self.looks();
+        [self.a, self.b, color, size, bounds, rest]
+    }
+
+    /// The mark for a terminal that numbers points in 16 bits: one of nothing where it names a
+    /// point behind those.
+    pub(crate) fn narrow_words(&self) -> [u32; NARROW_WORDS] {
+        let [color, size, bounds, rest] = self.looks();
+        match (u16::try_from(self.a), u16::try_from(self.b)) {
+            (Ok(a), Ok(b)) => [u32::from(a) | u32::from(b) << 16, color, size, bounds, rest],
+            _ => [0; NARROW_WORDS],
+        }
+    }
+
+    /// All but where it lies.
+    fn looks(&self) -> [u32; 4] {
         let pair = |a: u16, b: u16| u32::from(a) | u32::from(b) << 16;
         let Measure { size, extra, low, high } = self.measure;
         [
-            pair(self.a, self.b),
             self.color.raw() as u32,
             pair(size, extra),
             pair(low, high),

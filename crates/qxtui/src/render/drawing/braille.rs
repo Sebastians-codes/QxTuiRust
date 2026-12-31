@@ -151,8 +151,8 @@ pub(crate) fn draw(
         right: left + clip.w * 2,
         bottom: top + clip.h * 4,
     };
-    let place = |at: u16| {
-        let at = camera.units_of(*points.get(usize::from(at))?);
+    let place = |at: u32| {
+        let at = camera.units_of(*points.get(at as usize)?);
         (at[0].is_finite() && at[1].is_finite()).then_some(at)
     };
     for mark in marks.iter().filter(|mark| mark.alpha >= FAINTEST) {

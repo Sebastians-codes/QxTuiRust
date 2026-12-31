@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use super::area::{Area, LEAST};
+use super::area::{Area, LEAST, NARROW_MARKS, NARROW_POINTS, bytes, needed};
 use super::*;
 use crate::Rect;
 use crate::render::{Cell, CellBuffer, Kind, Shape};
@@ -56,7 +56,7 @@ impl Plain {
 
     fn draw(&mut self, mark: &Mark, points: &[[f32; 2]], camera: Camera) {
         let [[x, y], [x1, y1]] =
-            [mark.a, mark.b].map(|n| points.get(usize::from(n)).copied().unwrap_or_default());
+            [mark.a, mark.b].map(|n| points.get(n as usize).copied().unwrap_or_default());
         let place = |x, y| (x * camera.zoom + camera.x, y * camera.zoom + camera.y);
         let ((x, y), (x1, y1), size) = (place(x, y), place(x1, y1), mark.measure.at(camera.zoom));
         match mark.kind {
@@ -111,7 +111,7 @@ fn braille_has_the_dots_of_every_mark_and_the_last_ones_colour() {
         points.extend([[2.0, 2.0], [2.0, 8.0], [8.5, 2.0], [2.5, 2.5]]);
         let marks: Vec<Mark> = (1..=1 + random.below(8) as u8)
             .map(|n| {
-                let [a, b] = [0; 2].map(|_| random.below(points.len() as u32) as u16);
+                let [a, b] = [0; 2].map(|_| random.below(points.len() as u32));
                 let measure = Measure::zoomed(random.between(0.0, 5.0), 0.5, 2.0);
                 let measure = measure.plus(random.between(0.0, 2.0));
                 // one in the ground's colour takes dots away
@@ -200,13 +200,22 @@ fn braille_leaves_glows_out_and_mixes_what_lets_the_ground_through() {
 #[test]
 fn a_mark_lies_as_the_protocol_has_it() {
     let width = Measure::zoomed(1.5, 0.25, 2.0).plus(1.0);
-    let mark = Mark { alpha: 200, soft: 12, ..Mark::line(3, 0x102, width, Color::rgb(1, 2, 3)) };
-    let words = [0x0102_0003, 0x4001_0203, 16 << 16 | 24, 512 << 16 | 64, 12 << 16 | 200 << 8 | 1];
-    assert_eq!(mark.words(), words);
-    let ring = Mark::ring(7, Measure::zoomed(2.0, 0.0, f32::INFINITY), 1.25, Color::palette(9));
-    assert_eq!(ring.words(), [20 << 16 | 7, 0x0000_0009, 32, 0xFFFF_0000, 255 << 8 | 3]);
+    let line = Mark::line(3, 0x102, width, Color::rgb(1, 2, 3));
+    let mark = Mark { alpha: 200, soft: 12, ..line };
+    let [color, size, bounds, rest] =
+        [0x4001_0203, 16 << 16 | 24, 512 << 16 | 64, 12 << 16 | 200 << 8 | 1];
+    assert_eq!(mark.words(), [3, 0x102, color, size, bounds, rest]);
+    assert_eq!(mark.narrow_words(), [0x0102_0003, color, size, bounds, rest]);
+    let ring =
+        Mark::ring(70_000, Measure::zoomed(2.0, 0.0, f32::INFINITY), 1.25, Color::palette(9));
+    assert_eq!(ring.words(), [70_000, 20, 0x0000_0009, 32, 0xFFFF_0000, 255 << 8 | 3]);
     let disc = Mark::disc(0, Measure::fixed(3.0), Color::DEFAULT);
-    assert_eq!(disc.words(), [0, Color::DEFAULT.raw() as u32, 48, 256 << 16 | 256, 255 << 8 | 2]);
+    let default = Color::DEFAULT.raw() as u32;
+    assert_eq!(disc.words(), [0, 0, default, 48, 256 << 16 | 256, 255 << 8 | 2]);
+    // a point that 16 bits can't number: nothing, not a mark at another
+    assert_eq!(ring.narrow_words(), [0; NARROW_WORDS]);
+    assert_eq!(Mark::line(1, 1 << 16, width, RED).narrow_words(), [0; NARROW_WORDS]);
+    assert_ne!(Mark::line(1, 0xFFFF, width, RED).narrow_words(), [0; NARROW_WORDS]);
 }
 
 #[test]
@@ -276,10 +285,11 @@ fn lists_are_kept_while_a_shape_names_them_and_their_room_is_used_again() {
 
 /// What a terminal reads of drawing `n`: the versions, and what is where its header says.
 fn read(area: &[u32], n: usize) -> ([u32; 2], Vec<[f32; 2]>, Vec<[u32; MARK_WORDS]>) {
-    let [points, count, a, marks, many, b, 0, 0] = area[n * 8..][..8] else {
+    let [points, count, a, marks, many, b, kind, 0] = area[n * 8..][..8] else {
         panic!("a wrong header");
     };
     assert!(points % 8 == 0 && marks % 4 == 0);
+    assert_eq!(kind, u32::from(many > 0));
     let points = area[points as usize / 4..][..count as usize * 2].as_chunks::<2>().0;
     let marks = area[marks as usize / 4..][..many as usize * MARK_WORDS].as_chunks().0;
     ([a, b], points.iter().map(|p| p.map(f32::from_bits)).collect(), marks.to_vec())
@@ -289,7 +299,7 @@ fn read(area: &[u32], n: usize) -> ([u32; 2], Vec<[f32; 2]>, Vec<[u32; MARK_WORD
 fn a_buffer_gets_the_lists_it_lacks_and_those_in_use_twice_once() {
     let room = LEAST as usize / 4;
     let mut buffers = [vec![0; room], vec![0; room]];
-    let (mut area, mut drawings) = (Area::new(2), Drawings::default());
+    let (mut area, mut drawings) = (Area::new(2, true), Drawings::default());
     let mut points = listed(&(0..100).map(|n| [n as f32, 0.5]).collect::<Vec<_>>());
     let web = listed(&[Mark::line(1, 2, Measure::fixed(1.0), RED); 50]);
     let ring = listed(&[Mark::ring(5, Measure::fixed(4.0), 1.0, RED)]);
@@ -334,7 +344,7 @@ fn lists_that_moved_or_were_cut_have_another_version() {
     let (few, points) = (listed(&[disc; 700]), listed(&[[0.0; 2]; 300]));
     let mut drawings = Drawings::default();
     let shapes = [&many, &few].map(|marks| shape(drawings.keep(&points, marks)));
-    let mut area = Area::new(1);
+    let mut area = Area::new(1, true);
     let mut buffer = vec![0; 40_000];
     let mut read_all = |area: &mut Area, shapes: &[Shape], room: usize| {
         area.arrange(shapes, &drawings, room);
@@ -362,20 +372,39 @@ fn lists_that_moved_or_were_cut_have_another_version() {
 }
 
 #[test]
-fn the_marks_of_all_drawings_together_stop_at_the_most_there_may_be() {
+fn an_older_terminal_gets_as_much_as_it_takes() {
     let disc = Mark::disc(0, Measure::fixed(1.0), RED);
     let mut drawings = Drawings::default();
-    let points = listed(&vec![[0.0; 2]; MOST_POINTS + 5]);
+    let points = listed(&vec![[0.0; 2]; NARROW_POINTS + 5]);
     let marks = [40_000, 40_000, 5].map(|n| listed(&vec![disc; n]));
     let shapes = marks.each_ref().map(|marks| shape(drawings.keep(&points, marks)));
-    let mut area = Area::new(1);
+    let mut area = Area::new(1, false);
     let room = LEAST as usize / 4 * 2;
     let mut buffer = vec![0; room];
     area.arrange(&shapes, &drawings, room);
     area.put(0, &drawings, &mut buffer);
-    let counts = [0, 1, 2].map(|n| read(&buffer, n)).map(|(_, p, m)| (p.len(), m.len()));
-    assert_eq!(
-        counts,
-        [(MOST_POINTS, 40_000), (MOST_POINTS, MOST_MARKS - 40_000), (MOST_POINTS, 0)]
-    );
+    let counts = [0, 1, 2].map(|n| [buffer[n * 8 + 1], buffer[n * 8 + 4], buffer[n * 8 + 6]]);
+    let [points, marks] = [NARROW_POINTS as u32, NARROW_MARKS as u32];
+    assert_eq!(counts, [[points, 40_000, 0], [points, marks - 40_000, 0], [points, 0, 0]]);
+    let first = buffer[3] as usize / 4;
+    assert_eq!(buffer[first..][..NARROW_WORDS], disc.narrow_words());
+}
+
+#[test]
+fn an_area_that_is_large_enough_takes_lists_of_any_length() {
+    let mut drawings = Drawings::default();
+    let (points, marks) = (300_000, 600_000);
+    let dots = listed(&vec![[0.0; 2]; points]);
+    let lines = listed(&vec![Mark::line(299_999, 70_000, Measure::fixed(1.0), RED); marks]);
+    let shapes = [0; 2].map(|_| shape(drawings.keep(&dots, &lines)));
+    // lists in use twice lie there once
+    let room = needed(&shapes, &drawings);
+    assert_eq!(room, 64 * 4 + bytes(points, marks));
+    let mut area = Area::new(1, true);
+    let mut buffer = vec![0; room / 4];
+    area.arrange(&shapes, &drawings, room / 4);
+    area.put(0, &drawings, &mut buffer);
+    let drawn = read(&buffer, 1);
+    assert_eq!((drawn.1.len(), drawn.2.len()), (points, marks));
+    assert_eq!(drawn.2[marks - 1], lines[marks - 1].words());
 }

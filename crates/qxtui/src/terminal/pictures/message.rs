@@ -9,7 +9,9 @@ use crate::{Rect, Size};
 pub const LONGEST: usize = 4096;
 
 /// The version spoken here.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
+/// The oldest one spoken. Version 2 takes drawings of any size.
+pub const OLDEST: u16 = 1;
 
 /// Feature bits.
 pub const CARD: u32 = 1;
@@ -361,9 +363,11 @@ pub fn drop(picture: u32) -> Bytes {
 }
 
 /// Asks for `buffers` buffers that hold a screen of `size` cells each.
-pub fn cells(generation: u32, size: Size, buffers: u32) -> Bytes {
+/// `drawn`: bytes the area for drawings is to have; 0 for the least a terminal gives. Only a
+/// terminal of version 2 reads it.
+pub fn cells(generation: u32, size: Size, buffers: u32, drawn: u32) -> Bytes {
     let m = Bytes::new(0x0005).u32(generation).u32(size.w as u32).u32(size.h as u32);
-    m.u32(buffers).u64(0).done()
+    m.u32(buffers).u32(drawn).u32(0).done()
 }
 
 /// Ends the cells. `printed`: the terminal's own screen shows the newest already; else it takes
@@ -414,7 +418,7 @@ mod tests {
     fn what_is_said_lies_where_the_protocol_has_it() {
         let m = hello(b"0123456789abcdef0123456789abcdef");
         assert_eq!((head(&m), m.len()), ((48, 1, 0), 48));
-        assert_eq!((u32_at(&m, 8), u32_at(&m, 12), &m[16..20]), (1, 32727, &b"0123"[..]));
+        assert_eq!((u32_at(&m, 8), u32_at(&m, 12), &m[16..20]), (2, 32727, &b"0123"[..]));
 
         let wanted = Wanted {
             picture: 5,
@@ -456,7 +460,7 @@ mod tests {
 
     #[test]
     fn what_is_said_of_cells_lies_where_the_protocol_has_it() {
-        let m = cells(3, Size::new(200, 50), 2);
+        let m = cells(3, Size::new(200, 50), 2, 0);
         assert_eq!((head(&m), words(&m)), ((32, 5, 0), vec![3, 200, 50, 2, 0, 0]));
         assert_eq!(words(&drop_cells(false)), [0, 0]);
         assert_eq!((head(&drop_cells(true)), words(&drop_cells(true))), ((16, 4, 0), vec![0, 1]));

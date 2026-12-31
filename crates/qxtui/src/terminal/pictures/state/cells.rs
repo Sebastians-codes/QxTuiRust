@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::{Question, State, next};
 use crate::Size;
+use crate::render::drawing::area;
 use crate::render::shared::{Sheet, Texts};
 use crate::terminal::pictures::kitty;
 use crate::terminal::pictures::memory::Mapped;
@@ -125,6 +126,8 @@ struct InUse {
     count: usize,
     /// The frame in each buffer the terminal may be reading; 0 for one it is done with.
     taken: [u64; MOST],
+    /// Bytes its area for drawings has.
+    drawn: u32,
     /// The buffer of the last frame.
     last: Option<usize>,
 }
@@ -176,6 +179,12 @@ pub struct Cells {
     /// The last one asked for, on any connection.
     generation: u32,
     asked: Option<(Instant, Size)>,
+    /// The bytes for drawings that were asked for then.
+    asked_drawn: u32,
+    /// The terminal takes drawings of any size (version 2).
+    wide: bool,
+    /// The most it has room for, where it gave less than was asked.
+    most_drawn: Option<u32>,
     ring: Option<InUse>,
     /// What the loop has yet to fetch of it.
     came: Option<Ring>,
@@ -285,6 +294,32 @@ impl State {
     pub fn cells_drawings(&mut self, session: u32, drawn: bool) {
         if self.is_link(session) && std::mem::replace(&mut self.cells.drawings, drawn) != drawn {
             self.look_at_cells();
+        }
+    }
+
+    /// The version the terminal spoke: over the first connection, which gives the buffers,
+    /// and over the one frames go to, which reads them.
+    pub fn cells_version(&mut self, session: u32, version: u16, first: bool) {
+        if !self.is_link(session) {
+            return;
+        }
+        let wide = version >= 2 && (first || self.cells.wide);
+        if std::mem::replace(&mut self.cells.wide, wide) != wide {
+            self.look_at_cells();
+        }
+    }
+
+    /// Whether buffers take version 2's lists.
+    pub fn cells_wide(&self) -> bool {
+        self.cells.wide
+    }
+
+    /// Bytes of lists a drawing may have to be drawn sharp. A terminal of version 1 draws what
+    /// it has room for of any.
+    pub fn cells_room(&self) -> usize {
+        match self.cells.wide {
+            true => self.cells.most_drawn.unwrap_or(area::MOST) as usize,
+            false => usize::MAX,
         }
     }
 
@@ -458,7 +493,8 @@ impl State {
 
     /// How a frame of `size` goes to the terminal. Asks for buffers of that size where there
     /// are none.
-    pub fn way_of_cells(&mut self, size: Size) -> Next {
+    /// `drawn`: the bytes the drawings of this frame take in a buffer.
+    pub fn way_of_cells(&mut self, size: Size, drawn: usize) -> Next {
         let cells = &mut self.cells;
         (cells.due, cells.waits) = (false, false);
         let refused = match cells.refused {
@@ -471,14 +507,19 @@ impl State {
             let lost = std::mem::take(&mut cells.copied);
             return Next::Print { over_cells: cells.shown, lost };
         }
-        let fits = cells.ring.filter(|ring| ring.size == size);
+        let most = cells.most_drawn.unwrap_or(area::MOST);
+        let drawn = u32::try_from(drawn).unwrap_or(u32::MAX).min(most);
+        let grows = cells.wide && cells.drawings && drawn > area::LEAST;
+        // room for it to grow into, so that one that does by a few asks for nothing
+        let wanted = if grows { drawn.next_power_of_two().min(most) } else { 0 };
+        let fits = cells.ring.filter(|ring| ring.size == size && !(grows && drawn > ring.drawn));
         if let (Over::To(_), None, Some(ring)) = (&cells.over, cells.asked, fits)
             && let Some(buffer) = Cells::free(ring)
         {
             return Next::Share { generation: ring.generation, buffer, whole: cells.whole };
         }
         if fits.is_none() && cells.asked.is_none() {
-            self.ask_for_cells(size);
+            self.ask_for_cells(size, wanted);
         }
         if self.cells.shown {
             // the frame before stays up meanwhile
@@ -489,13 +530,13 @@ impl State {
         Next::Print { over_cells: false, lost }
     }
 
-    fn ask_for_cells(&mut self, size: Size) {
+    fn ask_for_cells(&mut self, size: Size, drawn: u32) {
         let cells = &mut self.cells;
         cells.generation += 1;
-        cells.asked = Some((Instant::now(), size));
+        (cells.asked, cells.asked_drawn) = (Some((Instant::now(), size)), drawn);
         // the answer to a question from before must not take the new buffers away
         cells.leaving = None;
-        let message = message::cells(cells.generation, size, BUFFERS);
+        let message = message::cells(cells.generation, size, BUFFERS, drawn);
         self.say_of_cells(&message);
         self.watch_the_time();
     }
@@ -520,8 +561,13 @@ impl State {
         match ring(came, size, attached) {
             Some(ring) => {
                 let (generation, count) = (ring.generation, ring.buffers.len());
-                self.cells.ring =
-                    Some(InUse { generation, size, count, taken: [0; MOST], last: None });
+                let drawn = came.drawn;
+                if drawn < self.cells.asked_drawn {
+                    self.cells.most_drawn = Some(drawn.max(area::LEAST));
+                }
+                let taken = [0; MOST];
+                let in_use = InUse { generation, size, count, taken, drawn, last: None };
+                self.cells.ring = Some(in_use);
                 (self.cells.came, self.cells.whole) = (Some(ring), true);
             }
             // whatever else it gives would be no better
@@ -534,6 +580,12 @@ impl State {
         if generation == self.cells.generation
             && let Some((_, size)) = self.cells.asked.take()
         {
+            // more for drawings than it has: do with what there was
+            if self.cells.asked_drawn > area::LEAST {
+                let had = self.cells.ring.map_or(0, |ring| ring.drawn);
+                self.cells.most_drawn = Some(had.max(area::LEAST));
+                return self.look_at_cells();
+            }
             let never = NEVER.contains(&why);
             self.cells.refused = if never { Refused::Always } else { Refused::At(size) };
             self.look_at_cells();

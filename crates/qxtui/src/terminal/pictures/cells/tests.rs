@@ -56,7 +56,7 @@ impl Bench {
     fn try_place(&mut self) -> Option<Place> {
         let end = Instant::now() + LONG;
         loop {
-            match self.screen.way(LARGE) {
+            match self.screen.way(LARGE, 0) {
                 Way::Share(place) => return Some(place),
                 Way::Print { .. } if self.drawn > 0 => return None,
                 _ => {}
@@ -220,7 +220,7 @@ fn after_a_frame_nobody_was_told_of_all_is_printed() {
     assert!(!b.draw(place));
     // whichever of the two it found
     assert!(b.copied() >= 3);
-    assert_eq!(b.screen.way(LARGE), Way::Print { anew: true });
+    assert_eq!(b.screen.way(LARGE, 0), Way::Print { anew: true });
 }
 
 /// Nobody has noticed yet that the terminal is gone: the buffer of the frame it did not take
@@ -278,7 +278,7 @@ fn a_terminal_that_hangs_up_before_it_hears_that_all_is_printed_gets_all_of_it_a
     let place = b.place();
     assert!(b.draw(place));
     b.link.allow_cells(false);
-    assert_eq!(b.screen.way(LARGE), Way::Print { anew: true });
+    assert_eq!(b.screen.way(LARGE, 0), Way::Print { anew: true });
     b.link.0.with(|state| state.cells_printed());
     {
         // nobody hears yet that the terminal is gone
@@ -288,7 +288,7 @@ fn a_terminal_that_hangs_up_before_it_hears_that_all_is_printed_gets_all_of_it_a
         state.answers_are_in();
     }
     b.answered();
-    assert_eq!(b.screen.way(LARGE), Way::Print { anew: true });
+    assert_eq!(b.screen.way(LARGE, 0), Way::Print { anew: true });
 }
 
 #[test]
@@ -311,10 +311,10 @@ fn buffers_that_came_as_the_size_changed_are_whole_when_it_changes_back() {
         let mut b = Bench::new();
         let generation = b.screen.ring.as_ref().unwrap().generation;
         b.link.0.with(|state| state.cells_gone(generation));
-        assert_ne!(b.screen.way(LARGE), Way::Wait);
+        assert_ne!(b.screen.way(LARGE, 0), Way::Wait);
         b.answered();
         b.far.fail(fault);
-        b.screen.way(Size::new(LARGE.w, rows));
+        b.screen.way(Size::new(LARGE.w, rows), 0);
         b.answered();
         let place = b.place();
         assert_eq!(b.screen.ring.as_ref().unwrap().generation, generation + 1);
@@ -333,7 +333,7 @@ fn a_frame_given_back_again_frees_no_later_one() {
         let (generation, frame) = (b.screen.ring.as_ref().unwrap().generation, b.screen.frame);
         b.link.0.with(|state| state.cells_freed(generation, place.buffer as u32, frame - 1));
         // before the terminal has given the other one back, mostly
-        if let Way::Share(next) = b.screen.way(LARGE) {
+        if let Way::Share(next) = b.screen.way(LARGE, 0) {
             assert_ne!(next.buffer, place.buffer);
         }
     }
@@ -345,7 +345,7 @@ fn the_cells_stay_until_what_was_printed_is_out() {
     let place = b.place();
     assert!(b.draw(place));
     b.link.allow_cells(false);
-    assert_eq!(b.screen.way(LARGE), Way::Print { anew: true });
+    assert_eq!(b.screen.way(LARGE, 0), Way::Print { anew: true });
     b.screen.printed(1);
     let presenter = &b.far.presenter;
     b.screen.go_on_leaving(presenter);
@@ -354,7 +354,7 @@ fn the_cells_stay_until_what_was_printed_is_out() {
     b.screen.cut();
     b.screen.go_on_leaving(presenter);
     assert!(b.screen.leaving());
-    assert_eq!(b.screen.way(LARGE), Way::Print { anew: true });
+    assert_eq!(b.screen.way(LARGE, 0), Way::Print { anew: true });
     b.screen.printed(2);
     let end = Instant::now() + LONG;
     for frame in 1..=2 {
@@ -415,7 +415,7 @@ fn a_full_store_of_addresses_brings_new_buffers_with_an_empty_one() {
         let end = Instant::now() + LONG;
         let place = loop {
             b.far.pump(&b.link);
-            if let Way::Share(place) = b.screen.way(LARGE) {
+            if let Way::Share(place) = b.screen.way(LARGE, 0) {
                 break place;
             }
             assert!(Instant::now() < end, "no buffer for frame {n}");

@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::message::{
-    self, AMONG, CARD, CELL_SIZE, CELLS, DRAW, ELSEWHERE, FAINT, FENCE, GLIDE, LONGEST, MASK, OVER,
-    PACE, SHAPES, Said, TEXT, Token, VERSION,
+    self, AMONG, CARD, CELL_SIZE, CELLS, DRAW, ELSEWHERE, FAINT, FENCE, GLIDE, LONGEST, MASK,
+    OLDEST, OVER, PACE, SHAPES, Said, TEXT, Token, VERSION,
 };
 use super::packets::{Got, Packets, Sent};
 use super::state::cells::Over;
@@ -36,7 +36,7 @@ impl Address {
         let token: Token = parts.next()?.as_bytes().try_into().ok()?;
         let path = parts.next()?.strip_prefix("unix:")?;
         let hex = token.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-        (version >= VERSION && hex && path.starts_with('/'))
+        (version >= OLDEST && hex && path.starts_with('/'))
             .then(|| Self { token, path: path.into() })
     }
 }
@@ -174,8 +174,8 @@ impl Talk<'_> {
         attached: &mut Vec<OwnedFd>,
     ) -> bool {
         match *said {
-            Said::Hello { version, .. } if version != VERSION => return false,
-            Said::Hello { features, width, height, card, .. } => {
+            Said::Hello { version, .. } if !(OLDEST..=VERSION).contains(&version) => return false,
+            Said::Hello { version, features, width, height, card, .. } => {
                 let cells = features & CELLS != 0;
                 let shapes = cells && features & SHAPES != 0;
                 let glides = shapes && features & GLIDE != 0;
@@ -190,6 +190,7 @@ impl Talk<'_> {
                     state.cells_offered(self.session, cells);
                     state.cells_shapes(self.session, shapes);
                     state.cells_drawings(self.session, drawings);
+                    state.cells_version(self.session, version, on_first);
                     state.cells_texts(self.session, texts);
                     state.cells_glides(self.session, glides);
                     state.cells_masks(self.session, masks);
@@ -219,6 +220,7 @@ impl Talk<'_> {
                     state.cells_go(self.session, over);
                     state.cells_shapes(self.session, shapes);
                     state.cells_drawings(self.session, drawings);
+                    state.cells_version(self.session, version, on_first);
                     state.cells_texts(self.session, texts);
                     state.cells_glides(self.session, glides);
                     state.cells_masks(self.session, masks);

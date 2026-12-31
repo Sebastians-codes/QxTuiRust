@@ -201,7 +201,12 @@ impl<'a> Canvas<'a> {
         let at = self.on_screen(area);
         // where the dots are all there is, this also says that the widget is no control
         self.lay_own(ground, at.intersect(visible));
-        let Some(Laying { list, under, sharp: Some(sharp), .. }) = &mut self.shapes else {
+        // one the terminal has no room for is made of dots like where it draws none
+        let size = crate::render::drawing::area::bytes(points.len(), marks.len());
+        let fits = |sharp: &Sharp<'_>| size <= sharp.room;
+        let Some(Laying { list, under, sharp: Some(sharp), .. }) =
+            self.shapes.as_mut().filter(|laying| laying.sharp.as_ref().is_some_and(fits))
+        else {
             let ground = if ground.is_default() { self.looks } else { ground };
             draw_braille(self.buf, at, visible, (points, marks), camera, ground);
             return;
@@ -764,6 +769,8 @@ pub(super) struct Sharp<'a> {
     pub drawings: &'a mut Drawings,
     /// Units a cell is high.
     pub row: f32,
+    /// Bytes of lists a drawing may have to be drawn sharp.
+    pub room: usize,
 }
 
 /// What the shapes being laid come onto: what the default ground of a cell stands for there,
@@ -809,7 +816,8 @@ impl Under {
 impl Laying<'_> {
     fn again(&mut self) -> Laying<'_> {
         let sharp = self.sharp.as_mut();
-        let sharp = sharp.map(|sharp| Sharp { drawings: sharp.drawings, row: sharp.row });
+        let sharp =
+            sharp.map(|sharp| Sharp { drawings: sharp.drawings, row: sharp.row, room: sharp.room });
         let texts = self.texts.as_deref_mut();
         Laying { list: self.list, before: self.before, under: self.under, sharp, texts }
     }

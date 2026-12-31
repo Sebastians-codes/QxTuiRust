@@ -258,6 +258,8 @@ pub(crate) struct Store<A: App> {
     /// Units of a drawing a cell is high where the terminal draws them; `None`: they are made
     /// of braille.
     pub(crate) sharp: Option<f32>,
+    /// Bytes of lists a drawing may have to be drawn so.
+    pub(crate) room: usize,
     /// Whether the terminal draws free texts at their places.
     pub(crate) texts: bool,
     /// The size of cell the terminal paints masks at; `None`: it paints none.
@@ -522,6 +524,7 @@ impl<A: App> Ui<A> {
                 shaped: false,
                 acts: 0,
                 sharp: None,
+                room: usize::MAX,
                 texts: false,
                 masks: None,
                 toasts: toast::Toasts::default(),
@@ -1841,7 +1844,7 @@ impl<A: App> Ui<A> {
                 .with_scrolls(&mut said);
             if ui.store.shaped {
                 let Named { drawings, texts } = named;
-                let sharp = ui.store.sharp.map(|row| Sharp { drawings, row });
+                let sharp = ui.store.sharp.map(|row| Sharp { drawings, row, room: ui.store.room });
                 canvas = canvas.with_shapes(new, known.then_some(old), under, sharp);
                 if ui.store.texts {
                     canvas = canvas.with_texts(texts);
