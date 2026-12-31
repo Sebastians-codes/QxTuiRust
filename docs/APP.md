@@ -449,6 +449,10 @@ choice. `Setting::list` is for many options (themes): keys and clicks choose, an
 sent as it is made, so the app can show it at once; the wheel only scrolls, the list first and
 the page at its end.
 
+A setting whose value is a text (a folder, a name) is a `Setting::action` with the text as its
+description. Once the app has a new one, `page.describe(title, text)` shows it where the page
+stands. A `Prompt` asks for it; with `.may_be_empty()` an empty Enter takes the text away.
+
 Typing narrows the list through the search line at the top. A page of a few settings, such as a
 dialog, leaves it away with `page.search = false`.
 
