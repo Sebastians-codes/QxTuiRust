@@ -482,7 +482,7 @@ impl Guess<'_> {
             let own = shape.area;
             shape.kind == Kind::Ground
                 || own.intersect(at).is_empty()
-                || !matches!(shape.kind, Kind::Drawing | Kind::Text | Kind::Mask)
+                || !matches!(shape.kind, Kind::Drawing | Kind::Text | Kind::Mask | Kind::Over)
                     && own.h >= 3
                     && (at.x > own.x && at.right() < own.right())
                     && (at.y > own.y && at.bottom() < own.bottom())
@@ -508,7 +508,8 @@ impl Guess<'_> {
         if under.is_empty() {
             return;
         }
-        let covers = |s: &&Shape| s.area.intersect(under) == under && s.kind != Kind::Mask;
+        let lies = |s: &Shape| !matches!(s.kind, Kind::Mask | Kind::Over);
+        let covers = |s: &&Shape| s.area.intersect(under) == under && lies(s);
         let mut here = self.list.iter().rev().filter(covers).peekable();
         // the overlay's box lies under all of it, or the page
         let boxed = self.known.outline.is_some() && behind == self.known.plain;

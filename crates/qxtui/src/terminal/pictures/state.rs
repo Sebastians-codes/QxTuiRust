@@ -649,6 +649,11 @@ impl State {
         }
     }
 
+    /// Whether it goes to the terminal over the connection the screen's cells go over.
+    pub fn is_shared(&self, id: u32) -> bool {
+        self.pictures.get(&id).is_some_and(|p| p.way == Way::Shared)
+    }
+
     /// Puts `id` among the [`arrived`](Self::arrived) once painting it into `cells` shows it.
     pub fn tell_when_there(&mut self, id: u32, cells: Size) {
         // its place goes by the text stream and may be read after cells that go another way, so

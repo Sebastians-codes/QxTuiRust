@@ -1189,7 +1189,7 @@ impl<A: App> Ui<A> {
         }
         layer.pictures.clear();
         if layer.on_cells.takes_over() {
-            self.lay_drag_picture(layer, drag.at(), back, band, rows, shapes);
+            self.lay_drag_picture(layer, drag, back, band, rows, shapes);
             return;
         }
         let kept = (&mut layer.line, &mut layer.pictures);
@@ -1212,23 +1212,28 @@ impl<A: App> Ui<A> {
         }
     }
 
-    /// Lays the app's picture around the pointer. What shows through it is what the screen has
-    /// there. Cells it leaves clear keep all they say, and those with a text or a picture do
-    /// where there is little of it.
+    /// Lays the app's picture around the pointer: over the cells where the terminal does that,
+    /// else into them. There, what shows through it is what the screen has; cells it leaves clear
+    /// keep all they say, and those with a text or a picture do where there is little of it.
     fn lay_drag_picture(
         &self,
         layer: &mut DragLayer,
-        at: Point,
+        drag: &Drag,
         back: &mut CellBuffer,
         band: Rect,
         rows: &mut [bool],
         shapes: Option<&mut Gathered>,
     ) {
         let DragLayer { buf, pictures, on_cells, .. } = layer;
-        let Some((id, area, shows)) = on_cells.at(at) else { return };
+        let Some((id, area, shows)) = on_cells.at(drag.at()) else { return };
         let Some(brush) = self.gallery.lent(pictures) else { return };
         brush.painted.push(id);
         if let Some(gathered) = shapes {
+            let over = gathered.over_cell.and_then(|cell| on_cells.over(drag, cell));
+            if let Some((cells, over)) = over {
+                gathered.lay_picture(cells, over, Rect::new(0, 0, back.width(), back.height()));
+                return;
+            }
             gathered.cover(area);
         }
         let shown = area.intersect(band);

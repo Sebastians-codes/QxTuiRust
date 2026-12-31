@@ -28,6 +28,7 @@ This text is enough to implement either side, together with the "Unicode placeho
 | `SHAPES` | draws boxes, shadows and lines under those cells (A.8) | |
 | `DRAW` | draws lines, discs and rings at any angle and size among those shapes (A.9) | |
 | `GLIDE` | moves scrolled rows and shapes to their new place smoothly (A.8) | |
+| `OVER` | lays pictures over those cells, at any pixel (A.12) | |
 
 A terminal with only the needed part is a complete one. It needs no graphics card and no particular
 graphics library.
@@ -333,6 +334,7 @@ whole number of pixels sends none. Until one has come the program doesn't know t
 | 9 | `GLIDE` | A.8; only with `SHAPES` |
 | 10 | `CELL` | §4.2: the size of a cell |
 | 11 | `MASK` | A.11; only with `SHAPES` and `CELL` |
+| 12 | `OVER` | A.12; only with `SHAPES` and `CELL` |
 
 A feature is on when both `Hello`s have it (`ELSEWHERE`: when the terminal's has). Unknown bits are
 ignored. New things come as features and as fields at the end of a message. The version changes only
@@ -784,7 +786,7 @@ program                                     terminal
 A shape changes how cells look, never which cells there are. The terminal paints, in this order:
 the screen's ground; the records, in their order; the grounds of the cells that are not marked and
 not of the default colour; the characters of the cells not marked for them, and the masks (A.11),
-which are records but lie here.
+which are records but lie here; the cursor; and last the pictures over the cells (A.12), records too.
 
 In the second plane, bit 26 says that a shape stands for the cell's ground, which is then not
 painted from the cell, and bit 27, only ever with 26, that one stands for its character too. A
@@ -799,7 +801,7 @@ the list with the one before, by key.
 | at | size | |
 |---|---|---|
 | 0 | 8 | column, row (i16), columns, rows (u16) |
-| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground, 5 stroke; 6 drawing, laid out in A.9; 7 text, A.10; 8 scroll area, laid out below; 9 mask, A.11), flags, radius, line width, a byte each; radius and width in quarter pixels |
+| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground, 5 stroke; 6 drawing, laid out in A.9; 7 text, A.10; 8 scroll area, laid out below; 9 mask, A.11; 10 picture over the cells, A.12), flags, radius, line width, a byte each; radius and width in quarter pixels |
 | 12 | 4 | inset left, top, right, bottom, in sixteenths of a cell; stroke: its first end, x and y (i16) |
 | 16 | 12 | fill, line colour, second fill, encoded as a cell's colour; stroke: the third word is its other end, x and y (i16) |
 | 28 | 4 | box: the first column of the gap in its upper line and the gap's width (u16); shadow: blur in pixels and strength (u8), 2 zero bytes |
@@ -869,7 +871,8 @@ of something longer, and which of them is the first one in it:
   is **seen** there, not the one that will be. A press on a row that has already left ends the glide
   and is not reported.
 - A program leaves the record out where anything else lies over the rectangle: the cells are one
-  layer, and what lies over would go along. Scroll areas don't overlap; a terminal skips one that
+  layer, and what lies over would go along. Only a picture over the cells (A.12) doesn't: it is no
+  part of them. Scroll areas don't overlap; a terminal skips one that
   overlaps one before it, and all after the 64th.
 
 **Limits.** The terminal copies the list before it looks at it, clamps every number, cuts every
@@ -1065,6 +1068,53 @@ record whose width or height is 0 or above 256, whose entry doesn't lie in the s
 length than width x height. It draws at most 1,024 records of kind 9. They are not counted in the
 eight screens of A.8. A place in the store holds the same bytes for a whole generation, so a mask
 needs copying only once.
+
+### A.12 Pictures over the cells (`OVER`)
+
+A picture that lies over everything the screen shows, at any pixel, with see-through edges: what a
+pointer drags along, a hint with a picture, a small video over a page, one picture that fades into
+another. A picture in cells (§6) takes the place of what those cells say; this one takes nothing away.
+Beside a slanted edge the page goes on in the same cell.
+
+It is a picture of this protocol, sent over the screen's connection like any other (§4, §5). It needs
+no placement: the record says where it stands. The same picture may stand in cells too, and in
+several records.
+
+**The record**, 40 bytes, kind 10:
+
+| at | size | |
+|---|---|---|
+| 0 | 8 | column, row (i16), columns, rows (u16): the cells it may be seen in |
+| 8 | 4 | kind 10, flags 0, 0, 0; a byte each |
+| 12 | 4 | x, y (i16): where the picture's first corner lies, in pixels right of and below the first corner of the rectangle |
+| 16 | 4 | width, height (u16): how large it is shown, in pixels |
+| 20 | 4 | the picture's id |
+| 24 | 4 | zero |
+| 28 | 4 | the width and height (u16) of the cell that these pixels were counted with |
+| 32 | 2 | zero |
+| 34 | 1 | alpha: 0 nothing, 255 as the picture itself is |
+| 35 | 3 | zero |
+| 38 | 2 | key |
+
+**When it is painted.** Last, over the characters, the masks and the cursor, in the order of the list,
+cut to the rectangle. Pixels are the display's, those of `Cell` (§4.2); a picture shown as large as it
+is stands one pixel to a pixel. Where the screen's cells have another size by now, the terminal shows
+place and size in proportion. If it has no frame of that picture, or no picture of that id, it paints
+nothing there, and paints it as soon as the first frame has come.
+
+The cells under it keep what they say and are painted as if it were not there: copying, selecting,
+searching and the mouse go by them. A record that moves is a frame in which no cell differs.
+
+It stays where the record says while a scroll area (A.8) under it glides, and doesn't go along.
+
+A program without `OVER` in the terminal's answer puts the picture into cells (§6), or does without.
+With it the cells hold nothing that stands for the picture: a terminal whose user can turn shapes off
+still paints these, or doesn't offer `OVER`.
+
+**Limits.** The terminal copies the record before it looks at it. It skips one whose width, height, cell
+width or cell height is 0, and draws at most 16 records of kind 10. They are not counted in the eight
+screens of A.8. A program that cuts the rectangle at its left or top takes the pixels of the cells cut
+away off x and y, and so does a terminal that cuts it at the screen's edge.
 
 ## Annex B. Other systems
 
