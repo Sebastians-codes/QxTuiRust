@@ -631,3 +631,13 @@ fn a_list_that_gets_shorter_takes_the_cursor_with_it() {
         assert_eq!(rig.ui.get(picker).unwrap().cursor(), cursor);
     }
 }
+
+#[test]
+fn a_hint_stands_at_the_right_of_its_line_and_the_box_is_wide_enough_for_both() {
+    let mut rig = Rig::new(40, 12);
+    let picker = searching(&["copy", "rename the file"]).hints(strings(&["Ctrl+C", "F2"]));
+    rig.pick(picker);
+    let line = |word: &str| rig.row(rig.find(word).unwrap().1).trim().to_owned();
+    assert!(line("copy").ends_with("Ctrl+C │"), "{}", line("copy"));
+    assert!(line("rename").contains("rename the file  F2 "), "{}", line("rename"));
+}

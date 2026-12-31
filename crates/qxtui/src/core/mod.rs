@@ -4,6 +4,7 @@ pub mod canvas;
 pub mod clipboard;
 pub mod jobs;
 pub mod keyboard;
+pub mod keymap;
 pub mod markdown;
 pub mod notify;
 mod pictures;
