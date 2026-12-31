@@ -928,6 +928,47 @@ fn room_refused_at_a_new_size_is_asked_for_less_until_there_is_some() {
     assert_eq!(play.far.counts().rings, rings + 1);
 }
 
+/// A web that, before it is next painted, puts another in the place of the one under it.
+struct Swap {
+    web: Web,
+    under: Option<(WidgetId, Id<Web>)>,
+}
+
+impl Styled for Swap {}
+
+impl Widget<Plain> for Swap {
+    type Event = ();
+
+    fn prepare(&mut self, cx: &mut Cx<'_, Plain, ()>) {
+        if let Some((parent, under)) = self.under.take() {
+            cx.ui.remove(under);
+            cx.ui.add(parent, Web::new().grow(1.0));
+        }
+    }
+
+    fn paint(&mut self, cx: &View<'_, Plain>, canvas: &mut Canvas<'_>) {
+        Widget::<Plain>::paint(&mut self.web, cx, canvas);
+    }
+}
+
+#[test]
+fn a_drawing_widget_put_in_while_another_paints_has_no_place_yet() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_drawings();
+    let root = play.ui.root(Container::column());
+    let top = play.ui.add(root, Swap { web: Web::new(), under: None }.grow(1.0));
+    let under = play.ui.add(root, Web::new().grow(1.0));
+    play.shares = true;
+    play.rest().unwrap();
+    let swap = play.ui.get_mut(top).unwrap();
+    swap.under = Some((root.into(), under));
+    // more for the one above, so those after it are to be painted again
+    let one = swap.web.marks[0];
+    swap.web.marks.edit().resize(10_000, one);
+    play.turn().unwrap();
+    play.until(|play| !play.ui.unsent && marks_there(play) == [10_000, 1, 3, 1]).unwrap();
+}
+
 #[test]
 fn drawings_that_fit_one_by_one_but_not_together_are_not_cut() {
     let mut play = Play::new(Zemes::Here, false);

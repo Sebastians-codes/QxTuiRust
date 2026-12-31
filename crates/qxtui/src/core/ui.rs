@@ -1950,7 +1950,10 @@ impl<A: App> Ui<A> {
                         let slot = &mut ui.store.slots[drawer as usize];
                         if slot.pos > pos && slot.flags & MOUNTED != 0 {
                             slot.flags |= DIRTY;
-                            ui.dirty[slot.pos as usize / 64] |= 1 << (slot.pos % 64);
+                            // one put there by a `prepare` of this pass has no place yet
+                            if slot.pos != NONE {
+                                ui.dirty[slot.pos as usize / 64] |= 1 << (slot.pos % 64);
+                            }
                         }
                     }
                 }
