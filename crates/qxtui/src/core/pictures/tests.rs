@@ -278,6 +278,32 @@ fn a_shared_picture_takes_anothers_place_once_the_terminal_has_taken_it_in() {
 }
 
 #[test]
+fn a_video_takes_a_pictures_place_once_the_terminal_has_its_first_frame() {
+    let size = Size::new(9, 5);
+    let kitty = Manner { kitty: true, ..PLAIN };
+    let elsewhere = Manner { zemes: Zemes::Elsewhere, ..PLAIN };
+    for manner in [PLAIN, kitty, Manner { files: true, ..kitty }, elsewhere] {
+        let mut b = Bench::new(manner, Wall::default());
+        let still = Still::pixels(size, Format::Rgbx, plain([1, 20, 30, 0], size));
+        b.ui.picture_then(still, SCREEN, |picture| picture);
+        b.until(|b| b.app.picture.is_some());
+        if matches!(manner.zemes, Zemes::Elsewhere) {
+            b.far.fail(Fault::Lag(30));
+        }
+        let old = b.app.picture.as_ref().unwrap().id();
+        let (video, mut frames) = b.ui.video(size, Format::Rgbx);
+        let pixels = plain([2, 20, 30, 0], size);
+        b.until(|_| frames.put(&pixels, size.w as usize * 4));
+        b.ui.when_there(video, SCREEN, |picture| picture);
+        b.until(|b| {
+            assert!(b.shows(), "{manner:?}");
+            b.app.picture.as_ref().unwrap().id() != old
+        });
+        assert!(b.shows(), "{manner:?}: its cells came before its first frame");
+    }
+}
+
+#[test]
 fn a_terminal_hears_a_pictures_place_before_its_cells() {
     let size = Size::new(9, 5);
     let still = |n: u8| Still::pixels(size, Format::Rgbx, plain([n, 20, 30, 0], size));
