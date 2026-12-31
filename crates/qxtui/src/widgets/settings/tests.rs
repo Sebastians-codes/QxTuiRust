@@ -746,3 +746,47 @@ fn a_page_without_a_search_line_starts_its_list_higher_in_both_looks() {
         assert_eq!(joints(&without) + usize::from(original_look), joints(&with));
     }
 }
+
+#[test]
+fn a_setting_described_anew_leaves_the_page_where_it_is() {
+    let items = (1..=30)
+        .map(|i| Setting::toggle(format!("Option {i}."), |_: &Editor| false, Msg::Wrap))
+        .collect();
+    let page = SettingsView::new("Long", vec![SettingsSection::new("All", items)]);
+    let mut rig = Rig::open(80, 24, page);
+    for _ in 0..19 {
+        rig.send(DOWN);
+    }
+    // up again: the chosen setting is in the middle, which is no place a new page would choose
+    for _ in 0..3 {
+        rig.send(UP);
+    }
+    let (chosen, next) = (rig.at("Option 17."), rig.at("Option 18."));
+    let mut describe = |title: &str, text: &str| {
+        let done = rig.ui.with(&mut rig.app, rig.page, |page, _| page.describe(title, text));
+        rig.frame();
+        assert_eq!(rig.at("Option 17."), chosen);
+        assert_eq!(rig.selected(), "Option 17.");
+        (done, rig.shows(text), rig.at("Option 18.").1 - next.1)
+    };
+    assert_eq!(describe("Option 17.", "~/there"), (Some(true), true, 1));
+    assert_eq!(describe("Option 17.", ""), (Some(true), true, 0));
+    assert_eq!(describe("Option 99.", "nowhere"), (Some(false), false, 0));
+}
+
+#[test]
+fn a_setting_described_anew_is_searched_anew_and_the_chosen_one_stays() {
+    let mut rig = Rig::new();
+    rig.ui.with(&mut rig.app, rig.page, |page, _| {
+        page.set_filter("vim");
+        // found now, and above the one chosen
+        assert!(page.describe("Word wrap", "Not in vim."));
+    });
+    rig.frame();
+    assert!(rig.shows("Word wrap"));
+    assert_eq!(rig.selected(), "Vim keys");
+    rig.ui.with(&mut rig.app, rig.page, |page, _| page.describe("Word wrap", "Long lines."));
+    rig.frame();
+    assert!(!rig.shows("Word wrap"));
+    assert_eq!(rig.selected(), "Vim keys");
+}

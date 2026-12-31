@@ -11,10 +11,11 @@ use crate::widgets::{TextEvent, TextField, card, extent};
 pub enum PromptEvent {
     /// The text is now this, as it is typed.
     Changed(String),
-    /// Enter, with more than blanks typed; the prompt has closed.
+    /// Enter, with more than blanks typed or where the prompt [may be
+    /// empty](Prompt::may_be_empty); it has closed.
     Submitted(String),
-    /// The prompt is gone and nothing was submitted: Esc, an empty Enter, or closed from
-    /// outside. Whoever asked always hears back.
+    /// The prompt is gone and nothing was submitted: Esc, an empty Enter where that is no
+    /// answer, or closed from outside. Whoever asked always hears back.
     Cancelled,
 }
 
@@ -25,13 +26,20 @@ pub struct Prompt {
     /// The field until it is on screen.
     new: Option<TextField>,
     field: Option<Id<TextField>>,
+    may_be_empty: bool,
     answered: bool,
 }
 
 impl Prompt {
     pub fn new(title: impl Into<String>, placeholder: impl Into<String>) -> Self {
         let field = TextField::new().placeholder(placeholder);
-        Self { title: title.into(), new: Some(field), field: None, answered: false }
+        Self {
+            title: title.into(),
+            new: Some(field),
+            field: None,
+            may_be_empty: false,
+            answered: false,
+        }
     }
 
     /// Typing shows as dots: a password or a passphrase.
@@ -45,6 +53,13 @@ impl Prompt {
         if let Some(field) = &mut self.new {
             field.set_text(text);
         }
+        self
+    }
+
+    /// Enter with nothing typed is an answer too: for a text that can be taken away, such as
+    /// a name of one's own in place of the usual one.
+    pub fn may_be_empty(mut self) -> Self {
+        self.may_be_empty = true;
         self
     }
 
@@ -62,10 +77,10 @@ impl Prompt {
         Rect::new((screen.w - w) / 2, y, w, h)
     }
 
-    /// Enter: closes, having said what was typed if that is anything.
+    /// Enter: closes, having said what was typed if that is an answer.
     fn submit<A: App>(&mut self, cx: &mut Cx<'_, A, PromptEvent>, text: String) {
         let me = cx.ui.me();
-        if !text.trim().is_empty() {
+        if self.may_be_empty || !text.trim().is_empty() {
             self.answered = true;
             cx.ui.emit(PromptEvent::Submitted(text));
         }

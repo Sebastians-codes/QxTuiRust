@@ -537,6 +537,21 @@ fn leaving_a_prompt_without_an_answer_says_cancelled() {
 }
 
 #[test]
+fn a_prompt_that_may_be_empty_submits_nothing_typed_and_esc_still_cancels() {
+    let ask = || Prompt::new("Name", "").text("x").may_be_empty();
+    let mut rig = Rig::new(60, 12);
+    rig.ask(ask());
+    rig.send(b"\x7f");
+    rig.send(b"\r");
+    assert_eq!(rig.said(), [submitted("")]);
+    assert_eq!(rig.ui.overlay_count(), 0);
+    rig.ask(ask());
+    rig.send(b"\x7f");
+    rig.send(ESCAPE);
+    assert_eq!(rig.said(), [cancelled()]);
+}
+
+#[test]
 fn a_handler_of_a_submit_finds_the_prompt_closed_and_its_focus_wins() {
     let mut rig = Rig::new(40, 12);
     let root = rig.root;
