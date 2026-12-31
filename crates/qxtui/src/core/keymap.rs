@@ -284,14 +284,17 @@ impl Keymap {
         }
     }
 
+    /// The command that `keys` runs in `place`. A key the user chose wins over the same one
+    /// that a command has from the start.
+    fn taken(&self, place: u32, keys: Stroke) -> Option<usize> {
+        let has = |command: &Command| command.places & place != 0 && command.keys.contains(&keys);
+        let chosen = |command: &Command| has(command) && !command.usual.contains(&keys);
+        self.commands.iter().position(chosen).or_else(|| self.commands.iter().position(has))
+    }
+
     /// What `chord` does in `place`, after `waiting` if a first key is waiting for its second.
     pub fn hit(&self, place: u32, waiting: Option<Chord>, chord: Chord) -> Hit {
-        let found = |first: Chord, then: Option<Chord>| {
-            let wanted = Stroke { first, then };
-            self.commands
-                .iter()
-                .position(|command| command.places & place != 0 && command.keys.contains(&wanted))
-        };
+        let found = |first, then| self.taken(place, Stroke { first, then });
         if let Some(at) = waiting.and_then(|first| found(first, Some(chord))) {
             return Hit::Run(at);
         }
@@ -328,7 +331,7 @@ impl Keymap {
         let Some(chord) = Chord::of(event) else { return *event };
         let alone = Stroke { first: chord, then: None };
         let here = || self.commands.iter().filter(|command| command.places & place != 0);
-        let meant = match here().find(|command| command.keys.contains(&alone)) {
+        let meant = match self.taken(place, alone).map(|at| &self.commands[at]) {
             // one of its usual keys arrives as it is
             Some(command) if command.usual.contains(&alone) => return *event,
             Some(command) => command.usual.first().map(|usual| usual.first),

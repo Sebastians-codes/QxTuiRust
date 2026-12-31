@@ -145,3 +145,15 @@ fn a_changed_key_reaches_a_widget_as_its_usual_one() {
     map.bind(1, parse_keys("p").unwrap());
     assert_eq!(given(&map, "p"), chord("m").event());
 }
+
+#[test]
+fn a_key_the_user_chose_wins_over_the_same_one_from_the_start() {
+    let mut map = Keymap::default();
+    let hidden = map.add("hidden", "Hidden", 1, ".").unwrap();
+    let quit = map.add("quit", "Quit", 1, "q").unwrap();
+    map.bind(quit, parse_keys(".").unwrap());
+    assert_eq!(map.hit(1, None, chord(".")), Hit::Run(quit));
+    assert_eq!(map.translate(1, &chord(".").event()), chord("q").event());
+    map.reset(quit);
+    assert_eq!(map.hit(1, None, chord(".")), Hit::Run(hidden));
+}

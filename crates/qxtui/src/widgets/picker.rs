@@ -151,6 +151,12 @@ impl Picker {
         self.query.text()
     }
 
+    /// Puts the cursor on a line of those shown: a pick by the pointer leaves it where it was,
+    /// which a list that stays open may not want.
+    pub fn set_cursor(&mut self, row: usize) {
+        self.cursor = row.min(self.shown.len().saturating_sub(1));
+    }
+
     /// The row the cursor is on among the lines shown.
     pub fn cursor(&self) -> usize {
         self.cursor
