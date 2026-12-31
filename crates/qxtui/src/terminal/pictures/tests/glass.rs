@@ -80,6 +80,8 @@ struct Ring {
     /// Where the shapes lie, and where the drawings do; 0 where there is no room for any.
     area: usize,
     drawings: usize,
+    /// Bytes for the lists there.
+    drawn: usize,
     buffers: Vec<Mapped>,
     store: Mapped,
 }
@@ -89,7 +91,7 @@ struct Ring {
 pub struct Drawn {
     pub record: Vec<u32>,
     pub points: Vec<[u32; 2]>,
-    pub marks: Vec<[u32; 5]>,
+    pub marks: Vec<Vec<u32>>,
 }
 
 /// A free text as its record and the store say it.
@@ -143,6 +145,10 @@ pub struct Glass {
     kept: Vec<Lent>,
     /// It says that it draws drawings.
     pub draws: bool,
+    /// It speaks version 1 of the protocol.
+    pub older: bool,
+    /// The most bytes it gives the lists of drawings, where it has a most.
+    pub most_drawn: Option<u32>,
     /// Those of the last frame, and the lists of the generation that `lists` names.
     pub drawn: Vec<Drawn>,
     lists: (u32, Lists),
@@ -188,7 +194,7 @@ impl Ring {
         if self.drawings == 0 {
             return Ok(Vec::new());
         }
-        let area = &numbers[self.drawings / 4..][..DRAWN as usize / 4];
+        let area = &numbers[self.drawings / 4..][..self.drawn / 4];
         let count = numbers[self.area / 4] as usize;
         let records = numbers[self.area / 4 + 2..][..count * 10].chunks(10);
         let mut drawn = Vec::new();
@@ -209,7 +215,11 @@ impl Ring {
             drawn.push(Drawn {
                 record: record.to_vec(),
                 points: read(header[0], header[1], header[2], 2)?.as_chunks().0.to_vec(),
-                marks: read(header[3], header[4], header[5], 5)?.as_chunks().0.to_vec(),
+                marks: {
+                    let size = if header[6] == 1 { 6 } else { 5 };
+                    let marks = read(header[3], header[4], header[5], size)?;
+                    marks.chunks(size).map(<[u32]>::to_vec).collect()
+                },
             });
         }
         Ok(drawn)
@@ -374,7 +384,8 @@ impl Glass {
     /// Buffers for a screen, or what the program hears instead. The layout is another each time.
     pub fn ring(&mut self, m: &[u8], trouble: Option<Trouble>) -> Result<Option<Made>, String> {
         let [generation, w, h, _, zero, zeros] = [8, 12, 16, 20, 24, 28].map(|at| word(m, at));
-        if m.len() != 32 || (zero, zeros) != (0, 0) || w == 0 || h == 0 {
+        // version 2 says there how large the lists of drawings are to fit
+        if m.len() != 32 || zeros != 0 || (self.older && zero != 0) || w == 0 || h == 0 {
             return Err(format!("a wrong question for cells: {m:?}"));
         }
         if generation <= self.asked.0 {
@@ -401,7 +412,10 @@ impl Glass {
         // behind the runs, room for as many shapes as there may be
         let area = offset + stride * h + w * h * MORE as u32 + h * RUNS as u32 * 8;
         let drawings = (area + 8 + SHAPES_ROOM * 40).next_multiple_of(8);
-        let drawn = if self.draws { DRAWN } else { 0 };
+        if self.most_drawn.is_some_and(|most| zero > most) {
+            return Ok(Some((message(0x8003, 0, &[0, generation, 1, 0]), Vec::new())));
+        }
+        let drawn = if self.draws { zero.max(DRAWN) } else { 0 };
         let len = drawings + drawn;
         let store = 4096;
         let mut made: Vec<OwnedFd> = (0..count).map(|_| memory(len.into())).collect();
@@ -413,6 +427,7 @@ impl Glass {
             stride: stride as usize,
             area: area as usize,
             drawings: if self.draws { drawings as usize } else { 0 },
+            drawn: drawn as usize,
             buffers: made.iter().map(|fd| Mapped::sealed(fd, len as usize).unwrap()).collect(),
             store: Mapped::sealed(&texts, store as usize).unwrap(),
         });

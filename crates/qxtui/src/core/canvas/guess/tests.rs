@@ -83,7 +83,8 @@ impl Look {
         let mut list = Vec::new();
         cells.set_clip(area);
         let canvas = Canvas::new(&mut cells, self.rect, area, &self.theme);
-        let sharp = Sharp { drawings: &mut Drawings::default(), row: 4.0 };
+        let sharp =
+            Sharp { drawings: &mut Drawings::default(), row: 4.0, room: usize::MAX, earlier: &[] };
         let canvas = canvas.with_shapes(&mut list, None, Under::default(), Some(sharp));
         let mut kept = FreeTexts::default();
         paint(&mut canvas.with_texts(&mut kept));

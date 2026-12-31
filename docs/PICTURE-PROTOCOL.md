@@ -1,6 +1,6 @@
 # Zemes: shared pictures for terminals
 
-Version 1, **draft**: anything here may still change.
+Version 2, **draft**: anything here may still change.
 
 A program in a terminal shows pictures, video or a game without sending pixels through the
 terminal's text stream. The terminal makes a few buffers and hands them to the program; the program
@@ -344,6 +344,12 @@ ignored. New things come as features and as fields at the end of a message. The 
 when something here would come to mean something else, and a terminal that speaks version 3 SHOULD
 speak 1 and 2 too.
 
+**Version 2** has drawings of any size (A.9): a drawing area as large as the program asks for in
+`Cells`, marks of 24 bytes that number their points in 32 bits, and no limit on either list. It is
+spoken where both ends can: a program whose terminal answers 1 keeps to what version 1 says, and a
+terminal gives a program of version 1 the limits it knows. An address still names 1, the version
+every program knows; the program says in its `Hello` which it can.
+
 ### 4.4 Formats
 
 A format is a DRM four-character code, its first character in the lowest byte. Every terminal takes
@@ -612,7 +618,8 @@ the size changes.
 | 12 | 4 | columns |
 | 16 | 4 | rows |
 | 20 | 4 | buffers wanted; 0: as the terminal likes |
-| 24 | 8 | zero |
+| 24 | 4 | version 2: bytes wanted for the drawing area (A.9); 0: the least |
+| 28 | 4 | zero |
 
 The answer is `Buffers` or `Refused`. In `Buffers`, kind is 4, width and height are columns and
 rows, format is 1 (the cell of A.4), stride is at least 12 bytes a column, offset at least 16 (A.3),
@@ -919,7 +926,7 @@ cuts it at the screen's edge: nothing moves when a panel is cut.
 
 **The area** begins with 8 headers of 32 bytes, then holds point lists and mark lists wherever the
 program puts them. A terminal gives the area at least 1,573,120 bytes: the headers, one point list
-at its limit and marks at theirs (below). A program whose lists still don't fit, as two long point
+and marks at the limits of version 1 (below). A program whose lists still don't fit, as two long point
 lists may not, sends the marks that do, in their order, with the points those name.
 
 | at | size | a header |
@@ -970,24 +977,41 @@ a second time for lists at one place that differ, in count or in any byte; heade
 place give the same count and version. A terminal copies a list only when it has none of that place
 and version, and forgets every copy at a new generation and at another program.
 
+**Room** (version 2). A program whose lists don't fit the area asks for a larger one: `Cells` with
+a new generation and the bytes it wants, at any time, the size of its screen as before. The terminal
+gives as near to that as it can, at least 1,573,120 bytes and at most 128 MiB, and the frame before
+stays up until one has come in the new buffers, as at a new size. It may answer `Refused`: the
+program keeps the buffers it has and draws what doesn't fit them another way, in braille as a rule.
+It SHOULD NOT ask for as much again.
+
 **Writing.** Headers and lists are written between the two writes of the frame's number (P18), and
 every buffer holds all that its records need: a program may leave a list alone only where that
 buffer holds that version of it already. A change of a list alone is a frame, like a change of the
 shapes.
 
+**Wide marks** (version 2). A header whose number at 24 is 1 has marks of 24 bytes: `a` and `b` of
+4 bytes each at 0 and 4, and the rest of the mark as above, 4 bytes further on. A program writes
+them where the terminal answered 2 in `Hello`, and 20-byte marks and a 0 at 24 elsewhere. A ring's
+`b` is the width of its line, as before.
+
 **Limits.** The terminal copies what it reads before it looks at it, and:
 
-- skips a header whose lists don't lie wholly in the area, or that has over 32,768 points;
-- draws at most 8 records of kind 6, and at most 65,536 marks for them all together;
+- skips a header whose lists don't lie wholly in the area, or, with 20-byte marks, that has over
+  32,768 points;
+- draws at most 8 records of kind 6, and at most 65,536 marks of 20 bytes for them all together; of
+  wide marks, as many as there are;
+- copies no more than twice the area's size for all the lists of a frame, so lists laid over one
+  another don't make it take many times the area;
 - skips a record whose origin or zoom is not finite or whose zoom is not above 0;
 - skips a mark that names a point past its list, or one that is not finite;
 - cuts a measure, with soft added, to 512 logical pixels, and the width of a line or ring to 64;
-- counts what each mark would paint and draws no more, in the order of the records and marks, once
-  that adds up to **16 screens**: for a line, its length inside the rectangle times its width, soft
-  and two pixels counted on both sides; for a disc or ring, the square it lies in, cut to the
-  rectangle.
+- may stop drawing marks, the last ones first, where all of them together would paint some hundreds
+  of screens: a program can't keep the card painting without end. A drawing of very many small marks
+  is never near that;
+- leaves a record out where the card has no room for its lists. The program is **not told**: it has
+  had its buffers, and the rest of the frame is shown.
 
-A record of kind 6 is not counted in the eight screens of A.8: the 16 are its limit.
+A record of kind 6 is not counted in the eight screens of A.8.
 
 ### A.10 Free text (`TEXT`)
 

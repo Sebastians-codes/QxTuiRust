@@ -3,7 +3,9 @@
 use crate::core::pictures::{Brush, PictureId};
 use crate::core::theme::{self, RowColors, Theme, ThemeRole};
 use crate::render::chars::one_line;
-use crate::render::drawing::{BRAILLE_ROW, Camera, Drawings, Marks, Points, Units, draw_braille};
+use crate::render::drawing::{
+    BRAILLE_ROW, Camera, Drawings, Marks, Points, Units, area, draw_braille,
+};
 use crate::render::frame::{self, BoxStyle};
 use crate::render::free_text::{self, Anchor, FreeText, FreeTexts};
 use crate::render::key_hints::{self, HintColors, KeyHintStyle};
@@ -39,6 +41,8 @@ pub struct Canvas<'a> {
     pub(crate) overlaid: bool,
     /// What a cell of the default ground looks like here; the default: nobody has said.
     pub(super) looks: Color,
+    /// A drawing was asked for, sharp or not.
+    pub(super) drew: bool,
 }
 
 impl<'a> Canvas<'a> {
@@ -48,7 +52,7 @@ impl<'a> Canvas<'a> {
     pub fn new(buf: &'a mut CellBuffer, rect: Rect, clip: Rect, theme: &'a Theme) -> Self {
         let looks = Color::DEFAULT;
         let (said, brush, shapes, overlaid) = (None, None, None, false);
-        Self { buf, rect, clip, theme, said, brush, shapes, overlaid, looks }
+        Self { buf, rect, clip, theme, said, brush, shapes, overlaid, looks, drew: false }
     }
 
     pub(super) fn with_scrolls(mut self, said: &'a mut Vec<Said>) -> Self {
@@ -201,7 +205,21 @@ impl<'a> Canvas<'a> {
         let at = self.on_screen(area);
         // where the dots are all there is, this also says that the widget is no control
         self.lay_own(ground, at.intersect(visible));
-        let Some(Laying { list, under, sharp: Some(sharp), .. }) = &mut self.shapes else {
+        self.drew = true;
+        // one the terminal has no room for, beside those before it, is made of dots like
+        // where it draws none
+        let fits = |laying: &Laying<'_>| {
+            laying.sharp.as_ref().is_some_and(|sharp| {
+                let lists = [points.version(), marks.version()];
+                let more = Some((lists, [points.len(), marks.len()]));
+                let laid = sharp.earlier.iter().chain(&*laying.list);
+                sharp.room == usize::MAX
+                    || area::needed_with(laid, sharp.drawings, more) <= sharp.room
+            })
+        };
+        let Some(Laying { list, under, sharp: Some(sharp), .. }) =
+            self.shapes.as_mut().filter(|laying| fits(laying))
+        else {
             let ground = if ground.is_default() { self.looks } else { ground };
             draw_braille(self.buf, at, visible, (points, marks), camera, ground);
             return;
@@ -293,7 +311,8 @@ impl<'a> Canvas<'a> {
         let brush = self.brush.as_mut().map(Brush::again);
         let shapes = self.shapes.as_mut().map(Laying::again);
         let Self { rect, theme, overlaid, looks, .. } = *self;
-        Canvas { buf, rect, clip, theme, said, brush, shapes, overlaid, looks }
+        let drew = self.drew;
+        Canvas { buf, rect, clip, theme, said, brush, shapes, overlaid, looks, drew }
     }
 
     /// Says that `area` shows rows of something longer, of which row `offset` is the first one
@@ -764,6 +783,10 @@ pub(super) struct Sharp<'a> {
     pub drawings: &'a mut Drawings,
     /// Units a cell is high.
     pub row: f32,
+    /// Bytes the lists of all drawings together may have to be drawn sharp.
+    pub room: usize,
+    /// The drawings of the widgets painted before this one.
+    pub earlier: &'a [Shape],
 }
 
 /// What the shapes being laid come onto: what the default ground of a cell stands for there,
@@ -809,7 +832,10 @@ impl Under {
 impl Laying<'_> {
     fn again(&mut self) -> Laying<'_> {
         let sharp = self.sharp.as_mut();
-        let sharp = sharp.map(|sharp| Sharp { drawings: sharp.drawings, row: sharp.row });
+        let sharp = sharp.map(|sharp| {
+            let Sharp { ref mut drawings, row, room, earlier } = *sharp;
+            Sharp { drawings, row, room, earlier }
+        });
         let texts = self.texts.as_deref_mut();
         Laying { list: self.list, before: self.before, under: self.under, sharp, texts }
     }

@@ -868,6 +868,153 @@ fn frames(play: &Play) -> usize {
     counts.whole + counts.parts
 }
 
+/// So many marks on the web, and the app at rest with `there` of them at the terminal.
+fn many_marks(play: &mut Play, web: Id<Web>, marks: usize, there: &[usize]) {
+    let shown = play.ui.get_mut(web).unwrap();
+    let one = shown.marks[0];
+    shown.marks.edit().resize(marks, one);
+    play.turn().unwrap();
+    // the cells are blank either way: only the drawings tell
+    play.until(|play| !play.ui.unsent && marks_there(play) == there).unwrap();
+    play.rest().unwrap();
+}
+
+/// The marks of the web's drawings as the terminal has them.
+fn marks_there(play: &Play) -> Vec<usize> {
+    play.far.drawn().iter().map(|drawn| drawn.marks.len()).collect()
+}
+
+#[test]
+fn a_drawing_larger_than_the_buffers_gets_larger_ones() {
+    let (mut play, web) = drawing_web();
+    let rings = play.far.counts().rings;
+    many_marks(&mut play, web, 200_000, &[200_000, 1]);
+    assert_eq!((play.far.counts().rings, dots(&play)), (rings + 1, 0));
+    // a few more find room in them
+    many_marks(&mut play, web, 201_000, &[201_000, 1]);
+    assert_eq!(play.far.counts().rings, rings + 1);
+}
+
+#[test]
+fn a_drawing_the_terminal_refuses_the_room_for_is_made_of_dots() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_drawings();
+    play.far.draws_no_more_than(1 << 20);
+    let root = play.ui.root(Container::column());
+    let web = play.ui.add(root, Web::new().grow(1.0));
+    play.shares = true;
+    play.rest().unwrap();
+    assert_eq!((marks_there(&play).len(), dots(&play)), (2, 0));
+    // the small one is still drawn, and the large one shows
+    many_marks(&mut play, web, 200_000, &[1]);
+    assert!(dots(&play) > 0);
+    assert_eq!(play.ui.get(web).map(|web| web.marks.len()), Some(200_000));
+    // small again, it is drawn again
+    many_marks(&mut play, web, 2, &[2, 1]);
+    assert_eq!(dots(&play), 0);
+}
+
+#[test]
+fn room_refused_at_a_new_size_is_asked_for_less_until_there_is_some() {
+    let (mut play, web) = drawing_web();
+    many_marks(&mut play, web, 200_000, &[200_000, 1]);
+    let rings = play.far.counts().rings;
+    // what there was is more than it has now
+    play.far.draws_no_more_than(1 << 20);
+    play.act(Act::Resize(Size::new(30, 8))).unwrap();
+    play.until(|play| !play.ui.unsent && marks_there(play) == [1]).unwrap();
+    play.rest().unwrap();
+    assert!(dots(&play) > 0);
+    assert_eq!(play.far.counts().rings, rings + 1);
+}
+
+/// A web that, before it is next painted, puts another in the place of the one under it.
+struct Swap {
+    web: Web,
+    under: Option<(WidgetId, Id<Web>)>,
+}
+
+impl Styled for Swap {}
+
+impl Widget<Plain> for Swap {
+    type Event = ();
+
+    fn prepare(&mut self, cx: &mut Cx<'_, Plain, ()>) {
+        if let Some((parent, under)) = self.under.take() {
+            cx.ui.remove(under);
+            cx.ui.add(parent, Web::new().grow(1.0));
+        }
+    }
+
+    fn paint(&mut self, cx: &View<'_, Plain>, canvas: &mut Canvas<'_>) {
+        Widget::<Plain>::paint(&mut self.web, cx, canvas);
+    }
+}
+
+#[test]
+fn a_drawing_widget_put_in_while_another_paints_has_no_place_yet() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_drawings();
+    let root = play.ui.root(Container::column());
+    let top = play.ui.add(root, Swap { web: Web::new(), under: None }.grow(1.0));
+    let under = play.ui.add(root, Web::new().grow(1.0));
+    play.shares = true;
+    play.rest().unwrap();
+    let swap = play.ui.get_mut(top).unwrap();
+    swap.under = Some((root.into(), under));
+    // more for the one above, so those after it are to be painted again
+    let one = swap.web.marks[0];
+    swap.web.marks.edit().resize(10_000, one);
+    play.turn().unwrap();
+    play.until(|play| !play.ui.unsent && marks_there(play) == [10_000, 1, 3, 1]).unwrap();
+}
+
+#[test]
+fn drawings_that_fit_one_by_one_but_not_together_are_not_cut() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_drawings();
+    play.far.draws_no_more_than(1 << 20);
+    let root = play.ui.root(Container::column());
+    let top = play.ui.add(root, Web::new().grow(1.0));
+    let under = play.ui.add(root, Web::new().grow(1.0));
+    play.shares = true;
+    play.rest().unwrap();
+    assert_eq!((marks_there(&play), dots(&play)), (vec![3, 1, 3, 1], 0));
+    // about 1 MB each, and there is room for 1.5: the second is made of dots
+    many_marks(&mut play, top, 40_000, &[40_000, 1, 3, 1]);
+    many_marks(&mut play, under, 40_000, &[40_000, 1, 1]);
+    assert!(dots(&play) > 0);
+    // the one above needs less, and the one under it is judged again, untouched
+    many_marks(&mut play, top, 2, &[2, 1, 40_000, 1]);
+    assert_eq!(dots(&play), 0);
+    many_marks(&mut play, top, 40_000, &[40_000, 1, 1]);
+    assert!(dots(&play) > 0);
+    // and two of one widget
+    many_marks(&mut play, top, 2, &[2, 1, 40_000, 1]);
+    let web = play.ui.get_mut(under).unwrap();
+    let one = web.ring[0];
+    web.ring.edit().resize(40_000, one);
+    play.turn().unwrap();
+    play.until(|play| !play.ui.unsent && marks_there(play) == [2, 1, 40_000]).unwrap();
+    play.rest().unwrap();
+    assert!(dots(&play) > 0);
+}
+
+#[test]
+fn an_older_terminal_is_given_what_it_takes() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_drawings();
+    play.far.is_older();
+    let root = play.ui.root(Container::column());
+    let web = play.ui.add(root, Web::new().grow(1.0));
+    play.shares = true;
+    play.rest().unwrap();
+    let rings = play.far.counts().rings;
+    many_marks(&mut play, web, 200_000, &[1 << 16, 0]);
+    assert_eq!((play.far.counts().rings, dots(&play)), (rings, 0));
+    assert!(play.far.drawn()[0].marks.iter().all(|mark| mark.len() == 5));
+}
+
 #[test]
 fn a_drawing_comes_to_the_terminal_as_the_app_has_it_in_every_frame() {
     let (mut play, web) = drawing_web();
@@ -907,7 +1054,10 @@ fn a_drawing_comes_to_the_terminal_as_the_app_has_it_in_every_frame() {
             for (drawn, marks) in drawn.iter().zip([&web.marks, &web.ring]) {
                 let points = web.points.iter().map(|point| point.map(f32::to_bits));
                 assert_eq!(drawn.points, points.collect::<Vec<_>>());
-                assert_eq!(drawn.marks, marks.iter().map(|m| m.words()).collect::<Vec<_>>());
+                assert_eq!(
+                    drawn.marks,
+                    marks.iter().map(|m| m.words().to_vec()).collect::<Vec<_>>()
+                );
                 assert_eq!(drawn.record[5], web.camera.zoom.to_bits());
             }
         }
@@ -929,7 +1079,7 @@ fn a_still_drawing_sends_nothing_and_a_list_alone_makes_a_frame() {
     play.turn().unwrap();
     play.rest().unwrap();
     assert_eq!(frames(&play), before + 1);
-    assert_eq!(play.far.drawn()[1].marks[0][4] >> 8 & 0xFF, 100);
+    assert_eq!(play.far.drawn()[1].marks[0][5] >> 8 & 0xFF, 100);
 }
 
 #[test]

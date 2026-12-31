@@ -11,6 +11,7 @@ use super::told::{self, Told};
 use super::{App, Ui, next_bit};
 use crate::anim::Clock;
 use crate::geom::Size;
+use crate::render::drawing::area;
 use crate::render::shapes::Named;
 use crate::render::{CellBuffer, FramePacer, RenderResult, Renderer};
 use crate::terminal::pictures::cells::{Pace, Screen, Way};
@@ -74,7 +75,8 @@ impl Host {
         out: &mut Vec<u8>,
         now: Duration,
     ) -> Option<RenderResult> {
-        match self.screen.way(Size::new(cells.width(), cells.height())) {
+        let drawn = area::needed(cells.shapes(), &named.drawings);
+        match self.screen.way(Size::new(cells.width(), cells.height()), drawn) {
             Way::Wait => Some(RenderResult::default()),
             Way::Share(place) => {
                 let moved = renderer.take_moved();
@@ -108,6 +110,10 @@ impl Host {
 
     pub(super) fn draws_drawings(&self) -> bool {
         self.screen.draws_drawings()
+    }
+
+    pub(super) fn drawing_room(&self) -> usize {
+        self.screen.drawing_room()
     }
 
     pub(super) fn draws_texts(&self) -> bool {

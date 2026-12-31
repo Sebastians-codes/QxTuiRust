@@ -433,8 +433,8 @@ impl Web {
         let mut web = Self(Points::new(), Marks::new(), 0);
         web.0.edit().extend((0..400_u16).map(|n| [f32::from(n % 20), f32::from(n / 20)]));
         let (width, ink) = (Measure::zoomed(0.2, 0.5, 2.0), Color::rgb(90, 100, 110));
-        web.1.edit().extend((0..900_u16).map(|n| Mark::line(n % 400, n * 7 % 400, width, ink)));
-        web.1.edit().extend((0..400).map(|n| Mark::disc(n, Measure::fixed(0.5), ink)));
+        web.1.edit().extend((0..900_u32).map(|n| Mark::line(n % 400, n * 7 % 400, width, ink)));
+        web.1.edit().extend((0..400_u32).map(|n| Mark::disc(n, Measure::fixed(0.5), ink)));
         web
     }
 }

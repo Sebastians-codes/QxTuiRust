@@ -16,9 +16,10 @@ use crate::core::pictures::{Gallery, Looks};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::core::widget::{Cx, Erased, Flags, Node, Place, View, Widget};
 use crate::layout::{Content, Layout, NodeId, Style, take_out};
+use crate::render::drawing::{Drawings, area};
 use crate::render::shapes::Named;
 use crate::render::{
-    Cell, CellBuffer, RenderResult, Renderer, Shape, Style as CellStyle, TextStyle, mask,
+    Cell, CellBuffer, Kind, RenderResult, Renderer, Shape, Style as CellStyle, TextStyle, mask,
 };
 use crate::terminal::PointerShape;
 use crate::terminal::{KeyEvent, MouseEvent, restore};
@@ -234,6 +235,8 @@ pub(crate) struct Store<A: App> {
     ground: Option<ThemeRole>,
     /// May be stale: read it through [`Ui::focused`].
     pub(crate) focus: Option<WidgetId>,
+    /// The slots that asked for a drawing when they were last painted. May be stale.
+    drawers: Vec<u32>,
     /// Under the pointer, and held down by a button. May be stale.
     pub(crate) hovered: Option<WidgetId>,
     pub(crate) pressed: Option<WidgetId>,
@@ -258,6 +261,8 @@ pub(crate) struct Store<A: App> {
     /// Units of a drawing a cell is high where the terminal draws them; `None`: they are made
     /// of braille.
     pub(crate) sharp: Option<f32>,
+    /// Bytes of lists a drawing may have to be drawn so.
+    pub(crate) room: usize,
     /// Whether the terminal draws free texts at their places.
     pub(crate) texts: bool,
     /// The size of cell the terminal paints masks at; `None`: it paints none.
@@ -516,12 +521,14 @@ impl<A: App> Ui<A> {
                 drag: None,
                 looks: Looks::default(),
                 pointer: None,
+                drawers: Vec::new(),
                 held_from: None,
                 overlays_at_top: false,
                 original_look: false,
                 shaped: false,
                 acts: 0,
                 sharp: None,
+                room: usize::MAX,
                 texts: false,
                 masks: None,
                 toasts: toast::Toasts::default(),
@@ -1820,6 +1827,20 @@ impl<A: App> Ui<A> {
             let under = Under { terminal, theme: theme_ground, popup, glides, masks };
             let mut said = std::mem::take(&mut ui.shapes.said);
             said.clear();
+            // what the drawings before this one take of the room for all of them
+            let mut earlier = std::mem::take(&mut ui.shapes.earlier);
+            earlier.clear();
+            let pos = ui.store.slots[i].pos;
+            for &drawer in &ui.store.drawers {
+                let slot = &ui.store.slots[drawer as usize];
+                if slot.pos < pos && slot.flags & MOUNTED != 0 && !slot.rect.is_empty() {
+                    let drawings = slot.shapes.iter().filter(|s| s.kind == Kind::Drawing);
+                    earlier.extend(drawings.copied());
+                }
+            }
+            let drew_before = ui.store.drawers.contains(&index);
+            let held = |slot: &Slot<A>, drawings: &Drawings| area::needed(&slot.shapes, drawings);
+            let had = drew_before.then(|| held(&ui.store.slots[i], &ui.shapes.named.drawings));
             let (old, new, named, scratch) = ui.shapes.lend(&mut ui.store.slots[i].shapes);
             // an overlay with the original look lays no shapes
             let guesses = ui.store.shaped && !(layer.is_some() && ui.store.original_look);
@@ -1841,7 +1862,8 @@ impl<A: App> Ui<A> {
                 .with_scrolls(&mut said);
             if ui.store.shaped {
                 let Named { drawings, texts } = named;
-                let sharp = ui.store.sharp.map(|row| Sharp { drawings, row });
+                let (room, earlier) = (ui.store.room, earlier.as_slice());
+                let sharp = ui.store.sharp.map(|row| Sharp { drawings, row, room, earlier });
                 canvas = canvas.with_shapes(new, known.then_some(old), under, sharp);
                 if ui.store.texts {
                     canvas = canvas.with_texts(texts);
@@ -1852,6 +1874,7 @@ impl<A: App> Ui<A> {
             canvas.overlaid = layer.is_some() && !ui.store.original_look;
             canvas.looks = under.looks();
             let failed = guarded::<A, ()>(|| widget.paint(&view, &mut canvas)).err();
+            let drew = canvas.drew;
             if let Some(what) = &failed {
                 paint_error(&mut canvas, widget.name(), what);
             }
@@ -1912,6 +1935,30 @@ impl<A: App> Ui<A> {
             slot.memory = memory;
             ui.shapes.keep(&mut slot.shapes);
             ui.shapes.said = said;
+            ui.shapes.earlier = earlier;
+            if drew || drew_before {
+                let has = drew.then(|| held(&ui.store.slots[i], &ui.shapes.named.drawings));
+                if !drew {
+                    ui.store.drawers.retain(|&drawer| drawer != index);
+                } else if !drew_before {
+                    ui.store.drawers.push(index);
+                }
+                // more or less is left for those after it
+                if had != has {
+                    // not `mark`: the cells borrow another part of `ui`
+                    for &drawer in &ui.store.drawers {
+                        let slot = &mut ui.store.slots[drawer as usize];
+                        if slot.pos > pos && slot.flags & MOUNTED != 0 {
+                            slot.flags |= DIRTY;
+                            // one put there by a `prepare` of this pass has no place yet
+                            if slot.pos != NONE {
+                                ui.dirty[slot.pos as usize / 64] |= 1 << (slot.pos % 64);
+                            }
+                        }
+                    }
+                }
+            }
+            let slot = &mut ui.store.slots[i];
             let time = ui.store.theme.shapes.glide;
             let moved = ui.shapes.keep_windows(&mut slot.windows, rect, ui.store.held_from, time);
             cells.set_clip(before);

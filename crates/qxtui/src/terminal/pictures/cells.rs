@@ -108,6 +108,11 @@ impl Screen {
         self.link.0.state().cells_draw_drawings()
     }
 
+    /// Bytes of lists a drawing may have to be drawn sharp.
+    pub fn drawing_room(&self) -> usize {
+        self.link.0.state().cells_room()
+    }
+
     /// Whether it draws free texts among them too.
     pub fn draws_texts(&self) -> bool {
         self.link.0.state().cells_draw_texts()
@@ -184,10 +189,10 @@ impl Screen {
     }
 
     /// Which way the next frame goes, on a screen of `size`.
-    pub fn way(&mut self, size: Size) -> Way {
-        let (next, came) = self.link.0.with(|state| {
-            let next = state.way_of_cells(size);
-            (next, state.take_cells())
+    pub fn way(&mut self, size: Size, drawn: usize) -> Way {
+        let (next, came, wide) = self.link.0.with(|state| {
+            let next = state.way_of_cells(size, drawn);
+            (next, state.take_cells(), state.cells_wide())
         });
         if let Some(ring) = came {
             // the size may have changed since they were asked for, and may change back
@@ -197,7 +202,7 @@ impl Screen {
             self.shaped.resize(ring.buffers.len(), false);
             // their lists have no place in it yet
             self.shapes.clear();
-            self.area = Area::new(ring.buffers.len());
+            self.area = Area::new(ring.buffers.len(), wide);
             (self.ring, self.last) = (Some(ring), None);
         }
         match next {

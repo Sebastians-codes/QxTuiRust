@@ -143,6 +143,8 @@ struct Store {
     shapes: bool,
     /// And drawings among them, and those that it shows.
     draws: bool,
+    older: bool,
+    most_drawn: Option<u32>,
     drawn: Vec<Drawn>,
     /// And free texts, likewise.
     writes: bool,
@@ -374,6 +376,16 @@ impl Far {
     pub fn draws_drawings(&self) {
         self.draws_shapes();
         self.store().draws = true;
+    }
+
+    /// The same, speaking version 1 of the protocol.
+    pub fn is_older(&self) {
+        self.store().older = true;
+    }
+
+    /// The most bytes it gives the lists of drawings.
+    pub fn draws_no_more_than(&self, bytes: u32) {
+        self.store().most_drawn = Some(bytes);
     }
 
     /// The same, of rows and marks that glide.
@@ -841,7 +853,8 @@ impl Serving {
         let more = if store.lays { more | OVER } else { more };
         let more = if store.dims { more | FAINT } else { more };
         let more = if store.shows_among { more | AMONG } else { more };
-        let body = [1, PACE | more, 1 << 28, 0, longest, longest, 64, kind, low, high, 0, 0];
+        let version = if store.older { 1 } else { 2 };
+        let body = [version, PACE | more, 1 << 28, 0, longest, longest, 64, kind, low, high, 0, 0];
         message(0x8001, 0, &body)
     }
 
@@ -1111,6 +1124,7 @@ impl Serving {
                 let glass = self.glass.as_mut().unwrap();
                 let store = self.store.lock().unwrap();
                 (glass.draws, glass.writes) = (store.draws, store.writes);
+                (glass.older, glass.most_drawn) = (store.older, store.most_drawn);
                 (glass.paints, glass.lays) = (store.cell.is_some(), store.lays);
                 glass.shows_among = store.shows_among;
                 drop(store);

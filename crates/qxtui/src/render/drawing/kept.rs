@@ -1,7 +1,7 @@
 //! The lists of the drawings on a screen, copied when a widget paints with them: the widget's
 //! own may have changed again, or be gone, before the terminal has all it needs.
 
-use super::{Listed, MOST_MARKS, MOST_POINTS, Mark, Marks, Points};
+use super::{Listed, Mark, Marks, Points};
 use crate::render::{Kind, Shape};
 
 struct Kept<T> {
@@ -18,7 +18,7 @@ pub(crate) struct Drawings {
     marks: Vec<Kept<Mark>>,
 }
 
-fn keep<T: Copy>(all: &mut Vec<Kept<T>>, list: &Listed<T>, most: usize) {
+fn keep<T: Copy>(all: &mut Vec<Kept<T>>, list: &Listed<T>) {
     let version = list.version();
     if let Some(kept) = all.iter_mut().find(|kept| kept.version == version) {
         kept.free = false;
@@ -31,7 +31,7 @@ fn keep<T: Copy>(all: &mut Vec<Kept<T>>, list: &Listed<T>, most: usize) {
     let kept = &mut all[at];
     (kept.version, kept.free) = (version, false);
     kept.items.clear();
-    kept.items.extend_from_slice(&list[..list.len().min(most)]);
+    kept.items.extend_from_slice(list);
 }
 
 fn of<T>(all: &[Kept<T>], version: u32) -> &[T] {
@@ -41,8 +41,8 @@ fn of<T>(all: &[Kept<T>], version: u32) -> &[T] {
 impl Drawings {
     /// Copies what is not here yet, and answers what a shape names the two by.
     pub fn keep(&mut self, points: &Points, marks: &Marks) -> [u32; 2] {
-        keep(&mut self.points, points, MOST_POINTS);
-        keep(&mut self.marks, marks, MOST_MARKS);
+        keep(&mut self.points, points);
+        keep(&mut self.marks, marks);
         [points.version(), marks.version()]
     }
 
