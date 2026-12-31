@@ -338,9 +338,10 @@ impl<A: App> Ui<A> {
         self.reset_hover();
     }
 
-    /// Gives the running drag its look, in place of the one it began with. `false` where there
-    /// is none to give it to: it has ended, the window system has it, or this is called by one
-    /// of the handlers that are handed it.
+    /// Gives the running drag its look, in place of the one it has: a picture at the pointer
+    /// stays until the terminal has the new one. `false` where there is no drag to give it to:
+    /// it has ended, the window system has it, or this is called by one of the handlers that are
+    /// handed it.
     pub fn set_drag_look(&mut self, look: DragLook) -> bool {
         let gone = self.store.drag.as_ref().is_none_or(|drag| self.was_asked_for(drag));
         if gone || self.outside_drag() {
@@ -354,7 +355,7 @@ impl<A: App> Ui<A> {
             self.pictures();
         }
         if let Some(pictures) = self.drag_pictures() {
-            *pictures = OnCells::default();
+            pictures.renew();
         }
         self.overlays.changed = true;
         self.ask_for_drag();
