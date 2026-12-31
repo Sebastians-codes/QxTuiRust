@@ -466,6 +466,16 @@ languages! {
             "begin break catch class continue data define do dynamicparam else elseif end exit filter finally for \
              foreach from function if in param process return switch throw trap try until using var while")
     };
+    ODIN = Language {
+        directive_chars: "#@".into(),
+        types: word_set(
+            "int uint uintptr i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f16 f32 f64 bool b8 b16 b32 b64 byte rune \
+             string cstring rawptr any typeid"),
+        ..c_like_with(
+            "asm auto_cast bit_set bit_field break case cast context continue defer distinct do dynamic else enum \
+             fallthrough false for foreign if import in map matrix nil not_in or_break or_continue or_else or_return \
+             package proc return struct switch transmute true union using when where", "\"'`")
+    };
     MARKDOWN = Language {
         mode: Mode::Markdown,
         ..plain(&[], vec![Block::new("```", "```", Text), Block::new("~~~", "~~~", Text)], "", "")
@@ -669,6 +679,7 @@ static REGISTRY: LazyLock<RwLock<Registry>> = LazyLock::new(|| {
         (".sql", &SQL),
         (".lua", &LUA),
         (".zig", &ZIG),
+        (".odin", &ODIN),
         (".swift", &SWIFT),
         (".hs", &HASKELL),
         (".ex .exs", &ELIXIR),

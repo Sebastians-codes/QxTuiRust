@@ -833,3 +833,11 @@ fn a_fence_with_an_empty_closer_stays_open() {
         assert!(tokens.iter().all(|&(_, kind)| kind == TokenKind::String), "{tokens:?}");
     }
 }
+
+#[test]
+fn odin_has_colours() {
+    let odin = for_path("a.odin").unwrap();
+    assert!(Arc::ptr_eq(&odin, &for_name("odin").unwrap()));
+    let mut h = Highlighter::new(Some(odin));
+    assert!(!h.line("main :: proc() {").is_empty());
+}

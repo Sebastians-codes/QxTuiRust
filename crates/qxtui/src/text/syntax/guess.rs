@@ -6,6 +6,8 @@
 //! over any other, and nothing marks the block as a language that can't be named here. Weak signs
 //! alone never tell one, however many there are.
 
+mod more;
+
 use std::sync::Arc;
 
 use super::{Language, for_name};
@@ -39,9 +41,29 @@ enum Told {
     Toml,
     Yaml,
     Docker,
+    Php,
+    Zig,
+    Odin,
+    PowerShell,
+    Swift,
+    Kotlin,
+    Scala,
+    Haskell,
+    Elixir,
+    Dart,
+    FSharp,
+    OCaml,
+    Nix,
+    Hcl,
+    Proto,
+    GraphQl,
+    R,
+    Julia,
+    Perl,
+    Nim,
 }
 
-const NAMES: [&str; 15] = [
+const NAMES: [&str; 35] = [
     "rust",
     "python",
     "sh",
@@ -57,6 +79,26 @@ const NAMES: [&str; 15] = [
     "toml",
     "yaml",
     "dockerfile",
+    "php",
+    "zig",
+    "odin",
+    "powershell",
+    "swift",
+    "kotlin",
+    "scala",
+    "haskell",
+    "elixir",
+    "dart",
+    "fsharp",
+    "ocaml",
+    "nix",
+    "hcl",
+    "proto",
+    "graphql",
+    "r",
+    "julia",
+    "perl",
+    "nim",
 ];
 
 /// The language of `code`, none when it could as well be another or no code at all. Reads the
@@ -93,12 +135,13 @@ fn name_of(code: &str) -> Option<&'static str> {
     let mut seen = Seen::default();
     for line in &lines {
         read(line, &mut seen, &mut give);
+        more::read(line, &mut seen, &mut give);
     }
     seen.close(&mut give);
-    let best = (0..NAMES.len()).max_by_key(|&at| points[at])?;
-    let next = (0..NAMES.len()).filter(|&at| at != best).map(|at| points[at]).max()?;
-    let ruled_out = seen.ruled_out & (1 << best) != 0;
-    (telling[best] && !ruled_out && points[best] >= next + LEAD).then_some(NAMES[best])
+    let possible = || (0..NAMES.len()).filter(|&at| seen.ruled_out & (1 << at) == 0);
+    let best = possible().max_by_key(|&at| points[at])?;
+    let next = possible().filter(|&at| at != best).map(|at| points[at]).max()?;
+    (telling[best] && points[best] >= next + LEAD).then_some(NAMES[best])
 }
 
 fn cut(line: &str) -> &str {
@@ -207,11 +250,18 @@ struct Seen {
     /// A makefile's `target:`, waiting for the tab of its recipe.
     target: bool,
     /// The languages a mark of another one speaks against, a bit for each [`Told`].
-    ruled_out: u32,
-    /// Keys, and those that start small as settings do: a heading or a program's report
-    /// capitalises them.
-    keys: u32,
-    small_keys: u32,
+    ruled_out: u64,
+    /// Shapes that only tell in pairs: a C++ class and its `public:`, a TypeScript interface and
+    /// a typed field, a protocol's message and a numbered field.
+    class: bool,
+    access: bool,
+    interface: bool,
+    typed: bool,
+    message: bool,
+    numbered: bool,
+    /// Whether the first key starts small as a setting's does: a heading or a program's report
+    /// capitalises it.
+    small_key: Option<bool>,
     /// The indent of a `key:` with nothing after it, and the lines found under one.
     parent: Option<usize>,
     nested: u32,
@@ -243,8 +293,17 @@ impl Seen {
         if self.function && self.statement {
             give(Told::JavaScript, TELLING);
         }
+        if self.class && self.access {
+            give(Told::C, TELLING);
+        }
+        if self.interface && self.typed {
+            give(Told::JavaScript, TELLING);
+        }
+        if self.message && self.numbered {
+            give(Told::Proto, TELLING);
+        }
         // names and values alone are as often what a program printed: they have to nest
-        if self.nested >= 2 && self.pairs * 4 >= self.lines * 3 && self.small_keys * 2 > self.keys {
+        if self.nested >= 2 && self.pairs * 4 >= self.lines * 3 && self.small_key == Some(true) {
             give(Told::Yaml, TELLING);
         }
         if self.rule && self.properties > 0 {
@@ -297,12 +356,14 @@ fn read(line: &str, seen: &mut Seen, give: &mut impl FnMut(Told, u32)) {
             && ends(":")
             && second.starts_with(char::is_uppercase)
             && (words_of(line) == 2 || has("("))
-        || starts("from ") && has(" import ")
+        || first == "from" && line.split_whitespace().nth(2) == Some("import")
         || starts("if __name__ ==")
         || starts("elif ") && ends(":")
-        || starts("except") && ends(":")
-        || starts("with ") && has(" as ") && ends(":")
-        || first == "for" && words_in(line) && ends(":")
+        || line == "except:"
+        || first == "except" && ends(":") && second.starts_with(|c: char| c.is_uppercase() || c == '(')
+        // prose ends such lines in a colon too, with more words after
+        || first == "with" && ends(":") && line.rsplit_once(" as ").is_some_and(|(_, name)| !name.contains(' '))
+        || first == "for" && words_in(line) && ends(":") && iterates(line)
     {
         give(Told::Python, TELLING);
     }
@@ -320,9 +381,10 @@ fn read(line: &str, seen: &mut Seen, give: &mut impl FnMut(Told, u32)) {
     if as_root.is_some() {
         give(Told::Shell, HINT);
     }
-    if is_command(as_root.unwrap_or(command))
+    if is_command(as_root.unwrap_or(command)) && !is_talk(command)
         || as_root.is_some() && starts("$ ")
-        || starts("if [")
+        || starts("if [ ")
+        || starts("if [[ ")
         || starts("export ") && second.split_once('=').is_some_and(|(name, _)| !name.is_empty())
         || starts("echo \"$")
         || first == "for" && words_in(line) && ends("; do")
@@ -347,7 +409,8 @@ fn read(line: &str, seen: &mut Seen, give: &mut impl FnMut(Told, u32)) {
             .iter()
             .any(|k| has(k))
     {
-        give(Told::C, TELLING);
+        // a remark that names a C++ type is no C++
+        give(Told::C, if starts("# ") { HINT } else { TELLING });
     }
     if starts("#define ") || has("printf(") && ends(";") || has("sizeof(") {
         give(Told::C, HINT);
@@ -410,7 +473,10 @@ fn read(line: &str, seen: &mut Seen, give: &mut impl FnMut(Told, u32)) {
         || starts("func ") && ends("{") && !has(":") && !has("->") && typed.iter().any(|k| has(k))
         || has(":= range ")
         || starts("if err != nil")
-        || has("fmt.")
+        // the package's own name, not the end of another's
+        || line.match_indices("fmt.").any(|(at, _)| {
+            !line[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.')
+        })
     {
         give(Told::Go, TELLING);
     } else if starts("package ") && words_of(line) == 2
@@ -431,7 +497,10 @@ fn read(line: &str, seen: &mut Seen, give: &mut impl FnMut(Told, u32)) {
         give(Told::Ruby, HINT);
     }
     if starts("local ") && (has(" = ") || starts("local function "))
-        || starts("function ") && ends(")")
+        || has(" ~= ")
+        || has("in pairs(")
+        || has("in ipairs(")
+        || starts("function ") && ends(")") && (first_call(line).contains([':', '.']))
         // Fortran and Pascal bracket their conditions, Lua hardly does
         || starts("if ") && !starts("if (") && ends(" then")
     {
@@ -448,9 +517,13 @@ fn read(line: &str, seen: &mut Seen, give: &mut impl FnMut(Told, u32)) {
     if (shouted || ends(";"))
         && (verb("select") && (shouted && has(" FROM ") || ends(";") && said(" FROM "))
             || verb("insert") && second.eq_ignore_ascii_case("into")
-            || verb("create") && ["table", "view", "index"].iter().any(|w| said(&w.to_uppercase()))
+            || verb("create")
+                && ["table", "view", "index", "unique", "or", "temporary"]
+                    .iter()
+                    .any(|w| second.eq_ignore_ascii_case(w))
             || verb("delete") && second.eq_ignore_ascii_case("from")
-            || verb("update") && said(" SET ")
+            || verb("update")
+                && line.split_whitespace().nth(2).is_some_and(|w| w.eq_ignore_ascii_case("set"))
             || verb("alter") && second.eq_ignore_ascii_case("table"))
     {
         give(Told::Sql, TELLING);
@@ -506,8 +579,7 @@ fn read(line: &str, seen: &mut Seen, give: &mut impl FnMut(Told, u32)) {
         }
     }
     if let Some((name, _)) = key {
-        seen.keys += 1;
-        seen.small_keys += u32::from(name.starts_with(|c: char| !c.is_uppercase()));
+        seen.small_key.get_or_insert(!name.starts_with(char::is_uppercase));
     }
     if key.is_some_and(|(_, rest)| rest.is_empty()) {
         seen.parent = Some(seen.parent.map_or(indent, |parent| parent.min(indent)));
@@ -558,6 +630,11 @@ fn foreign(raw: &str, seen: &mut Seen) {
         });
 }
 
+/// What comes before a line's first `(`.
+fn first_call(line: &str) -> &str {
+    line.split('(').next().unwrap_or(line)
+}
+
 fn is_key_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')
 }
@@ -579,6 +656,21 @@ fn words_in(line: &str) -> bool {
         }
     }
     false
+}
+
+/// Whether what a `for … in` goes over is one thing, as code writes it, and not several words.
+fn iterates(line: &str) -> bool {
+    line.split_once(" in ")
+        .is_some_and(|(_, over)| !over.contains(' ') || over.contains(['(', '[']))
+}
+
+/// Words a sentence has and a command's arguments hardly do.
+fn is_talk(line: &str) -> bool {
+    const SMALL: [&str; 14] = [
+        "a", "an", "the", "it", "is", "to", "of", "into", "for", "you", "your", "and", "this",
+        "that",
+    ];
+    line.split_whitespace().skip(2).any(|word| SMALL.contains(&word))
 }
 
 /// A command as it is typed. The words after the program's name keep prose out ("make sure").
@@ -664,6 +756,8 @@ pub fn for_written(written: &str) -> Option<Arc<Language>> {
         "docker" => "dockerfile",
         "make" => "makefile",
         "pwsh" | "posh" => "powershell",
+        "odinlang" => "odin",
+        "ziglang" => "zig",
         "mysql" | "postgres" | "postgresql" | "sqlite" | "plsql" | "tsql" => "sql",
         "udiff" => "diff",
         "sass" => "scss",
@@ -675,162 +769,4 @@ pub fn for_written(written: &str) -> Option<Arc<Language>> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const CODE: &[(&str, &str)] = &[
-        ("rust", "fn main() {\n    let mut total = 0;\n    println!(\"{total}\");\n}"),
-        ("rust", "#[derive(Debug)]\npub struct Point {\n    x: i32,\n}"),
-        ("rust", "impl Point {\n    pub fn len(&self) -> i32 { self.x }\n}"),
-        ("python", "def greet(name):\n    print(f\"hello {name}\")\n\ngreet('you')"),
-        (
-            "python",
-            "import os\nfrom pathlib import Path\n\nfor entry in os.listdir('.'):\n    print(entry)",
-        ),
-        ("python", "class Node:\n    def __init__(self, value):\n        self.value = value"),
-        ("sh", "$ cargo build --release\n$ sudo cp target/release/app /usr/local/bin"),
-        ("sh", "#!/usr/bin/env bash\nset -e\nfor f in *.txt; do\n  echo \"$f\"\ndone"),
-        ("sh", "git clone https://example.org/thing.git\ncd thing/src\nmake"),
-        ("sh", "npm install\nnpm run build"),
-        ("c", "#include <stdio.h>\n\nint main(void) {\n    printf(\"hi\\n\");\n    return 0;\n}"),
-        ("c", "template <typename T>\nT twice(T x) { return x + x; }"),
-        (
-            "cs",
-            "using System;\n\nclass Program {\n    static void Main() => Console.WriteLine(\"hi\");\n}",
-        ),
-        ("cs", "public class Person\n{\n    public string Name { get; set; }\n}"),
-        (
-            "java",
-            "public class Hello {\n    public static void main(String[] args) {\n        System.out.println(\"hi\");\n    }\n}",
-        ),
-        ("js", "const fs = require('fs');\nconsole.log(fs.readdirSync('.'));"),
-        ("js", "function add(a, b) {\n  return a + b;\n}"),
-        ("js", "import React from 'react';\nexport default () => <p>hi</p>;"),
-        ("go", "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"hi\")\n}"),
-        ("go", "total := 0\nfor _, n := range numbers {\n\ttotal += n\n}"),
-        ("go", "func add(a, b int) int {\n\treturn a + b\n}"),
-        ("js", "if (a === b) {\n  const same = true;\n}"),
-        ("sh", "sudo apt install ripgrep"),
-        ("sql", "SELECT name FROM files WHERE size > 1"),
-        ("ruby", "def greet(name)\n  puts \"hello #{name}\"\nend"),
-        ("lua", "local count = 0\nfor i = 1, 10 do\n  count = count + i\nend"),
-        ("sql", "SELECT name, size\nFROM files\nWHERE size > 100\nORDER BY size;"),
-        ("sql", "insert into users (name) values ('a');"),
-        ("css", ".card {\n  display: flex;\n  margin-top: 4px;\n  color: #333;\n}"),
-        ("json", "{\n  \"name\": \"files\",\n  \"version\": 2,\n  \"tags\": [\"a\", \"b\"]\n}"),
-        ("json", "[\n  { \"id\": 1 },\n  { \"id\": 2 }\n]"),
-        ("toml", "[package]\nname = \"files\"\nversion = \"0.1.0\""),
-        (
-            "yaml",
-            "jobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4",
-        ),
-        ("yaml", "services:\n  web:\n    image: nginx\n    ports:\n      - \"80:80\""),
-        (
-            "dockerfile",
-            "FROM rust:1.80 AS build\nWORKDIR /src\nCOPY . .\nRUN cargo build --release",
-        ),
-        ("html", "<!DOCTYPE html>\n<html>\n  <body><p>hi</p></body>\n</html>"),
-        ("html", "<config>\n  <item name=\"a\"/>\n</config>"),
-        ("diff", "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new"),
-        ("php", "<?php\necho 'hi';"),
-    ];
-
-    const PLAIN: &[&str] = &[
-        "",
-        "Hello, world!",
-        "Roses are red,\nViolets are blue,\nSugar is sweet,\nAnd so are you.",
-        "make sure that you save the file before you close it\nand check the result",
-        "for example:\n  one thing\n  another thing",
-        "Note: this is important.\nWarning: so is this one.",
-        "Name: files\nSize: 4096\nOwner: someone\nMode: 0644",
-        "Select the file from the menu.\nThen press delete.",
-        "   Compiling files v0.1.0\n    Finished `dev` profile in 5.63s\n     Running `target/debug/files`",
-        "error[E0599]: no method named `let_go`\n    --> src/usage/view.rs:1478:14\n     |\n1478 |     self.let_go(cx);",
-        "Traceback (most recent call last):\n  File \"a.py\", line 3, in <module>\n    print(x)\nNameError: name 'x' is not defined",
-        "test result: ok. 61 passed; 0 failed; 1 ignored",
-        "[INFO] server started\n[INFO] listening on port 8080",
-        "drwxr-xr-x  2 user user 4096 Jan  1 10:00 src\n-rw-r--r--  1 user user  120 Jan  1 10:00 a.rs",
-        "+-------+------+\n| name  | size |\n+-------+------+",
-        "  /\\_/\\\n ( o.o )\n  > ^ <",
-        "src/\n  main.rs\n  lib.rs\nCargo.toml",
-        "x = y + z",
-        "<name> is replaced by the name you give",
-        "{ the braces } group what belongs together",
-        "1. first\n2. second\n3. third",
-        "FROM: someone\nTO: someone else",
-        "class of 1999:\n  everybody",
-        // code quoted by what a compiler says
-        "error: expected `;`\nfn main() {\n    let mut x = 1\n}",
-        // shapes of one language that others write as well
-        "package com.example.app\n\nimport android.os.Bundle\n\nclass Main : Activity() {\n    override fun onCreate(b: Bundle?) {\n        super.onCreate(b)\n    }\n}",
-        "package shapes\n\nobject Main extends App {\n  println(\"hi\")\n}",
-        "CC := gcc\nCFLAGS := -O2 -Wall\n\nall: main.o\n\t$(CC) -o app main.o",
-        "test: build\n\tcargo test\n\tgit status",
-        "begin\n  total := 0;\n  for i := 1 to 10 do\n    total := total + i;\nend.",
-        "expr := term | expr \"+\" term\nterm := factor | term \"*\" factor",
-        "Input: a list A\nmax := A[0]\nfor each x in A\n  if x > max then max := x\nreturn max",
-        "f := x -> x^2",
-        "func greet(name: String) {\n    print(\"hi \\(name)\")\n}",
-        "function backup() {\n  tar czf \"$1.tgz\" \"$1\"\n}",
-        "function deploy {\n  rsync -a . host:\n}",
-        "function add($a, $b) {\n    return $a === $b;\n}",
-        "if ($user === null) {\n    echo 'none';\n}",
-        "function Get-Thing {\n    param($Name)\n    Write-Host $Name\n}",
-        "function max(a, b) {\n    return a > b ? a : b\n}",
-        "const std = @import(\"std\");\npub fn main() !void {\n    std.debug.print(\"hi\", .{});\n}",
-        "defmodule A do\n  def add(a, b) do\n    a + b\n  end\nend",
-        "if (x .gt. 0) then\n  y = 1\nend",
-        "sudo is a program that runs others as root\nit asks for a password",
-        "package insert\nkeep out of reach of children",
-        "Ingredients:\n  - flour\n  - sugar\n  - two eggs",
-        "SELECT the best apples,\nwash them well,\nand peel them",
-        "Server:\n  Version: 24.0\n  Arch: amd64\nClient:\n  Version: 24.0",
-        // weak signs only, however many: several languages write them
-        "var a = 1;\nvar b = 2;\nvar c = 3;\nvar d = 4;",
-        "echo one\necho two\necho three",
-    ];
-
-    #[test]
-    fn each_language_is_told_from_a_snippet_of_it() {
-        for &(name, code) in CODE {
-            assert_eq!(name_of(code), Some(name), "{code}");
-            assert!(guess(code).is_some(), "{name} is not a language");
-        }
-    }
-
-    #[test]
-    fn prose_and_what_programs_print_stay_plain() {
-        for &text in PLAIN {
-            assert_eq!(name_of(text), None, "{text}");
-        }
-    }
-
-    #[test]
-    fn names_written_another_way_are_known() {
-        for (written, name) in [
-            ("shell-session", "sh"),
-            ("rust,no_run", "rust"),
-            ("text/x-python", "python"),
-            ("application/json", "json"),
-            ("language-PostgreSQL", "sql"),
-            ("source.shell-script", "sh"),
-            ("Objective-C", "c"),
-            ("jsonc", "jsonc"),
-            ("docker", "dockerfile"),
-        ] {
-            let found = for_written(written).expect(written);
-            assert!(Arc::ptr_eq(&found, &for_name(name).unwrap()), "{written}");
-        }
-        for plain in ["text/plain", "output", "nonsense", ""] {
-            assert!(for_written(plain).is_none(), "{plain}");
-        }
-    }
-
-    #[test]
-    fn only_the_start_of_a_long_block_is_read() {
-        let long = format!("{}fn main() {{}}\n", "words\n".repeat(LINES));
-        assert_eq!(name_of(&long), None);
-        let wide = format!("{}fn main() {{}}", "é".repeat(WIDTH));
-        assert_eq!(name_of(&wide), None);
-    }
-}
+mod tests;
