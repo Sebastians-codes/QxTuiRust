@@ -30,6 +30,11 @@ impl Picture {
     pub(super) fn tell_when_there(&self, cells: Size) {
         self.pictures.tell_when_there(self.id.0, cells);
     }
+
+    /// Whether painting it shows it.
+    pub(super) fn is_there(&self) -> bool {
+        self.pictures.is_there(self.id.0)
+    }
 }
 
 impl Drop for Picture {
@@ -90,6 +95,11 @@ impl Gallery {
     pub fn brush(&mut self) -> Option<Brush<'_>> {
         let painted = &mut self.painted;
         painted.clear();
+        self.wanted.then_some(Brush { pictures: &self.pictures, painted })
+    }
+
+    /// A brush for what is no widget, which keeps count of what it painted by itself.
+    pub fn lent<'a>(&'a self, painted: &'a mut Vec<u32>) -> Option<Brush<'a>> {
         self.wanted.then_some(Brush { pictures: &self.pictures, painted })
     }
 
@@ -241,7 +251,7 @@ impl<A: App> Ui<A> {
         }
     }
 
-    fn pictures(&mut self) -> &Pictures {
+    pub(super) fn pictures(&mut self) -> &Pictures {
         if !std::mem::replace(&mut self.gallery.wanted, true) {
             self.connect_pictures();
         }
@@ -272,6 +282,8 @@ impl<A: App> Ui<A> {
                 self.repaint_whole(by);
             }
         }
+        self.drag_layer_follows(&news);
+        self.follow_drag_pictures();
         news.clear();
         self.gallery.news = news;
         if !self.gallery.shown.is_empty() {

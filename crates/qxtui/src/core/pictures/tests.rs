@@ -6,12 +6,15 @@ use std::time::Instant;
 use super::*;
 use crate::anim::Clock;
 use crate::core::canvas::Canvas;
-use crate::core::{AppHost, Cx, Id, View, ViewId, Widget};
-use crate::render::{CellBuffer, image};
+use crate::core::{
+    AppHost, Cx, Drag, DragData, DragLook, DragPicture, DropEffect, Id, PaintDrag, View, ViewId,
+    Widget,
+};
+use crate::render::{CellBuffer, TextStyle, image};
 use crate::terminal::pictures::tests::far::{Cards, Far, Fault, Manner, Seen, Zemes};
 use crate::terminal::pictures::{Wait, png};
 use crate::terminal::{HeadlessHandle, HeadlessTerminal};
-use crate::{Color, Rect};
+use crate::{Color, Point, Rect};
 
 const SCREEN: Size = Size::new(12, 6);
 const BG: Color = Color::palette(4);
@@ -40,6 +43,9 @@ struct Wall {
     bare: bool,
     /// Keeps one cell clear on every side.
     framed: bool,
+    /// Says a letter in every cell but the last row's right half, on a ground of its own in the
+    /// lower rows, and takes drops in the right half.
+    letters: bool,
     /// What it was sent, which it paints rather than the app's.
     own: Option<Picture>,
 }
@@ -61,6 +67,15 @@ impl Widget<Mine> for Wall {
         if let Some(picture) = picture.filter(|_| !self.bare) {
             canvas.picture(all, picture.id(), Rect { w: size.w - 1, ..all }, BG);
         }
+        for y in (0..size.h).filter(|_| self.letters) {
+            let bg = if y < 3 { Color::DEFAULT } else { BG };
+            let letters = if y < 5 { "abcdefghijkl" } else { "abcdef" };
+            canvas.text(0, y, letters, TextStyle { bg, ..TextStyle::default() });
+        }
+    }
+
+    fn drag_over(&mut self, _cx: &mut Cx<'_, Mine, ()>, _drag: &mut Drag, at: Point) -> DropEffect {
+        if self.letters && at.x >= 6 { DropEffect::Copy } else { DropEffect::None }
     }
 
     fn received(&mut self, _cx: &mut Cx<'_, Mine, ()>, what: Box<dyn Any + Send>) {
@@ -362,6 +377,140 @@ fn a_picture_in_an_overlay_moves_and_goes_with_it() {
     }
     b.ui.close(over);
     b.until(|b| b.ui.screen().get(0, 0).unwrap().is_blank());
+}
+
+#[test]
+fn a_picture_in_what_a_drag_carries_is_painted_again_with_each_of_its_frames() {
+    let size = Size::new(4, 4);
+    let mut b = Bench::new(PLAIN, Wall { bare: true, ..Wall::default() });
+    let (picture, mut frames) = b.ui.video(size, Format::Rgbx);
+    let cells: PaintDrag = Box::new(move |_, canvas| {
+        let area = Rect::new(0, 0, 4, 2);
+        canvas.picture(area, picture.id(), area, Color::DEFAULT);
+        vec![area]
+    });
+    let look = DragLook { cells: Some(cells), ..DragLook::default() };
+    let wall = b.wall;
+    assert!(b.ui.begin_drag(wall, DragData { look, ..DragData::default() }, Point::new(0, 0)));
+    for color in [[1, 2, 3, 0], [4, 5, 6, 0]] {
+        b.until(|_| frames.put(&plain(color, size), 16));
+        let color = Color::rgb(color[0], color[1], color[2]);
+        b.until(|b| b.corner() == (color, color));
+    }
+}
+
+/// A drag with a look of both kinds: "cells" beside the pointer, and pictures two cells wide and
+/// one high, their left half clear, held in the middle of that.
+fn both_looks() -> DragLook {
+    let picture = |answer| {
+        let half = |alpha| [200, 100, 0, alpha].repeat(10);
+        let rgba = [half(0), half(255)].concat().repeat(20);
+        let (size, hold) = (Size::new(20, 20), Point::new(5, 10));
+        DragPicture { answer, makes_way: false, size, hold, rgba }
+    };
+    let cells: PaintDrag = Box::new(|drag, canvas| {
+        let Point { x, y } = drag.at();
+        canvas.text(x, y + 1, "cells", TextStyle::default());
+        vec![Rect::new(x, y + 1, 5, 1)]
+    });
+    let pictures = vec![picture(None), picture(Some(DropEffect::Copy))];
+    DragLook { cells: Some(cells), pictures, coming: false }
+}
+
+fn row(b: &Bench, y: i32) -> String {
+    let cells = (0..SCREEN.w).filter_map(|x| b.ui.screen().get(x, y));
+    cells.map(|cell| if cell.place().is_some() { '#' } else { cell.ch() }).collect()
+}
+
+/// Moves the held pointer.
+fn hold(b: &mut Bench, x: i32, y: i32) {
+    b.handle.input(format!("\x1b[<32;{};{}M", x + 1, y + 1).as_bytes());
+}
+
+#[test]
+fn what_is_dragged_is_the_apps_picture_where_the_terminal_shows_one() {
+    let kitty = Manner { kitty: true, ..PLAIN };
+    let mut b = Bench::new(kitty, Wall { letters: true, ..Wall::default() });
+    let wall = b.wall;
+    b.handle.input(b"\x1b[6;20;10t");
+    b.turn();
+    let data = DragData { look: both_looks(), ..DragData::default() };
+    assert!(b.ui.begin_drag(wall, data, Point::new(2, 1)));
+    // the pointer's own cell shows nothing of it, and what the page says there stays
+    b.until(|b| row(b, 1) == "abc#efghijkl");
+    assert_eq!(row(&b, 2), "abcdefghijkl");
+    let there = |b: &Bench, x, y| b.ui.screen().get(x, y).unwrap();
+    let first = there(&b, 3, 1);
+    assert_eq!(first.bg, Color::DEFAULT);
+
+    // another place, on another ground
+    hold(&mut b, 4, 4);
+    b.until(|b| row(b, 4) == "abcde#ghijkl");
+    assert_eq!(row(&b, 1), "abcdefghijkl");
+    assert_eq!((there(&b, 5, 4).fg, there(&b, 5, 4).bg), (first.fg, BG));
+
+    // for another answer its own picture, and until that has come the last one
+    hold(&mut b, 7, 4);
+    b.until(|b| {
+        let cell = there(b, 8, 4);
+        assert!(cell.place().is_some() || there(b, 5, 4).place().is_some());
+        cell.place().is_some() && cell.fg != first.fg
+    });
+    b.ui.cancel_drag();
+    b.until(|b| row(b, 4) == "abcdefghijkl");
+}
+
+#[test]
+fn the_shadow_of_what_is_dragged_falls_beside_the_letters() {
+    let kitty = Manner { kitty: true, ..PLAIN };
+    let mut b = Bench::new(kitty, Wall { letters: true, ..Wall::default() });
+    let wall = b.wall;
+    b.handle.input(b"\x1b[6;20;10t");
+    b.turn();
+    // three cells wide and two high, the middle one of the upper row solid
+    let alpha = |x, y| if (10..20).contains(&x) && y < 20 { 255 } else { 90 };
+    let pixels = (0..40).flat_map(|y| (0..30).map(move |x| (x, y)));
+    let rgba = pixels.flat_map(|(x, y)| [200, 100, 0, alpha(x, y)]).collect();
+    let (size, hold) = (Size::new(30, 40), Point::new(15, 10));
+    let picture = DragPicture { answer: None, makes_way: false, size, hold, rgba };
+    let look = DragLook { pictures: vec![picture], ..DragLook::default() };
+    assert!(b.ui.begin_drag(wall, DragData { look, ..DragData::default() }, Point::new(6, 4)));
+    b.until(|b| row(b, 4) == "abcdef#hijkl");
+    assert_eq!(row(&b, 5), "abcdef##    ");
+}
+
+#[test]
+fn what_is_dragged_is_painted_in_cells_where_the_terminal_shows_no_pictures() {
+    let mut b = Bench::new(PLAIN, Wall { letters: true, ..Wall::default() });
+    let wall = b.wall;
+    b.handle.input(b"\x1b[6;20;10t");
+    let data = DragData { look: both_looks(), ..DragData::default() };
+    assert!(b.ui.begin_drag(wall, data, Point::new(2, 1)));
+    b.until(|b| row(b, 2) == "abcellshijkl");
+    assert_eq!(row(&b, 1), "abcdefghijkl");
+}
+
+#[test]
+fn nothing_shows_of_what_is_dragged_until_its_look_has_come() {
+    let kitty = Manner { kitty: true, ..PLAIN };
+    for (manner, shown) in [(kitty, "abc#efghijkl"), (PLAIN, "abcdefghijkl")] {
+        let mut b = Bench::new(manner, Wall { letters: true, ..Wall::default() });
+        let wall = b.wall;
+        b.handle.input(b"\x1b[6;20;10t");
+        b.turn();
+        let page = |b: &Bench| (0..SCREEN.h).map(|y| row(b, y)).collect::<Vec<_>>();
+        let before = page(&b);
+        let look = DragLook { coming: true, ..DragLook::default() };
+        let data = DragData { label: "file".into(), look, ..DragData::default() };
+        assert!(b.ui.begin_drag(wall, data, Point::new(2, 1)));
+        for _ in 0..3 {
+            b.turn();
+            assert_eq!(page(&b), before);
+        }
+        assert!(b.ui.set_drag_look(both_looks()));
+        let below = if shown.contains('#') { "abcdefghijkl" } else { "abcellshijkl" };
+        b.until(|b| row(b, 1) == shown && row(b, 2) == below);
+    }
 }
 
 #[test]

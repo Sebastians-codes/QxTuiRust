@@ -634,7 +634,7 @@ impl State {
     }
 
     /// Whether its cells would show it.
-    fn is_there(&self, id: u32) -> bool {
+    pub fn is_there(&self, id: u32) -> bool {
         let Some(p) = self.pictures.get(&id) else { return true };
         match p.way {
             Way::Waiting => false,

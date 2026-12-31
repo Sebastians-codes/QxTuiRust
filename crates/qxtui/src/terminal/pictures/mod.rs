@@ -19,7 +19,7 @@ mod card;
 pub mod cells;
 mod deflate;
 mod frames;
-mod kitty;
+pub(in crate::terminal) mod kitty;
 mod link;
 pub mod memory;
 pub mod message;
@@ -358,6 +358,10 @@ impl Pictures {
     /// [`take_arrived`](Self::take_arrived) then says.
     pub fn tell_when_there(&self, id: u32, cells: Size) {
         self.0.with(|state| state.tell_when_there(id, cells));
+    }
+
+    pub fn is_there(&self, id: u32) -> bool {
+        self.0.state().is_there(id)
     }
 
     pub fn take_arrived(&self) -> Vec<u32> {

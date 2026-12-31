@@ -173,7 +173,7 @@ What each widget and drawn element names. "Now" is what this step draws; "rest" 
 | settings | row (a setting is a card), field (search, lists), trough and segment (choice, stepper), thumb, sign (switch, chevrons), line | bg, ch | current, hover, disabled | now |
 | key guide, key caps in menus | cap | bg | | now |
 | toast, hint, tooltip | pop-up; a toast's strip and a disc behind its sign in the role's colour; the sign, where it is `✓` or `✗` | bg, ch | | now |
-| what is dragged | pop-up with its strip in place of the list's own line at the row, its text in the middle (5.3), chips for the count and what a drop would do | bg, ch | folds away | now |
+| what is dragged | pop-up with its strip in place of the list's own line at the row, its text in the middle (5.3), chips for the count and what a drop would do; for an app's own look (`DragLook`) its picture and no shape, or a pop-up under each area it painted in cells | bg, ch | folds away, a picture at once | now |
 | scroll hints | sign | bg, ch | | now |
 | selection, caret | none: hyq paints them over the shapes | - | | |
 | spinner | spin: a ring of dots, drawn anew at each of its steps | bg, ch | turns, with motion off too | now |
@@ -562,6 +562,8 @@ size every widget paints again, with the masks for that.
   `>` and most of the files' signs (`▨ ▥ ▦ λ ¶ ≡ ↧ ⊟ ⏏ ⇄`) say other things as well: for those the widget names the sign. A sign that is named
   (`Part::Mark`) stands for whatever the widget writes in its area, which the library notes once the
   widget has painted; one found by its character stands for that alone.
+- **In an app's own pictures.** `Sign::mask(cell)` gives the drawing itself, for a picture an app makes
+  in pixels: what it drags, a page's card, a chart.
 - **A switch has no icon.** It keeps its strokes at rest and on its way: they fill the room it has and
   glide. The set's two drawings of one are not used.
 - **Colour:** one ink, the sign's. A tick box or radio button that is on has the accent.

@@ -59,6 +59,8 @@ pub(super) struct Host {
     pub(super) framed: bool,
     /// It was told that drops are taken.
     pub(super) takes_drops: bool,
+    /// The same for drags the terminal may be asked to start.
+    pub(super) offers_drags: bool,
 }
 
 impl Host {
@@ -165,6 +167,10 @@ impl Host {
             self.presenter.submit_control(crate::terminal::drops::REFUSE_ALL);
             self.presenter.drain(DRAIN);
         }
+        if self.offers_drags {
+            self.presenter.submit_control(crate::terminal::drops::OFFER_OFF);
+            self.presenter.drain(DRAIN);
+        }
     }
 
     /// Gives the terminal back, after all that was made for it.
@@ -221,6 +227,7 @@ impl<A: App> Ui<A> {
             flags: 0,
             framed: false,
             takes_drops: self.accepts_drops(),
+            offers_drags: self.offers_file_drags(),
         }));
         self.submit_modes();
         self.find_clipboard(local);
@@ -342,6 +349,7 @@ impl<A: App> Ui<A> {
         self.compose(app, &mut out);
         self.shape_pointer(app);
         self.answer_drop();
+        self.show_drag_picture();
         let Some(host) = &mut self.host else { return };
         // ahead of the frame, as the clipboard's sequence is what a handler asked for
         if !self.clipboard.control.is_empty() {
@@ -554,6 +562,7 @@ impl<A: App> Ui<A> {
     fn submit_modes(&mut self) {
         // a terminal entered again has its own pointer
         self.pointer_shape = None;
+        let offer = self.offers_file_drags().then(|| self.file_drag_offer());
         if let Some(host) = &mut self.host {
             for on in &self.modes {
                 host.presenter.submit_control(on);
@@ -562,6 +571,9 @@ impl<A: App> Ui<A> {
                 host.presenter.submit_control(super::input::PASTE_ON);
             }
             // an app may have asked before there was a terminal
+            if let Some(offer) = offer {
+                host.presenter.submit_control(&offer);
+            }
             if self.shift_mouse {
                 host.terminal.asks_shift_mouse();
                 host.presenter.submit_control(SHIFT_MOUSE_ON);

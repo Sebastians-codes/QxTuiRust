@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::Point;
+use crate::terminal::MouseKind;
 use crate::terminal::drops::{self, COPY, DropEvent, MOST_DATA, MOVE};
 
 const URI_LIST: &str = "text/uri-list";
@@ -88,6 +89,29 @@ impl Offer {
         }
         let lines = self.data().unwrap_or_default().split(|&b| b == b'\n' || b == b'\r');
         lines.filter_map(file_of).collect()
+    }
+}
+
+/// Files dragged from a widget: the payload of a [`DragData`] that may leave the window.
+///
+/// Where the terminal can start a drag of the window system for them
+/// ([`Ui::offer_file_drags`]), it does, and from then on they are dragged as any other
+/// program's: over this window too they arrive as an [`Offer`]. Elsewhere the drag stays in
+/// the window with this payload. [`Drag::files`] reads both.
+pub struct FileDrag(pub Vec<PathBuf>);
+
+impl Drag {
+    /// Whether files are dragged.
+    pub fn has_files(&self) -> bool {
+        self.payload().is::<FileDrag>() || self.offer().is_some_and(Offer::has_files)
+    }
+
+    /// The dragged files. Those of another program are known only in [`Widget::dropped`].
+    pub fn files(&self) -> Vec<PathBuf> {
+        match self.payload().downcast_ref::<FileDrag>() {
+            Some(FileDrag(paths)) => paths.clone(),
+            None => self.offer().map_or_else(Vec::new, Offer::paths),
+        }
     }
 }
 
@@ -181,6 +205,14 @@ fn uri_of(path: &[u8]) -> String {
     uri
 }
 
+fn effect_of(operation: u8) -> DropEffect {
+    match operation {
+        COPY => DropEffect::Copy,
+        MOVE => DropEffect::Move,
+        _ => DropEffect::None,
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Drops {
     on: bool,
@@ -194,6 +226,22 @@ pub(super) struct Drops {
     awaited: Option<Box<Drag>>,
     /// The terminal reports drags itself: what it pastes was not dropped.
     native: bool,
+    /// Drags of files may be asked of the terminal.
+    offering: bool,
+    /// Set by a test in place of reading the machine's id.
+    machine: Option<String>,
+    /// The terminal took the held press for a drag, and none was asked for yet.
+    gesture: bool,
+    /// The serial of the drag the terminal was asked to take over.
+    asked: Option<u32>,
+    /// A drag the window system has: its source waits to hear how it ended.
+    sent: Option<Box<Drag>>,
+    /// What a drop of it would do where it is now, once somebody said.
+    action: Option<u8>,
+    /// Which of its pictures is under the pointer.
+    shown: usize,
+    /// The terminal can be told where a picture is held.
+    holds: bool,
 }
 
 impl<A: App> Ui<A> {
@@ -219,6 +267,119 @@ impl<A: App> Ui<A> {
         }
     }
 
+    /// Lets a [`FileDrag`] leave the window from here on, or no longer. Off from the start.
+    /// Terminals without kitty's drag protocol keep it inside.
+    pub fn offer_file_drags(&mut self, on: bool) {
+        if self.drops.offering == on {
+            return;
+        }
+        self.drops.offering = on;
+        let offer = self.file_drag_offer();
+        if let Some(host) = &mut self.host {
+            host.offers_drags = on;
+            host.presenter.submit_control(&offer);
+        }
+    }
+
+    /// What tells the terminal whether drags of files are asked for.
+    pub(super) fn file_drag_offer(&self) -> Vec<u8> {
+        if !self.drops.offering {
+            return drops::OFFER_OFF.to_vec();
+        }
+        let read = || std::fs::read("/etc/machine-id").ok().map(|id| drops::machine_id(&id));
+        drops::offer_on(self.drops.machine.clone().or_else(read).as_deref())
+    }
+
+    pub(super) fn offers_file_drags(&self) -> bool {
+        self.drops.offering
+    }
+
+    /// Asks the terminal for the drag once it has seen the gesture and a widget drags files,
+    /// whichever comes last.
+    pub(super) fn ask_for_drag(&mut self) {
+        let serial = self.drag_serial;
+        if !self.drops.gesture
+            || !self.drops.offering
+            || !self.dragging
+            || self.drops.asked == Some(serial)
+            || !self.drop_is_local()
+        {
+            return;
+        }
+        let Some(drag) = self.store.drag.as_ref().filter(|drag| !drag.waits()) else { return };
+        let Some(FileDrag(paths)) = drag.payload().downcast_ref() else { return };
+        let mut list = String::new();
+        for path in paths.iter().filter(|path| path.is_absolute()) {
+            list.push_str(&uri_of(path.as_os_str().as_encoded_bytes()));
+            list.push_str("\r\n");
+        }
+        if !list.is_empty() {
+            let mut asking = drops::offer(list.as_bytes());
+            for (at, look) in drag.pictures().iter().enumerate() {
+                let hold = self.drops.holds.then_some(look.hold);
+                drops::picture(&mut asking, at, look.size, hold, &look.rgba);
+            }
+            asking.extend_from_slice(drops::START);
+            (self.drops.gesture, self.drops.asked) = (false, Some(serial));
+            // the window system draws it from here on
+            self.overlays.changed = true;
+            self.send_drop(&asking);
+        }
+    }
+
+    /// The window system has the drag now: it leaves this one's hands.
+    fn drag_was_taken(&mut self, app: &mut A) {
+        let asked = self.drops.asked.take();
+        let ours = self.dragging && asked == Some(self.drag_serial);
+        let Some(mut drag) = self.store.drag.take_if(|drag| ours && asked == Some(drag.serial))
+        else {
+            // let go or called off meanwhile: what was done here is all that happens
+            self.send_drop(drops::CANCEL);
+            return;
+        };
+        self.dragging = false;
+        self.overlays.changed = true;
+        self.hide_drag_layer();
+        self.close_drag_layer(&drag);
+        self.reset_hover();
+        if let Some(target) = drag.target.take() {
+            self.call(target, |w, ui| w.drag_leave(app, ui, target, &drag));
+        }
+        (self.drops.action, self.drops.shown) = (None, 0);
+        self.drops.sent = Some(Box::new(drag));
+    }
+
+    fn drag_was_finished(&mut self, app: &mut A, cancelled: bool) {
+        let Some(drag) = self.drops.sent.take() else { return };
+        let effect = match self.drops.action {
+            _ if cancelled => DropEffect::None,
+            action => effect_of(action.unwrap_or(0)),
+        };
+        self.end_drag(app, *drag, effect);
+    }
+
+    /// Whether the terminal was asked to take `drag` over, and has not said no.
+    pub(super) fn was_asked_for(&self, drag: &Drag) -> bool {
+        self.drops.asked == Some(drag.serial)
+    }
+
+    /// Has the picture under the pointer say what a drop would do where the drag is now.
+    pub(super) fn show_drag_picture(&mut self) {
+        let Some(sent) = &self.drops.sent else { return };
+        let (answer, makes_way) = match &self.store.drag {
+            Some(over) if self.outside_drag() => (over.answer(), over.makes_way),
+            // inside one of its handlers
+            None if self.outside_drag() => return,
+            _ => (self.drops.action.map(effect_of), false),
+        };
+        let pictures = sent.pictures();
+        let index = drag::fitting(pictures, answer, makes_way);
+        if index != self.drops.shown && index < pictures.len() {
+            self.drops.shown = index;
+            self.send_drop(&drops::show(index));
+        }
+    }
+
     pub(super) fn accepts_drops(&self) -> bool {
         self.drops.on
     }
@@ -236,7 +397,7 @@ impl<A: App> Ui<A> {
         self.drops.local.unwrap_or_else(local)
     }
 
-    fn outside_drag(&self) -> bool {
+    pub(super) fn outside_drag(&self) -> bool {
         self.dragging && self.drops.over == Some(self.drag_serial)
     }
 
@@ -246,18 +407,36 @@ impl<A: App> Ui<A> {
             self.cancel_drag();
         }
         (self.drops.awaited, self.drops.said, self.drops.native) = (None, None, false);
+        self.drops.holds = false;
+        (self.drops.gesture, self.drops.asked, self.drops.sent) = (false, None, None);
     }
 
     /// The pointer is the terminal's while another program drags: a report of it means that
     /// drag ended without a word.
-    pub(super) fn end_lost_drop(&mut self, app: &mut A) {
+    pub(super) fn end_lost_drop(&mut self, app: &mut A, kind: MouseKind) {
+        if matches!(kind, MouseKind::Press | MouseKind::Release) {
+            self.drops.gesture = false;
+        }
+        // a new press, and the end of the last drag never came
+        if kind == MouseKind::Press {
+            self.drag_was_finished(app, true);
+        }
         if self.outside_drag() {
             self.end_cancelled(app);
         }
     }
 
     pub(super) fn dispatch_drop(&mut self, app: &mut A, event: DropEvent) {
-        if !self.drops.on {
+        let heard = match event {
+            DropEvent::Supported { .. } => true,
+            DropEvent::Gesture
+            | DropEvent::Started
+            | DropEvent::Refused
+            | DropEvent::Action(_)
+            | DropEvent::Finished { .. } => self.drops.offering,
+            _ => self.drops.on,
+        };
+        if !heard {
             return;
         }
         self.store.acts = self.store.acts.wrapping_add(1);
@@ -284,8 +463,7 @@ impl<A: App> Ui<A> {
                     self.give_up_drop(app);
                 }
             }
-            // noted above, as any event is
-            DropEvent::Supported => {}
+            DropEvent::Supported { holds } => self.drops.holds = holds,
             DropEvent::Lost => {
                 self.drops.awaited = None;
                 if self.outside_drag() {
@@ -295,6 +473,15 @@ impl<A: App> Ui<A> {
                 // the source may be waiting to hear
                 self.send_drop(&drops::finish(0));
             }
+            DropEvent::Gesture => {
+                self.drops.gesture = true;
+                self.ask_for_drag();
+            }
+            DropEvent::Started => self.drag_was_taken(app),
+            // it stays a drag within the window
+            DropEvent::Refused => (self.drops.asked, self.overlays.changed) = (None, true),
+            DropEvent::Action(operation) => self.drops.action = Some(operation),
+            DropEvent::Finished { cancelled } => self.drag_was_finished(app, cancelled),
         }
         self.settle(app);
     }
@@ -324,8 +511,7 @@ impl<A: App> Ui<A> {
     }
 
     fn begin_outside_drag(&mut self, offer: Offer, at: Point) {
-        let data =
-            DragData { payload: Box::new(offer), label: String::new(), count: 1, lift: None };
+        let data = DragData { payload: Box::new(offer), ..DragData::default() };
         // no widget is its source
         let nobody = WidgetId { ui: 0, index: NONE, generation: 0 };
         self.start_drag(nobody, data, at);

@@ -167,7 +167,7 @@ pub fn pack(held: &Held) -> Body {
     Body::here(&deflate::zlib(&rgb), Pixels::PackedRgb)
 }
 
-fn base64(bytes: &[u8], out: &mut Vec<u8>) {
+pub(in crate::terminal) fn base64(bytes: &[u8], out: &mut Vec<u8>) {
     const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let (threes, rest) = bytes.as_chunks::<3>();
     for t in threes {

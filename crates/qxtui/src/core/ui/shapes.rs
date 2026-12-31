@@ -189,10 +189,11 @@ impl Gathered {
         key: u16,
     ) {
         let ground = theme.overlay_ground();
-        let part = if at == 0 { Part::Popup(ground) } else { Part::Chip(theme.accent) };
+        let popup = at == 0 || carried.own;
+        let part = if popup { Part::Popup(ground) } else { Part::Chip(theme.accent) };
         // what a drag carries is always off the page
         self.surface(cells, Surface { area, shadow: true, from: None, part, theme, key });
-        if at > 0 || area.is_empty() {
+        if at > 0 || carried.own || area.is_empty() {
             return;
         }
         let screen = Rect::new(0, 0, cells.width(), cells.height());
@@ -355,6 +356,8 @@ pub(super) struct Carried {
     pub item: Option<Color>,
     /// The terminal draws free texts.
     pub texts: bool,
+    /// The app painted it: only what stands off the page is added.
+    pub own: bool,
 }
 
 /// What [`Gathered::surface`] lays.

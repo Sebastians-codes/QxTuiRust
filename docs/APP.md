@@ -290,6 +290,26 @@ All ported from `App.cs` as it is, rule for rule, since parity is whole screens:
   protocol a paste of nothing but existing paths is offered as a drop, and stays a paste when no
   widget takes it. `Offer::is_pasted` tells such a drop: its place is a guess from where the
   pointer was last seen.
+- **How a drag looks** is the app's to say with `DragData::look`; without it, it is the lifted item
+  or the label here, and the terminal's own sheet elsewhere. `pictures` has one for each answer a
+  drop can get: the first from the start, and then whichever fits what is under the pointer. It
+  is the same one everywhere: the window system shows it where it has the drag, over the app's own
+  window and others alike, and QxTui lays it on the cells around the pointer where the drag is its
+  own and the terminal shows pictures as they are. A cell holds the page's text or picture or a
+  part of this one: where only a soft shadow or the tip of a corner would fall on one it stays the
+  page's, elsewhere it comes back when the drag has moved on.
+  Each is held at `hold`, except by a terminal that can't be told that, which has the pointer at
+  its upper left corner. A look that takes a moment to make may follow: begin the drag with
+  `coming` set, so that no quick drop is lost, and hand it over with `ui.set_drag_look`, also an
+  empty one if it can't be made. Till then nothing shows at the pointer and the drag stays in the
+  window. `cells` is for terminals without pictures: it paints around the pointer,
+  which is at `Drag::at` on a canvas as large as the screen, and answers which areas it painted, so
+  that the page shows between them.
+  `Drag::answer` is what a drop would do now. In `drag_over` a target may add `refused` (it is
+  the one meant and says no, which is not the same as being nobody's place) and `makes_way`
+  (what it shows there should stay to be seen: use the smaller picture). An app with a helper of
+  its own for the terminals without the protocol takes the same pictures from `Drag::pictures`,
+  as window systems want them from `DragPicture::argb`.
 - **Overlays** are extra roots, each with its own cell buffer: `ui.open(widget) -> Id<W>`, then
   `ui.close(id)` (destroy) or `ui.hide(id)` (keep, `ui.show(id)` opens it again). What it does
   as an overlay (hides the base, closes on a press beside it, shadow, entrance, raising) the

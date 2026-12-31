@@ -137,8 +137,7 @@ impl Widget<Texts> for Control {
                 let data = DragData {
                     payload: Box::new(self.number),
                     label: "d".into(),
-                    count: 1,
-                    lift: None,
+                    ..DragData::default()
                 };
                 let me = cx.ui.me();
                 cx.ui.begin_drag(me, data, at);
