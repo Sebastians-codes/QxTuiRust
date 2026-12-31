@@ -27,6 +27,11 @@ An entry: what differs, why, the test that pins it, who agreed. C# paths are und
   parent. The oracle removes before it adds, and checks membership where it asks for siblings.
   Test: `append_moves_a_child_and_detach_forgets_its_parent`.
 
+## Languages
+
+- **Odin** (`Syntax/Languages.cs` has none). The port colours `.odin` files and `odin` fences; the
+  C# leaves them plain. Parity names no Odin. Test: `odin_has_colours`.
+
 ## Animation
 
 - **An entrance nobody sees** (`Core/App.cs`, `PushOverlay`, a C# bug). The entrance's

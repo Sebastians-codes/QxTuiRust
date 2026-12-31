@@ -1,5 +1,6 @@
 //! Highlighting: the kinds of tokens and their colours, languages, and the reading of lines.
 
+mod guess;
 mod highlight;
 mod language;
 mod lines;
@@ -8,6 +9,7 @@ mod patterns;
 mod reading_tests;
 mod words;
 
+pub use guess::{for_written, guess};
 pub use highlight::{Highlighter, START, Token, embedded_in, highlight, tokenize};
 pub use language::{
     Block, Interpolation, Language, Matcher, Mode, Rule, Scanner, c_like, for_name, for_path,
