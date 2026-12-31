@@ -173,7 +173,8 @@ pub enum DropEvent {
     /// It can't be had: the drop is over.
     Failed { index: u32 },
     /// The terminal has the protocol. `holds`: a [`picture`] can say where it is held.
-    Supported { holds: bool },
+    /// `pictures`: it shows them at all, which only one that says `icon=0` does not.
+    Supported { holds: bool, pictures: bool },
     /// Something said of a drag could not be kept: what it is about can't be trusted.
     Lost,
     /// The press on a cell has become the gesture that drags: a drag can be asked for.
@@ -285,8 +286,9 @@ impl Assembler {
                 Some(DropEvent::Complete { index: index()? })
             }
             b'q' => {
-                let holds = payload.split(|&b| b == b':').any(|said| said == b"hot=1");
-                Some(DropEvent::Supported { holds })
+                let says = |what: &[u8]| payload.split(|&b| b == b':').any(|said| said == what);
+                let (holds, pictures) = (says(b"hot=1"), !says(b"icon=0"));
+                Some(DropEvent::Supported { holds, pictures })
             }
             b'R' => Some(DropEvent::Failed { index: index()? }),
             b'o' => Some(DropEvent::Gesture),
@@ -424,8 +426,17 @@ mod tests {
     fn errors_and_nonsense() {
         assert_eq!(read(&["t=R:x=2;EPERM:no"]), [DropEvent::Failed { index: 2 }]);
         assert_eq!(
-            read(&["", "t=r;abc", "t=r:x=0;", "t=m:x=z", "t=q;a=2:hot=1", "t=q;", "junk;junk"]),
-            [true, false, false].map(|holds| DropEvent::Supported { holds })
+            read(&[
+                "",
+                "t=r;abc",
+                "t=r:x=0;",
+                "t=m:x=z",
+                "t=q;a=2:hot=1",
+                "t=q;icon=0",
+                "junk;junk"
+            ]),
+            [(true, true), (false, false), (false, true)]
+                .map(|(holds, pictures)| DropEvent::Supported { holds, pictures })
         );
     }
 
