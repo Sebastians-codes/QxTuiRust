@@ -364,6 +364,11 @@ impl Pictures {
         self.0.state().is_there(id)
     }
 
+    /// Whether the terminal has it by its number, so that a shape can name it.
+    pub fn is_shared(&self, id: u32) -> bool {
+        self.0.state().is_shared(id)
+    }
+
     pub fn take_arrived(&self) -> Vec<u32> {
         std::mem::take(&mut self.0.state().arrived)
     }

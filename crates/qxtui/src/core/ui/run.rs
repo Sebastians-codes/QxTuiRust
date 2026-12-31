@@ -122,6 +122,10 @@ impl Host {
         self.screen.mask_size()
     }
 
+    pub(super) fn over_size(&self) -> Option<(u16, u16)> {
+        self.screen.over_size()
+    }
+
     pub(super) fn glides(&self) -> bool {
         self.screen.glides()
     }

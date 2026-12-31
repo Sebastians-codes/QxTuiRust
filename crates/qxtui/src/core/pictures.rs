@@ -35,6 +35,11 @@ impl Picture {
     pub(super) fn is_there(&self) -> bool {
         self.pictures.is_there(self.id.0)
     }
+
+    /// Whether the terminal has it by its number, so that a shape can name it.
+    pub(super) fn is_shared(&self) -> bool {
+        self.pictures.is_shared(self.id.0)
+    }
 }
 
 impl Drop for Picture {

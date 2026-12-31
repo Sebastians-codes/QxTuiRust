@@ -166,8 +166,10 @@ pub struct Cells {
     drawings: bool,
     texts: bool,
     glides: bool,
-    /// Whether it paints masks, and the size of its cells as it said it.
+    /// Whether it paints masks, and lays pictures over the cells, and the size of its cells as it
+    /// said it.
     masks: bool,
+    overs: bool,
     cell: Option<(u16, u16)>,
     over: Over,
     /// The last one asked for, on any connection.
@@ -306,6 +308,13 @@ impl State {
         }
     }
 
+    /// Whether it lays pictures over the cells too.
+    pub fn cells_overs(&mut self, session: u32, laid: bool) {
+        if self.is_link(session) && std::mem::replace(&mut self.cells.overs, laid) != laid {
+            self.look_at_cells();
+        }
+    }
+
     /// How large it says its cells are.
     pub fn cells_sized(&mut self, session: u32, width: u32, height: u32) {
         // a cell too large for a record's numbers is one no mask is made for
@@ -325,6 +334,11 @@ impl State {
     /// The same where it paints masks: what they are to be made for.
     pub fn cells_mask_size(&self) -> Option<(u16, u16)> {
         self.cells.cell.filter(|_| self.cells.masks && self.cells_draw_shapes())
+    }
+
+    /// The same where it lays pictures over the cells: what their places are to be counted with.
+    pub fn cells_over_size(&self) -> Option<(u16, u16)> {
+        self.cells.cell.filter(|_| self.cells.overs && self.cells_draw_shapes())
     }
 
     /// Whether what goes out from here on goes to a terminal that draws free texts.

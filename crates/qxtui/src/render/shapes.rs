@@ -5,6 +5,7 @@
 use super::drawing::{Camera, Drawings};
 use super::free_text::{Anchor, FreeText, FreeTexts};
 use super::mask::Masked;
+use super::over::Over;
 use crate::{Color, Rect};
 
 /// Most records a screen can hold.
@@ -32,6 +33,8 @@ pub enum Kind {
     Text,
     /// A mask in place of some cells' characters (A.11).
     Mask,
+    /// A picture over everything the cells show, which stay as they are (A.12).
+    Over,
 }
 
 /// From where a drawing is seen, as its record says it: where its point (0, 0) lies in cells
@@ -96,6 +99,7 @@ impl Cut {
 const DRAWING: u32 = 6;
 const TEXT: u32 = 7;
 const MASK: u32 = 9;
+const OVER: u32 = 10;
 /// Of a free text: it is bold.
 const BOLD: u32 = 4;
 
@@ -124,6 +128,8 @@ pub struct Shape {
     pub lists: [u32; 2],
     pub text: FreeText,
     pub mask: Masked,
+    /// Of a picture over the cells, whose `fill_alpha` is how much of it shows.
+    pub over: Over,
     pub fill: Color,
     pub fill_alpha: u8,
     /// With this, the fill goes from `fill` at the top to it at the bottom.
@@ -204,6 +210,7 @@ impl Default for Shape {
             lists: [0; 2],
             text: FreeText::default(),
             mask: Masked::default(),
+            over: Over::default(),
             fill: Color::DEFAULT,
             fill_alpha: 255,
             fill_to: None,
@@ -272,13 +279,17 @@ impl Shape {
             *end = i32::from(*end).saturating_sub(*gone).clamp(i16::MIN.into(), i16::MAX.into())
                 as i16;
         }
+        let back = |at: i16, cells: i32, cell: u16| {
+            let at = i32::from(at).saturating_sub(cells.saturating_mul(cell.into()));
+            at.clamp(i16::MIN.into(), i16::MAX.into()) as i16
+        };
         if self.mask.mask.is_some() {
-            let back = |at: i16, cells: i32, cell: u16| {
-                let at = i32::from(at).saturating_sub(cells.saturating_mul(cell.into()));
-                at.clamp(i16::MIN.into(), i16::MAX.into()) as i16
-            };
             self.mask.x = back(self.mask.x, area.x - whole.x, self.mask.made_for.0);
             self.mask.y = back(self.mask.y, area.y - whole.y, self.mask.made_for.1);
+        }
+        if self.kind == Kind::Over {
+            self.over.x = back(self.over.x, area.x - whole.x, self.over.made_for.0);
+            self.over.y = back(self.over.y, area.y - whole.y, self.over.made_for.1);
         }
         self.seen.x -= (area.x - whole.x) as f32;
         self.seen.y -= (area.y - whole.y) as f32;
@@ -365,6 +376,14 @@ impl Shape {
         ]
     }
 
+    fn laid_over(&self) -> [u32; WORDS] {
+        let Over { picture, x, y, width, height, made_for } = self.over;
+        let [at, size] = place(self.area);
+        let (first, shown) = (pair(x as u16, y as u16), pair(width, height));
+        let (cell, alpha) = (pair(made_for.0, made_for.1), u32::from(self.fill_alpha) << 16);
+        [at, size, OVER, first, shown, picture, 0, cell, alpha, u32::from(self.key) << 16]
+    }
+
     /// The record as it lies in memory; of one that rests, a record of no kind.
     pub fn words(&self) -> [u32; WORDS] {
         if self.rests {
@@ -380,6 +399,7 @@ impl Shape {
             Kind::Drawing => return self.drawn(),
             Kind::Text => return self.written(),
             Kind::Mask => return self.masked(),
+            Kind::Over => return self.laid_over(),
         };
         let mut flags = self.cut.bits();
         if self.strip {

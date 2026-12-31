@@ -123,6 +123,11 @@ impl Screen {
         self.link.0.state().cells_mask_size()
     }
 
+    /// The same where it lays pictures over the cells: what their places are to be counted with.
+    pub fn over_size(&self) -> Option<(u16, u16)> {
+        self.link.0.state().cells_over_size()
+    }
+
     /// Whether it lets rows that scroll, and shapes, glide to their places.
     pub fn glides(&self) -> bool {
         self.link.0.state().cells_glide()
