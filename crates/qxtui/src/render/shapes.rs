@@ -2,6 +2,7 @@
 //! shadows, lines and flat grounds, as records of forty bytes in cell units (docs/GRAPHICS.md
 //! §6). The cells stay the whole text interface; a record only says how some of them look.
 
+use super::among::Among;
 use super::drawing::{Camera, Drawings};
 use super::free_text::{Anchor, FreeText, FreeTexts};
 use super::mask::Masked;
@@ -35,6 +36,8 @@ pub enum Kind {
     Mask,
     /// A picture over everything the cells show, which stay as they are (A.12).
     Over,
+    /// The part of a picture that some cells show, in their place (A.13).
+    Among,
 }
 
 /// From where a drawing is seen, as its record says it: where its point (0, 0) lies in cells
@@ -100,8 +103,11 @@ const DRAWING: u32 = 6;
 const TEXT: u32 = 7;
 const MASK: u32 = 9;
 const OVER: u32 = 10;
+const AMONG: u32 = 11;
 /// Of a free text: it is bold.
 const BOLD: u32 = 4;
+/// Of a picture among the shapes: it shows at half its strength.
+const FAINT: u32 = 1;
 
 const STRIP: u32 = 1 << 4;
 const GRADIENT: u32 = 1 << 5;
@@ -130,6 +136,8 @@ pub struct Shape {
     pub mask: Masked,
     /// Of a picture over the cells, whose `fill_alpha` is how much of it shows.
     pub over: Over,
+    /// Of a picture among the shapes.
+    pub among: Among,
     pub fill: Color,
     pub fill_alpha: u8,
     /// With this, the fill goes from `fill` at the top to it at the bottom.
@@ -211,6 +219,7 @@ impl Default for Shape {
             text: FreeText::default(),
             mask: Masked::default(),
             over: Over::default(),
+            among: Among::default(),
             fill: Color::DEFAULT,
             fill_alpha: 255,
             fill_to: None,
@@ -290,6 +299,9 @@ impl Shape {
         if self.kind == Kind::Over {
             self.over.x = back(self.over.x, area.x - whole.x, self.over.made_for.0);
             self.over.y = back(self.over.y, area.y - whole.y, self.over.made_for.1);
+        }
+        if self.kind == Kind::Among {
+            self.among = self.among.further(area.x - whole.x, area.y - whole.y);
         }
         self.seen.x -= (area.x - whole.x) as f32;
         self.seen.y -= (area.y - whole.y) as f32;
@@ -384,6 +396,13 @@ impl Shape {
         [at, size, OVER, first, shown, picture, 0, cell, alpha, u32::from(self.key) << 16]
     }
 
+    fn laid_among(&self) -> [u32; WORDS] {
+        let Among { picture, row, column, faint } = self.among;
+        let [at, size] = place(self.area);
+        let look = AMONG | (u32::from(faint) * FAINT) << 8;
+        [at, size, look, pair(column, row), 0, picture, 0, 0, 0, 0]
+    }
+
     /// The record as it lies in memory; of one that rests, a record of no kind.
     pub fn words(&self) -> [u32; WORDS] {
         if self.rests {
@@ -400,6 +419,7 @@ impl Shape {
             Kind::Text => return self.written(),
             Kind::Mask => return self.masked(),
             Kind::Over => return self.laid_over(),
+            Kind::Among => return self.laid_among(),
         };
         let mut flags = self.cut.bits();
         if self.strip {

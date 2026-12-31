@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::message::{
-    self, CARD, CELL_SIZE, CELLS, DRAW, ELSEWHERE, FAINT, FENCE, GLIDE, LONGEST, MASK, OVER, PACE,
-    SHAPES, Said, TEXT, Token, VERSION,
+    self, AMONG, CARD, CELL_SIZE, CELLS, DRAW, ELSEWHERE, FAINT, FENCE, GLIDE, LONGEST, MASK, OVER,
+    PACE, SHAPES, Said, TEXT, Token, VERSION,
 };
 use super::packets::{Got, Packets, Sent};
 use super::state::cells::Over;
@@ -185,6 +185,7 @@ impl Talk<'_> {
                 let sized = shapes && features & CELL_SIZE != 0;
                 let masks = sized && features & MASK != 0;
                 let overs = sized && features & OVER != 0;
+                let among = shapes && features & AMONG != 0;
                 if on_first {
                     state.cells_offered(self.session, cells);
                     state.cells_shapes(self.session, shapes);
@@ -193,6 +194,7 @@ impl Talk<'_> {
                     state.cells_glides(self.session, glides);
                     state.cells_masks(self.session, masks);
                     state.cells_overs(self.session, overs);
+                    state.cells_among(self.session, among);
                 }
                 if on_first && features & ELSEWHERE != 0 {
                     self.elsewhere = true;
@@ -221,6 +223,7 @@ impl Talk<'_> {
                     state.cells_glides(self.session, glides);
                     state.cells_masks(self.session, masks);
                     state.cells_overs(self.session, overs);
+                    state.cells_among(self.session, among);
                 }
                 (self.due, self.grace) = (None, None);
             }

@@ -29,6 +29,7 @@ This text is enough to implement either side, together with the "Unicode placeho
 | `DRAW` | draws lines, discs and rings at any angle and size among those shapes (A.9) | |
 | `GLIDE` | moves scrolled rows and shapes to their new place smoothly (A.8) | |
 | `OVER` | lays pictures over those cells, at any pixel (A.12) | |
+| `AMONG` | paints a picture's cells among those shapes, so that a box's round corner and its shadow lie on it (A.13) | |
 
 A terminal with only the needed part is a complete one. It needs no graphics card and no particular
 graphics library.
@@ -336,6 +337,7 @@ whole number of pixels sends none. Until one has come the program doesn't know t
 | 11 | `MASK` | A.11; only with `SHAPES` and `CELL` |
 | 12 | `OVER` | A.12; only with `SHAPES` and `CELL` |
 | 13 | `FAINT` | §6: a picture's faint cells |
+| 14 | `AMONG` | A.13; only with `SHAPES` |
 
 A feature is on when both `Hello`s have it (`ELSEWHERE`: when the terminal's has). Unknown bits are
 ignored. New things come as features and as fields at the end of a message. The version changes only
@@ -796,8 +798,8 @@ not of the default colour; the characters of the cells not marked for them, and 
 which are records but lie here; the cursor; and last the pictures over the cells (A.12), records too.
 
 In the second plane, bit 26 says that a shape stands for the cell's ground, which is then not
-painted from the cell, and bit 27, only ever with 26, that one stands for its character too. A
-terminal without `SHAPES` ignores both. What it keeps of a screen as ordinary cells, when the
+painted from the cell, and bit 27, only ever with 26, that one stands for its character too; in a
+picture's cell (§6) the part of the picture is the character. A terminal without `SHAPES` ignores both. What it keeps of a screen as ordinary cells, when the
 program ends or dies, has neither.
 
 The area holds a count (4 bytes), 4 zero bytes, and that many records of 40 bytes. It is written
@@ -808,7 +810,7 @@ the list with the one before, by key.
 | at | size | |
 |---|---|---|
 | 0 | 8 | column, row (i16), columns, rows (u16) |
-| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground, 5 stroke; 6 drawing, laid out in A.9; 7 text, A.10; 8 scroll area, laid out below; 9 mask, A.11; 10 picture over the cells, A.12), flags, radius, line width, a byte each; radius and width in quarter pixels |
+| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground, 5 stroke; 6 drawing, laid out in A.9; 7 text, A.10; 8 scroll area, laid out below; 9 mask, A.11; 10 picture over the cells, A.12; 11 picture among the shapes, A.13), flags, radius, line width, a byte each; radius and width in quarter pixels |
 | 12 | 4 | inset left, top, right, bottom, in sixteenths of a cell; stroke: its first end, x and y (i16) |
 | 16 | 12 | fill, line colour, second fill, encoded as a cell's colour; stroke: the third word is its other end, x and y (i16) |
 | 28 | 4 | box: the first column of the gap in its upper line and the gap's width (u16); shadow: blur in pixels and strength (u8), 2 zero bytes |
@@ -1122,6 +1124,39 @@ still paints these, or doesn't offer `OVER`.
 width or cell height is 0, and draws at most 16 records of kind 10. They are not counted in the eight
 screens of A.8. A program that cuts the rectangle at its left or top takes the pixels of the cells cut
 away off x and y, and so does a terminal that cuts it at the screen's edge.
+
+### A.13 Pictures among the shapes (`AMONG`)
+
+The characters of the cells are painted after every shape, and a picture in cells (§6) with them. So
+nothing of the list can lie on one: a box's round corner over a picture would show the ground, not the
+picture, and its shadow would end where the picture begins. This record paints the same part of the
+picture as those cells would, but in the list's order. What comes after it lies on it.
+
+**The record**, 40 bytes, kind 11:
+
+| at | size | |
+|---|---|---|
+| 0 | 8 | column, row (i16), columns, rows (u16): the cells it fills |
+| 8 | 4 | kind 11, flags: 1 faint; 0, 0; a byte each |
+| 12 | 4 | column, row (u16): the cell of the picture's placement that stands in the first of them |
+| 16 | 4 | zero |
+| 20 | 4 | the picture's id |
+| 24 | 16 | zero |
+
+It is painted as cells with that id and those columns and rows of the placement are (§6): the same
+place, the same size, and with the flag as faint as faint cells are. If the terminal has no frame of
+that picture, or no picture of that id, it paints nothing there, and paints it as soon as the first
+frame has come. In a scroll area (A.8) it goes along as every record does.
+
+The cells themselves stay what they are, a picture's cells or those of the box that lies there, marked
+with 26 and 27 (A.8). So copying, selecting and the mouse go by them as before, and a terminal whose
+user can turn shapes off paints them itself. A program without `AMONG` in the terminal's answer sends
+no such record and marks no picture's cell: the box then takes whole cells away from the picture.
+
+**Limits.** The terminal copies the record before it looks at it and draws at most 256 records of
+kind 11. Their areas count in the eight screens of A.8. A program that cuts the rectangle at its left
+or top adds the cells cut away to column and row, and so does a terminal that cuts it at the screen's
+edge.
 
 ## Annex B. Other systems
 

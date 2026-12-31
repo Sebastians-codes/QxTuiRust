@@ -10,7 +10,7 @@ use crate::core::{
     AppHost, Cx, Drag, DragData, DragLook, DragPicture, DropEffect, Id, Overlay, PaintDrag, View,
     ViewId, Widget,
 };
-use crate::render::{CellBuffer, TextStyle, image};
+use crate::render::{CHARACTER, CellBuffer, GROUND, Kind, Shape, TextStyle, image};
 use crate::terminal::pictures::tests::far::{Cards, Far, Fault, Manner, Seen, Zemes};
 use crate::terminal::pictures::{Wait, png};
 use crate::terminal::{HeadlessHandle, HeadlessTerminal};
@@ -566,13 +566,16 @@ struct Lid {
     dims: bool,
     /// Shows the app's picture.
     shows: bool,
+    /// Casts a shadow.
+    casts: bool,
 }
 
 impl Widget<Mine> for Lid {
     type Event = ();
 
     fn overlay(&self) -> Overlay {
-        Overlay { shadow: false, animates: false, dims: self.dims, ..Overlay::default() }
+        let (shadow, dims) = (self.casts, self.dims);
+        Overlay { shadow, animates: false, dims, ..Overlay::default() }
     }
 
     fn overlay_box(&self, _cx: &View<'_, Mine>, _screen: Rect) -> Option<Rect> {
@@ -590,7 +593,7 @@ impl Widget<Mine> for Lid {
 }
 
 /// Over a corner of the screen.
-const FAR_OFF: Lid = Lid { at: Rect::new(8, 4, 2, 1), dims: false, shows: false };
+const FAR_OFF: Lid = Lid { at: Rect::new(8, 4, 2, 1), dims: false, shows: false, casts: false };
 
 #[test]
 fn a_layer_opened_during_a_drag_hides_the_picture_below_it() {
@@ -955,4 +958,131 @@ fn a_picture_is_bright_again_however_late_the_terminal_answers() {
         }
         assert_eq!(alpha(&b), 255);
     }
+}
+
+/// The parts of pictures among the shapes of the screen, in their order: where, the row and
+/// column of the picture in the first cell, and whether faint.
+fn parts(b: &Bench) -> Vec<(Rect, (u16, u16), bool)> {
+    let parts = b.ui.screen().shapes().iter().filter(|shape| shape.kind == Kind::Among);
+    parts.map(|s| (s.area, (s.among.row, s.among.column), s.among.faint)).collect()
+}
+
+/// A terminal that shares its cells, with a picture on them, as `far` says.
+fn pictured(zemes: Zemes, far: impl FnOnce(&Far)) -> Bench {
+    let mut b = Bench::new(Manner { zemes, cells: true, ..PLAIN }, Wall::default());
+    far(&b.far);
+    let size = Size::new(9, 5);
+    let still = Still::pixels(size, Format::Rgbx, plain([1, 20, 30, 0], size));
+    b.ui.picture_then(still, SCREEN, |picture| picture);
+    b.until(|b| b.ui.screen().get(0, 0).unwrap().place().is_some() && b.far.shows_cells());
+    b
+}
+
+#[test]
+fn a_box_and_its_shadow_lie_on_the_picture_below_them() {
+    for zemes in [Zemes::Here, Zemes::Elsewhere] {
+        let mut b = pictured(zemes, Far::shows_among);
+        assert_eq!(parts(&b), []);
+        let id = b.app.picture.as_ref().unwrap().id().0;
+        let first = b.ui.open(Lid { at: Rect::new(3, 1, 4, 2), casts: true, ..Lid::default() });
+        b.until(|b| b.far.among().len() == 1);
+        let around = (Rect::new(1, 0, 8, 4), (0, 1), false);
+        assert_eq!(parts(&b), [around]);
+        assert_eq!(b.far.among()[0], [1, 4 << 16 | 8, 11, 1, 0, id, 0, 0, 0, 0]);
+        // the shadow and the box after it
+        let kinds = |b: &Bench| -> Vec<Kind> {
+            let shapes = b.ui.screen().shapes().iter();
+            shapes.map(|s| s.kind).filter(|kind| *kind != Kind::Ground).collect()
+        };
+        assert_eq!(kinds(&b), [Kind::Among, Kind::Shadow, Kind::Box]);
+        // no cell in reach of it shows the picture itself, and every other does
+        let own = |b: &Bench| -> String {
+            let cells = (0..6).flat_map(|y| (0..11).map(move |x| (x, y)));
+            let mark = |(x, y)| match b.ui.screen().get(x, y).unwrap().place() {
+                Some(_) if b.ui.screen().mark(x, y) == GROUND | CHARACTER => '.',
+                Some(_) => '#',
+                None => ' ',
+            };
+            cells.map(mark).collect()
+        };
+        let mut want = [
+            "#........##",
+            "#..    ..##",
+            "#..    ..##",
+            "#........##",
+            "###########",
+            "###########",
+        ];
+        assert_eq!(own(&b), want.concat());
+
+        // another lies on what the first one's shadow lies on, and that shadow stays
+        let second = b.ui.open(Lid { at: Rect::new(6, 2, 3, 2), casts: true, ..Lid::default() });
+        b.until(|b| b.far.among().len() == 3);
+        let more = [(Rect::new(9, 1, 2, 3), (1, 9), false), (Rect::new(4, 4, 7, 1), (4, 4), false)];
+        assert_eq!(parts(&b), [around, more[0], more[1]]);
+        let order = [
+            Kind::Among,
+            Kind::Shadow,
+            Kind::Box,
+            Kind::Among,
+            Kind::Among,
+            Kind::Shadow,
+            Kind::Box,
+        ];
+        assert_eq!(kinds(&b), order);
+        want = [
+            "#........##",
+            "#..    ....",
+            "#..      ..",
+            "#.....   ..",
+            "####.......",
+            "###########",
+        ];
+        assert_eq!(own(&b), want.concat());
+
+        b.ui.close(second);
+        b.ui.close(first);
+        b.until(|b| b.far.among().is_empty());
+        assert!(own(&b).chars().all(|c| c == '#'));
+        assert_eq!(b.far.broken(), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn a_picture_under_a_box_goes_faint_with_the_page() {
+    let mut b = pictured(Zemes::Here, |far| {
+        far.shows_among();
+        far.dims_pictures();
+    });
+    b.ui.open(Lid { at: Rect::new(3, 1, 4, 2), casts: true, ..Lid::default() });
+    b.until(|b| b.far.among().len() == 1);
+    let above = b.ui.open(Lid { dims: true, ..FAR_OFF });
+    // both that of the first box and the one the dimming layer itself lies on
+    b.until(|b| b.far.among().len() == 2);
+    let faint = [(Rect::new(1, 0, 8, 4), (0, 1), true), (FAR_OFF.at, (4, 8), true)];
+    assert_eq!(parts(&b), faint);
+    assert!(b.far.among().iter().all(|record| record[2] == 0x10B));
+    assert_eq!(b.ui.screen().mark(1, 0), GROUND | CHARACTER);
+    b.ui.close(above);
+    b.until(|b| b.far.among().len() == 1);
+    assert_eq!(parts(&b), [(Rect::new(1, 0, 8, 4), (0, 1), false)]);
+}
+
+#[test]
+fn a_terminal_that_paints_no_pictures_among_the_shapes_gets_them_in_the_cells() {
+    let mut b = pictured(Zemes::Here, Far::draws_shapes);
+    b.ui.open(Lid { at: Rect::new(3, 1, 4, 2), casts: true, ..Lid::default() });
+    let there = |s: &Shape| s.kind == Kind::Shadow;
+    b.until(|b| b.ui.screen().shapes().iter().any(there));
+    assert_eq!(parts(&b), []);
+    let screen = b.ui.screen();
+    assert!(screen.get(2, 1).unwrap().place().is_some());
+    assert_eq!(screen.mark(2, 1) & CHARACTER, 0);
+    // nor one the app allows no shapes
+    let mut b = pictured(Zemes::Here, Far::shows_among);
+    b.ui.open(Lid { at: Rect::new(3, 1, 4, 2), casts: true, ..Lid::default() });
+    b.until(|b| b.far.among().len() == 1);
+    b.ui.allow_shapes(false);
+    b.until(|b| b.far.among().is_empty());
+    assert_eq!((parts(&b), b.ui.screen().mark(2, 1)), (Vec::new(), 0));
 }

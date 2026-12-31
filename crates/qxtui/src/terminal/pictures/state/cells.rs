@@ -170,6 +170,7 @@ pub struct Cells {
     /// said it.
     masks: bool,
     overs: bool,
+    among: bool,
     cell: Option<(u16, u16)>,
     over: Over,
     /// The last one asked for, on any connection.
@@ -315,6 +316,13 @@ impl State {
         }
     }
 
+    /// Whether it paints pictures among the shapes too.
+    pub fn cells_among(&mut self, session: u32, painted: bool) {
+        if self.is_link(session) && std::mem::replace(&mut self.cells.among, painted) != painted {
+            self.look_at_cells();
+        }
+    }
+
     /// How large it says its cells are.
     pub fn cells_sized(&mut self, session: u32, width: u32, height: u32) {
         // a cell too large for a record's numbers is one no mask is made for
@@ -339,6 +347,12 @@ impl State {
     /// The same where it lays pictures over the cells: what their places are to be counted with.
     pub fn cells_over_size(&self) -> Option<(u16, u16)> {
         self.cells.cell.filter(|_| self.cells.overs && self.cells_draw_shapes())
+    }
+
+    /// Whether what goes out from here on goes to a terminal that paints pictures among the
+    /// shapes.
+    pub fn cells_show_among(&self) -> bool {
+        self.cells.among && self.cells_draw_shapes()
     }
 
     /// Whether what goes out from here on goes to a terminal that draws free texts.

@@ -128,6 +128,11 @@ impl Screen {
         self.link.0.state().cells_over_size()
     }
 
+    /// Whether it paints pictures among the shapes.
+    pub fn shows_among(&self) -> bool {
+        self.link.0.state().cells_show_among()
+    }
+
     /// Whether it lets rows that scroll, and shapes, glide to their places.
     pub fn glides(&self) -> bool {
         self.link.0.state().cells_glide()
