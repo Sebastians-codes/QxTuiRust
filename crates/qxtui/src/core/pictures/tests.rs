@@ -486,6 +486,38 @@ fn what_is_dragged_is_the_apps_picture_where_the_terminal_shows_one() {
     b.until(|b| row(b, 4) == "abcdefghijkl");
 }
 
+#[test]
+fn a_new_look_takes_the_place_of_the_last_once_the_terminal_has_it() {
+    let kitty = Manner { kitty: true, ..PLAIN };
+    let mut b = Bench::new(kitty, Wall { letters: true, ..Wall::default() });
+    let wall = b.wall;
+    b.handle.input(b"\x1b[6;20;10t");
+    b.turn();
+    let data = DragData { look: both_looks(), ..DragData::default() };
+    assert!(b.ui.begin_drag(wall, data, Point::new(2, 1)));
+    let shown = |b: &Bench| {
+        let cell = b.ui.screen().get(3, 1).unwrap();
+        cell.place().map(|_| cell.fg)
+    };
+    b.until(|b| shown(b).is_some());
+    // twice, the second before the first has got there
+    let first = shown(&b);
+    for _ in 0..2 {
+        assert!(b.ui.set_drag_look(both_looks()));
+        b.turn();
+        assert!(shown(&b).is_some(), "nothing at the pointer");
+    }
+    b.until(|b| {
+        assert!(shown(b).is_some(), "nothing at the pointer");
+        shown(b) != first
+    });
+    // one without pictures is painted at once
+    let look = DragLook { pictures: Vec::new(), ..both_looks() };
+    assert!(b.ui.set_drag_look(look));
+    b.until(|b| row(b, 2) == "abcellshijkl");
+    assert_eq!(row(&b, 1), "abcdefghijkl");
+}
+
 /// A terminal that shares its cells, and on the display they are twice as large as the 10 by 20
 /// pixels the pointer is reported in.
 fn over_the_cells(zemes: Zemes, far: impl FnOnce(&Far)) -> Bench {
