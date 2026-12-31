@@ -714,6 +714,19 @@ impl<A: App> Ui<A> {
         effect
     }
 
+    /// Tells the terminal of a button that went down, where a paste may later stand for a drop:
+    /// the desktop learns from it where the cells are.
+    pub(super) fn learn_cells(&mut self, on: Point) {
+        if !self.drops.on || self.drops.native || !self.drop_is_local() {
+            return;
+        }
+        let cell = self.cell_pixels();
+        let cell = u16::try_from(cell.w).ok().zip(u16::try_from(cell.h).ok());
+        if let (Some(host), Some(cell)) = (self.host.as_mut(), cell) {
+            host.terminal.pressed(on, cell);
+        }
+    }
+
     /// Offers a paste as a drop, where it is nothing but files. `true`: a widget took it.
     pub(super) fn drop_pasted(&mut self, app: &mut A, text: &str) -> bool {
         if !self.drops.on || self.drops.native || self.dragging || !self.drop_is_local() {
@@ -725,12 +738,13 @@ impl<A: App> Ui<A> {
         offer.pasted = true;
         // where the desktop says the pointer is, then where the keyboard is. A pointer still
         // where the terminal last told of it hasn't been away to drag anything here: that
-        // place is from before, or the paste is the keyboard's
+        // place is from before, or the paste is the keyboard's. So it may be where the
+        // terminal never told of it
         let cell = self.cell_pixels();
         let told = self.pointer();
         let dropped_at = self.host.as_ref().and_then(|host| {
             let cell = (u16::try_from(cell.w).ok()?, u16::try_from(cell.h).ok()?);
-            host.terminal.pointed_cell(cell).filter(|&at| Some(at) != told)
+            host.terminal.pointed_cell(cell).filter(|&at| told.is_some_and(|told| told != at))
         });
         let focused = self.focused().map(|id| {
             let rect = self.rect(id);

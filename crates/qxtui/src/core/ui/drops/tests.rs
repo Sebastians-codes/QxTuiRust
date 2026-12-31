@@ -237,6 +237,18 @@ fn drops_are_asked_for_and_given_up() {
 }
 
 #[test]
+fn a_press_is_told_to_the_desktop_where_a_paste_may_stand_for_a_drop() {
+    let mut rig = Rig::new();
+    rig.terminal.input(b"\x1b[<0;15;2M\x1b[<32;16;2M\x1b[<0;16;2m");
+    rig.turn();
+    assert_eq!(rig.terminal.take_pressed(), [Point::new(14, 1)]);
+    rig.ui.accept_drops(false);
+    rig.terminal.input(b"\x1b[<0;15;2M\x1b[<0;15;2m");
+    rig.turn();
+    assert_eq!(rig.terminal.take_pressed(), []);
+}
+
+#[test]
 fn pasted_files_are_offered_as_a_drop() {
     let dir = std::env::temp_dir().join(format!("qxtui-drops-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -276,6 +288,14 @@ fn pasted_files_are_offered_as_a_drop() {
     let (heard, _) = paste(&mut rig, &quoted);
     assert!(heard.iter().any(|line| line.starts_with("pasted false ")), "{heard:?}");
     rig.terminal.point_at(Some(Point::new(14, 1)));
+
+    // where the terminal has yet to tell of the pointer it may be resting anywhere, and the
+    // paste be the keyboard's
+    let mut fresh = Rig::new();
+    fresh.terminal.point_at(Some(Point::new(14, 1)));
+    fresh.ui.focus(fresh.b);
+    let (heard, _) = paste(&mut fresh, &quoted);
+    assert!(heard.iter().any(|line| line.starts_with("pasted false ")), "{heard:?}");
 
     // unquoted, and more than one: the spaces in a name are not those between names
     let second = dir.join("two words");

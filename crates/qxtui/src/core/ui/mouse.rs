@@ -166,6 +166,9 @@ impl<A: App> Ui<A> {
         }
         self.settle(app);
         self.end_lost_drop(app, event);
+        if event.kind == MouseKind::Press {
+            self.learn_cells(Point::new(event.x, event.y));
+        }
         if !self.with_app(app, |app, ui| app.mouse_preview(ui, event)) {
             self.route_mouse(app, event);
         }

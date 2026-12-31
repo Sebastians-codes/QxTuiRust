@@ -30,6 +30,8 @@ pub struct PosixTerminal {
     /// The mode found, put back on exit.
     mode: Termios,
     size: Size,
+    /// What the desktop has taught of where the cells lie in the terminal's window.
+    grid_at: qxdrag::Grid,
     resizes: Resizes,
     /// Another program has the terminal: every byte stays for it.
     paused: bool,
@@ -67,6 +69,7 @@ impl PosixTerminal {
             wake: Wake::new()?,
             mode,
             size: Size { w: 80, h: 24 },
+            grid_at: qxdrag::Grid::default(),
             resizes,
             paused: false,
             ready: false,
@@ -103,16 +106,27 @@ fn reopen(path: &Path) -> io::Result<File> {
     how.open(path)
 }
 
+impl PosixTerminal {
+    fn grid(&self) -> Option<(u16, u16)> {
+        u16::try_from(self.size.w).ok().zip(u16::try_from(self.size.h).ok())
+    }
+}
+
 impl Terminal for PosixTerminal {
     fn size(&self) -> Size {
         self.size
     }
 
     fn pointed_cell(&self, cell: (u16, u16)) -> Option<Point> {
-        let size = self.size();
-        let grid = (u16::try_from(size.w).ok()?, u16::try_from(size.h).ok()?);
-        let (x, y) = qxdrag::pointed_cell(grid, cell)?;
+        let (x, y) = qxdrag::pointed_cell(self.grid()?, cell, &self.grid_at)?;
         Some(Point::new(x.into(), y.into()))
+    }
+
+    fn pressed(&mut self, on: Point, cell: (u16, u16)) {
+        let on = u16::try_from(on.x).ok().zip(u16::try_from(on.y).ok());
+        if let Some((on, grid)) = on.zip(self.grid()) {
+            qxdrag::pressed(on, grid, cell, &mut self.grid_at);
+        }
     }
 
     fn is_local(&self) -> bool {

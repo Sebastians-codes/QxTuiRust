@@ -48,7 +48,7 @@ impl Hyprland {
 
     pub fn request(&self, request: &str) -> io::Result<String> {
         let mut socket = UnixStream::connect(&self.socket)?;
-        socket.set_read_timeout(Some(Duration::from_secs(1)))?;
+        socket.set_read_timeout(Some(Duration::from_millis(250)))?;
         socket.write_all(request.as_bytes())?;
         let mut answer = String::new();
         socket.read_to_string(&mut answer)?;
@@ -100,22 +100,91 @@ impl Hyprland {
     }
 
     /// The cell the pointer is on, of the terminal window of one of these processes that shows
-    /// a grid of `grid` cells of `cell` pixels; `None` where the pointer is on no such window.
+    /// a grid of `grid` cells of `cell` pixels. `None` where the pointer is on no such window,
+    /// or where the grid lies in it is not known well enough to name the cell.
     pub fn pointed_cell(
         &self,
         pids: &[u32],
         grid: (u16, u16),
         cell: (u16, u16),
+        known: &Grid,
     ) -> io::Result<Option<(u16, u16)>> {
-        let asked = Asked {
+        Ok(self.asked()?.cell(pids, grid, cell, known))
+    }
+
+    /// Learns where the grid lies from a button the terminal says went down on cell `on`,
+    /// which the pointer is taken to be on still.
+    pub fn pressed(
+        &self,
+        pids: &[u32],
+        on: (u16, u16),
+        grid: (u16, u16),
+        cell: (u16, u16),
+        known: &mut Grid,
+    ) -> io::Result<()> {
+        self.asked()?.pressed(pids, on, grid, cell, known);
+        Ok(())
+    }
+
+    fn asked(&self) -> io::Result<Asked> {
+        Ok(Asked {
             cursor: self.cursor()?,
             windows: self.ask("j/clients")?,
             monitors: self.ask("j/monitors")?,
             active: self.ask("j/activewindow")?,
-        };
-        Ok(asked.cell(pids, grid, cell))
+        })
     }
 }
+
+/// A window's size in its own pixels, a grid and a cell's size: what bounds hold for.
+type Of = (u64, u64, (u16, u16), (u16, u16));
+
+/// What is known of where a terminal's grid lies in its window. A terminal puts it anywhere in
+/// the pixels the window has to spare: in the middle, at the top left, or off by uneven
+/// padding. Every button that goes down on a known cell narrows it.
+#[derive(Debug, Default)]
+pub struct Grid {
+    of: Option<Of>,
+    across: Span,
+    down: Span,
+}
+
+/// The least and the most pixels the grid can begin into its window, on one axis.
+#[derive(Debug, Default, Clone, Copy)]
+struct Span {
+    least: f64,
+    most: f64,
+}
+
+impl Span {
+    /// The pointer, told to be `at` pixels into the window, was on cell `on`. `None` where no
+    /// beginning within the bounds fits that.
+    fn narrowed(self, at: f64, on: u16, size: f64, unit: f64) -> Option<Self> {
+        let least = (at - BEFORE * unit - (f64::from(on) + 1.0) * size).max(self.least);
+        let most = (at + unit - f64::from(on) * size).min(self.most);
+        (least <= most).then_some(Self { least, most })
+    }
+
+    /// The cell `at` pixels into the window, where every beginning within the bounds gives the
+    /// same one.
+    fn cell(self, at: f64, size: f64, count: u16, unit: f64) -> Option<u16> {
+        let first = ((at - BEFORE * unit - self.most) / size).floor();
+        let last = ((at + unit - self.least) / size).floor();
+        (first == last && first >= 0.0 && first < f64::from(count)).then_some(first as u16)
+    }
+}
+
+/// The pointer in the pixels of a window of ours.
+struct Pointed {
+    at: (f64, f64),
+    size: (f64, f64),
+    /// The layout's units are this many pixels.
+    unit: f64,
+}
+
+/// The cursor is told in whole units, cut or rounded: it can be this much of one before what
+/// is told and, at most, a whole one after.
+const BEFORE: f64 = 0.5;
 
 struct Asked {
     cursor: (f64, f64),
@@ -125,7 +194,7 @@ struct Asked {
 }
 
 impl Asked {
-    fn cell(&self, pids: &[u32], grid: (u16, u16), cell: (u16, u16)) -> Option<(u16, u16)> {
+    fn pointed(&self, pids: &[u32]) -> Option<Pointed> {
         let on = |m: &&Json| monitor(m).is_some_and(|rect| rect.contains(self.cursor));
         let shown = self.monitors.list().iter().find(on)?;
         let scale = shown.get("scale").and_then(Json::number)?;
@@ -147,39 +216,85 @@ impl Asked {
             [one] => one,
             _ => here(&self.active)?,
         };
-        cell_in(window, self.cursor, scale, grid, cell)
+        Some(Pointed {
+            at: ((self.cursor.0 - window.x) * scale, (self.cursor.1 - window.y) * scale),
+            size: (window.w * scale, window.h * scale),
+            unit: scale.max(1.0),
+        })
+    }
+
+    fn cell(
+        &self,
+        pids: &[u32],
+        grid: (u16, u16),
+        cell: (u16, u16),
+        known: &Grid,
+    ) -> Option<(u16, u16)> {
+        let pointed = self.pointed(pids)?;
+        let (across, down) = known.bounds(pointed.size, grid, cell)?;
+        let (at, unit) = (pointed.at, pointed.unit);
+        Some((
+            across.cell(at.0, cell.0.into(), grid.0, unit)?,
+            down.cell(at.1, cell.1.into(), grid.1, unit)?,
+        ))
+    }
+
+    fn pressed(
+        &self,
+        pids: &[u32],
+        on: (u16, u16),
+        grid: (u16, u16),
+        cell: (u16, u16),
+        known: &mut Grid,
+    ) {
+        // a terminal says of a press in its padding that it was on the nearest cell
+        let inner = |on: u16, count: u16| on > 0 && on + 1 < count;
+        let Some(pointed) = self.pointed(pids) else { return };
+        let Some((across, down)) = known.bounds(pointed.size, grid, cell) else { return };
+        let (at, unit) = (pointed.at, pointed.unit);
+        let narrow = |span: Span, at: f64, on: u16, size: u16, count: u16| {
+            if !inner(on, count) {
+                return Some(span);
+            }
+            span.narrowed(at, on, size.into(), unit)
+        };
+        let narrowed = narrow(across, at.0, on.0, cell.0, grid.0)
+            .zip(narrow(down, at.1, on.1, cell.1, grid.1));
+        // what doesn't fit what was learnt: the pointer had moved on, or the grid has
+        *known = Grid::default();
+        if let Some((across, down)) = narrowed {
+            let of = Grid::of(pointed.size, grid, cell);
+            *known = Grid { of: Some(of), across, down };
+        }
     }
 }
 
-/// The cell of a grid that a window shows in its middle. `None` where the window is more than
-/// the grid and its padding: with splits or a bar of tabs the grid could be anywhere in it.
-fn cell_in(
-    window: Rect,
-    at: (f64, f64),
-    scale: f64,
-    grid: (u16, u16),
-    cell: (u16, u16),
-) -> Option<(u16, u16)> {
-    let cell = (f64::from(cell.0), f64::from(cell.1));
-    let around = (
-        window.w * scale - f64::from(grid.0) * cell.0,
-        window.h * scale - f64::from(grid.1) * cell.1,
-    );
-    let padding = |around: f64, cell: f64| (-1.0..cell + 64.0 * scale).contains(&around);
-    // padding is alike on all sides, so much more above and below than beside is a bar
-    if !padding(around.0, cell.0) || !padding(around.1, cell.1) || around.1 - around.0 >= cell.1 {
-        return None;
+impl Grid {
+    fn of(size: (f64, f64), grid: (u16, u16), cell: (u16, u16)) -> Of {
+        (size.0.to_bits(), size.1.to_bits(), grid, cell)
     }
-    let of = |from: f64, around: f64, size: f64, count: u16| {
-        let cells = (from * scale - around / 2.0) / size;
-        (cells.max(0.0) as u16).min(count.saturating_sub(1))
-    };
-    window.contains(at).then(|| {
-        (
-            of(at.0 - window.x, around.0, cell.0, grid.0),
-            of(at.1 - window.y, around.1, cell.1, grid.1),
-        )
-    })
+
+    /// The bounds in a window of `size` pixels. `None` where it is more than the grid and its
+    /// padding: with splits or a bar of tabs the grid could be anywhere in it.
+    fn bounds(&self, size: (f64, f64), grid: (u16, u16), cell: (u16, u16)) -> Option<(Span, Span)> {
+        let around = (
+            size.0 - f64::from(grid.0) * f64::from(cell.0),
+            size.1 - f64::from(grid.1) * f64::from(cell.1),
+        );
+        let padding = |around: f64, cell: u16| (-1.0..f64::from(cell) + 64.0).contains(&around);
+        // padding is much alike on all sides, so much more above and below than beside is a bar
+        if !padding(around.0, cell.0)
+            || !padding(around.1, cell.1)
+            || around.1 - around.0 >= f64::from(cell.1)
+        {
+            return None;
+        }
+        if self.of == Some(Self::of(size, grid, cell)) {
+            return Some((self.across, self.down));
+        }
+        let all = |around: f64| Span { least: 0.0, most: around.max(0.0) };
+        Some((all(around.0), all(around.1)))
+    }
 }
 
 /// A version that can't be read is taken for a newer one.
@@ -281,9 +396,10 @@ mod tests {
     fn the_pointed_cell_is_of_our_own_window_that_shows_under_the_pointer() {
         // 80 by 24 cells of 10 by 20 pixels are 400 by 240 of the layout at this scale
         let (grid, cell) = ((80, 24), (10, 20));
-        let at = (105.0, 60.0);
+        let at = (107.5, 65.0);
         let ours = window(7, 1, (100, 50), (400, 240));
-        let found = |windows: &[String]| asked(at, windows, "{}").cell(&[7], grid, cell);
+        let known = Grid::default();
+        let found = |windows: &[String]| asked(at, windows, "{}").cell(&[7], grid, cell, &known);
         assert_eq!(found(std::slice::from_ref(&ours)), Some((1, 1)));
         assert_eq!(found(&[window(8, 1, (100, 50), (400, 240))]), None);
         assert_eq!(found(&[window(7, 2, (100, 50), (400, 240))]), None);
@@ -292,21 +408,94 @@ mod tests {
         let other = window(7, 1, (90, 40), (400, 240));
         let both = [ours.clone(), other.clone()];
         assert_eq!(found(&both), None);
-        assert_eq!(asked(at, &both, &other).cell(&[7], grid, cell), Some((3, 2)));
+        assert_eq!(asked(at, &both, &other).cell(&[7], grid, cell, &known), Some((3, 2)));
+    }
+
+    /// The cell named in a window of `size` for a pointer at `at`, one pixel to the unit.
+    fn named(at: (f64, f64), size: (f64, f64), known: &Grid) -> Option<(u16, u16)> {
+        let (across, down) = known.bounds(size, (80, 24), (10, 20))?;
+        Some((across.cell(at.0, 10.0, 80, 1.0)?, down.cell(at.1, 20.0, 24, 1.0)?))
     }
 
     #[test]
     fn a_window_that_holds_more_than_the_grid_tells_no_cell() {
-        let found = |size: (f64, f64)| {
-            let window = Rect { x: 0.0, y: 0.0, w: size.0, h: size.1 };
-            cell_in(window, (105.0, 61.0), 1.0, (80, 24), (10, 20))
-        };
+        let known = Grid::default();
+        let found = |size| named((105.0, 70.0), size, &known);
         assert_eq!(found((800.0, 480.0)), Some((10, 3)));
-        // padding on all sides
-        assert_eq!(found((830.0, 510.0)), Some((9, 2)));
         // a bar of tabs, a split beside, a split below, a grid that doesn't fit
         for size in [(800.0, 517.0), (1610.0, 480.0), (800.0, 970.0), (700.0, 480.0)] {
             assert_eq!(found(size), None, "{size:?}");
         }
+    }
+
+    /// Never a wrong cell, wherever in the spare pixels the grid begins: before any press, and
+    /// after presses all over the window, when most places must be named.
+    #[test]
+    fn a_cell_is_named_only_where_it_is_certain_wherever_the_grid_begins() {
+        let (grid, cell) = ((80u16, 24u16), (10u16, 20u16));
+        // no spare pixels, the grid at the top left, in the middle, and padded unevenly
+        for (size, begins) in [
+            ((800, 480), (0, 0)),
+            ((809, 499), (0, 0)),
+            ((816, 496), (8, 8)),
+            ((825, 494), (12, 14)),
+            ((825, 494), (13, 0)),
+        ] {
+            let windows = [window(7, 1, (0, 0), (size.0, size.1))];
+            let monitor = r#"[{"x": 0, "y": 0, "width": 2000, "height": 1000, "scale": 1,
+                "activeWorkspace": {"id": 1}, "specialWorkspace": {"id": 0}}]"#;
+            let mut here = asked((0.0, 0.0), &windows, "{}");
+            here.monitors = Json::parse(monitor).unwrap();
+            let moved = |here: &mut Asked, at: (u32, u32)| {
+                here.cursor = (f64::from(at.0), f64::from(at.1));
+            };
+            let on = |at: u32, begins: u32, size: u16, count: u16| {
+                let cell = at.checked_sub(begins)? / u32::from(size);
+                (cell < u32::from(count)).then_some(cell as u16)
+            };
+            let truly = |at: (u32, u32)| {
+                on(at.0, begins.0, cell.0, grid.0).zip(on(at.1, begins.1, cell.1, grid.1))
+            };
+            let places =
+                || (0..size.0).step_by(7).flat_map(|x| (0..size.1).step_by(3).map(move |y| (x, y)));
+            let check = |here: &mut Asked, known: &Grid| {
+                let mut named = 0;
+                for at in places() {
+                    moved(here, at);
+                    if let Some(found) = here.cell(&[7], grid, cell, known) {
+                        assert_eq!(Some(found), truly(at), "{size:?} {begins:?} at {at:?}");
+                        named += 1;
+                    }
+                }
+                named as f64 / places().count() as f64
+            };
+            let mut known = Grid::default();
+            check(&mut here, &known);
+            for n in 0..40 {
+                let at = (30 + n * 37 % 700, 30 + n * 53 % 420);
+                moved(&mut here, at);
+                here.pressed(&[7], truly(at).unwrap(), grid, cell, &mut known);
+                check(&mut here, &known);
+            }
+            let share = check(&mut here, &known);
+            assert!(share > 0.4, "{size:?} {begins:?}: {share}");
+        }
+    }
+
+    #[test]
+    fn a_press_that_doesnt_fit_what_was_learnt_forgets_it() {
+        let windows = [window(7, 1, (0, 0), (805, 494))];
+        // 80 by 24 cells of 20 by 40 pixels, ten pixels to spare across and 28 down
+        let (grid, cell) = ((80, 24), (20, 40));
+        let here = |at| asked(at, &windows, "{}");
+        let mut known = Grid::default();
+        here((50.0, 90.0)).pressed(&[7], (4, 4), grid, cell, &mut known);
+        assert!(known.of.is_some());
+        here((50.0, 90.0)).pressed(&[7], (30, 4), grid, cell, &mut known);
+        assert!(known.of.is_none());
+        // an edge cell may be the padding's, and teaches nothing
+        here((0.0, 0.0)).pressed(&[7], (0, 0), grid, cell, &mut known);
+        let (across, down) = known.bounds((1610.0, 988.0), grid, cell).unwrap();
+        assert_eq!((across.least, down.least), (0.0, 0.0));
     }
 }

@@ -124,10 +124,16 @@ pub trait Terminal {
 
     /// The cell the pointer is on, asked of the desktop rather than the terminal, which says
     /// nothing of a pointer that hasn't moved; `cell` is a cell's size in pixels. `None` where
-    /// that isn't known.
+    /// that isn't certain.
     fn pointed_cell(&self, cell: (u16, u16)) -> Option<Point> {
         let _ = cell;
         None
+    }
+
+    /// The terminal said a button went down on cell `on`: what a desktop can learn from, to
+    /// tell [`Terminal::pointed_cell`] where the cells are.
+    fn pressed(&mut self, on: Point, cell: (u16, u16)) {
+        let _ = (on, cell);
     }
 
     /// Whether the size changed since the last call.
