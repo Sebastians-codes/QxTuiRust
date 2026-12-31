@@ -146,8 +146,6 @@ pub struct Mark {
     pub soft: u8,
 }
 
-/// Numbers of four bytes in a mark.
-
 impl Mark {
     /// A line from point `a` to point `b`.
     pub const fn line(a: u32, b: u32, width: Measure, color: Color) -> Self {
