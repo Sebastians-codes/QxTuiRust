@@ -254,7 +254,7 @@ equal to that or to what is behind it is no ground of its own.
 | trough, segments | the widget is `clickable` and does not capture the mouse; labels on one ground, about as far apart all along and from the ends, one of them alone on another ground (and one more under the pointer). `click_element` tells the labels apart, or there are three or more and it says nothing. Of two, the chosen one is in the accent | bars of menus and of states have room at one end or uneven gaps; the head of a table goes from side to side |
 | badge | the same ground, one row and at most two blanks beside the text, where the widget is not `clickable` or the row holds other text too. At the end of a list's rows also right above one another, if `click_element` says rows, all have the same room left and right, and nothing follows them. Of those in one column with one ground all are badges, or none. Digits with a blank either side get the count's shape, in the ground they have | a column of a table on one ground has more room on one side in some row; a word selected with its blanks: see selections below |
 | field | the widget has the keyboard and one ground holds one cell of another ground, or `▏` in the accent: the caret. The ground is the whole widget, or has a ground of its own beside it and nothing right above or below it but a frame's edge; what is typed begins at the left. Or the ground is the theme's own field colour, unlike the panel's, at least 8 wide, with its room at the right. In a form, where one field is known, also the grounds in the same column that have a label to their left | an editor's text has the ground of its surroundings, or other lines above and below; line numbers are no label |
-| sign | chevrons: first or last in a control's label, beside a blank; or first in a row that `click_element` calls an element. Tick boxes and radio signs `☐ ☑ [ ] [x] ( ) (•)`, before a blank and a text: in the same places, behind the row's bar or chevron, or first in a clickable widget one row high that does not capture the mouse. `× + ⌕ ◧ ◨ ⬓ ✓ ✗ ↑ ↓ ← → ↵`: only first or last in a control's label; one that is a button's whole label is drawn in the button's middle | a `+` before a row's text is text, as in a diff; `›` between words, bullets, folds in an editor's gutter; the tasks of a note, which is clicked as one whole; `[x]` alone, which closes. `● ○` and `■ □` stay, also where they are the theme's `glyphs`: they say other things too (`■` is a stop button) |
+| sign | chevrons: first or last in a control's label, beside a blank; or first in a row that `click_element` calls an element. Tick boxes and radio signs `☐ ☑ [ ] [x] ( ) (•)`, before a blank and a text: in the same places, behind the row's bar or chevron, or first in a clickable widget one row high that does not capture the mouse. `× + − ⌕ ◧ ◨ ⬓ ◫ ✓ ✗ ↑ ↓ ← → ↗ ↵`: only first or last in a control's label; one that is a button's whole label is drawn in the button's middle | a `+` before a row's text is text, as in a diff; `›` between words, bullets, folds in an editor's gutter; the tasks of a note, which is clicked as one whole; `[x]` alone, which closes. `● ○` and `■ □` stay, also where they are the theme's `glyphs`: they say other things too (`■` is a stop button) |
 | thumb | the last column of the widget, of a frame in it or of its overlay's box. On a track of `│` in one ink, 3 rows or more together: one run of `█`, `▐`, `┃` or of the braille a thumb is made of, in one ink, partly filled in its first and last row alone. Without a track: such braille, 3 rows or more, or 2 rows or more of the others in the theme's accent, border, dim or faint, where the rest of the column is blank. With a track it is the library's scrollbar, its thumb where the cells have it, to the quarter row; without one a thumb alone, as round. In the accent it is held; in a grey of lines it has the look's own colour, in any other its own | a chart has more of its kind to the left; the sides of boxes and tables end in corners and junctions; a ring round what has the keyboard has its other half; one row alone may mark that row |
 
 **Buttons and fields have one look (§4), also those written by hand.** A button in the accent is the main
@@ -544,10 +544,11 @@ areas nor flags. The demo's page of own widgets has both in its list of choices.
 
 ### 5.5 Icons
 
-QxTui has a set of 58 icons of its own (`core/canvas/icons.rs`): the signs above, the steps of the
+QxTui has a set of 64 icons of its own (`core/canvas/icons.rs`): the signs above, the steps of the
 spinner's ring, and settings, folder, file, save, warning, info, error, git branch, terminal, bell,
 edit, delete and play, and those of an app that shows files: home, picture, film, music, archive,
-code, PDF, text, download, drive, USB stick and network server. Strokes can't draw these. Each is a mask, one byte of coverage for a pixel, drawn
+code, PDF, text, download, drive, USB stick, network server and clock. Strokes can't draw these. Boxes
+side by side and rows, for the two ways to show a list, are named by the widget and have strokes. Each is a mask, one byte of coverage for a pixel, drawn
 by hand for each of five sizes. It is sent as the protocol's mask record; neither the protocol nor a
 terminal knows that it is an icon, and an app's own widget lays a mask of its own in the same way
 (`canvas.shape`, for the size `View::mask_cell` gives).
@@ -569,7 +570,7 @@ size every widget paints again, with the masks for that.
   lie off the screen, when a shape laid later covers it, or when the store of shared bytes is full. An
   icon with no strokes then shows its character.
 - **By character or by name.** `Sign::of` takes a character only where it means one thing. `▤ ▯ ▣ ◔ ⌫`,
-  `>` and most of the files' signs (`▨ ▥ ▦ λ ¶ ≡ ↧ ⊟ ⏏ ⇄`) say other things as well: for those the widget names the sign. A sign that is named
+  `>` and most of the files' signs (`▨ ▥ ▦ λ ¶ ≡ ↧ ⊟ ⏏ ⇄ ◷`) say other things as well: for those the widget names the sign. A sign that is named
   (`Part::Mark`) stands for whatever the widget writes in its area, which the library notes once the
   widget has painted; one found by its character stands for that alone.
 - **In an app's own pictures.** `Sign::mask(cell)` gives the drawing itself, for a picture an app makes

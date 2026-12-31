@@ -980,10 +980,11 @@ fn what_a_box_holds_has_the_same_room_on_opposite_sides() {
 #[test]
 fn a_sign_is_drawn_about_the_middle_of_what_it_is_given() {
     let theme = Theme::very_vague();
-    let signs = "▾ ▴ ‹ › × + ◧ ◨ ⬓ ✓ ✗ ↑ ↓ ← → ↵";
-    for sign in signs.split(' ') {
+    let signs = "▾ ▴ ‹ › × + − ◧ ◨ ⬓ ◫ ✓ ✗ ↑ ↓ ← → ↗ ↵";
+    let signs = signs.split(' ').map(|sign| Sign::of(sign).expect("a drawn sign"));
+    // those whose characters say other things too are named
+    for sign in signs.chain([Sign::Grid, Sign::List]) {
         let part = |w| {
-            let sign = Sign::of(sign).expect("a drawn sign");
             let part = Part::Mark { sign, ink: theme.text, ground: theme.panel_bg };
             laid(part, Rect::new(0, 0, w, 1), PartState::default(), &theme)
         };
@@ -999,7 +1000,7 @@ fn a_sign_is_drawn_about_the_middle_of_what_it_is_given() {
                 let ends = || list.iter().flat_map(ends);
                 ends().min().unwrap() + ends().max().unwrap()
             };
-            assert_eq!([middle(0), middle(1)], [w as i16 * 16, 16], "{sign} in {w}");
+            assert_eq!([middle(0), middle(1)], [w as i16 * 16, 16], "{sign:?} in {w}");
         }
     }
 }

@@ -127,11 +127,17 @@ pub enum Sign {
     ChevronRight,
     Close,
     Plus,
+    Minus,
     Search,
     /// A box of which one half is filled: the panel on that side.
     HalfLeft,
     HalfRight,
     HalfBottom,
+    /// The box with a line down its middle: two halves side by side.
+    Halves,
+    /// How a list is shown: as boxes beside each other, or row after row.
+    Grid,
+    List,
     /// It went well, and it didn't.
     Tick,
     Cross,
@@ -139,6 +145,8 @@ pub enum Sign {
     ArrowDown,
     ArrowLeft,
     ArrowRight,
+    /// Leads elsewhere: a link, or what another program opens.
+    ArrowUpRight,
     /// The return key's.
     Enter,
     Check(bool),
@@ -192,16 +200,19 @@ impl Sign {
             "›" | "▸" => Some(Self::ChevronRight),
             "×" => Some(Self::Close),
             "+" => Some(Self::Plus),
+            "−" => Some(Self::Minus),
             "⌕" => Some(Self::Search),
             "◧" => Some(Self::HalfLeft),
             "◨" => Some(Self::HalfRight),
             "⬓" => Some(Self::HalfBottom),
+            "◫" => Some(Self::Halves),
             "✓" => Some(Self::Tick),
             "✗" => Some(Self::Cross),
             "↑" => Some(Self::ArrowUp),
             "↓" => Some(Self::ArrowDown),
             "←" => Some(Self::ArrowLeft),
             "→" => Some(Self::ArrowRight),
+            "↗" => Some(Self::ArrowUpRight),
             "↵" => Some(Self::Enter),
             "⚙" => Some(Self::Settings),
             "⚠" => Some(Self::Warning),
@@ -1064,6 +1075,7 @@ fn mark(
                 push(stroke(from, to));
             }
         }
+        Sign::Minus => push(stroke([-6, 0], [6, 0])),
         Sign::Search => {
             // the ring a little up and to the left of the middle, for the handle to have room
             let mut ring = about(10, 5, Color::DEFAULT, ink);
@@ -1087,6 +1099,25 @@ fn mark(
             half.inset[side] = to.clamp(0, 255) as u8;
             push(half);
         }
+        Sign::Halves => {
+            push(about(16, 4, Color::DEFAULT, ink));
+            push(stroke([0, -4], [0, 4]));
+        }
+        Sign::Grid => {
+            for (x, y) in [(-8, 4), (2, 4), (-8, 9), (2, 9)] {
+                let mut one = about(16, 4, ink, Color::DEFAULT);
+                let side = |spare: i16| spare.clamp(0, 255) as u8;
+                one.inset = [side(middle + x), y, side(middle - x - 6), 13 - y];
+                one.every = true;
+                push(one);
+            }
+        }
+        Sign::List => {
+            for y in [-3, 0, 3] {
+                push(stroke([-7, y], [-7, y]));
+                push(stroke([-3, y], [7, y]));
+            }
+        }
         Sign::Tick => {
             for [from, to] in [[[-6, 0], [-2, 3]], [[-2, 3], [6, -3]]] {
                 push(thick(2, from, to));
@@ -1107,6 +1138,11 @@ fn mark(
             let left = if sign == Sign::ArrowLeft { 1 } else { -1 };
             for [from, to] in [[[7, 0], [-7, 0]], [[-2, -3], [-7, 0]], [[-7, 0], [-2, 3]]] {
                 push(stroke([from[0] * left, from[1]], [to[0] * left, to[1]]));
+            }
+        }
+        Sign::ArrowUpRight => {
+            for [from, to] in [[[-4, 2], [4, -2]], [[-1, -2], [4, -2]], [[4, -2], [4, 1]]] {
+                push(stroke(from, to));
             }
         }
         Sign::Enter => {
