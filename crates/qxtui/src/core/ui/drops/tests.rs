@@ -772,3 +772,17 @@ fn esc_calls_off_a_drag_that_is_over_another_window() {
     rig.log.borrow_mut().clear();
     assert_eq!(rig.say(&["t=e:x=4:y=1"]).1, [""; 0]);
 }
+
+#[test]
+fn only_a_drag_of_the_apps_own_other_window_is_named_at_the_pointer() {
+    let painted = |list: &str| {
+        let mut rig = Rig::new();
+        rig.turn();
+        rig.terminal.input(format!("\x1b]72;t=m:x=14:y=1:o=1;{list}\x1b\\").as_bytes());
+        rig.turn()
+    };
+    let kin = painted(&marked_list());
+    assert!(kin.contains("move"), "{kin:?}");
+    let strangers = painted(LIST);
+    assert!(!strangers.contains("copy") && !strangers.contains("move"), "{strangers:?}");
+}
