@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use super::wake::Wake;
 use super::{Terminal, Waker, sequences};
-use crate::geom::Size;
+use crate::geom::{Point, Size};
 
 #[derive(Default)]
 struct State {
@@ -18,6 +18,8 @@ struct State {
     output: Vec<u8>,
     shift_mouse: bool,
     pointer: bool,
+    pointed: Option<Point>,
+    pressed: Vec<Point>,
 }
 
 #[derive(Clone)]
@@ -46,6 +48,16 @@ impl HeadlessHandle {
         self.waker.wake();
     }
 
+    /// Where the desktop is to say the pointer is.
+    pub fn point_at(&self, cell: Option<Point>) {
+        lock(&self.state).pointed = cell;
+    }
+
+    /// The cells the desktop was told a button went down on, since the last call.
+    pub fn take_pressed(&self) -> Vec<Point> {
+        std::mem::take(&mut lock(&self.state).pressed)
+    }
+
     /// What was written since the last call.
     pub fn take_output(&self) -> Vec<u8> {
         std::mem::take(&mut lock(&self.state).output)
@@ -71,6 +83,14 @@ impl HeadlessTerminal {
 }
 
 impl Terminal for HeadlessTerminal {
+    fn pointed_cell(&self, _cell: (u16, u16)) -> Option<Point> {
+        lock(&self.state).pointed
+    }
+
+    fn pressed(&mut self, on: Point, _cell: (u16, u16)) {
+        lock(&self.state).pressed.push(on);
+    }
+
     fn size(&self) -> Size {
         lock(&self.state).size
     }

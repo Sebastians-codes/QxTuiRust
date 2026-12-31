@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 libc.workspace = true
+qxdrag = { path = "../qxdrag" }
 rustix.workspace = true
 
 [dev-dependencies]

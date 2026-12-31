@@ -9,6 +9,8 @@
 //! which it does before the drag they are for.
 
 mod client;
+pub mod hyprland;
+mod json;
 
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -38,6 +40,24 @@ impl Picture {
         let (w, h) = self.size;
         [w, h, self.shown.0, self.shown.1].into_iter().all(fits)
             && self.pixels.len() == usize::from(w) * usize::from(h) * 4
+    }
+}
+
+pub use hyprland::Grid;
+
+/// The cell of the terminal's window the pointer is on, asked of the compositor: for a terminal
+/// that shows `grid` cells of `cell` pixels. `None` where the compositor can't say, the pointer
+/// is elsewhere, or what is `known` of where the grid lies leaves the cell open.
+pub fn pointed_cell(grid: (u16, u16), cell: (u16, u16), known: &Grid) -> Option<(u16, u16)> {
+    let hyprland = hyprland::Hyprland::running()?;
+    hyprland.pointed_cell(&hyprland::family(), grid, cell, known).ok()?
+}
+
+/// Tells what is `known` of the grid that the terminal says a button went down on cell `on`.
+pub fn pressed(on: (u16, u16), grid: (u16, u16), cell: (u16, u16), known: &mut Grid) {
+    if let Some(hyprland) = hyprland::Hyprland::running() {
+        // a compositor that can't say teaches nothing
+        let _ = hyprland.pressed(&hyprland::family(), on, grid, cell, known);
     }
 }
 

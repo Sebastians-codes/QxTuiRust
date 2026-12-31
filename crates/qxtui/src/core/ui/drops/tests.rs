@@ -55,7 +55,7 @@ impl Widget<Quiet> for Target {
         self.log.borrow_mut().push(format!("leave {}", self.name));
     }
 
-    fn dropped(&mut self, _cx: &mut Cx<'_, Quiet, ()>, drag: &Drag, _at: Point, how: DropEffect) {
+    fn dropped(&mut self, _cx: &mut Cx<'_, Quiet, ()>, drag: &Drag, at: Point, how: DropEffect) {
         let Some(offer) = drag.offer() else {
             let line = format!("drop {} {how:?} {:?}", self.name, drag.files());
             return self.log.borrow_mut().push(line);
@@ -63,7 +63,8 @@ impl Widget<Quiet> for Target {
         let data = String::from_utf8_lossy(offer.data().unwrap()).into_owned();
         let paths = offer.paths();
         if offer.is_pasted() {
-            self.log.borrow_mut().push("pasted".to_owned());
+            let line = format!("pasted {} {},{}", offer.is_placed(), at.x, at.y);
+            self.log.borrow_mut().push(line);
         }
         self.log.borrow_mut().push(format!("drop {} {how:?} {data:?} {paths:?}", self.name));
     }
@@ -236,6 +237,18 @@ fn drops_are_asked_for_and_given_up() {
 }
 
 #[test]
+fn a_press_is_told_to_the_desktop_where_a_paste_may_stand_for_a_drop() {
+    let mut rig = Rig::new();
+    rig.terminal.input(b"\x1b[<0;15;2M\x1b[<32;16;2M\x1b[<0;16;2m");
+    rig.turn();
+    assert_eq!(rig.terminal.take_pressed(), [Point::new(14, 1)]);
+    rig.ui.accept_drops(false);
+    rig.terminal.input(b"\x1b[<0;15;2M\x1b[<0;15;2m");
+    rig.turn();
+    assert_eq!(rig.terminal.take_pressed(), []);
+}
+
+#[test]
 fn pasted_files_are_offered_as_a_drop() {
     let dir = std::env::temp_dir().join(format!("qxtui-drops-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -255,13 +268,34 @@ fn pasted_files_are_offered_as_a_drop() {
     rig.turn();
     assert_eq!(paste(&mut rig, &quoted).1, std::slice::from_ref(&quoted));
 
-    rig.terminal.input(b"\x1b[<35;15;2M");
-    rig.turn();
+    // let go over `b`, of which the terminal says nothing
+    rig.terminal.point_at(Some(Point::new(14, 1)));
     let (heard, pastes) = paste(&mut rig, &quoted);
     assert_eq!(pastes, [""; 0]);
     let drop = heard.iter().find(|line| line.starts_with("drop b Copy")).unwrap();
     assert!(drop.ends_with(&format!("[{file:?}]")), "{drop}");
-    assert!(heard.iter().any(|line| line == "pasted"));
+    assert!(heard.iter().any(|line| line == "pasted true 4,1"), "{heard:?}");
+
+    // a pointer that hasn't left where the terminal last saw it dragged nothing here
+    rig.terminal.input(b"\x1b[<35;15;2M");
+    rig.turn();
+    rig.log.borrow_mut().clear();
+    assert_eq!(paste(&mut rig, &quoted).1, std::slice::from_ref(&quoted));
+
+    // nor is there a place where the desktop names none: the keyboard's widget is asked
+    rig.terminal.point_at(None);
+    rig.ui.focus(rig.b);
+    let (heard, _) = paste(&mut rig, &quoted);
+    assert!(heard.iter().any(|line| line.starts_with("pasted false ")), "{heard:?}");
+    rig.terminal.point_at(Some(Point::new(14, 1)));
+
+    // where the terminal has yet to tell of the pointer it may be resting anywhere, and the
+    // paste be the keyboard's
+    let mut fresh = Rig::new();
+    fresh.terminal.point_at(Some(Point::new(14, 1)));
+    fresh.ui.focus(fresh.b);
+    let (heard, _) = paste(&mut fresh, &quoted);
+    assert!(heard.iter().any(|line| line.starts_with("pasted false ")), "{heard:?}");
 
     // unquoted, and more than one: the spaces in a name are not those between names
     let second = dir.join("two words");

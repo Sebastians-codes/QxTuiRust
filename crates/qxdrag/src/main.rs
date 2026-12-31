@@ -3,9 +3,7 @@
 //! the button held right now.
 
 mod drag;
-mod hyprland;
 mod icon;
-mod json;
 mod wayland;
 
 use std::io::{self, Write};
@@ -17,7 +15,7 @@ use qxdrag::{Command, Picture, Reply};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::drag::Compositor;
-use crate::hyprland::Hyprland;
+use qxdrag::hyprland::{self, Hyprland};
 
 const NEITHER: &str = "dragging out needs xic, Hyprland or niri";
 /// How long the news of a release may take from the terminal through the app to here.

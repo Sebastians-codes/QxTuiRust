@@ -28,6 +28,7 @@ pub struct Offer {
     complete: bool,
     local: bool,
     pasted: bool,
+    placed: bool,
 }
 
 impl Offer {
@@ -36,7 +37,16 @@ impl Offer {
         let text = |kind: &String| kind.starts_with("text/plain");
         let wanted = kinds.iter().position(|kind| kind == URI_LIST);
         let wanted = wanted.or_else(|| kinds.iter().position(text)).unwrap_or(0);
-        Self { kinds, allowed, wanted, data: Vec::new(), complete: false, local, pasted: false }
+        Self {
+            kinds,
+            allowed,
+            wanted,
+            data: Vec::new(),
+            complete: false,
+            local,
+            pasted: false,
+            placed: true,
+        }
     }
 
     /// The kinds of data on offer, as MIME types.
@@ -75,11 +85,17 @@ impl Offer {
         }
     }
 
-    /// Whether it is a pasted path that stands for a drop. Where that was dropped nobody
-    /// says, so the widget asked is the one the pointer was last seen over or the focused one:
-    /// let it do only what would be right wherever the files were let go.
+    /// Whether it is a pasted path that stands for a drop. It may as well have been pasted
+    /// with the keyboard: ask before doing what can't be taken back.
     pub fn is_pasted(&self) -> bool {
         self.pasted
+    }
+
+    /// Whether the drag's point is where the files are. It isn't for a pasted path where
+    /// nobody says where it was dropped: then the focused widget is asked, and should do only
+    /// what would be right wherever the files were let go.
+    pub fn is_placed(&self) -> bool {
+        self.placed
     }
 
     /// The data of [`Offer::wanted`]: only in [`Widget::dropped`].
@@ -770,6 +786,19 @@ impl<A: App> Ui<A> {
         effect
     }
 
+    /// Tells the terminal of a button that went down, where a paste may later stand for a drop:
+    /// the desktop learns from it where the cells are.
+    pub(super) fn learn_cells(&mut self, on: Point) {
+        if !self.drops.on || self.drops.native || !self.drop_is_local() {
+            return;
+        }
+        let cell = self.cell_pixels();
+        let cell = u16::try_from(cell.w).ok().zip(u16::try_from(cell.h).ok());
+        if let (Some(host), Some(cell)) = (self.host.as_mut(), cell) {
+            host.terminal.pressed(on, cell);
+        }
+    }
+
     /// Offers a paste as a drop, where it is nothing but files. `true`: a widget took it.
     pub(super) fn drop_pasted(&mut self, app: &mut A, text: &str) -> bool {
         if !self.drops.on || self.drops.native || self.dragging || !self.drop_is_local() {
@@ -779,16 +808,28 @@ impl<A: App> Ui<A> {
         let mut offer = Offer::new(URI_LIST, COPY, true);
         offer.data = list.into_bytes();
         offer.pasted = true;
-        // where the pointer was last seen, then where the keyboard is
-        let pointer = self.pointer();
+        // where the desktop says the pointer is, then where the keyboard is. A pointer still
+        // where the terminal last told of it hasn't been away to drag anything here: that
+        // place is from before, or the paste is the keyboard's. So it may be where the
+        // terminal never told of it
+        let cell = self.cell_pixels();
+        let told = self.pointer();
+        let dropped_at = self.host.as_ref().and_then(|host| {
+            let cell = (u16::try_from(cell.w).ok()?, u16::try_from(cell.h).ok()?);
+            host.terminal.pointed_cell(cell).filter(|&at| told.is_some_and(|told| told != at))
+        });
         let focused = self.focused().map(|id| {
             let rect = self.rect(id);
             Point::new(rect.x, rect.y)
         });
         self.begin_outside_drag(offer, Point::new(-1, -1));
-        for at in pointer.into_iter().chain(focused) {
+        let places = [dropped_at.map(|at| (at, true)), focused.map(|at| (at, false))];
+        for (at, placed) in places.into_iter().flatten() {
             let Some(drag) = &mut self.store.drag else { break };
             drag.at = at;
+            if let Some(offer) = drag.offer_mut() {
+                offer.placed = placed;
+            }
             self.resolve_drag(app);
             if self.store.drag.as_ref().is_some_and(|drag| drag.target.is_some()) {
                 break;
