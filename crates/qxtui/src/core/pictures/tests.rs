@@ -529,17 +529,20 @@ fn what_is_dragged_lies_over_the_letters_at_the_pointers_own_pixel() {
 }
 
 /// A layer over the cells it names.
-struct Lid(Rect);
+struct Lid {
+    at: Rect,
+    dims: bool,
+}
 
 impl Widget<Mine> for Lid {
     type Event = ();
 
     fn overlay(&self) -> Overlay {
-        Overlay { shadow: false, animates: false, ..Overlay::default() }
+        Overlay { shadow: false, animates: false, dims: self.dims, ..Overlay::default() }
     }
 
     fn overlay_box(&self, _cx: &View<'_, Mine>, _screen: Rect) -> Option<Rect> {
-        Some(self.0)
+        Some(self.at)
     }
 
     fn paint(&mut self, _cx: &View<'_, Mine>, canvas: &mut Canvas<'_>) {
@@ -554,11 +557,29 @@ fn a_layer_opened_during_a_drag_hides_the_picture_below_it() {
     let data = DragData { look: both_looks(), ..DragData::default() };
     assert!(b.ui.begin_drag(wall, data, Point::new(2, 1)));
     b.until(|b| b.far.laid_over().len() == 1);
-    let above = b.ui.open(Lid(Rect::new(3, 1, 4, 2)));
+    let above = b.ui.open(Lid { at: Rect::new(3, 1, 4, 2), dims: false });
     b.until(|b| matches!(&b.far.laid_over()[..], [one] if lies(one)[1] == (1, 1)));
     assert_eq!(lies(&b.far.laid_over()[0]), [(2, 1), (1, 1), (0, 0), (40, 40)]);
     b.ui.close(above);
     b.until(|b| matches!(&b.far.laid_over()[..], [one] if lies(one)[1] == (2, 1)));
+}
+
+#[test]
+fn what_is_dragged_goes_faint_with_the_page_below_a_dimming_layer() {
+    let mut b = over_the_cells(Zemes::Here, |far| far.lays_over(20, 40));
+    let wall = b.wall;
+    let data = DragData { look: both_looks(), ..DragData::default() };
+    assert!(b.ui.begin_drag(wall, data, Point::new(2, 1)));
+    b.until(|b| b.far.laid_over().len() == 1);
+    let bright = b.far.laid_over()[0];
+    assert_eq!(bright[8], 255 << 16);
+    let above = b.ui.open(Lid { at: Rect::new(8, 4, 2, 1), dims: true });
+    b.until(|b| matches!(&b.far.laid_over()[..], [one] if one[8] != bright[8]));
+    let mut faint = bright;
+    faint[8] = 127 << 16;
+    assert_eq!(b.far.laid_over(), [faint]);
+    b.ui.close(above);
+    b.until(|b| b.far.laid_over() == [bright]);
 }
 
 #[test]

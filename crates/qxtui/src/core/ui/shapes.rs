@@ -167,6 +167,8 @@ impl Gathered {
         for shape in &mut self.over {
             match shape.kind {
                 Kind::Drawing => shape.tint(into, 0.5),
+                // its colours are its own: it goes faint by letting the faded page through
+                Kind::Over => shape.fill_alpha /= 2,
                 Kind::Text | Kind::Mask => {
                     shape.fill = if shape.fill.is_default() { ink } else { faded(shape.fill) };
                     shape.text.bold = false;

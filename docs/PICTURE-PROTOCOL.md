@@ -1108,6 +1108,8 @@ searching and the mouse go by them. A record that moves is a frame in which no c
 It stays where the record says while a scroll area (A.8) under it glides, and doesn't go along.
 
 A program without `OVER` in the terminal's answer puts the picture into cells (§6), or does without.
+With it the cells hold nothing that stands for the picture: a terminal whose user can turn shapes off
+still paints these, or doesn't offer `OVER`.
 
 **Limits.** The terminal copies the record before it looks at it. It skips one whose width, height, cell
 width or cell height is 0, and draws at most 16 records of kind 10. They are not counted in the eight
