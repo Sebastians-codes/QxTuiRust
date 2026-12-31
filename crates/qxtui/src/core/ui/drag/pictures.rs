@@ -32,8 +32,8 @@ pub(in crate::core::ui) struct OnCells {
 }
 
 struct Made {
-    /// Its place among the drag's pictures.
-    index: usize,
+    /// Its place among the drag's pictures; `None` for one of an earlier look.
+    index: Option<usize>,
     picture: Picture,
     laid: Laid,
 }
@@ -61,6 +61,15 @@ impl OnCells {
     /// its way there.
     pub fn takes_over(&self) -> bool {
         self.cell.is_some()
+    }
+
+    /// The drag has another look: what is at the pointer stays until the terminal has a picture
+    /// of that.
+    pub fn renew(&mut self) {
+        let last = self.shown.map(|at| self.made.swap_remove(at));
+        self.made.clear();
+        self.made.extend(last.map(|last| Made { index: None, ..last }));
+        self.shown = self.shown.map(|_| 0);
     }
 
     /// The picture with the pointer at `at`: which one, the cells it lies on, and how much of it
@@ -146,7 +155,7 @@ impl<A: App> Ui<A> {
         if on_cells.cell != Some(cell) {
             *on_cells = OnCells { cell: Some(cell), ..OnCells::default() };
         }
-        let made = on_cells.made.iter().position(|made| made.index == index);
+        let made = on_cells.made.iter().position(|made| made.index == Some(index));
         let at = match made {
             Some(at) => at,
             None => {
@@ -155,7 +164,7 @@ impl<A: App> Ui<A> {
                 let size = Size::new(cells.w * cell.w, cells.h * cell.h);
                 let picture = self.picture(Still::pixels(size, Format::Rgba, rgba));
                 picture.tell_when_there(cells);
-                on_cells.made.push(Made { index, picture, laid });
+                on_cells.made.push(Made { index: Some(index), picture, laid });
                 on_cells.made.len() - 1
             }
         };
