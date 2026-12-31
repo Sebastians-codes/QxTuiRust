@@ -14,7 +14,7 @@ mod tests;
 use std::ops::{BitOr, BitOrAssign};
 use std::sync::OnceLock;
 
-pub use layout::{Layout, Line, Piece};
+pub use layout::{Follows, Layout, Line, Piece};
 
 use super::chars::{Class, class};
 use super::syntax::{Language, START, Token, TokenKind, for_path_or_name, tokenize};

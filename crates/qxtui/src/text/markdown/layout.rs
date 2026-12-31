@@ -21,6 +21,18 @@ impl Piece {
     }
 }
 
+/// How a line goes on from the one above it, for who puts the text together again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Follows {
+    /// The text itself begins a line here.
+    #[default]
+    Anew,
+    /// The line above was full, and the blank between the two is shown on neither.
+    Blank,
+    /// The line above was full, and nothing is left out between the two.
+    Cut,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Line {
     pub pieces: Vec<Piece>,
@@ -28,6 +40,9 @@ pub struct Line {
     pub width: i32,
     /// The columns of the marker or bar it starts with.
     prefix: i32,
+    /// The bytes of its text that the layout put before it: a marker, a bar, an indent.
+    pub lead: usize,
+    pub follows: Follows,
     /// A line of a fenced block, painted on the block's background.
     pub code_block: bool,
 }
@@ -114,9 +129,10 @@ impl Document {
     }
 }
 
-fn start(prefix: Option<&Piece>) -> Line {
-    let mut line = Line::default();
+fn start(prefix: Option<&Piece>, follows: Follows) -> Line {
+    let mut line = Line { follows, ..Line::default() };
     if let Some(prefix) = prefix {
+        line.lead = prefix.text.len();
         line.push(prefix.clone());
     }
     line.prefix = line.width;
@@ -143,8 +159,9 @@ fn run_width(runs: &[Run]) -> i32 {
 
 const CODE_INDENT: i32 = 2;
 
-fn code_line() -> Line {
-    let mut line = Line { code_block: true, ..Line::default() };
+fn code_line(follows: Follows) -> Line {
+    let lead = CODE_INDENT as usize;
+    let mut line = Line { code_block: true, lead, follows, ..Line::default() };
     line.push(Piece::new(" ".repeat(CODE_INDENT as usize), Attr::CODE_BLOCK));
     line
 }
@@ -186,16 +203,18 @@ impl Layout {
             }
             line.pieces.pop();
         }
+        // a marker with nothing after it lost its blank as well
+        line.lead = line.lead.min(line.pieces.iter().map(|piece| piece.text.len()).sum());
         self.lines.push(line);
     }
 
     /// Word-wraps runs into lines: `first` starts the first line, `rest` every line after it.
     fn wrap(&mut self, runs: &[Run], first: Option<&Piece>, rest: Option<&Piece>, level: i32) {
         let width = self.width;
-        let mut line = start(first);
+        let mut line = start(first, Follows::Anew);
         for run in runs {
             if run.attr.has(Attr::BREAK) {
-                self.finish(std::mem::replace(&mut line, start(rest)));
+                self.finish(std::mem::replace(&mut line, start(rest, Follows::Anew)));
                 continue;
             }
             // words and the spaces between them, each kept with its run's look
@@ -209,7 +228,7 @@ impl Layout {
                     // no space at a line's start
                     if line.width == line.prefix {
                     } else if line.width + 1 > width {
-                        self.finish(std::mem::replace(&mut line, start(rest)));
+                        self.finish(std::mem::replace(&mut line, start(rest, Follows::Blank)));
                     } else {
                         line.add(" ", run, level);
                     }
@@ -217,7 +236,10 @@ impl Layout {
                 }
                 let mut columns = width::of_text(part);
                 if line.width + columns > width && line.width > line.prefix {
-                    self.finish(std::mem::replace(&mut line, start(rest)));
+                    // a word can begin where another look does, with no blank before it
+                    let blank = line.pieces.last().is_some_and(|last| last.text.ends_with(' '));
+                    let follows = if blank { Follows::Blank } else { Follows::Cut };
+                    self.finish(std::mem::replace(&mut line, start(rest, follows)));
                 }
                 // a word longer than a whole line: cut it
                 while line.width + columns > width && width - line.width > 0 {
@@ -228,7 +250,7 @@ impl Layout {
                     line.add(head, run, level);
                     part = &part[head.len()..];
                     columns = width::of_text(part);
-                    self.finish(std::mem::replace(&mut line, start(rest)));
+                    self.finish(std::mem::replace(&mut line, start(rest, Follows::Cut)));
                 }
                 line.add(part, run, level);
             }
@@ -240,21 +262,21 @@ impl Layout {
         // two columns in from the left; a long line carries on, cut, on the next
         let room = (self.width - CODE_INDENT).max(1);
         for runs in code {
-            let mut line = code_line();
+            let mut line = code_line(Follows::Anew);
             for run in runs {
                 let mut part = run.text.as_str();
                 while !part.is_empty() {
                     let used = line.width - CODE_INDENT;
                     let free = room - used;
                     if free <= 0 {
-                        self.lines.push(std::mem::replace(&mut line, code_line()));
+                        self.lines.push(std::mem::replace(&mut line, code_line(Follows::Cut)));
                         continue;
                     }
                     let mut head =
                         if width::of_text(part) <= free { part } else { cut(part, free) };
                     if head.is_empty() {
                         if used > 0 {
-                            self.lines.push(std::mem::replace(&mut line, code_line()));
+                            self.lines.push(std::mem::replace(&mut line, code_line(Follows::Cut)));
                             continue;
                         }
                         // a character wider than the whole line goes on it all the same
@@ -267,7 +289,7 @@ impl Layout {
             self.lines.push(line);
         }
         if code.is_empty() {
-            self.lines.push(code_line());
+            self.lines.push(code_line(Follows::Anew));
         }
     }
 
