@@ -259,6 +259,11 @@ struct Seen {
     typed: bool,
     message: bool,
     numbered: bool,
+    /// A GraphQL type and a `name: Type!`, and Julia's `using` and `println`.
+    schema: bool,
+    required: bool,
+    using: bool,
+    printed: bool,
     /// Whether the first key starts small as a setting's does: a heading or a program's report
     /// capitalises it.
     small_key: Option<bool>,
@@ -298,6 +303,13 @@ impl Seen {
         }
         if self.interface && self.typed {
             give(Told::JavaScript, TELLING);
+        }
+        if self.schema && self.required {
+            // twice, so that its `name: Type` lines are not read as settings
+            give(Told::GraphQl, 2 * TELLING);
+        }
+        if self.using && (self.end > 0 || self.printed) {
+            give(Told::Julia, TELLING);
         }
         if self.message && self.numbered {
             give(Told::Proto, TELLING);
@@ -417,7 +429,8 @@ fn read(line: &str, seen: &mut Seen, give: &mut impl FnMut(Told, u32)) {
     }
 
     // C#
-    if starts("using System")
+    if line == "using System;"
+        || starts("using System.") && ends(";")
         || starts("namespace ") && !ends(";") && has(".")
         || has("Console.Write")
         || has("{ get; ")
@@ -427,7 +440,8 @@ fn read(line: &str, seen: &mut Seen, give: &mut impl FnMut(Told, u32)) {
     }
 
     // Java
-    if starts("import java")
+    if starts("import java.")
+        || starts("import javax.")
         || has("System.out.print")
         || has("public static void main(String")
         || starts("@Override")

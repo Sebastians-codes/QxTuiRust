@@ -54,16 +54,8 @@ pub(super) fn read(raw: &str, seen: &mut Seen, give: &mut impl FnMut(Told, u32))
         tell(Told::Php, &[Told::JavaScript], seen);
     }
 
-    if [
-        "import UIKit",
-        "import SwiftUI",
-        "import Foundation",
-        "guard let ",
-        "@State ",
-        "@IBOutlet ",
-    ]
-    .iter()
-    .any(|k| starts(k))
+    if ["import UIKit", "import SwiftUI", "import Foundation"].contains(&line)
+        || ["guard let ", "@State ", "@IBOutlet "].iter().any(|k| starts(k))
         || has("var body: some View")
         || bare.starts_with("func ") && has(": ") && (has("->") || has(": String") || has(": Int"))
         || has("\"") && interpolates(line)
@@ -93,7 +85,7 @@ pub(super) fn read(raw: &str, seen: &mut Seen, give: &mut impl FnMut(Told, u32))
                 && !kind.starts_with("proc")
                 && (kind.contains(" -> ") || kind.starts_with("IO "))
         })
-        || starts("module ") && ends(" where")
+        || starts("module ") && ends(" where") && words_of(line) == 3
         || starts("import qualified ")
         || line == "main = do"
     {
@@ -114,12 +106,13 @@ pub(super) fn read(raw: &str, seen: &mut Seen, give: &mut impl FnMut(Told, u32))
     }
 
     if starts("printfn ")
-        || starts("open System")
+        || line == "open System"
+        || starts("open System.") && words_of(line) == 2
         // an attribute, not the `[<object at 0x…>]` a program prints
         || line.strip_prefix("[<").is_some_and(|rest| rest.starts_with(char::is_uppercase))
             && ends(">]")
         || starts("let mutable ")
-        || starts("member ") && has(".")
+        || first == "member" && second.contains('.')
     {
         tell(Told::FSharp, &[Told::OCaml], seen);
     }
@@ -157,10 +150,12 @@ pub(super) fn read(raw: &str, seen: &mut Seen, give: &mut impl FnMut(Told, u32))
     if starts("fragment ") && has(" on ") && ends("{")
         || ["query", "mutation", "subscription"].contains(&first) && ends("{") && words_of(line) > 2
         || (starts("type Query") || starts("type Mutation")) && ends("{")
-        || is_required_field(line)
     {
         tell(Told::GraphQl, &[Told::Yaml], seen);
     }
+
+    seen.schema |= ["type", "input", "interface"].contains(&first) && ends("{");
+    seen.required |= is_required_field(line);
 
     if has("<- function(") || has("<- c(") || starts("library(") && ends(")") {
         tell(Told::R, &[], seen);
@@ -168,12 +163,17 @@ pub(super) fn read(raw: &str, seen: &mut Seen, give: &mut impl FnMut(Told, u32))
 
     if starts("function ") && has("::") && ends(")")
         || first == "for" && words_in(line) && has(" in 1:") && !ends(":")
-        || first == "using" && second.starts_with(char::is_uppercase) && !ends(";") && !has("=")
         || starts("mutable struct ") && !ends("{")
         || has("push!(")
     {
         tell(Told::Julia, &[Told::Lua], seen);
     }
+
+    // `using Windows` is prose too: it takes an `end` or a call of Julia's beside it
+    seen.using |= first == "using"
+        && second.starts_with(char::is_uppercase)
+        && (words_of(line) == 2 || second.ends_with([',', ':']));
+    seen.printed |= starts("println(");
 
     if line == "use strict;"
         || line == "use warnings;"
@@ -282,7 +282,9 @@ fn is_cmdlet(word: &str) -> bool {
 /// A cmdlet and what follows it as arguments do, not as words.
 fn starts_cmdlet(line: &str) -> bool {
     let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
-    is_cmdlet(word) && (rest.is_empty() || rest.starts_with(['-', '$', '"', '\'', '|', '.']))
+    let parameter =
+        rest.strip_prefix('-').is_some_and(|name| name.starts_with(char::is_alphabetic));
+    is_cmdlet(word) && (parameter || rest.starts_with(['$', '"', '\'', '|', '.']))
 }
 
 /// `… name = 3;`
