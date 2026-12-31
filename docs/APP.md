@@ -298,6 +298,12 @@ All ported from `App.cs` as it is, rule for rule, since parity is whole screens:
   A terminal decides when the window system takes over: hyq once the pointer leaves the pane, so
   everything inside works as with any drag; kitty at once, and it then says no modifier keys over
   the app's own window.
+- **One app's windows** move each other's files with `ui.drag_mark(mark)` after `begin_drag`. A
+  marked drag is offered for copying only, so no other program can move or delete the files. A
+  window of the app reads the mark with `Offer::mark` and may answer `DropEffect::Move`: it then
+  moves the files itself, the source hears `Move` and deletes nothing. The mark says what the
+  receiver needs to decide, such as the app's name; without one the files are anybody's and are
+  copied. Keys held over another window are known only where the terminal reports them.
 - **How a drag looks** is the app's to say with `DragData::look`; without it, it is the lifted item
   or the label here, and the terminal's own sheet elsewhere. `pictures` has one for each answer a
   drop can get: the first from the start, and then whichever fits what is under the pointer. It

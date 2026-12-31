@@ -44,6 +44,11 @@ impl Offer {
         &self.kinds
     }
 
+    /// What the app that drags said of its files with [`Ui::drag_mark`].
+    pub fn mark(&self) -> Option<&str> {
+        self.kinds.iter().find_map(|kind| kind.strip_prefix(drops::MARK_COPY))
+    }
+
     /// The kind the drop will bring: files before text, unless [`Drag::want`] said otherwise.
     pub fn wanted(&self) -> &str {
         self.kinds.get(self.wanted).map_or("", String::as_str)
@@ -64,7 +69,8 @@ impl Offer {
     pub fn allows(&self, effect: DropEffect) -> bool {
         match effect {
             DropEffect::Copy => self.allowed & COPY != 0,
-            DropEffect::Move => self.allowed & MOVE != 0,
+            // a marked drag is moved by the target itself
+            DropEffect::Move => self.allowed & MOVE != 0 || self.mark().is_some(),
             DropEffect::None | DropEffect::Link => false,
         }
     }
@@ -122,6 +128,16 @@ fn operation_of(effect: DropEffect) -> u8 {
         DropEffect::Copy => COPY,
         DropEffect::Move => MOVE,
         DropEffect::None | DropEffect::Link => 0,
+    }
+}
+
+/// What the terminal is told a drop does: of a marked drag only ever a copy, as it offers
+/// no more, whatever the target does with it.
+fn told_of(drag: &Drag, effect: DropEffect) -> u8 {
+    let marked = !drag.mark.is_empty() || drag.offer().is_some_and(|offer| offer.mark().is_some());
+    match effect {
+        DropEffect::Move if marked => COPY,
+        _ => operation_of(effect),
     }
 }
 
@@ -248,6 +264,8 @@ pub(super) struct Drops {
     sent: Option<Box<Drag>>,
     /// What a drop of it would do where it is now, once somebody said.
     action: Option<u8>,
+    /// Its target knows the mark and will move the files itself.
+    moves: bool,
     /// Which of its pictures is under the pointer.
     shown: usize,
     /// The terminal can be told where a picture is held.
@@ -285,6 +303,20 @@ impl<A: App> Ui<A> {
         let dragging = self.dragging;
         if let Some(drag) = self.store.drag.as_mut().filter(|_| dragging) {
             drag.out = paths;
+        }
+    }
+
+    /// Marks the files of the drag begun with [`Ui::begin_drag`] as this app's: another app
+    /// that knows the `mark` reads it with [`Offer::mark`] and may move them itself. Any other
+    /// is offered a copy only. Its letters are ASCII letters, digits, `.`, `-` and `_`.
+    ///
+    /// [`DropEffect::Move`] at the end of a marked drag means the target did the moving:
+    /// there is nothing left to delete.
+    pub fn drag_mark(&mut self, mark: &str) {
+        let dragging = self.dragging;
+        if let Some(drag) = self.store.drag.as_mut().filter(|_| dragging) {
+            let plain = |c: &char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+            drag.mark = mark.chars().filter(plain).collect();
         }
     }
 
@@ -334,7 +366,7 @@ impl<A: App> Ui<A> {
             list.push_str("\r\n");
         }
         if !list.is_empty() {
-            let mut asking = drops::offer(list.as_bytes());
+            let mut asking = drops::offer(list.as_bytes(), &drag.mark);
             for (at, look) in drag.pictures().iter().enumerate() {
                 let hold = self.drops.holds.then_some(look.hold);
                 drops::picture(&mut asking, at, look.size, hold, &look.rgba);
@@ -365,7 +397,7 @@ impl<A: App> Ui<A> {
         if let Some(target) = drag.target.take() {
             self.call(target, |w, ui| w.drag_leave(app, ui, target, &drag));
         }
-        (self.drops.action, self.drops.shown) = (None, 0);
+        (self.drops.action, self.drops.moves, self.drops.shown) = (None, false, 0);
         self.drops.sent = Some(Box::new(drag));
     }
 
@@ -415,11 +447,31 @@ impl<A: App> Ui<A> {
     fn drag_was_finished(&mut self, app: &mut A, cancelled: bool) {
         self.leave_home(app);
         let Some(drag) = self.drops.sent.take() else { return };
-        let effect = match self.drops.action {
-            _ if cancelled => DropEffect::None,
-            action => effect_of(action.unwrap_or(0)),
+        let effect = match cancelled {
+            true => DropEffect::None,
+            false => self.would_do().unwrap_or(DropEffect::None),
         };
         self.end_drag(app, *drag, effect);
+    }
+
+    /// What a drop of the drag that is away would do where it is, once somebody said.
+    fn would_do(&self) -> Option<DropEffect> {
+        let effect = effect_of(self.drops.action?);
+        Some(match effect {
+            DropEffect::Copy if self.drops.moves => DropEffect::Move,
+            _ => effect,
+        })
+    }
+
+    /// Calls off the drag that is away, over another window or none. `false`: none is.
+    pub(super) fn call_off_away(&mut self, app: &mut A) -> bool {
+        let away = self.drops.sent.is_some() && !self.dragging;
+        if away {
+            self.send_drop(drops::CANCEL);
+            // at once: the terminal's word of it finds nothing left
+            self.drag_was_finished(app, true);
+        }
+        away
     }
 
     /// Whether the terminal was asked to take `drag` over, and has not said no.
@@ -432,9 +484,7 @@ impl<A: App> Ui<A> {
         let (drag, answer, makes_way) = match (&self.store.drag, &self.drops.sent) {
             // over this window again, where its widgets say
             (Some(home), _) if self.home() => (home, home.answer(), home.makes_way),
-            (_, Some(sent)) if !self.outside_drag() => {
-                (&**sent, self.drops.action.map(effect_of), false)
-            }
+            (_, Some(sent)) if !self.outside_drag() => (&**sent, self.would_do(), false),
             // inside one of its handlers
             _ => return,
         };
@@ -488,8 +538,13 @@ impl<A: App> Ui<A> {
         if kind == MouseKind::Press {
             self.drag_was_finished(app, true);
         }
-        // over its own drag a terminal may report the held pointer, to say which keys are down
-        let keys = kind == MouseKind::Motion && event.button < 3 && self.home();
+        // a terminal may report the held pointer to say which keys are down, over its own
+        // drag and over one that is marked
+        let marked = || {
+            let offer = self.store.drag.as_ref().and_then(Drag::offer);
+            self.outside_drag() && offer.is_some_and(|offer| offer.mark().is_some())
+        };
+        let keys = kind == MouseKind::Motion && event.button < 3 && (self.home() || marked());
         if self.outside_drag() && !keys {
             self.end_cancelled(app);
         }
@@ -502,6 +557,7 @@ impl<A: App> Ui<A> {
             | DropEvent::Started
             | DropEvent::Refused
             | DropEvent::Action(_)
+            | DropEvent::Accepted(_)
             | DropEvent::Finished { .. } => self.drops.offering,
             _ => self.drops.on,
         };
@@ -553,7 +609,13 @@ impl<A: App> Ui<A> {
             DropEvent::Started => self.drag_was_taken(app),
             // it stays a drag within the window
             DropEvent::Refused => (self.drops.asked, self.overlays.changed) = (None, true),
-            DropEvent::Action(operation) => self.drops.action = Some(operation),
+            DropEvent::Action(operation) => {
+                // no target any more: the next one says anew
+                self.drops.moves &= operation != 0;
+                self.drops.action = Some(operation);
+            }
+            // the third of what a marked drag offers is for moving
+            DropEvent::Accepted(index) => self.drops.moves = index == 2,
             DropEvent::Finished { cancelled } => self.drag_was_finished(app, cancelled),
         }
         self.settle(app);
@@ -603,8 +665,18 @@ impl<A: App> Ui<A> {
         }
         let (operation, kind) = match &self.store.drag {
             Some(drag) if self.outside_drag() => {
-                let operation = operation_of(drag.effect);
-                (operation, drag.offer().map_or(URI_LIST, Offer::wanted).to_owned())
+                let operation = told_of(drag, drag.effect);
+                let wanted = drag.offer().map_or(URI_LIST, Offer::wanted);
+                let mark = drag.offer().and_then(Offer::mark);
+                // first the kind that says to the source what will be done with its files
+                let kind = match mark {
+                    Some(mark) if drag.effect == DropEffect::Move => {
+                        format!("{}{mark} {wanted}", drops::MARK_MOVE)
+                    }
+                    Some(mark) => format!("{}{mark} {wanted}", drops::MARK_COPY),
+                    None => wanted.to_owned(),
+                };
+                (operation, kind)
             }
             // inside one of its handlers
             None if self.outside_drag() => return,
@@ -641,7 +713,7 @@ impl<A: App> Ui<A> {
         // our own needs no data from the terminal
         if !drag.out.is_empty() {
             let done = self.hand_over_drop(app, &drag);
-            self.send_drop(&drops::finish(operation_of(done)));
+            self.send_drop(&drops::finish(told_of(&drag, done)));
             drag.target = None;
             self.end_drag(app, drag, done);
             return;
@@ -684,7 +756,7 @@ impl<A: App> Ui<A> {
         offer.complete = true;
         let Some(drag) = self.drops.awaited.take() else { return };
         let done = self.hand_over_drop(app, &drag);
-        self.send_drop(&drops::finish(operation_of(done)));
+        self.send_drop(&drops::finish(told_of(&drag, done)));
     }
 
     fn hand_over_drop(&mut self, app: &mut A, drag: &Drag) -> DropEffect {

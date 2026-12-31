@@ -126,6 +126,8 @@ pub struct Drag {
     data: DragData,
     /// The files of this app's own drag, which may leave the window.
     pub(super) out: Vec<std::path::PathBuf>,
+    /// See [`Ui::drag_mark`].
+    pub(super) mark: String,
     pub(super) at: Point,
     pixel: Option<Point>,
     shift: bool,
@@ -318,6 +320,7 @@ impl<A: App> Ui<A> {
             source,
             data,
             out,
+            mark: String::new(),
             at,
             pixel: None,
             shift: false,

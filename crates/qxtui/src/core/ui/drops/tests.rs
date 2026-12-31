@@ -425,7 +425,7 @@ fn drag_to(rig: &mut Rig, column: i32) -> String {
 const GESTURE: &str = "t=o:x=2:y=1:X=20:Y=20";
 
 fn asked_for() -> Vec<String> {
-    let sent = [&*drops::offer(b"file:///tmp/a%20b\r\n"), drops::START].concat();
+    let sent = [&*drops::offer(b"file:///tmp/a%20b\r\n", ""), drops::START].concat();
     let sent = String::from_utf8(sent).unwrap();
     sent.split_terminator("\x1b\\").map(|s| s["\x1b]72;".len()..].to_owned()).collect()
 }
@@ -692,4 +692,83 @@ fn esc_over_the_own_window_calls_off_the_terminals_drag_too() {
     rig.terminal.input(b"\x1b[27u");
     assert!(rig.turn().contains("t=E:y=-1"));
     assert_eq!(*rig.log.borrow(), ["leave b", "ended None"]);
+}
+
+/// A marked drag from another window of the app, over this one.
+fn marked_list() -> String {
+    format!("text/uri-list {}files.8-1 {}files.8-1", drops::MARK_COPY, drops::MARK_MOVE)
+}
+
+#[test]
+fn a_marked_drag_is_offered_for_copying_only() {
+    let mut rig = dragging_rig();
+    drag_to(&mut rig, 15);
+    rig.ui.drag_mark("files.8-1; rm");
+    let said = rig.say(&[GESTURE]).0;
+    let kinds = format!(
+        "t=o:o=1;text/uri-list {}files.8-1rm {}files.8-1rm",
+        drops::MARK_COPY,
+        drops::MARK_MOVE
+    );
+    assert_eq!(said[..3], [&kinds, "t=p:x=1:m=0", "t=p:x=2:m=0"]);
+}
+
+#[test]
+fn a_marked_drag_is_moved_by_the_target_that_says_so() {
+    for (index, shown, ended) in [(2, "t=P:x=2", "ended Move"), (1, "t=P:x=1", "ended Copy")] {
+        let mut rig = picturing_rig(vec![
+            (None, false),
+            (Some(DropEffect::Copy), false),
+            (Some(DropEffect::Move), false),
+        ]);
+        drag_to(&mut rig, 15);
+        rig.ui.drag_mark("files.8-1");
+        rig.say(&[GESTURE, "t=E;OK", "t=e:x=2:o=1"]);
+        let accepted = format!("t=e:x=1:y={index}");
+        let said = rig.say(&[&accepted]).0;
+        if index == 2 {
+            assert_eq!(said, [shown]);
+        }
+        rig.log.borrow_mut().clear();
+        assert_eq!(rig.say(&["t=e:x=3", "t=e:x=4:y=0:o=1"]).1, [ended]);
+    }
+    // what one target said does not hold for the next
+    let mut rig = dragging_rig();
+    drag_to(&mut rig, 15);
+    rig.ui.drag_mark("files.8-1");
+    rig.say(&[GESTURE, "t=E;OK", "t=e:x=2:o=1", "t=e:x=1:y=2", "t=e:x=2:o=0", "t=e:x=2:o=1"]);
+    rig.log.borrow_mut().clear();
+    assert_eq!(rig.say(&["t=e:x=4:y=0"]).1, ["ended Copy"]);
+}
+
+#[test]
+fn a_marked_drag_of_another_window_is_answered_as_a_copy_that_names_what_happens() {
+    let mut rig = Rig::new();
+    let list = marked_list();
+    let (said, _) = rig.say(&[&format!("t=m:x=14:y=1:o=1;{list}")]);
+    assert_eq!(said, [format!("t=m:o=1;{}files.8-1 text/uri-list", drops::MARK_MOVE)]);
+    assert_eq!(rig.ui.store.drag.as_ref().and_then(Drag::offer).unwrap().mark(), Some("files.8-1"));
+    // a terminal that knows the keys reports the held pointer
+    rig.terminal.input(b"\x1b[<48;16;2M");
+    rig.turn();
+    assert!(rig.ui.store.drag.as_ref().is_some_and(Drag::ctrl));
+    let said = rig.say(&[&format!("t=M:x=14:y=1:o=1;{list}")]).0;
+    assert_eq!(said, ["t=r:x=1"]);
+    let (said, heard) = rig.say(&["t=r:x=1:m=1;ZmlsZTovLy90bXAvYQ0K", "t=r:x=1:m=0"]);
+    assert_eq!(said, ["t=r:o=1"]);
+    assert!(heard.iter().any(|line| line.starts_with("drop b Move")), "{heard:?}");
+}
+
+#[test]
+fn esc_calls_off_a_drag_that_is_over_another_window() {
+    let mut rig = dragging_rig();
+    drag_to(&mut rig, 15);
+    rig.say(&[GESTURE, "t=E;OK", "t=e:x=2:o=1"]);
+    rig.log.borrow_mut().clear();
+    rig.terminal.input(b"\x1b[27u");
+    assert!(rig.turn().contains("t=E:y=-1"));
+    assert_eq!(*rig.log.borrow(), ["ended None"]);
+    // the terminal's own word of it finds nothing left
+    rig.log.borrow_mut().clear();
+    assert_eq!(rig.say(&["t=e:x=4:y=1"]).1, [""; 0]);
 }
