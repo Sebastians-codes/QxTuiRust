@@ -75,6 +75,8 @@ struct Rig {
     app: Quiet,
     terminal: HeadlessHandle,
     log: Log,
+    /// What the source of a drag heard of its moves.
+    moved: Log,
     b: WidgetId,
 }
 
@@ -99,7 +101,8 @@ impl Rig {
         ui.connect(terminal).unwrap();
         ui.accept_drops(true);
         ui.drops.local = Some(true);
-        let mut rig = Self { ui, app: Quiet { pastes: Log::default() }, terminal: handle, log, b };
+        let app = Quiet { pastes: Log::default() };
+        let mut rig = Self { ui, app, terminal: handle, log, moved: Log::default(), b };
         rig.turn();
         rig
     }
@@ -338,6 +341,9 @@ struct Source {
     log: Log,
     /// What each picture is for: one white pixel, held where it stands in the list.
     pictures: Vec<(Option<DropEffect>, bool)>,
+    /// Carries a payload of its own and says its files.
+    own: bool,
+    moved: Log,
 }
 
 impl Styled for Source {}
@@ -353,7 +359,9 @@ impl Widget<Quiet> for Source {
 
     fn mouse(&mut self, cx: &mut Cx<'_, Quiet, ()>, event: &MouseEvent) -> bool {
         if event.kind == MouseKind::Motion {
-            let payload = Box::new(FileDrag(vec!["/tmp/a b".into()]));
+            let files = vec!["/tmp/a b".into()];
+            let payload: Box<dyn std::any::Any> =
+                if self.own { Box::new(()) } else { Box::new(FileDrag(files.clone())) };
             let pictures = (0..).zip(&self.pictures).map(|(at, &(answer, makes_way))| {
                 let (size, hold) = (Size { w: 1, h: 1 }, Point::new(at, 0));
                 DragPicture { answer, makes_way, size, hold, rgba: vec![255; 4] }
@@ -361,9 +369,16 @@ impl Widget<Quiet> for Source {
             let look = DragLook { pictures: pictures.collect(), ..DragLook::default() };
             let data = DragData { payload, label: "a b".into(), look, ..DragData::default() };
             let me = cx.ui.me();
-            cx.ui.begin_drag(me, data, Point::new(event.x, event.y));
+            if cx.ui.begin_drag(me, data, Point::new(event.x, event.y)) && self.own {
+                cx.ui.drag_files(files);
+            }
         }
         true
+    }
+
+    fn drag_moved(&mut self, _cx: &mut Cx<'_, Quiet, ()>, drag: &Drag) {
+        let line = format!("{},{} ctrl={}", drag.at.x, drag.at.y, drag.ctrl());
+        self.moved.borrow_mut().push(line);
     }
 
     fn drag_ended(&mut self, _cx: &mut Cx<'_, Quiet, ()>, _drag: &Drag, how: DropEffect) {
@@ -375,13 +390,18 @@ const ID: &str = "1:here";
 
 /// The source over the left ten columns of a [`Rig`], with drags offered.
 fn dragging_rig() -> Rig {
-    picturing_rig(Vec::new())
+    source_rig(false, Vec::new())
 }
 
 fn picturing_rig(pictures: Vec<(Option<DropEffect>, bool)>) -> Rig {
+    source_rig(false, pictures)
+}
+
+fn source_rig(own: bool, pictures: Vec<(Option<DropEffect>, bool)>) -> Rig {
     let mut rig = Rig::new();
     let root = rig.ui.root(Container::row());
-    let source = rig.ui.add(root, Source { log: rig.log.clone(), pictures });
+    let source =
+        rig.ui.add(root, Source { log: rig.log.clone(), pictures, own, moved: rig.moved.clone() });
     let target = Target { name: 'b', log: rig.log.clone(), takes: true, kind: None };
     let target = rig.ui.add(root, target);
     rig.ui.style_mut(source).unwrap().grow = 1.0;
@@ -421,10 +441,12 @@ fn a_drag_of_files_becomes_the_window_systems_and_its_end_reaches_the_source() {
 
     assert_eq!(rig.say(&["t=E;OK"]).1, ["leave b"]);
     assert!(!rig.ui.dragging);
-    // over this window it is now as anyone's drag
-    let (said, _) = rig.say(&[&format!("t=m:x=14:y=1:o=3;{LIST}")]);
+    // over this window it is still the drag it was, with its own files and effect
+    let (said, heard) = rig.say(&[&format!("t=m:x=14:y=1:o=3;{LIST}")]);
     assert_eq!(said, ["t=m:o=2;text/uri-list"]);
-    rig.say(&["t=m:x=-1:y=-1"]);
+    assert_eq!(heard, ["over b 4,1"]);
+    assert_eq!(rig.say(&["t=m:x=-1:y=-1"]).1, ["leave b"]);
+    assert!(!rig.ui.dragging);
     assert_eq!(rig.say(&["t=e:x=2:o=2", "t=e:x=3"]).1, [""; 0]);
     assert_eq!(rig.say(&["t=e:x=4:y=0"]).1, ["ended Move"]);
     assert_eq!(rig.say(&["t=e:x=4:y=0"]).1, [""; 0]);
@@ -549,7 +571,9 @@ impl Widget<Quiet> for Says {
 fn over_the_apps_own_window_its_widgets_choose_the_picture() {
     let mut rig = picturing_rig(four_pictures());
     let row = rig.ui.root(Container::row());
-    let source = rig.ui.add(row, Source { log: rig.log.clone(), pictures: four_pictures() });
+    let (log, moved) = (rig.log.clone(), rig.moved.clone());
+    let source = Source { log, pictures: four_pictures(), own: false, moved };
+    let source = rig.ui.add(row, source);
     let mut ids = vec![WidgetId::from(source)];
     for says in [
         Says(DropEffect::Copy, false, true),
@@ -587,4 +611,85 @@ fn what_travels_with_the_pointer_here_goes_while_the_terminal_is_asked_and_comes
     assert!(!label(&rig));
     rig.say(&["t=E;EPERM"]);
     assert!(label(&rig));
+}
+
+#[test]
+fn a_drag_that_comes_home_and_is_dropped_needs_no_data() {
+    for own in [false, true] {
+        let mut rig = source_rig(own, Vec::new());
+        drag_to(&mut rig, 15);
+        rig.say(&[GESTURE, "t=E;OK"]);
+        let (said, heard) = rig.say(&[&format!("t=M:x=14:y=1:o=3;{LIST}")]);
+        assert_eq!(said, ["t=r:o=2"]);
+        assert_eq!(heard, ["over b 4,1", "leave b", "drop b Move [\"/tmp/a b\"]", "ended Move"]);
+        assert_eq!(rig.say(&["t=e:x=4:y=0"]).1, [""; 0]);
+    }
+}
+
+/// Whether the label that travels with the pointer is on the screen.
+fn labelled(rig: &Rig) -> bool {
+    let cells = (0..4).flat_map(|y| (0..20).map(move |x| (x, y)));
+    cells.filter_map(|(x, y)| rig.ui.screen().get(x, y)).any(|cell| cell.ch() == '⧉')
+}
+
+#[test]
+fn a_drag_that_comes_home_is_heard_by_its_source_with_its_keys() {
+    let mut rig = dragging_rig();
+    drag_to(&mut rig, 15);
+    rig.say(&[GESTURE, "t=E;OK"]);
+    rig.moved.borrow_mut().clear();
+    let over = format!("t=m:x=14:y=1:o=3;{LIST}");
+    rig.say(&[&over]);
+    assert_eq!(std::mem::take(&mut *rig.moved.borrow_mut()), ["14,1 ctrl=false"]);
+    // a terminal that knows the keys says them by a report of the held pointer
+    rig.terminal.input(b"\x1b[<48;16;2M");
+    rig.turn();
+    rig.say(&[&over]);
+    assert_eq!(rig.moved.borrow().last().unwrap(), "14,1 ctrl=true");
+}
+
+#[test]
+fn a_drag_that_comes_home_forgets_the_pixel_it_left_from() {
+    let mut rig = dragging_rig();
+    // a terminal of 10 by 20 pixel cells whose mouse reports pixels
+    for reply in ["\x1b[6;20;10t\x1b[?1016;2$y", "\x1b[?1016;1$y"] {
+        rig.terminal.input(reply.as_bytes());
+        rig.turn();
+    }
+    for report in ["\x1b[<0;26;31M", "\x1b[<32;146;31M", "\x1b[<32;147;31M"] {
+        rig.terminal.input(report.as_bytes());
+        rig.turn();
+    }
+    assert!(rig.ui.store.drag.as_ref().is_some_and(|drag| drag.pixel().is_some()));
+    rig.say(&[GESTURE, "t=E;OK"]);
+    rig.say(&[&format!("t=m:x=14:y=1:o=3;{LIST}")]);
+    assert!(rig.ui.store.drag.as_ref().is_some_and(|drag| drag.pixel().is_none()));
+}
+
+#[test]
+fn a_drag_that_comes_home_is_drawn_where_the_terminal_shows_no_pictures() {
+    for (says, drawn) in [("t=q;", false), ("t=q;icon=0", true)] {
+        let mut rig = dragging_rig();
+        rig.ui
+            .set_overlay_settings(OverlaySettings { animate: false, ..rig.ui.overlay_settings() });
+        rig.say(&[says]);
+        drag_to(&mut rig, 15);
+        rig.say(&[GESTURE, "t=E;OK"]);
+        assert!(!labelled(&rig));
+        rig.say(&[&format!("t=m:x=14:y=1:o=3;{LIST}")]);
+        assert_eq!(labelled(&rig), drawn, "{says}");
+        rig.say(&["t=m:x=-1:y=-1"]);
+        assert!(!labelled(&rig), "{says}");
+    }
+}
+
+#[test]
+fn esc_over_the_own_window_calls_off_the_terminals_drag_too() {
+    let mut rig = dragging_rig();
+    drag_to(&mut rig, 15);
+    rig.say(&[GESTURE, "t=E;OK", &format!("t=m:x=14:y=1:o=3;{LIST}")]);
+    rig.log.borrow_mut().clear();
+    rig.terminal.input(b"\x1b[27u");
+    assert!(rig.turn().contains("t=E:y=-1"));
+    assert_eq!(*rig.log.borrow(), ["leave b", "ended None"]);
 }

@@ -173,6 +173,7 @@ impl<A: App> Ui<A> {
         self.cancel_tooltip();
         self.settle(app);
         if key.key == Key::Escape && self.dragging {
+            self.call_off_at_home();
             self.end_cancelled(app);
             return;
         }
