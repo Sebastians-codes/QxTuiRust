@@ -178,16 +178,30 @@ pub(crate) fn bytes(points: usize, marks: usize) -> usize {
 }
 
 /// Bytes an area takes for all the drawings among `shapes`, a list that many use once.
-pub(crate) fn needed(shapes: &[Shape], drawings: &Drawings) -> usize {
-    let lists = shapes.iter().filter(|s| s.kind == Kind::Drawing).map(|s| s.lists);
+pub(crate) fn needed<'a>(
+    shapes: impl IntoIterator<Item = &'a Shape>,
+    drawings: &Drawings,
+) -> usize {
+    needed_with(shapes, drawings, None)
+}
+
+/// The same with one more drawing behind them: what names its lists, and how long they are.
+pub(crate) fn needed_with<'a>(
+    shapes: impl IntoIterator<Item = &'a Shape>,
+    drawings: &Drawings,
+    more: Option<([u32; 2], [usize; 2])>,
+) -> usize {
+    let laid = shapes.into_iter().filter(|s| s.kind == Kind::Drawing).map(|s| {
+        let [points, marks] = s.lists;
+        (s.lists, [drawings.points(points).len(), drawings.marks(marks).len()])
+    });
     let mut seen = [[0; 2]; MOST_DRAWINGS];
     let mut sum = HEADERS * 4;
-    for (n, [points, marks]) in lists.take(MOST_DRAWINGS).enumerate() {
-        let new = |of: usize, list: u32| seen[..n].iter().all(|had| had[of] != list);
-        let points_of = if new(0, points) { drawings.points(points).len() } else { 0 };
-        let marks_of = if new(1, marks) { drawings.marks(marks).len() } else { 0 };
-        sum += bytes(points_of, marks_of);
-        seen[n] = [points, marks];
+    for (n, (lists, lens)) in laid.chain(more).take(MOST_DRAWINGS).enumerate() {
+        let new = |of: usize| seen[..n].iter().all(|had| had[of] != lists[of]);
+        let len = |of: usize| if new(of) { lens[of] } else { 0 };
+        sum += bytes(len(0), len(1));
+        seen[n] = lists;
     }
     sum
 }

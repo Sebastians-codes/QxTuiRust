@@ -476,7 +476,8 @@ list: over what was laid before it, under what comes after it and under the text
 - **Disabled** goes all the way to the dim colour, **below a dialog** half way to the backdrop: the
   record's tint, so no list is sent for it.
 - **Size:** 8 drawings on a screen, with as many points and marks as the lists have. The buffers
-  grow with them; a terminal that refuses the room has such a drawing in braille. An older hyq takes
+  grow with them; where a terminal refuses the room, the drawings that no longer fit beside those
+  painted before them are in braille. An older hyq takes
   32,768 points in a list and 65,536 marks together, and what is past them is not drawn.
 - What an app paints over a drawing is not guessed at (4.1).
 

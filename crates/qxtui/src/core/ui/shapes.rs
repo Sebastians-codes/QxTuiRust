@@ -17,6 +17,8 @@ pub(super) struct Gathered {
     new: Vec<Shape>,
     /// Those of all widgets.
     list: Vec<Shape>,
+    /// The drawings of the widgets before the one being painted.
+    pub earlier: Vec<Shape>,
     /// Those of the screen with its overlays, made while they are laid.
     over: Vec<Shape>,
     /// What the widget being painted says scrolls, and of the whole screen what may glide, as

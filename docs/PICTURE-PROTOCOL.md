@@ -1007,7 +1007,9 @@ them where the terminal answered 2 in `Hello`, and 20-byte marks and a 0 at 24 e
 - cuts a measure, with soft added, to 512 logical pixels, and the width of a line or ring to 64;
 - may stop drawing marks, the last ones first, where all of them together would paint some hundreds
   of screens: a program can't keep the card painting without end. A drawing of very many small marks
-  is never near that.
+  is never near that;
+- leaves a record out where the card has no room for its lists. The program is **not told**: it has
+  had its buffers, and the rest of the frame is shown.
 
 A record of kind 6 is not counted in the eight screens of A.8.
 

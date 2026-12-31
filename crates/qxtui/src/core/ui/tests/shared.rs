@@ -915,6 +915,51 @@ fn a_drawing_the_terminal_refuses_the_room_for_is_made_of_dots() {
 }
 
 #[test]
+fn room_refused_at_a_new_size_is_asked_for_less_until_there_is_some() {
+    let (mut play, web) = drawing_web();
+    many_marks(&mut play, web, 200_000, &[200_000, 1]);
+    let rings = play.far.counts().rings;
+    // what there was is more than it has now
+    play.far.draws_no_more_than(1 << 20);
+    play.act(Act::Resize(Size::new(30, 8))).unwrap();
+    play.until(|play| !play.ui.unsent && marks_there(play) == [1]).unwrap();
+    play.rest().unwrap();
+    assert!(dots(&play) > 0);
+    assert_eq!(play.far.counts().rings, rings + 1);
+}
+
+#[test]
+fn drawings_that_fit_one_by_one_but_not_together_are_not_cut() {
+    let mut play = Play::new(Zemes::Here, false);
+    play.far.draws_drawings();
+    play.far.draws_no_more_than(1 << 20);
+    let root = play.ui.root(Container::column());
+    let top = play.ui.add(root, Web::new().grow(1.0));
+    let under = play.ui.add(root, Web::new().grow(1.0));
+    play.shares = true;
+    play.rest().unwrap();
+    assert_eq!((marks_there(&play), dots(&play)), (vec![3, 1, 3, 1], 0));
+    // about 1 MB each, and there is room for 1.5: the second is made of dots
+    many_marks(&mut play, top, 40_000, &[40_000, 1, 3, 1]);
+    many_marks(&mut play, under, 40_000, &[40_000, 1, 1]);
+    assert!(dots(&play) > 0);
+    // the one above needs less, and the one under it is judged again, untouched
+    many_marks(&mut play, top, 2, &[2, 1, 40_000, 1]);
+    assert_eq!(dots(&play), 0);
+    many_marks(&mut play, top, 40_000, &[40_000, 1, 1]);
+    assert!(dots(&play) > 0);
+    // and two of one widget
+    many_marks(&mut play, top, 2, &[2, 1, 40_000, 1]);
+    let web = play.ui.get_mut(under).unwrap();
+    let one = web.ring[0];
+    web.ring.edit().resize(40_000, one);
+    play.turn().unwrap();
+    play.until(|play| !play.ui.unsent && marks_there(play) == [2, 1, 40_000]).unwrap();
+    play.rest().unwrap();
+    assert!(dots(&play) > 0);
+}
+
+#[test]
 fn an_older_terminal_is_given_what_it_takes() {
     let mut play = Play::new(Zemes::Here, false);
     play.far.draws_drawings();

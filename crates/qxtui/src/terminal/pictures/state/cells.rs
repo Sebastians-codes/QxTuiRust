@@ -580,10 +580,12 @@ impl State {
         if generation == self.cells.generation
             && let Some((_, size)) = self.cells.asked.take()
         {
-            // more for drawings than it has: do with what there was
+            // more for drawings than it has: do with what there was, and at another size
+            // that may be too much still, so never ask for the same again
             if self.cells.asked_drawn > area::LEAST {
                 let had = self.cells.ring.map_or(0, |ring| ring.drawn);
-                self.cells.most_drawn = Some(had.max(area::LEAST));
+                let most = had.min(self.cells.asked_drawn / 2);
+                self.cells.most_drawn = Some(most.max(area::LEAST));
                 return self.look_at_cells();
             }
             let never = NEVER.contains(&why);

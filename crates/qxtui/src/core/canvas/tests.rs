@@ -153,8 +153,12 @@ fn a_drawing_is_a_shape_where_it_is_drawn_sharp_and_braille_elsewhere() {
         let screen = Rect::new(0, 0, 8, 4);
         let mut c = Canvas::new(&mut b, widget, screen, &theme);
         if shapes {
-            let sharp =
-                sharp.then_some(Sharp { drawings: &mut drawings, row: 4.5, room: usize::MAX });
+            let sharp = sharp.then_some(Sharp {
+                drawings: &mut drawings,
+                row: 4.5,
+                room: usize::MAX,
+                earlier: &[],
+            });
             c = c.with_shapes(&mut list, None, Under::default(), sharp);
         }
         assert_eq!(c.units().row, if sharp { 4.5 } else { 4.0 });
