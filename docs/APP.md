@@ -295,6 +295,9 @@ All ported from `App.cs` as it is, rule for rule, since parity is whole screens:
   payload is `FileDrag`, or when the app names them with `ui.drag_files` right after `begin_drag`,
   keeping its own payload. Over the app's own window it is still that drag, and `drag_ended` tells
   what the other program did with it. Without the protocol, and over SSH, it stays in the window.
+  A terminal decides when the window system takes over: hyq once the pointer leaves the pane, so
+  everything inside works as with any drag; kitty at once, and it then says no modifier keys over
+  the app's own window.
 - **How a drag looks** is the app's to say with `DragData::look`; without it, it is the lifted item
   or the label here, and the terminal's own sheet elsewhere. `pictures` has one for each answer a
   drop can get: the first from the start, and then whichever fits what is under the pointer. It

@@ -365,6 +365,7 @@ impl<A: App> Ui<A> {
         if !self.dragging {
             return;
         }
+        self.call_off_at_home();
         // another may begin at once; this one is told it ended when the app is at hand
         self.dragging = false;
         self.overlays.changed = true;
@@ -530,6 +531,10 @@ impl<A: App> Ui<A> {
         drag.follow(event);
         self.overlays.changed = true;
         self.resolve_drag(app);
+        self.tell_source_moved(app);
+    }
+
+    pub(super) fn tell_source_moved(&mut self, app: &mut A) {
         if let Some(drag) = self.store.drag.take() {
             let source = drag.source;
             self.call(source, |w, ui| w.drag_moved(app, ui, source, &drag));

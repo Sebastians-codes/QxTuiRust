@@ -252,6 +252,8 @@ pub(super) struct Drops {
     shown: usize,
     /// The terminal can be told where a picture is held.
     holds: bool,
+    /// The terminal said it shows no pictures: a drag that comes home is drawn here.
+    no_pictures: bool,
 }
 
 impl<A: App> Ui<A> {
@@ -380,9 +382,21 @@ impl<A: App> Ui<A> {
         self.dragging = true;
         self.store.drag = Some(*drag);
         (self.drops.over, self.drops.said) = (Some(self.drag_serial), None);
+        // the terminal's own pictures travel with the pointer here too, where it shows any
+        if self.drops.no_pictures {
+            self.open_drag_layer();
+        }
     }
 
     /// Our own drag left the window: the window system still has it.
+    /// A drag called off over this window, after it came back to it: the window system still
+    /// runs its own, which would go on as a stranger's.
+    pub(super) fn call_off_at_home(&mut self) {
+        if self.home() {
+            self.send_drop(drops::CANCEL);
+        }
+    }
+
     fn leave_home(&mut self, app: &mut A) {
         if !self.home() {
             return;
@@ -459,13 +473,14 @@ impl<A: App> Ui<A> {
             self.cancel_drag();
         }
         (self.drops.awaited, self.drops.said, self.drops.native) = (None, None, false);
-        self.drops.holds = false;
+        (self.drops.holds, self.drops.no_pictures) = (false, false);
         (self.drops.gesture, self.drops.asked, self.drops.sent) = (false, None, None);
     }
 
     /// The pointer is the terminal's while another program drags: a report of it means that
     /// drag ended without a word.
-    pub(super) fn end_lost_drop(&mut self, app: &mut A, kind: MouseKind) {
+    pub(super) fn end_lost_drop(&mut self, app: &mut A, event: &MouseEvent) {
+        let kind = event.kind;
         if matches!(kind, MouseKind::Press | MouseKind::Release) {
             self.drops.gesture = false;
         }
@@ -473,7 +488,9 @@ impl<A: App> Ui<A> {
         if kind == MouseKind::Press {
             self.drag_was_finished(app, true);
         }
-        if self.outside_drag() {
+        // over its own drag a terminal may report the held pointer, to say which keys are down
+        let keys = kind == MouseKind::Motion && event.button < 3 && self.home();
+        if self.outside_drag() && !keys {
             self.end_cancelled(app);
         }
     }
@@ -517,7 +534,9 @@ impl<A: App> Ui<A> {
                     self.give_up_drop(app);
                 }
             }
-            DropEvent::Supported { holds } => self.drops.holds = holds,
+            DropEvent::Supported { holds, pictures } => {
+                (self.drops.holds, self.drops.no_pictures) = (holds, !pictures);
+            }
             DropEvent::Lost => {
                 self.drops.awaited = None;
                 if self.outside_drag() {
@@ -563,6 +582,9 @@ impl<A: App> Ui<A> {
         }
         self.overlays.changed = true;
         self.resolve_drag(app);
+        if self.home() {
+            self.tell_source_moved(app);
+        }
     }
 
     fn begin_outside_drag(&mut self, offer: Offer, at: Point) {
