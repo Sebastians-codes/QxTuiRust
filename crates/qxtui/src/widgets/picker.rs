@@ -44,6 +44,8 @@ pub struct Picker {
     /// A pick leaves the list up, for the app to close when it likes.
     pub stays_open: bool,
     items: Vec<String>,
+    /// What stands at the right of each item's line, by index in `items`; may be shorter.
+    hints: Vec<String>,
     search: Option<Search>,
     /// Indices into `items`, the lines there are now.
     shown: Vec<u32>,
@@ -74,6 +76,7 @@ impl Picker {
             commands: false,
             stays_open: false,
             items,
+            hints: Vec::new(),
             search: None,
             shown: Vec::new(),
             query: LineEdit::default(),
@@ -114,6 +117,27 @@ impl Picker {
 
     pub fn items(&self) -> &[String] {
         &self.items
+    }
+
+    /// What stands at the right of each item's line, in the dim colour: the key that does the
+    /// same, say. Of `items`, in their order; a search does not look through them.
+    pub fn hints(mut self, hints: Vec<String>) -> Self {
+        self.set_hints(hints);
+        self
+    }
+
+    /// As [`Picker::hints`], for an open one, like [`Picker::set_items`].
+    pub fn set_hints(&mut self, hints: Vec<String>) {
+        self.hints = hints;
+        self.widest.set(None);
+    }
+
+    /// The columns a hint takes beside its line, with the gap before it.
+    fn hinted(&self, item: usize) -> i32 {
+        match self.hints.get(item) {
+            Some(hint) if !hint.is_empty() => width::of_text(hint).saturating_add(2),
+            _ => 0,
+        }
     }
 
     /// Replaces the items of an open picker, as a refresh in the background does. Reach it
@@ -178,7 +202,8 @@ impl Picker {
             _ => {
                 let mut widest = 0;
                 for &i in &self.shown {
-                    widest = widest.max(extent(&self.items[i as usize], original));
+                    let line = extent(&self.items[i as usize], original);
+                    widest = widest.max(line.saturating_add(self.hinted(i as usize)));
                     // the box gets no wider than the screen
                     if widest >= screen.w {
                         break;
@@ -507,7 +532,11 @@ impl<A: App> Widget<A> for Picker {
             // by the widths: what is left of a box off screen is cut from each piece
             canvas.text(b.x + 1, y, lead, style);
             let mut x = b.x + 2;
-            let (kept, tail) = text::ellipsized(self.line(row), b.w - if original { 3 } else { 4 });
+            let room = b.w - if original { 3 } else { 4 };
+            // a box too narrow for both keeps the line
+            let item = self.shown[row] as usize;
+            let hinted = Some(self.hinted(item)).filter(|&w| w < room).unwrap_or(0);
+            let (kept, tail) = text::ellipsized(self.line(row), room - hinted);
             canvas.text(x, y, kept, style);
             x += width::of_text(kept);
             if !tail.is_empty() {
@@ -515,10 +544,17 @@ impl<A: App> Widget<A> for Picker {
                 x += 1;
             }
             // the original marks the line's text, here the whole row is the line's
-            let until = if original { x + 1 } else { b.right() - 1 };
+            let until = if original && hinted == 0 { x + 1 } else { b.right() - 1 };
             while x < until {
                 canvas.text(x, y, " ", style);
                 x += 1;
+            }
+            if hinted > 0 {
+                let hint = &self.hints[item];
+                let dim = TextStyle { fg: canvas.color(ThemeRole::Dim), bold: false, ..style };
+                let fg = if current { style.fg } else { dim.fg };
+                // a blank before the border
+                canvas.text(until - 1 - width::of_text(hint), y, hint, TextStyle { fg, ..dim });
             }
         }
     }
