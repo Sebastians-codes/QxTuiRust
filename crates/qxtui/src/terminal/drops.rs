@@ -48,6 +48,10 @@ const CHUNK: usize = 3072;
 pub const MARK_COPY: &str = "application/x-drag-mark.copy.";
 pub const MARK_MOVE: &str = "application/x-drag-mark.move.";
 
+/// The kind a drag offers when its pictures say what a drop will do, so that the target need not
+/// say it too. It has nothing behind it, as the marks.
+pub const SIGNS: &str = "application/x-drag-signs";
+
 /// Says that drags of files can be started, and asks what the terminal knows of them. It hands
 /// files to other windows only from a program on its own machine, which `machine` shows: see
 /// [`machine_id`].
@@ -56,16 +60,21 @@ pub fn offer_on(machine: Option<&str>) -> Vec<u8> {
 }
 
 /// Offers the files in `uri_list` for a drag from the press that is held: to copy or move,
-/// or with a `mark` to copy only. Its [`picture`]s may follow, and [`START`] begins it.
-pub fn offer(uri_list: &[u8], mark: &str) -> Vec<u8> {
-    let kinds = match mark {
-        "" => "o=3;text/uri-list".to_owned(),
-        _ => format!("o=1;text/uri-list {MARK_COPY}{mark} {MARK_MOVE}{mark}"),
+/// or with a `mark` to copy only. `signs`: the [`picture`]s that follow say what a drop does.
+/// [`START`] begins it.
+pub fn offer(uri_list: &[u8], mark: &str, signs: bool) -> Vec<u8> {
+    let (operations, marks) = match mark {
+        "" => (3, String::new()),
+        _ => (1, format!(" {MARK_COPY}{mark} {MARK_MOVE}{mark}")),
     };
-    let mut out = format!("\x1b]72;t=o:{kinds}\x1b\\").into_bytes();
-    // the marks are names with nothing behind them
-    if !mark.is_empty() {
-        out.extend_from_slice(b"\x1b]72;t=p:x=1:m=0\x1b\\\x1b]72;t=p:x=2:m=0\x1b\\");
+    // behind the marks: which of them a target accepted is told by its place
+    let said = if signs { format!(" {SIGNS}") } else { String::new() };
+    let mut out =
+        format!("\x1b]72;t=o:o={operations};text/uri-list{marks}{said}\x1b\\").into_bytes();
+    // names with nothing behind them
+    let names = marks.split_ascii_whitespace().chain(said.split_ascii_whitespace()).count();
+    for at in 1..=names {
+        out.extend_from_slice(format!("\x1b]72;t=p:x={at}:m=0\x1b\\").as_bytes());
     }
     for chunk in uri_list.chunks(CHUNK) {
         out.extend_from_slice(b"\x1b]72;t=p:x=0:m=1;");
@@ -484,7 +493,7 @@ mod tests {
 
     #[test]
     fn a_long_list_is_sent_in_chunks_and_ended() {
-        let sent = String::from_utf8(offer(&vec![b'a'; CHUNK + 1], "")).unwrap();
+        let sent = String::from_utf8(offer(&vec![b'a'; CHUNK + 1], "", false)).unwrap();
         let parts: Vec<&str> = sent.split_terminator("\x1b\\").collect();
         assert_eq!(parts.len(), 4);
         assert_eq!(parts[0], "\x1b]72;t=o:o=3;text/uri-list");

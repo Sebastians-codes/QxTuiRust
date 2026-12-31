@@ -459,7 +459,7 @@ fn drag_to(rig: &mut Rig, column: i32) -> String {
 const GESTURE: &str = "t=o:x=2:y=1:X=20:Y=20";
 
 fn asked_for() -> Vec<String> {
-    let sent = [&*drops::offer(b"file:///tmp/a%20b\r\n", ""), drops::START].concat();
+    let sent = [&*drops::offer(b"file:///tmp/a%20b\r\n", "", false), drops::START].concat();
     let sent = String::from_utf8(sent).unwrap();
     sent.split_terminator("\x1b\\").map(|s| s["\x1b]72;".len()..].to_owned()).collect()
 }
@@ -819,4 +819,81 @@ fn only_a_drag_of_the_apps_own_other_window_is_named_at_the_pointer() {
     assert!(kin.contains("move"), "{kin:?}");
     let strangers = painted(LIST);
     assert!(!strangers.contains("copy") && !strangers.contains("move"), "{strangers:?}");
+}
+
+#[test]
+fn a_drag_says_that_its_pictures_carry_the_sign_only_where_they_do_and_are_shown() {
+    let both = [None, Some(DropEffect::Copy), Some(DropEffect::Move)].map(|answer| (answer, false));
+    let copy_only = vec![(None, false), (Some(DropEffect::Copy), false), (both[2].0, true)];
+    let cases = [
+        ("t=q;a=1", both.to_vec(), true),
+        // a terminal that shows no pictures
+        ("t=q;icon=0", both.to_vec(), false),
+        // one sign is missing where the target makes no way, and there are no pictures at all
+        ("t=q;a=1", copy_only, false),
+        ("t=q;a=1", Vec::new(), false),
+    ];
+    for (says, pictures, signs) in cases {
+        for mark in ["", "files.8-1"] {
+            let mut rig = picturing_rig(pictures.clone());
+            rig.say(&[says]);
+            drag_to(&mut rig, 15);
+            rig.ui.drag_mark(mark);
+            let said = rig.say(&[GESTURE]).0;
+            assert_eq!(said[0].ends_with(&format!(" {}", drops::SIGNS)), signs, "{said:?}");
+            // each name beside the files has its empty entry
+            let names = said[0].split(' ').count() - 1;
+            let empty =
+                said.iter().filter(|body| body.starts_with("t=p:x=") && body.ends_with(":m=0"));
+            let empty = empty.filter(|body| (1..=3).any(|at| **body == format!("t=p:x={at}:m=0")));
+            assert_eq!(empty.count(), names, "{said:?}");
+        }
+    }
+}
+
+/// A target that would do `0` and says `1` of it.
+struct Words(DropEffect, Option<&'static str>);
+
+impl Styled for Words {}
+
+impl Widget<Quiet> for Words {
+    type Event = ();
+
+    fn paint(&mut self, _cx: &View<'_, Quiet>, _canvas: &mut Canvas<'_>) {}
+
+    fn drag_over(&mut self, _: &mut Cx<'_, Quiet, ()>, drag: &mut Drag, _: Point) -> DropEffect {
+        drag.hint = self.1.map(Into::into);
+        self.0
+    }
+}
+
+#[test]
+fn a_target_says_no_sign_again_that_the_dragged_picture_carries() {
+    let painted = |effect, hint, list: &str| {
+        let mut rig = Rig::new();
+        let root = rig.ui.root(Container::row());
+        let id = rig.ui.add(root, Words(effect, hint));
+        rig.ui.style_mut(id).unwrap().grow = 1.0;
+        rig.ui.remove(rig.b);
+        rig.turn();
+        rig.say(&[&format!("t=m:x=10:y=1:o=3;{list}")]);
+        let cells = (0..4).flat_map(|y| (0..20).map(move |x| (x, y)));
+        cells
+            .filter_map(|(x, y)| rig.ui.screen().get(x, y))
+            .map(|cell| cell.ch())
+            .collect::<String>()
+    };
+    let marked = marked_list();
+    let signed = format!("{marked} {}", drops::SIGNS);
+    let strange = format!("{LIST} {}", drops::SIGNS);
+    for (effect, chip) in [(DropEffect::Move, "→ move"), (DropEffect::Copy, "+ copy")] {
+        assert!(painted(effect, None, &marked).contains(chip));
+        assert!(painted(effect, None, &signed).trim().is_empty());
+        // its own words are in no picture
+        let worded = painted(effect, Some("here"), &signed);
+        assert_eq!(worded.trim(), "here");
+        assert_eq!(painted(effect, Some("here"), &strange).trim(), "here");
+        assert!(painted(effect, Some("here"), LIST).contains(&format!("{chip} here")));
+    }
+    assert!(painted(DropEffect::None, Some("here"), &signed).trim().is_empty());
 }
