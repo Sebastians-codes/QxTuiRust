@@ -152,6 +152,9 @@ pub struct Glass {
     /// It says that it paints masks, and those of the last frame.
     pub paints: bool,
     pub painted: Vec<Painted>,
+    /// It says that it lays pictures over the cells, and the records of those of the last frame.
+    pub lays: bool,
+    pub laid: Vec<[u32; 10]>,
     /// The records of what scrolls and of the marks that glide, in the last frame.
     pub gliding: Vec<[u32; 10]>,
     pub counts: Counts,
@@ -232,6 +235,24 @@ impl Ring {
             return Err(format!("too many free texts: {}", placed.len()));
         }
         Ok(placed)
+    }
+
+    /// The pictures over the cells of a buffer: each must be one that the terminal takes.
+    fn laid(&self, numbers: &[u32]) -> Result<Vec<[u32; 10]>, String> {
+        let count = numbers[self.area / 4] as usize;
+        let records = numbers[self.area / 4 + 2..][..count * 10].as_chunks::<10>().0;
+        let laid: Vec<_> =
+            records.iter().filter(|record| record[2] & 0xFF == 10).copied().collect();
+        let fine = |record: &[u32; 10]| {
+            let sides = [record[4], record[7]].iter().all(|n| n & 0xFFFF != 0 && n >> 16 != 0);
+            let zero = record[2] == 10 && record[6] == 0 && record[8] & 0xFF00_FFFF == 0;
+            sides && zero && record[5] != 0 && record[9] & 0xFFFF == 0
+        };
+        match laid.iter().find(|record| !fine(record)) {
+            Some(record) => Err(format!("a picture that can't be laid over: {record:x?}")),
+            None if laid.len() > 16 => Err(format!("too many pictures over: {}", laid.len())),
+            None => Ok(laid),
+        }
     }
 
     /// The masks of a buffer: each must be one that the terminal takes.
@@ -503,6 +524,10 @@ impl Glass {
         self.painted = ring.painted(&numbers).map_err(|wrong| format!("{what} has {wrong}"))?;
         if !self.paints && !self.painted.is_empty() {
             return Err(format!("{what} has masks nobody said it paints"));
+        }
+        self.laid = ring.laid(&numbers).map_err(|wrong| format!("{what} has {wrong}"))?;
+        if !self.lays && !self.laid.is_empty() {
+            return Err(format!("{what} has pictures over the cells nobody said it lays"));
         }
         self.gliding = ring.gliding(&numbers);
 

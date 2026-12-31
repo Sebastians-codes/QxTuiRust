@@ -59,3 +59,33 @@ fn a_picture_that_is_none_is_not_laid_out() {
         assert_eq!(lay_out(look, cell), None, "{:?} held at {:?}", look.size, look.hold);
     }
 }
+
+#[test]
+fn over_the_cells_a_picture_is_held_at_the_pointers_pixel_in_no_cell_too_many() {
+    for (cell, device) in [(10, 10), (10, 20), (9, 14), (20, 13), (1, 7), (7, 1)] {
+        for pixel in 0..cell {
+            for (at, first, cells) in [(4, -2, 3), (0, 0, 1), (3, 5, 2)] {
+                let told = Some(at * cell + pixel);
+                let (from, reach, start, long) =
+                    along(at, told, (first, cells), cell, device).unwrap();
+                let wide = i32::from(device);
+                assert_eq!(i32::from(long), cells * wide);
+                // where the first pixel should be, and is, on the display
+                let moved = f64::from((pixel - cell / 2) * wide) / f64::from(cell);
+                let want = f64::from((at + first) * wide) + moved;
+                let is = from * wide + i32::from(start);
+                let what = format!("{pixel} of {cell} as {device}, at {at} {first} {cells}");
+                assert!((f64::from(is) - want).abs() <= 0.5, "{is}, not {want}: {what}");
+                assert!((0..wide).contains(&start.into()), "{what}");
+                let end = is + i32::from(long);
+                assert_eq!((from + reach) * wide - end, (wide - i32::from(start)) % wide, "{what}");
+            }
+        }
+        // no pixel told, or one that is of another cell
+        let middle = along(4, None, (0, 1), cell, device);
+        assert_eq!(middle, Some((4, 1, 0, device)));
+        let last = along(4, Some(5 * cell - 1), (0, 1), cell, device);
+        assert_eq!(along(4, Some(9 * cell), (0, 1), cell, device), last);
+    }
+    assert_eq!(along(0, None, (0, 5000), 10, 20), None);
+}

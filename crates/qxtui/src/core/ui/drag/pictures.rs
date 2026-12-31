@@ -1,9 +1,10 @@
 //! An app's own pictures of what it drags, on the screen's cells around the pointer: for as long
 //! as the drag is QxTui's own, where the terminal shows pictures as they are.
 
-use super::{DragPicture, fitting};
+use super::{Drag, DragPicture, fitting};
 use crate::core::pictures::{Graphics, Picture};
 use crate::core::{App, Ui};
+use crate::render::Over;
 use crate::terminal::pictures::{Colors, Format, Still};
 use crate::{Point, Rect, Size};
 
@@ -74,6 +75,46 @@ impl OnCells {
         };
         Some((picture.id().0, area, shows))
     }
+
+    /// The same picture over the cells of a terminal whose cells are of `device` pixels, held at
+    /// the very pixel the pointer is at: the cells it is seen in, and how it lies there. `None`
+    /// where the terminal hasn't got it by a number, or it is too large for a record.
+    pub fn over(&self, drag: &Drag, device: (u16, u16)) -> Option<(Rect, Over)> {
+        let Made { picture, laid: Laid { area, .. }, .. } = &self.made[self.shown?];
+        let cell = self.cell.filter(|_| picture.is_shared())?;
+        let (at, pixel) = (drag.at(), drag.pixel());
+        let (x, columns, left, width) =
+            along(at.x, pixel.map(|p| p.x), (area.x, area.w), cell.w, device.0)?;
+        let (y, rows, top, height) =
+            along(at.y, pixel.map(|p| p.y), (area.y, area.h), cell.h, device.1)?;
+        let picture = picture.id().0;
+        let over = Over { picture, x: left, y: top, width, height, made_for: device };
+        Some((Rect::new(x, y, columns, rows), over))
+    }
+}
+
+/// One way across the screen: the cells that a picture laid out on `cells` of them, the first
+/// counted from the pointer's, is seen in when it is held at the pointer's own pixel and not in
+/// the middle of its cell, then its first pixel from there and how long it is, both in cells of
+/// `device` pixels. `at` is the pointer's cell and `pixel` its pixel, both of the whole screen,
+/// where a cell has `cell` of them.
+fn along(
+    at: i32,
+    pixel: Option<i32>,
+    (first, cells): (i32, i32),
+    cell: i32,
+    device: u16,
+) -> Option<(i32, i32, i16, u16)> {
+    let middle = cell / 2;
+    let inside = pixel.map_or(middle, |pixel| pixel.saturating_sub(at.saturating_mul(cell)));
+    let off = i64::from(inside.clamp(0, cell - 1) - middle);
+    let (cell, long) = (i64::from(cell), i64::from(device));
+    // to the nearest of the display's pixels
+    let off = (2 * off * long + cell).div_euclid(2 * cell);
+    let from = at.saturating_add(first).saturating_sub(i32::from(off < 0));
+    let reach = cells + i32::from(off != 0);
+    let start = i16::try_from(off.rem_euclid(long)).ok()?;
+    Some((from, reach, start, u16::try_from(i64::from(cells) * long).ok()?))
 }
 
 impl<A: App> Ui<A> {

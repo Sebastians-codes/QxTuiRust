@@ -7,8 +7,8 @@ use super::*;
 use crate::anim::Clock;
 use crate::core::canvas::Canvas;
 use crate::core::{
-    AppHost, Cx, Drag, DragData, DragLook, DragPicture, DropEffect, Id, PaintDrag, View, ViewId,
-    Widget,
+    AppHost, Cx, Drag, DragData, DragLook, DragPicture, DropEffect, Id, Overlay, PaintDrag, View,
+    ViewId, Widget,
 };
 use crate::render::{CellBuffer, TextStyle, image};
 use crate::terminal::pictures::tests::far::{Cards, Far, Fault, Manner, Seen, Zemes};
@@ -484,6 +484,154 @@ fn what_is_dragged_is_the_apps_picture_where_the_terminal_shows_one() {
     });
     b.ui.cancel_drag();
     b.until(|b| row(b, 4) == "abcdefghijkl");
+}
+
+/// A terminal that shares its cells, and on the display they are twice as large as the 10 by 20
+/// pixels the pointer is reported in.
+fn over_the_cells(zemes: Zemes, far: impl FnOnce(&Far)) -> Bench {
+    let shares = Manner { zemes, cells: true, ..PLAIN };
+    let mut b = Bench::new(shares, Wall { letters: true, ..Wall::default() });
+    far(&b.far);
+    b.turn();
+    for answer in ["\x1b[6;20;10t", "\x1b[?1016;2$y", "\x1b[?1016;1$y"] {
+        b.handle.input(answer.as_bytes());
+        b.turn();
+    }
+    b
+}
+
+/// Where a record says that the picture is: the first cell and how many, its first pixel from
+/// there, and how large it is.
+fn lies(record: &[u32; 10]) -> [(i32, i32); 4] {
+    let pair = |n: u32| (i32::from(n as u16 as i16), i32::from((n >> 16) as u16 as i16));
+    assert_eq!((pair(record[7]), record[8]), ((20, 40), 255 << 16));
+    [record[0], record[1], record[3], record[4]].map(pair)
+}
+
+const LETTERS: [&str; 6] = [
+    "abcdefghijkl",
+    "abcdefghijkl",
+    "abcdefghijkl",
+    "abcdefghijkl",
+    "abcdefghijkl",
+    "abcdef      ",
+];
+
+#[test]
+fn what_is_dragged_lies_over_the_letters_at_the_pointers_own_pixel() {
+    for zemes in [Zemes::Here, Zemes::Elsewhere] {
+        let mut b = over_the_cells(zemes, |far| far.lays_over(20, 40));
+        let wall = b.wall;
+        let data = DragData { look: both_looks(), ..DragData::default() };
+        assert!(b.ui.begin_drag(wall, data, Point::new(2, 1)));
+        // the middle of its cell where no pixel has been told yet
+        b.until(|b| b.far.laid_over().len() == 1);
+        assert_eq!(lies(&b.far.laid_over()[0]), [(2, 1), (2, 1), (0, 0), (40, 40)], "{zemes:?}");
+
+        // from the middle, at 5 and 10 of a cell's 10 and 20 pixels, in the display's own
+        let moves = [
+            ((28, 23), [(2, 0), (3, 2), (6, 26), (40, 40)]),
+            ((29, 23), [(2, 0), (3, 2), (8, 26), (40, 40)]),
+            ((25, 30), [(2, 1), (2, 1), (0, 0), (40, 40)]),
+            // cut at the screen's edges it stays where it is
+            ((1, 2), [(0, 0), (2, 1), (-8, -16), (40, 40)]),
+            ((119, 119), [(11, 5), (1, 1), (8, 18), (40, 40)]),
+        ];
+        for ((x, y), want) in moves {
+            b.handle.input(format!("\x1b[<32;{};{}M", x + 1, y + 1).as_bytes());
+            let there = |b: &Bench| matches!(&b.far.laid_over()[..], [one] if lies(one) == want);
+            b.until(|b| {
+                let page: Vec<_> = (0..SCREEN.h).map(|y| row(b, y)).collect();
+                assert_eq!(page, LETTERS, "{zemes:?} at {x}, {y}");
+                there(b)
+            });
+            let id = b.far.laid_over()[0][5];
+            assert!(b.far.sees(id).is_some(), "{zemes:?} at {x}, {y}");
+        }
+        b.ui.cancel_drag();
+        b.until(|b| b.far.laid_over().is_empty());
+        assert_eq!(b.far.broken(), Vec::<String>::new());
+    }
+}
+
+/// A layer over the cells it names.
+struct Lid {
+    at: Rect,
+    dims: bool,
+}
+
+impl Widget<Mine> for Lid {
+    type Event = ();
+
+    fn overlay(&self) -> Overlay {
+        Overlay { shadow: false, animates: false, dims: self.dims, ..Overlay::default() }
+    }
+
+    fn overlay_box(&self, _cx: &View<'_, Mine>, _screen: Rect) -> Option<Rect> {
+        Some(self.at)
+    }
+
+    fn paint(&mut self, _cx: &View<'_, Mine>, canvas: &mut Canvas<'_>) {
+        canvas.fill(BG);
+    }
+}
+
+#[test]
+fn a_layer_opened_during_a_drag_hides_the_picture_below_it() {
+    let mut b = over_the_cells(Zemes::Here, |far| far.lays_over(20, 40));
+    let wall = b.wall;
+    let data = DragData { look: both_looks(), ..DragData::default() };
+    assert!(b.ui.begin_drag(wall, data, Point::new(2, 1)));
+    b.until(|b| b.far.laid_over().len() == 1);
+    let above = b.ui.open(Lid { at: Rect::new(3, 1, 4, 2), dims: false });
+    b.until(|b| matches!(&b.far.laid_over()[..], [one] if lies(one)[1] == (1, 1)));
+    assert_eq!(lies(&b.far.laid_over()[0]), [(2, 1), (1, 1), (0, 0), (40, 40)]);
+    b.ui.close(above);
+    b.until(|b| matches!(&b.far.laid_over()[..], [one] if lies(one)[1] == (2, 1)));
+}
+
+#[test]
+fn what_is_dragged_goes_faint_with_the_page_below_a_dimming_layer() {
+    let mut b = over_the_cells(Zemes::Here, |far| far.lays_over(20, 40));
+    let wall = b.wall;
+    let data = DragData { look: both_looks(), ..DragData::default() };
+    assert!(b.ui.begin_drag(wall, data, Point::new(2, 1)));
+    b.until(|b| b.far.laid_over().len() == 1);
+    let bright = b.far.laid_over()[0];
+    assert_eq!(bright[8], 255 << 16);
+    let above = b.ui.open(Lid { at: Rect::new(8, 4, 2, 1), dims: true });
+    b.until(|b| matches!(&b.far.laid_over()[..], [one] if one[8] != bright[8]));
+    let mut faint = bright;
+    faint[8] = 127 << 16;
+    assert_eq!(b.far.laid_over(), [faint]);
+    b.ui.close(above);
+    b.until(|b| b.far.laid_over() == [bright]);
+}
+
+#[test]
+fn what_is_dragged_goes_into_the_cells_where_none_lies_over_them() {
+    let start = |b: &mut Bench| {
+        let data = DragData { look: both_looks(), ..DragData::default() };
+        assert!(b.ui.begin_drag(b.wall, data, Point::new(2, 1)));
+    };
+    let mut b = over_the_cells(Zemes::Here, |far| far.paints_masks(20, 40));
+    start(&mut b);
+    b.until(|b| row(b, 1) == "abc#efghijkl");
+    assert_eq!((b.far.laid_over(), b.far.broken()), (Vec::new(), Vec::new()));
+
+    // and from one to the other while it is held
+    let mut b = over_the_cells(Zemes::Here, |far| far.lays_over(20, 40));
+    start(&mut b);
+    b.until(|b| b.far.laid_over().len() == 1);
+    assert_eq!(row(&b, 1), LETTERS[1]);
+    b.ui.allow_shared_cells(false);
+    b.until(|b| row(b, 1) == "abc#efghijkl");
+    // moved meanwhile, so that no record from before is taken for the new one
+    b.handle.input(b"\x1b[<32;66;91M");
+    b.until(|b| row(b, 4) == "abcdefg#ijkl");
+    b.ui.allow_shared_cells(true);
+    b.until(|b| matches!(&b.far.laid_over()[..], [one] if lies(one)[0] == (6, 4)));
+    assert_eq!(row(&b, 4), LETTERS[4]);
 }
 
 #[test]
