@@ -1,9 +1,10 @@
 //! The language of code that nobody named, told only where its lines leave little doubt: colours
 //! of the wrong language read worse than none, and prose or a program's output has to stay plain.
 //!
-//! Lines give points to the languages whose shapes they have. A language is told when a line has
-//! a shape only it writes and it leads well over any other: weak signs alone never tell one, how
-//! ever many there are.
+//! Lines give points to the languages whose shapes they have. A language is told when it shows a
+//! shape hardly any other writes, or two kinds of shape that only together point at it, leads well
+//! over any other, and nothing marks the block as a language that can't be named here. Weak signs
+//! alone never tell one, however many there are.
 
 use std::sync::Arc;
 
@@ -96,7 +97,8 @@ fn name_of(code: &str) -> Option<&'static str> {
     seen.close(&mut give);
     let best = (0..NAMES.len()).max_by_key(|&at| points[at])?;
     let next = (0..NAMES.len()).filter(|&at| at != best).map(|at| points[at]).max()?;
-    (telling[best] && points[best] >= next + LEAD).then_some(NAMES[best])
+    let ruled_out = seen.ruled_out & (1 << best) != 0;
+    (telling[best] && !ruled_out && points[best] >= next + LEAD).then_some(NAMES[best])
 }
 
 fn cut(line: &str) -> &str {
@@ -197,6 +199,19 @@ struct Seen {
     /// A table's `[name]` and a `name = value`.
     table: bool,
     set: u32,
+    /// A shape of JavaScript that others have too, and a second one beside it.
+    function: bool,
+    statement: bool,
+    /// A `SELECT` still waiting for its `FROM`.
+    select: bool,
+    /// A makefile's `target:`, waiting for the tab of its recipe.
+    target: bool,
+    /// The languages a mark of another one speaks against, a bit for each [`Told`].
+    ruled_out: u32,
+    /// Keys, and those that start small as settings do: a heading or a program's report
+    /// capitalises them.
+    keys: u32,
+    small_keys: u32,
     /// The indent of a `key:` with nothing after it, and the lines found under one.
     parent: Option<usize>,
     nested: u32,
@@ -208,6 +223,10 @@ struct Seen {
 }
 
 impl Seen {
+    fn rule_out(&mut self, told: Told) {
+        self.ruled_out |= 1 << told as u32;
+    }
+
     fn close(&self, give: &mut impl FnMut(Told, u32)) {
         if self.end > 0 && self.ruby_open {
             give(Told::Ruby, TELLING);
@@ -221,8 +240,11 @@ impl Seen {
         if self.table && self.set > 0 {
             give(Told::Toml, TELLING);
         }
+        if self.function && self.statement {
+            give(Told::JavaScript, TELLING);
+        }
         // names and values alone are as often what a program printed: they have to nest
-        if self.nested >= 2 && self.pairs * 4 >= self.lines * 3 {
+        if self.nested >= 2 && self.pairs * 4 >= self.lines * 3 && self.small_keys * 2 > self.keys {
             give(Told::Yaml, TELLING);
         }
         if self.rule && self.properties > 0 {
@@ -232,6 +254,7 @@ impl Seen {
 }
 
 fn read(line: &str, seen: &mut Seen, give: &mut impl FnMut(Told, u32)) {
+    foreign(line, seen);
     let indent = line.len() - line.trim_start().len();
     let line = line.trim();
     seen.lines += 1;
@@ -292,7 +315,13 @@ fn read(line: &str, seen: &mut Seen, give: &mut impl FnMut(Told, u32)) {
 
     // shells
     let command = line.strip_prefix("$ ").unwrap_or(line);
-    if is_command(command)
+    // prose begins with sudo too: it takes a prompt, or a command known by itself
+    let as_root = command.strip_prefix("sudo ");
+    if as_root.is_some() {
+        give(Told::Shell, HINT);
+    }
+    if is_command(as_root.unwrap_or(command))
+        || as_root.is_some() && starts("$ ")
         || starts("if [")
         || starts("export ") && second.split_once('=').is_some_and(|(name, _)| !name.is_empty())
         || starts("echo \"$")
@@ -351,14 +380,11 @@ fn read(line: &str, seen: &mut Seen, give: &mut impl FnMut(Told, u32)) {
     if has("console.log(")
         || has("document.getElementById")
         || has("document.querySelector")
-        || has(" === ")
-        || has(" !== ")
         || starts("export default ")
         || starts("export const ")
         || starts("export function ")
         || starts("import ") && (has(" from '") || has(" from \""))
         || (starts("const ") || starts("let ")) && (has("require(") || has(") => "))
-        || starts("function ") && ends("{")
         || starts("async function ")
     {
         give(Told::JavaScript, TELLING);
@@ -366,15 +392,32 @@ fn read(line: &str, seen: &mut Seen, give: &mut impl FnMut(Told, u32)) {
     if (starts("const ") || starts("let ") || starts("var ")) && ends(";") || has("=> {") {
         give(Told::JavaScript, HINT);
     }
+    if starts("function ") && ends("{") || has(" === ") || has(" !== ") {
+        seen.function = true;
+        give(Told::JavaScript, HINT);
+    }
+    seen.statement |= ["const ", "let ", "var "].iter().any(|k| starts(k))
+        || starts("return ") && ends(";")
+        || has("=> ")
+        || has("this.");
 
     // Go
-    if starts("package ") && second.len() > 1 && words_of(line) == 2 && !ends(";")
-        || starts("func ") && ends("{") && !has("->")
-        || has(" := ")
-        || has("fmt.Print")
+    let typed = [" int", " string", " bool", " error", " byte", " []", " float64", "*testing."];
+    if line == "package main"
         || line == "import ("
+        || starts("import \"") && !ends(";") && !has("./")
+        || starts("func (") && ends("{")
+        || starts("func ") && ends("{") && !has(":") && !has("->") && typed.iter().any(|k| has(k))
+        || has(":= range ")
+        || starts("if err != nil")
+        || has("fmt.")
     {
         give(Told::Go, TELLING);
+    } else if starts("package ") && words_of(line) == 2
+        || starts("func ") && ends("{")
+        || has(" := ")
+    {
+        give(Told::Go, HINT);
     }
 
     // Ruby and Lua, which also need their `end`
@@ -389,7 +432,8 @@ fn read(line: &str, seen: &mut Seen, give: &mut impl FnMut(Told, u32)) {
     }
     if starts("local ") && (has(" = ") || starts("local function "))
         || starts("function ") && ends(")")
-        || starts("if ") && ends(" then")
+        // Fortran and Pascal bracket their conditions, Lua hardly does
+        || starts("if ") && !starts("if (") && ends(" then")
     {
         seen.lua_open = true;
         if starts("local ") {
@@ -402,13 +446,20 @@ fn read(line: &str, seen: &mut Seen, give: &mut impl FnMut(Told, u32)) {
     let verb = |verb: &str| first.eq_ignore_ascii_case(verb);
     let said = |part: &str| line.to_ascii_uppercase().contains(part);
     if (shouted || ends(";"))
-        && (verb("select") && (shouted || said(" FROM "))
+        && (verb("select") && (shouted && has(" FROM ") || ends(";") && said(" FROM "))
             || verb("insert") && second.eq_ignore_ascii_case("into")
             || verb("create") && ["table", "view", "index"].iter().any(|w| said(&w.to_uppercase()))
             || verb("delete") && second.eq_ignore_ascii_case("from")
             || verb("update") && said(" SET ")
             || verb("alter") && second.eq_ignore_ascii_case("table"))
     {
+        give(Told::Sql, TELLING);
+    }
+    // a lone SELECT is as likely a shouted word
+    if verb("select") && shouted && !has(" FROM ") {
+        seen.select = true;
+    } else if seen.select && shouted && first == "FROM" {
+        seen.select = false;
         give(Told::Sql, TELLING);
     }
     if shouted && ["FROM", "WHERE", "GROUP", "ORDER", "JOIN", "LEFT", "VALUES"].contains(&first) {
@@ -454,6 +505,10 @@ fn read(line: &str, seen: &mut Seen, give: &mut impl FnMut(Told, u32)) {
             seen.nested += 1;
         }
     }
+    if let Some((name, _)) = key {
+        seen.keys += 1;
+        seen.small_keys += u32::from(name.starts_with(|c: char| !c.is_uppercase()));
+    }
     if key.is_some_and(|(_, rest)| rest.is_empty()) {
         seen.parent = Some(seen.parent.map_or(indent, |parent| parent.min(indent)));
     }
@@ -465,6 +520,42 @@ fn read(line: &str, seen: &mut Seen, give: &mut impl FnMut(Told, u32)) {
     if ends(";") && line.split_once(':').is_some_and(|(name, _)| is_property(name)) {
         seen.properties += 1;
     }
+}
+
+/// Marks of languages that can't be told here but write shapes of ones that can.
+fn foreign(raw: &str, seen: &mut Seen) {
+    let line = raw.trim();
+    let starts = |start: &str| line.starts_with(start);
+    let has = |part: &str| line.contains(part);
+    // Zig's `fn`
+    if has("@import(") || has("fn ") && has(") !") {
+        seen.rule_out(Told::Rust);
+    }
+    // Elixir's blocks
+    if starts("defmodule ") || starts("def ") && line.ends_with(" do") {
+        seen.rule_out(Told::Ruby);
+    }
+    // a variable of PHP or PowerShell
+    let named = |rest: &str| rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+    if ["($", ", $"].iter().any(|k| line.split(k).skip(1).any(named))
+        || line.strip_prefix('$').is_some_and(named) && has(" = ")
+    {
+        seen.rule_out(Told::JavaScript);
+    }
+    // Kotlin, Scala and Swift
+    if starts("fun ") || starts("override ") || starts("object ") {
+        seen.rule_out(Told::Go);
+    }
+    // a makefile's rule
+    if seen.target && raw.starts_with('\t') {
+        for told in [Told::Shell, Told::Go, Told::Yaml] {
+            seen.rule_out(told);
+        }
+    }
+    seen.target = !raw.starts_with(char::is_whitespace)
+        && line.split_once(':').is_some_and(|(name, rest)| {
+            !name.is_empty() && name.chars().all(is_key_char) && !rest.starts_with('=')
+        });
 }
 
 fn is_key_char(c: char) -> bool {
@@ -492,8 +583,7 @@ fn words_in(line: &str) -> bool {
 
 /// A command as it is typed. The words after the program's name keep prose out ("make sure").
 fn is_command(line: &str) -> bool {
-    const COMMANDS: [(&str, &[&str]); 16] = [
-        ("sudo", &[]),
+    const COMMANDS: [(&str, &[&str]); 15] = [
         ("apt", &["install", "update", "upgrade", "remove"]),
         ("apt-get", &["install", "update", "upgrade", "remove"]),
         ("dnf", &["install", "update", "upgrade", "remove"]),
@@ -512,9 +602,7 @@ fn is_command(line: &str) -> bool {
     ];
     let mut words = line.split_whitespace();
     let (Some(program), Some(argument)) = (words.next(), words.next()) else { return false };
-    COMMANDS
-        .iter()
-        .any(|&(name, takes)| program == name && (takes.is_empty() || takes.contains(&argument)))
+    COMMANDS.iter().any(|&(name, takes)| program == name && takes.contains(&argument))
         || program == "cd" && (argument.contains('/') || argument == "..")
 }
 
@@ -620,6 +708,10 @@ mod tests {
         ("js", "import React from 'react';\nexport default () => <p>hi</p>;"),
         ("go", "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"hi\")\n}"),
         ("go", "total := 0\nfor _, n := range numbers {\n\ttotal += n\n}"),
+        ("go", "func add(a, b int) int {\n\treturn a + b\n}"),
+        ("js", "if (a === b) {\n  const same = true;\n}"),
+        ("sh", "sudo apt install ripgrep"),
+        ("sql", "SELECT name FROM files WHERE size > 1"),
         ("ruby", "def greet(name)\n  puts \"hello #{name}\"\nend"),
         ("lua", "local count = 0\nfor i = 1, 10 do\n  count = count + i\nend"),
         ("sql", "SELECT name, size\nFROM files\nWHERE size > 100\nORDER BY size;"),
@@ -669,6 +761,30 @@ mod tests {
         "class of 1999:\n  everybody",
         // code quoted by what a compiler says
         "error: expected `;`\nfn main() {\n    let mut x = 1\n}",
+        // shapes of one language that others write as well
+        "package com.example.app\n\nimport android.os.Bundle\n\nclass Main : Activity() {\n    override fun onCreate(b: Bundle?) {\n        super.onCreate(b)\n    }\n}",
+        "package shapes\n\nobject Main extends App {\n  println(\"hi\")\n}",
+        "CC := gcc\nCFLAGS := -O2 -Wall\n\nall: main.o\n\t$(CC) -o app main.o",
+        "test: build\n\tcargo test\n\tgit status",
+        "begin\n  total := 0;\n  for i := 1 to 10 do\n    total := total + i;\nend.",
+        "expr := term | expr \"+\" term\nterm := factor | term \"*\" factor",
+        "Input: a list A\nmax := A[0]\nfor each x in A\n  if x > max then max := x\nreturn max",
+        "f := x -> x^2",
+        "func greet(name: String) {\n    print(\"hi \\(name)\")\n}",
+        "function backup() {\n  tar czf \"$1.tgz\" \"$1\"\n}",
+        "function deploy {\n  rsync -a . host:\n}",
+        "function add($a, $b) {\n    return $a === $b;\n}",
+        "if ($user === null) {\n    echo 'none';\n}",
+        "function Get-Thing {\n    param($Name)\n    Write-Host $Name\n}",
+        "function max(a, b) {\n    return a > b ? a : b\n}",
+        "const std = @import(\"std\");\npub fn main() !void {\n    std.debug.print(\"hi\", .{});\n}",
+        "defmodule A do\n  def add(a, b) do\n    a + b\n  end\nend",
+        "if (x .gt. 0) then\n  y = 1\nend",
+        "sudo is a program that runs others as root\nit asks for a password",
+        "package insert\nkeep out of reach of children",
+        "Ingredients:\n  - flour\n  - sugar\n  - two eggs",
+        "SELECT the best apples,\nwash them well,\nand peel them",
+        "Server:\n  Version: 24.0\n  Arch: amd64\nClient:\n  Version: 24.0",
         // weak signs only, however many: several languages write them
         "var a = 1;\nvar b = 2;\nvar c = 3;\nvar d = 4;",
         "echo one\necho two\necho three",
