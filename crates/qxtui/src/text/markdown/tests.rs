@@ -117,3 +117,36 @@ fn code_left_plain_is_coloured_when_asked() {
     assert_eq!(tokens(&document), [true, true, false, false]);
     assert_eq!(document.natural_width(), width);
 }
+
+/// A text put together from its lines alone, as a copy of it is.
+fn together(markdown: &str, width: i32) -> String {
+    let mut all = String::new();
+    for (i, line) in parse(markdown).layout(width).lines().iter().enumerate() {
+        match line.follows {
+            Follows::Anew if i > 0 => all.push('\n'),
+            Follows::Blank => all.push(' '),
+            _ => {}
+        }
+        all.push_str(&line.text()[line.lead..]);
+    }
+    all
+}
+
+#[test]
+fn the_lines_say_how_the_text_goes_on_whatever_the_width() {
+    let markdown = "A first paragraph with a**bold**ly joined word.  \nIts second line.\n\n\
+                    - an item that is long enough to wrap\n  - [x] nested and done\n\n\
+                    > quoted words that go on and on\n\n\
+                    ```\nlet several = \"words  in code\";\n\n    indented\n```\n\n\
+                    averyveryverylongword 世界世界世界";
+    let want = "A first paragraph with aboldly joined word.\nIts second line.\n\n\
+                an item that is long enough to wrap\nnested and done\n\n\
+                quoted words that go on and on\n\n\
+                let several = \"words  in code\";\n\n    indented\n\n\
+                averyveryverylongword 世界世界世界";
+    for width in [8, 9, 10, 13, 17, 24, 40, 200] {
+        assert_eq!(together(markdown, width), want, "at {width}");
+    }
+    // a marker alone on its line
+    assert_eq!(together("- \n- b", 20), "\nb");
+}
