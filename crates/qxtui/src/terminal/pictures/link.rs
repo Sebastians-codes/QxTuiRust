@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::message::{
-    self, CARD, CELL_SIZE, CELLS, DRAW, ELSEWHERE, FENCE, GLIDE, LONGEST, MASK, OVER, PACE, SHAPES,
-    Said, TEXT, Token, VERSION,
+    self, CARD, CELL_SIZE, CELLS, DRAW, ELSEWHERE, FAINT, FENCE, GLIDE, LONGEST, MASK, OVER, PACE,
+    SHAPES, Said, TEXT, Token, VERSION,
 };
 use super::packets::{Got, Packets, Sent};
 use super::state::cells::Over;
@@ -208,6 +208,7 @@ impl Talk<'_> {
                     paced: features & PACE != 0,
                     cards: features & CARD != 0,
                     fences: features & FENCE != 0,
+                    dims: features & FAINT != 0,
                     card,
                 };
                 state.link_ready(self.session, over, does);

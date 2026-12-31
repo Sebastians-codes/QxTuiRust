@@ -368,6 +368,11 @@ impl Overlays {
         self.back.as_ref().filter(|_| self.live)
     }
 
+    /// The cells of the screen while a layer dims what is below it.
+    pub(super) fn dimmed(&self) -> Option<&CellBuffer> {
+        self.shown().filter(|_| self.laid.iter().any(|placed| placed.fades))
+    }
+
     /// The buffer to send, when it is not the base.
     pub(super) fn composed(&mut self) -> Option<&mut CellBuffer> {
         self.back.as_mut().filter(|_| self.live)
@@ -1359,11 +1364,12 @@ fn fade_cells(cells: &mut [Cell], into: Color, ink: Color) {
     let mut fgs = (Color::DEFAULT, Color::DEFAULT);
     let mut bgs = (Color::DEFAULT, Color::DEFAULT);
     for cell in cells {
-        // a picture cannot be made faint, and left bright it would not be behind
-        if cell.place().is_some() {
-            *cell = Cell::new(' ', Color::DEFAULT, cell.bg);
-        }
         cell.bg = memo(&mut bgs, cell.bg);
+        // its colour names the picture; whoever shows that makes it faint
+        if cell.place().is_some() {
+            cell.set_style(CellStyle::FAINT);
+            continue;
+        }
         let blank = cell.is_blank() && cell.style() == CellStyle::NONE;
         if blank {
             continue;

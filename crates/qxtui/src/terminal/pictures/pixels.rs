@@ -101,6 +101,13 @@ pub fn swap_in_place(bytes: &mut [u8]) {
     }
 }
 
+/// Halves how opaque pixels are whose last byte says that.
+pub fn halve(bytes: &mut [u8]) {
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        pixel[3] = pixel[3].div_ceil(2);
+    }
+}
+
 /// Scales `from` to `size`, each pixel taken from the one nearest to it.
 pub fn scale<'a>(
     pixels: &[u8],

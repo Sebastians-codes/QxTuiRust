@@ -335,6 +335,7 @@ whole number of pixels sends none. Until one has come the program doesn't know t
 | 10 | `CELL` | §4.2: the size of a cell |
 | 11 | `MASK` | A.11; only with `SHAPES` and `CELL` |
 | 12 | `OVER` | A.12; only with `SHAPES` and `CELL` |
+| 13 | `FAINT` | §6: a picture's faint cells |
 
 A feature is on when both `Hello`s have it (`ELSEWHERE`: when the terminal's has). Unknown bits are
 ignored. New things come as features and as fields at the end of a message. The version changes only
@@ -488,6 +489,12 @@ protocol.
 - Ids are one space with kitty's images of the same screen: a picture of this protocol hides an
   image with the same id until it is dropped.
 - Deleting a placement (`a=d`) takes the picture off the screen; only `Drop` or hanging up ends it.
+- **Faint cells (`FAINT`).** Where a placeholder cell is faint (SGR 2 in the stream, bit 29 in cells
+  over the connection), the terminal shows that cell's part of the picture at half its strength over
+  the cell's background: what lies behind an open question. It goes cell by cell, for pictures of
+  this protocol and for kitty's images alike, and holds for as long as the connection does. Without
+  the feature or a connection the terminal MUST show faint cells as any others, for the program then
+  sends a kitty image again at half its alpha; a picture of this protocol stays bright.
 
 ## 7. Safety
 

@@ -4,7 +4,7 @@
 use std::io::Write;
 use std::path::Path;
 
-use super::pixels::Held;
+use super::pixels::{Held, halve};
 use super::{Format, NAME, deflate};
 use crate::Size;
 use crate::terminal::keys::{KITTY_FILE_QUERY_ID, KITTY_QUERY_ID};
@@ -46,6 +46,10 @@ impl Body {
         let mut rest = Vec::with_capacity(bytes.len() / 3 * 4 + bytes.len() / 256 + 32);
         pieces(bytes, &mut rest);
         Self { pixels, file: false, rest }
+    }
+
+    pub fn pixels(&self) -> Pixels {
+        self.pixels
     }
 
     /// Whether they can take the place of an image's pixels.
@@ -150,12 +154,15 @@ pub fn questions(file: Option<&Path>) -> Vec<u8> {
     out
 }
 
-/// A picture packed as text.
-pub fn pack(held: &Held) -> Body {
+/// A picture packed as text, at half its strength if it is to be `faint`.
+pub fn pack(held: &Held, faint: bool) -> Body {
     let (w, h) = (held.size.w as usize, held.size.h as usize);
-    if held.format.alpha() {
+    if held.format.alpha() || faint {
         let mut rgba = vec![0; w * h * 4];
         held.copy(&mut rgba, w * 4, Format::Rgba);
+        if faint {
+            halve(&mut rgba);
+        }
         return Body::here(&deflate::zlib(&rgba), Pixels::PackedRgba);
     }
     let blue_first = held.format.blue_first();

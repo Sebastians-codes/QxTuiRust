@@ -154,6 +154,11 @@ impl Bench {
         !cell.is_blank() && (cell.ch() == '▀' || cell.ch() == '█' || self.far.sees(id).is_some())
     }
 
+    /// The same, where the app may not have it yet.
+    fn shows_one(&self) -> bool {
+        self.app.picture.is_some() && self.shows()
+    }
+
     fn painted(&self) -> u32 {
         self.ui.get(self.wall).unwrap().painted
     }
@@ -555,9 +560,12 @@ fn what_is_dragged_lies_over_the_letters_at_the_pointers_own_pixel() {
 }
 
 /// A layer over the cells it names.
+#[derive(Default)]
 struct Lid {
     at: Rect,
     dims: bool,
+    /// Shows the app's picture.
+    shows: bool,
 }
 
 impl Widget<Mine> for Lid {
@@ -571,10 +579,18 @@ impl Widget<Mine> for Lid {
         Some(self.at)
     }
 
-    fn paint(&mut self, _cx: &View<'_, Mine>, canvas: &mut Canvas<'_>) {
+    fn paint(&mut self, cx: &View<'_, Mine>, canvas: &mut Canvas<'_>) {
         canvas.fill(BG);
+        if let Some(picture) = cx.app.picture.as_ref().filter(|_| self.shows) {
+            // as large as the wall has it: a terminal shows it at one size
+            let all = Rect::new(0, 0, SCREEN.w, SCREEN.h);
+            canvas.picture(all, picture.id(), all, BG);
+        }
     }
 }
+
+/// Over a corner of the screen.
+const FAR_OFF: Lid = Lid { at: Rect::new(8, 4, 2, 1), dims: false, shows: false };
 
 #[test]
 fn a_layer_opened_during_a_drag_hides_the_picture_below_it() {
@@ -583,7 +599,7 @@ fn a_layer_opened_during_a_drag_hides_the_picture_below_it() {
     let data = DragData { look: both_looks(), ..DragData::default() };
     assert!(b.ui.begin_drag(wall, data, Point::new(2, 1)));
     b.until(|b| b.far.laid_over().len() == 1);
-    let above = b.ui.open(Lid { at: Rect::new(3, 1, 4, 2), dims: false });
+    let above = b.ui.open(Lid { at: Rect::new(3, 1, 4, 2), ..Lid::default() });
     b.until(|b| matches!(&b.far.laid_over()[..], [one] if lies(one)[1] == (1, 1)));
     assert_eq!(lies(&b.far.laid_over()[0]), [(2, 1), (1, 1), (0, 0), (40, 40)]);
     b.ui.close(above);
@@ -599,7 +615,7 @@ fn what_is_dragged_goes_faint_with_the_page_below_a_dimming_layer() {
     b.until(|b| b.far.laid_over().len() == 1);
     let bright = b.far.laid_over()[0];
     assert_eq!(bright[8], 255 << 16);
-    let above = b.ui.open(Lid { at: Rect::new(8, 4, 2, 1), dims: true });
+    let above = b.ui.open(Lid { dims: true, ..FAR_OFF });
     b.until(|b| matches!(&b.far.laid_over()[..], [one] if one[8] != bright[8]));
     let mut faint = bright;
     faint[8] = 127 << 16;
@@ -818,4 +834,125 @@ fn in_a_host_a_frame_wakes_only_the_view_that_shows_it() {
     // the view goes before its app does, which still holds the picture
     assert!(host.remove(one));
     assert_eq!(frames.wait(Duration::ZERO), Wait::Over);
+}
+
+/// Whether the picture's cell in the corner is there, and faint.
+fn corner_is_faint(b: &Bench) -> Option<bool> {
+    let cell = b.ui.screen().get(0, 0).unwrap();
+    cell.place().map(|_| cell.style().has(Style::FAINT))
+}
+
+#[test]
+fn a_picture_below_a_dimming_layer_stays_and_is_seen_at_half_its_strength() {
+    let kitty = Manner { kitty: true, ..PLAIN };
+    let elsewhere = Manner { zemes: Zemes::Elsewhere, ..PLAIN };
+    let both = Manner { kitty: true, files: true, ..elsewhere };
+    let size = Size::new(9, 5);
+    let half = |seen: Seen| {
+        let halved = seen.rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2], p[3].div_ceil(2)]);
+        Seen { rgba: halved.collect(), ..seen }
+    };
+    for manner in [kitty, Manner { files: true, ..kitty }, elsewhere, both] {
+        for kind in ["png", "pixels", "video"] {
+            let mut b = Bench::new(manner, Wall::default());
+            let dims = manner.zemes != Zemes::No;
+            if dims {
+                b.far.dims_pictures();
+            }
+            b.turn();
+            let mut frames = None;
+            let picture = match kind {
+                "png" => b.ui.picture(Still::png(png::tests::all()[0].1.clone())),
+                "pixels" => {
+                    let bytes = plain([10, 20, 30, 200], size);
+                    b.ui.picture(Still::pixels(size, Format::Rgba, bytes))
+                }
+                _ => {
+                    let (picture, its) = b.ui.video(size, Format::Rgbx);
+                    frames = Some(its);
+                    picture
+                }
+            };
+            let id = picture.id().0;
+            b.app.picture = Some(picture);
+            b.ui.invalidate_all();
+            let mut put = |b: &mut Bench, red: u8| {
+                let Some(frames) = &mut frames else { return };
+                b.until(|_| frames.put(&plain([red, 20, 30, 0], size), size.w as usize * 4));
+                b.until(|b| b.far.sees(id).is_some_and(|seen| seen.rgba[0] == red));
+            };
+            put(&mut b, 1);
+            b.until(|b| b.far.sees(id).is_some() && corner_is_faint(b) == Some(false));
+            let mut bright = b.far.sees(id).unwrap();
+
+            for red in [2, 4] {
+                let above = b.ui.open(Lid { dims: true, ..FAR_OFF });
+                let want = if dims { bright.clone() } else { half(bright.clone()) };
+                b.until(|b| {
+                    assert!(b.far.sees(id).is_some(), "{manner:?} {kind}: a gap");
+                    b.far.sees(id).as_ref() == Some(&want) && corner_is_faint(b) == Some(true)
+                });
+                // a video goes on faint
+                put(&mut b, red);
+                let seen = b.far.sees(id).unwrap();
+                assert_eq!(seen.rgba[3], want.rgba[3], "{manner:?} {kind}");
+
+                b.ui.close(above);
+                put(&mut b, red + 1);
+                bright.rgba =
+                    if kind == "video" { plain([red + 1, 20, 30, 255], size) } else { bright.rgba };
+                b.until(|b| {
+                    b.far.sees(id).as_ref() == Some(&bright) && corner_is_faint(b) == Some(false)
+                });
+            }
+            assert_eq!(b.far.broken(), Vec::<String>::new());
+        }
+    }
+}
+
+#[test]
+fn a_picture_that_a_dimming_layer_shows_itself_stays_bright() {
+    let size = Size::new(9, 5);
+    let mut b = Bench::new(Manner { kitty: true, ..PLAIN }, Wall::default());
+    let still = Still::pixels(size, Format::Rgbx, plain([1, 20, 30, 0], size));
+    b.ui.picture_then(still, SCREEN, |picture| picture);
+    b.until(Bench::shows_one);
+    b.ui.open(Lid { dims: true, shows: true, ..FAR_OFF });
+    b.until(|b| corner_is_faint(b) == Some(true));
+    for _ in 0..20 {
+        b.turn();
+        assert_eq!(b.far.images, "T");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_picture_is_bright_again_however_late_the_terminal_answers() {
+    let size = Size::new(9, 5);
+    for files in [false, true] {
+        let mut b = Bench::new(Manner { kitty: true, files, ..PLAIN }, Wall::default());
+        let still = Still::pixels(size, Format::Rgbx, plain([1, 20, 30, 0], size));
+        b.ui.picture_then(still, SCREEN, |picture| picture);
+        b.until(Bench::shows_one);
+        let id = b.app.picture.as_ref().unwrap().id().0;
+        b.far.fail(Fault::Late);
+        for _ in 0..4 {
+            let above = b.ui.open(Lid { dims: true, ..FAR_OFF });
+            b.until(|b| corner_is_faint(b) == Some(true));
+            for _ in 0..5 {
+                b.turn();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            b.ui.close(above);
+            b.until(|b| corner_is_faint(b) == Some(false));
+        }
+        let alpha = |b: &Bench| b.far.sees(id).unwrap().rgba[3];
+        b.far.let_go(9);
+        b.until(|b| alpha(b) == 255);
+        for _ in 0..20 {
+            b.turn();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(alpha(&b), 255);
+    }
 }

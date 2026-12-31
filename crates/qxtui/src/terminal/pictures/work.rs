@@ -32,6 +32,7 @@ enum Doing {
     Image {
         held: Held,
         way: Way,
+        faint: bool,
         spare: Option<NamedFile>,
     },
     Buffer {
@@ -76,15 +77,20 @@ impl State {
             Source::Still(Still::Png(file)) => Some(file.clone()),
             _ => None,
         };
+        let faint = p.faint;
         let doing = match (way, p.last.clone(), file) {
             (Way::Waiting | Way::Nothing, ..) => return None,
             (Way::Files | Way::Text, ..) if !room => return None,
-            (Way::Files | Way::Text, _, Some(file)) => Doing::File { file, size, way },
+            (Way::Files | Way::Text, _, Some(file)) if !faint => {
+                // its pixels may still be here from when it was faint
+                p.last = None;
+                Doing::File { file, size, way }
+            }
             (_, None, Some(file)) => Doing::Decode(file),
             (_, None, None) => return None,
-            (Way::Files | Way::Text, Some(held), None) => {
+            (Way::Files | Way::Text, Some(held), _) => {
                 let spare = if way == Way::Files { p.spare.pop() } else { None };
-                Doing::Image { held, way, spare }
+                Doing::Image { held, way, faint, spare }
             }
             (Way::Blocks, Some(_), _) => {
                 self.repaint(id);
@@ -123,8 +129,8 @@ impl Task {
                     }
                 });
             }
-            Doing::Image { held, way, spare } => {
-                let made = make(&held, way, spare, &shared.files);
+            Doing::Image { held, way, faint, spare } => {
+                let made = make(&held, (way, faint), spare, &shared.files);
                 shared.with(|state| {
                     if state.holds(id, serial, frame) {
                         state.send_image(id, frame, held.size, made);
@@ -139,11 +145,11 @@ impl Task {
                         state.give_back(id, begun);
                         return;
                     }
-                    let Begun { memory, size, stride, serial, index, .. } = begun;
+                    let Begun { memory, size, stride, serial, index, faint, .. } = begun;
                     let held = Held { memory, size, stride, format };
                     let began = monotonic();
                     let made = Made::Nothing;
-                    let done = Done { serial, index, held, began, changed: &[], made };
+                    let done = Done { serial, index, held, began, changed: &[], made, faint };
                     match state.get(id).map(|p| &p.source) {
                         // its file is what it is brought from again
                         Some(Source::Still(_)) => state.show_as(id, done),

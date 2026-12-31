@@ -383,6 +383,12 @@ impl Pictures {
         self.0.with(|state| state.paint(buffer, rect, id, clip, bg));
     }
 
+    /// Says of the pictures that are `there` on the screen, in the order of their ids, whether
+    /// their cells are faint; none are there once nothing dims it any more.
+    pub fn dim(&self, there: &[(u32, bool)]) {
+        self.0.with(|state| state.dim(there));
+    }
+
     /// Takes every picture off the terminal: the app is done with it.
     pub fn close(&self) {
         self.0.with(State::close);

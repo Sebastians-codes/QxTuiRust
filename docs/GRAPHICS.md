@@ -375,8 +375,8 @@ field's box F.
 
 **A dimmed backdrop** (`Backdrop::Dim`) fades the composed cells, and the library does the same to
 the colours of every record below that layer, grounds included, with the same function. A picture
-over the cells keeps its colours and has half its alpha, so the faded page comes through it. The
-window knows of no dimming.
+over the cells keeps its colours and has half its alpha, so the faded page comes through it, and one
+in cells is shown as faintly (docs/PICTURES.md, section 2). The window knows of no other dimming.
 
 **Opening, closing, dragging.** Shapes live with the buffer they were painted into, not only with
 their widget. While a pop-up opens, its box and shadow take the revealed rect (a whole small card,

@@ -153,6 +153,8 @@ struct Store {
     /// It says that it lays pictures over the cells, and the records of those of the last frame.
     lays: bool,
     laid: Vec<[u32; 10]>,
+    /// It says that it shows pictures faint where their cells are.
+    dims: bool,
     /// It says that rows and marks glide there.
     glides: bool,
     gliding: Vec<[u32; 10]>,
@@ -404,6 +406,12 @@ impl Far {
     pub fn lays_over(&self, width: u32, height: u32) {
         self.paints_masks(width, height);
         self.store().lays = true;
+    }
+
+    /// To be called before the app connects: it says that it shows pictures faint where their
+    /// cells are.
+    pub fn dims_pictures(&self) {
+        self.store().dims = true;
     }
 
     /// Its cells are of another size from here on, and it says so.
@@ -792,6 +800,7 @@ const GLIDE: u32 = 512;
 const CELL_SIZE: u32 = 1024;
 const MASK: u32 = 2048;
 const OVER: u32 = 4096;
+const FAINT: u32 = 8192;
 
 fn cell_size(width: u32, height: u32) -> Vec<u8> {
     message(0x800A, 0, &[width, height])
@@ -815,6 +824,7 @@ impl Serving {
         let more = if store.glides { more | GLIDE } else { more };
         let more = if store.cell.is_some() { more | CELL_SIZE | MASK } else { more };
         let more = if store.lays { more | OVER } else { more };
+        let more = if store.dims { more | FAINT } else { more };
         let body = [1, PACE | more, 1 << 28, 0, longest, longest, 64, kind, low, high, 0, 0];
         message(0x8001, 0, &body)
     }
