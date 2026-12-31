@@ -126,6 +126,8 @@ pub struct Drag {
     data: DragData,
     /// The files of this app's own drag, which may leave the window.
     pub(super) out: Vec<std::path::PathBuf>,
+    /// See [`Ui::drag_mark`].
+    pub(super) mark: String,
     pub(super) at: Point,
     pixel: Option<Point>,
     shift: bool,
@@ -318,6 +320,7 @@ impl<A: App> Ui<A> {
             source,
             data,
             out,
+            mark: String::new(),
             at,
             pixel: None,
             shift: false,
@@ -699,8 +702,10 @@ impl<A: App> Ui<A> {
             rects.push(Rect::new(to.x, to.y, badge_w, 1));
         }
         let hint = drag.hint.as_deref().filter(|h| !h.is_empty());
+        // one app's other window says it itself: not every terminal has the dragger's picture
+        let kin = drag.offer().is_some_and(|offer| offer.mark().is_some());
         let chip = match drag.effect {
-            _ if outside && hint.is_none() => None,
+            _ if outside && !kin && hint.is_none() => None,
             DropEffect::Copy => Some("+ copy"),
             DropEffect::Move => Some("→ move"),
             DropEffect::Link => Some("↗ link"),

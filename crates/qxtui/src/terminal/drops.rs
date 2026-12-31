@@ -42,6 +42,12 @@ pub const CANCEL: &[u8] = b"\x1b]72;t=E:y=-1\x1b\\";
 /// The most bytes a chunk carries: 4096 of base64.
 const CHUNK: usize = 3072;
 
+/// The kinds a marked drag offers beside its files, each with the mark after it. A target
+/// accepts the one for what it will do, which the source hears: that the drag itself is for
+/// copying only says nothing of what a target that knows the mark does on its own.
+pub const MARK_COPY: &str = "application/x-drag-mark.copy.";
+pub const MARK_MOVE: &str = "application/x-drag-mark.move.";
+
 /// Says that drags of files can be started, and asks what the terminal knows of them. It hands
 /// files to other windows only from a program on its own machine, which `machine` shows: see
 /// [`machine_id`].
@@ -49,10 +55,18 @@ pub fn offer_on(machine: Option<&str>) -> Vec<u8> {
     format!("\x1b]72;t=q\x1b\\\x1b]72;t=o:x=1;{}\x1b\\", machine.unwrap_or("")).into_bytes()
 }
 
-/// Offers the files in `uri_list` for a drag from the press that is held, to copy or move.
-/// Its [`picture`]s may follow, and [`START`] begins it.
-pub fn offer(uri_list: &[u8]) -> Vec<u8> {
-    let mut out = b"\x1b]72;t=o:o=3;text/uri-list\x1b\\".to_vec();
+/// Offers the files in `uri_list` for a drag from the press that is held: to copy or move,
+/// or with a `mark` to copy only. Its [`picture`]s may follow, and [`START`] begins it.
+pub fn offer(uri_list: &[u8], mark: &str) -> Vec<u8> {
+    let kinds = match mark {
+        "" => "o=3;text/uri-list".to_owned(),
+        _ => format!("o=1;text/uri-list {MARK_COPY}{mark} {MARK_MOVE}{mark}"),
+    };
+    let mut out = format!("\x1b]72;t=o:{kinds}\x1b\\").into_bytes();
+    // the marks are names with nothing behind them
+    if !mark.is_empty() {
+        out.extend_from_slice(b"\x1b]72;t=p:x=1:m=0\x1b\\\x1b]72;t=p:x=2:m=0\x1b\\");
+    }
     for chunk in uri_list.chunks(CHUNK) {
         out.extend_from_slice(b"\x1b]72;t=p:x=0:m=1;");
         base64(chunk, &mut out);
@@ -185,6 +199,8 @@ pub enum DropEvent {
     Refused,
     /// What a drop of the dragged files would do where they are now (0: nothing).
     Action(u8),
+    /// A target accepts the kind at `index` of those offered, counted from 0.
+    Accepted(i32),
     /// The drag asked for is over.
     Finished { cancelled: bool },
 }
@@ -294,6 +310,7 @@ impl Assembler {
             b'o' => Some(DropEvent::Gesture),
             b'E' if payload == b"OK" => Some(DropEvent::Started),
             b'E' => Some(DropEvent::Refused),
+            b'e' if keys.x == 1 => Some(DropEvent::Accepted(keys.y)),
             b'e' if keys.x == 2 => Some(DropEvent::Action(keys.allowed)),
             b'e' if keys.x == 4 => Some(DropEvent::Finished { cancelled: keys.y != 0 }),
             _ => None,
@@ -467,7 +484,7 @@ mod tests {
 
     #[test]
     fn a_long_list_is_sent_in_chunks_and_ended() {
-        let sent = String::from_utf8(offer(&vec![b'a'; CHUNK + 1])).unwrap();
+        let sent = String::from_utf8(offer(&vec![b'a'; CHUNK + 1], "")).unwrap();
         let parts: Vec<&str> = sent.split_terminator("\x1b\\").collect();
         assert_eq!(parts.len(), 4);
         assert_eq!(parts[0], "\x1b]72;t=o:o=3;text/uri-list");
