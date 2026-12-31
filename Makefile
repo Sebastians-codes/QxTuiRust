@@ -7,7 +7,7 @@ lint:
 	cargo clippy --workspace --all-targets --quiet -- -D warnings
 
 test:
-	cargo test --quiet -p qxtui
+	cargo test --quiet --workspace --exclude parity
 
 # the C# original, answering scripts (built again only when it or its scripts changed)
 oracle:
