@@ -290,6 +290,11 @@ All ported from `App.cs` as it is, rule for rule, since parity is whole screens:
   protocol a paste of nothing but existing paths is offered as a drop, and stays a paste when no
   widget takes it. `Offer::is_pasted` tells such a drop: its place is a guess from where the
   pointer was last seen.
+- **Files dragged to other programs**: after `ui.offer_file_drags(true)`, a drag that stands for
+  files leaves the window where the terminal has kitty's drag protocol. It stands for them when its
+  payload is `FileDrag`, or when the app names them with `ui.drag_files` right after `begin_drag`,
+  keeping its own payload. Over the app's own window it is still that drag, and `drag_ended` tells
+  what the other program did with it. Without the protocol, and over SSH, it stays in the window.
 - **How a drag looks** is the app's to say with `DragData::look`; without it, it is the lifted item
   or the label here, and the terminal's own sheet elsewhere. `pictures` has one for each answer a
   drop can get: the first from the start, and then whichever fits what is under the pointer. It
