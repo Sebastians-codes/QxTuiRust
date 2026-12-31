@@ -17,7 +17,9 @@ use std::sync::OnceLock;
 pub use layout::{Layout, Line, Piece};
 
 use super::chars::{Class, class};
-use super::syntax::{Language, START, Token, TokenKind, for_path_or_name, tokenize};
+use super::syntax::{
+    Language, START, Token, TokenKind, for_path_or_name, for_written, guess, tokenize,
+};
 use inline::inline;
 
 /// What a stretch of text is, which decides how it looks.
@@ -110,6 +112,8 @@ enum Block {
 #[derive(Debug)]
 pub struct Document {
     blocks: Vec<Block>,
+    /// The code blocks left plain for want of a language: where, and the word after the fence.
+    unread: Vec<(usize, String)>,
     natural: OnceLock<i32>,
 }
 
@@ -117,6 +121,28 @@ impl Document {
     /// Whether there is nothing to show.
     pub fn is_empty(&self) -> bool {
         self.blocks.is_empty()
+    }
+
+    /// Colours the code blocks [`parse`] left plain: a language written another way is looked up
+    /// ([`for_written`]), and where none is written it is guessed from the code ([`guess`]).
+    /// For an app to ask: reading alone takes a block at its word.
+    pub fn guess_code(&mut self) {
+        let mut tokens = Vec::new();
+        for (at, written) in self.unread.drain(..) {
+            let Some(Block::Code(lines)) = self.blocks.get_mut(at) else { continue };
+            // without a language a line is one run, or none when empty
+            let text = |line: &[Run]| line.first().map_or(String::new(), |run| run.text.clone());
+            let language = if written.is_empty() {
+                guess(&lines.iter().map(|line| text(line)).collect::<Vec<_>>().join("\n"))
+            } else {
+                for_written(&written)
+            };
+            let Some(language) = language else { continue };
+            let mut state = START;
+            for line in lines {
+                *line = code_runs(&text(line), Some(&language), &mut state, &mut tokens);
+            }
+        }
     }
 
     /// The columns its longest line takes when nothing is wrapped: what a popup sizes itself
@@ -133,13 +159,14 @@ pub fn parse(text: &str) -> Document {
     let text = text.replace("\r\n", "\n").replace('\r', "\n").replace('\t', "    ");
     let lines: Vec<&str> = text.split('\n').collect();
     let mut blocks = Vec::new();
+    let mut unread = Vec::new();
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i];
         if blank(line) {
             i += 1;
         } else if let Some(fence) = fence_open(line) {
-            i = code(&lines, i, fence, &mut blocks);
+            i = code(&lines, i, fence, &mut blocks, &mut unread);
         } else if let Some((level, content)) = heading(line) {
             blocks.push(Block::Heading { level, runs: inline(content, Attr::HEADING) });
             i += 1;
@@ -158,7 +185,7 @@ pub fn parse(text: &str) -> Document {
             i = paragraph(&lines, i, &mut blocks);
         }
     }
-    Document { blocks, natural: OnceLock::new() }
+    Document { blocks, unread, natural: OnceLock::new() }
 }
 
 // ---- the kinds of lines ---------------------------------------------------
@@ -330,7 +357,13 @@ fn paragraph(lines: &[&str], mut i: usize, blocks: &mut Vec<Block>) -> usize {
     i
 }
 
-fn code(lines: &[&str], mut i: usize, open: (&str, &str), blocks: &mut Vec<Block>) -> usize {
+fn code(
+    lines: &[&str],
+    mut i: usize,
+    open: (&str, &str),
+    blocks: &mut Vec<Block>,
+    unread: &mut Vec<(usize, String)>,
+) -> usize {
     let (fence, info) = open;
     let info = info.trim_matches(['{', '}', '.']);
     let language = if info.is_empty() { None } else { for_path_or_name(info) };
@@ -339,6 +372,9 @@ fn code(lines: &[&str], mut i: usize, open: (&str, &str), blocks: &mut Vec<Block
     let mut code = Vec::new();
     let mut state = START;
     let mut tokens = Vec::new();
+    if language.is_none() {
+        unread.push((blocks.len(), info.to_owned()));
+    }
     i += 1;
     while let Some(&line) = lines.get(i) {
         i += 1;

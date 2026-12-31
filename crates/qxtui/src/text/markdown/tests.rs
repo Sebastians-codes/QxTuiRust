@@ -99,3 +99,21 @@ fn a_text_nested_very_deeply_is_read() {
     let text = format!("{}x{}", "[".repeat(50_000), "](u)".repeat(50_000));
     assert!(!parse(&text).is_empty());
 }
+
+#[test]
+fn code_left_plain_is_coloured_when_asked() {
+    let text = "```\nfn main() {}\n\nlet x = 1;\n```\n```shell-session\n$ export A=1\n```\n```text\nfn main() {}\n```\n```\njust words\n```";
+    let tokens = |document: &Document| {
+        let code = |block: &Block| match block {
+            Block::Code(lines) => lines.iter().flatten().any(|run| run.token != TokenKind::Text),
+            _ => false,
+        };
+        document.blocks.iter().map(code).collect::<Vec<_>>()
+    };
+    let mut document = parse(text);
+    assert_eq!(tokens(&document), [false; 4]);
+    let width = document.natural_width();
+    document.guess_code();
+    assert_eq!(tokens(&document), [true, true, false, false]);
+    assert_eq!(document.natural_width(), width);
+}
