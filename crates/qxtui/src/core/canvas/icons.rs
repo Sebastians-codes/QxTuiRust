@@ -6,7 +6,7 @@ use super::parts::Sign;
 use crate::render::{Mask, Says, Shape};
 use crate::{Rect, Size};
 
-const COUNT: usize = 59;
+const COUNT: usize = 64;
 
 /// One drawing, and the columns of its pixels that have anything in them.
 struct Icon {
@@ -128,6 +128,11 @@ impl Drawn {
             Sign::Usb => 56,
             Sign::Server => 57,
             Sign::Clock => 58,
+            Sign::ArrowUpRight => 59,
+            Sign::Minus => 60,
+            Sign::Halves => 61,
+            Sign::Grid => 62,
+            Sign::List => 63,
         }
     }
 
@@ -187,6 +192,11 @@ impl Drawn {
             Sign::Usb => &["⏏"],
             Sign::Server => &["⇄"],
             Sign::Clock => &["◷"],
+            Sign::ArrowUpRight => &["↗"],
+            Sign::Minus => &["−", "-"],
+            Sign::Halves => &["◫"],
+            Sign::Grid => &["▦"],
+            Sign::List => &["≡"],
         }
     }
 
@@ -240,7 +250,7 @@ mod tests {
     use super::*;
     use crate::render::width;
 
-    const SIGNS: [Sign; 49] = [
+    const SIGNS: [Sign; 54] = [
         Sign::Settings,
         Sign::Folder,
         Sign::File,
@@ -290,6 +300,11 @@ mod tests {
         Sign::Usb,
         Sign::Server,
         Sign::Clock,
+        Sign::ArrowUpRight,
+        Sign::Minus,
+        Sign::Halves,
+        Sign::Grid,
+        Sign::List,
     ];
 
     fn all() -> impl Iterator<Item = Drawn> {
