@@ -124,6 +124,8 @@ struct Lifted {
 pub struct Drag {
     source: WidgetId,
     data: DragData,
+    /// The files of this app's own drag, which may leave the window.
+    pub(super) out: Vec<std::path::PathBuf>,
     pub(super) at: Point,
     pixel: Option<Point>,
     shift: bool,
@@ -303,10 +305,13 @@ impl<A: App> Ui<A> {
             // the terminal may not have been asked what it shows
             self.pictures();
         }
+        let out = data.payload.downcast_ref::<super::FileDrag>();
+        let out = out.map_or_else(Vec::new, |files| files.0.clone());
         self.overlays.changed = true;
         self.store.drag = Some(Drag {
             source,
             data,
+            out,
             at,
             pixel: None,
             shift: false,

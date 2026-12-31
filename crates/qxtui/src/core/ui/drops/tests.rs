@@ -338,6 +338,8 @@ struct Source {
     log: Log,
     /// What each picture is for: one white pixel, held where it stands in the list.
     pictures: Vec<(Option<DropEffect>, bool)>,
+    /// Carries a payload of its own and says its files.
+    own: bool,
 }
 
 impl Styled for Source {}
@@ -353,7 +355,9 @@ impl Widget<Quiet> for Source {
 
     fn mouse(&mut self, cx: &mut Cx<'_, Quiet, ()>, event: &MouseEvent) -> bool {
         if event.kind == MouseKind::Motion {
-            let payload = Box::new(FileDrag(vec!["/tmp/a b".into()]));
+            let files = vec!["/tmp/a b".into()];
+            let payload: Box<dyn std::any::Any> =
+                if self.own { Box::new(()) } else { Box::new(FileDrag(files.clone())) };
             let pictures = (0..).zip(&self.pictures).map(|(at, &(answer, makes_way))| {
                 let (size, hold) = (Size { w: 1, h: 1 }, Point::new(at, 0));
                 DragPicture { answer, makes_way, size, hold, rgba: vec![255; 4] }
@@ -361,7 +365,9 @@ impl Widget<Quiet> for Source {
             let look = DragLook { pictures: pictures.collect(), ..DragLook::default() };
             let data = DragData { payload, label: "a b".into(), look, ..DragData::default() };
             let me = cx.ui.me();
-            cx.ui.begin_drag(me, data, Point::new(event.x, event.y));
+            if cx.ui.begin_drag(me, data, Point::new(event.x, event.y)) && self.own {
+                cx.ui.drag_files(files);
+            }
         }
         true
     }
@@ -375,13 +381,17 @@ const ID: &str = "1:here";
 
 /// The source over the left ten columns of a [`Rig`], with drags offered.
 fn dragging_rig() -> Rig {
-    picturing_rig(Vec::new())
+    source_rig(false, Vec::new())
 }
 
 fn picturing_rig(pictures: Vec<(Option<DropEffect>, bool)>) -> Rig {
+    source_rig(false, pictures)
+}
+
+fn source_rig(own: bool, pictures: Vec<(Option<DropEffect>, bool)>) -> Rig {
     let mut rig = Rig::new();
     let root = rig.ui.root(Container::row());
-    let source = rig.ui.add(root, Source { log: rig.log.clone(), pictures });
+    let source = rig.ui.add(root, Source { log: rig.log.clone(), pictures, own });
     let target = Target { name: 'b', log: rig.log.clone(), takes: true, kind: None };
     let target = rig.ui.add(root, target);
     rig.ui.style_mut(source).unwrap().grow = 1.0;
@@ -421,10 +431,12 @@ fn a_drag_of_files_becomes_the_window_systems_and_its_end_reaches_the_source() {
 
     assert_eq!(rig.say(&["t=E;OK"]).1, ["leave b"]);
     assert!(!rig.ui.dragging);
-    // over this window it is now as anyone's drag
-    let (said, _) = rig.say(&[&format!("t=m:x=14:y=1:o=3;{LIST}")]);
+    // over this window it is still the drag it was, with its own files and effect
+    let (said, heard) = rig.say(&[&format!("t=m:x=14:y=1:o=3;{LIST}")]);
     assert_eq!(said, ["t=m:o=2;text/uri-list"]);
-    rig.say(&["t=m:x=-1:y=-1"]);
+    assert_eq!(heard, ["over b 4,1"]);
+    assert_eq!(rig.say(&["t=m:x=-1:y=-1"]).1, ["leave b"]);
+    assert!(!rig.ui.dragging);
     assert_eq!(rig.say(&["t=e:x=2:o=2", "t=e:x=3"]).1, [""; 0]);
     assert_eq!(rig.say(&["t=e:x=4:y=0"]).1, ["ended Move"]);
     assert_eq!(rig.say(&["t=e:x=4:y=0"]).1, [""; 0]);
@@ -549,7 +561,8 @@ impl Widget<Quiet> for Says {
 fn over_the_apps_own_window_its_widgets_choose_the_picture() {
     let mut rig = picturing_rig(four_pictures());
     let row = rig.ui.root(Container::row());
-    let source = rig.ui.add(row, Source { log: rig.log.clone(), pictures: four_pictures() });
+    let source =
+        rig.ui.add(row, Source { log: rig.log.clone(), pictures: four_pictures(), own: false });
     let mut ids = vec![WidgetId::from(source)];
     for says in [
         Says(DropEffect::Copy, false, true),
@@ -587,4 +600,17 @@ fn what_travels_with_the_pointer_here_goes_while_the_terminal_is_asked_and_comes
     assert!(!label(&rig));
     rig.say(&["t=E;EPERM"]);
     assert!(label(&rig));
+}
+
+#[test]
+fn a_drag_that_comes_home_and_is_dropped_needs_no_data() {
+    for own in [false, true] {
+        let mut rig = source_rig(own, Vec::new());
+        drag_to(&mut rig, 15);
+        rig.say(&[GESTURE, "t=E;OK"]);
+        let (said, heard) = rig.say(&[&format!("t=M:x=14:y=1:o=3;{LIST}")]);
+        assert_eq!(said, ["t=r:o=2"]);
+        assert_eq!(heard, ["over b 4,1", "leave b", "drop b Move [\"/tmp/a b\"]", "ended Move"]);
+        assert_eq!(rig.say(&["t=e:x=4:y=0"]).1, [""; 0]);
+    }
 }
