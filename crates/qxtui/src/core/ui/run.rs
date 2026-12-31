@@ -122,6 +122,14 @@ impl Host {
         self.screen.mask_size()
     }
 
+    pub(super) fn over_size(&self) -> Option<(u16, u16)> {
+        self.screen.over_size()
+    }
+
+    pub(super) fn shows_among(&self) -> bool {
+        self.screen.shows_among()
+    }
+
     pub(super) fn glides(&self) -> bool {
         self.screen.glides()
     }
@@ -349,6 +357,7 @@ impl<A: App> Ui<A> {
         self.compose(app, &mut out);
         self.shape_pointer(app);
         self.answer_drop();
+        self.show_drag_picture();
         let Some(host) = &mut self.host else { return };
         // ahead of the frame, as the clipboard's sequence is what a handler asked for
         if !self.clipboard.control.is_empty() {

@@ -1,6 +1,7 @@
 //! Pure cells: the buffer widgets paint, the diff against the last frame, and the bytes that
 //! bring a terminal from one to the other. Knows nothing of layout, widgets or a real terminal.
 
+pub mod among;
 pub mod bar;
 mod breaks;
 pub mod buffer;
@@ -19,6 +20,7 @@ pub mod key_hints;
 mod lines;
 mod marks;
 pub mod mask;
+pub mod over;
 pub mod pacer;
 mod pool;
 pub mod renderer;
@@ -34,12 +36,14 @@ pub mod width;
 pub mod wrap;
 mod writer;
 
+pub use among::Among;
 pub use buffer::{CellBuffer, TextStyle};
 pub use caret::{Caret, CaretShape};
 pub use cell::{Cell, Style};
 pub use free_text::{Anchor, FreeText};
 pub use lines::{CHARACTER, GROUND};
 pub use mask::{Mask, Masked, Says};
+pub use over::Over;
 pub use pacer::FramePacer;
 pub use renderer::{RenderResult, Renderer, write_lines};
 pub use ring_history::RingHistory;

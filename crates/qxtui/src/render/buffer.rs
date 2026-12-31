@@ -499,6 +499,20 @@ impl CellBuffer {
         }
     }
 
+    /// The cells that show what a picture among the shapes does are not painted.
+    fn mark_pictured(&mut self, shape: &Shape, y: usize) {
+        let (area, row) = (shape.area, y as i32);
+        if row < area.y || row >= area.bottom() {
+            return;
+        }
+        for x in area.x.max(0)..area.right().min(self.width) {
+            let at = y * self.width as usize + x as usize;
+            if shape.shows_for(self.cells[at], x, row) {
+                self.put_mark(y, at, GROUND | CHARACTER);
+            }
+        }
+    }
+
     /// `shape` is number `n` of the list.
     fn mark_row_of(&mut self, shape: &Shape, n: usize, y: usize) {
         match shape.kind {
@@ -507,6 +521,7 @@ impl CellBuffer {
             Kind::Shadow if shape.fill.is_default() => return self.mark_shadowed(shape, y),
             Kind::Shadow => return self.mark_cast(shape, n, y),
             Kind::Text => return self.mark_text(shape, y),
+            Kind::Among => return self.mark_pictured(shape, y),
             _ => {}
         }
         let Some(stands) = shape.stands.or(shape.blocks) else { return };

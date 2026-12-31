@@ -708,9 +708,10 @@ look byte for byte; each difference is pinned by a test in `core/ui/overlay/test
   `a_theme_may_leave_its_overlays_see_through`.
 - **Dimming dims** (`Widgets/Modal.cs`, `Backdrop.Dim`). The C# covers the screen in flat grey.
   The port leaves the page there, faint: text and coloured grounds fade, a default ground stays
-  the terminal's own, pictures are blanked, and the page goes on painting. Tests:
+  the terminal's own, pictures are shown at half their strength, and the page goes on painting. Tests:
   `the_screen_behind_a_dimming_modal_goes_on_painting_and_stays_faint`,
-  `coloured_grounds_fade_behind_a_dimming_modal`.
+  `coloured_grounds_fade_behind_a_dimming_modal`, and in `core/pictures/tests.rs`
+  `a_picture_below_a_dimming_layer_stays_and_is_seen_at_half_its_strength`.
 - **Shadows spoil no text** (`Core/App.cs`, the shadow). On a default ground the C# can only
   darken the characters there; the port casts none on such a cell unless the theme names a
   shadow (a soft one still only shades blank cells there), and halves a palette colour without

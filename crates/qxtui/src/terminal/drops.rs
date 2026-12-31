@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::fmt::Write as _;
 
 use super::pictures::kitty::base64;
+use crate::{Point, Size};
 
 /// What opens a sequence of the protocol, behind `ESC ]`.
 pub(super) const PREFIX: &[u8] = b"72;";
@@ -41,22 +42,51 @@ pub const CANCEL: &[u8] = b"\x1b]72;t=E:y=-1\x1b\\";
 /// The most bytes a chunk carries: 4096 of base64.
 const CHUNK: usize = 3072;
 
-/// Says that drags of files can be started. A terminal hands files to other windows only
-/// from a program on its own machine, which `machine` shows: see [`machine_id`].
+/// Says that drags of files can be started, and asks what the terminal knows of them. It hands
+/// files to other windows only from a program on its own machine, which `machine` shows: see
+/// [`machine_id`].
 pub fn offer_on(machine: Option<&str>) -> Vec<u8> {
-    format!("\x1b]72;t=o:x=1;{}\x1b\\", machine.unwrap_or("")).into_bytes()
+    format!("\x1b]72;t=q\x1b\\\x1b]72;t=o:x=1;{}\x1b\\", machine.unwrap_or("")).into_bytes()
 }
 
-/// Starts a drag of the files in `uri_list` from the press that is held, to copy or move.
-pub fn start(uri_list: &[u8]) -> Vec<u8> {
+/// Offers the files in `uri_list` for a drag from the press that is held, to copy or move.
+/// Its [`picture`]s may follow, and [`START`] begins it.
+pub fn offer(uri_list: &[u8]) -> Vec<u8> {
     let mut out = b"\x1b]72;t=o:o=3;text/uri-list\x1b\\".to_vec();
     for chunk in uri_list.chunks(CHUNK) {
         out.extend_from_slice(b"\x1b]72;t=p:x=0:m=1;");
         base64(chunk, &mut out);
         out.extend_from_slice(b"\x1b\\");
     }
-    out.extend_from_slice(b"\x1b]72;t=p:x=0:m=0\x1b\\\x1b]72;t=P:x=-1\x1b\\");
+    out.extend_from_slice(b"\x1b]72;t=p:x=0:m=0\x1b\\");
     out
+}
+
+/// Begins the drag that was offered.
+pub const START: &[u8] = b"\x1b]72;t=P:x=-1\x1b\\";
+
+/// Adds picture `index`, from 0, of what is offered: RGBA pixels. `hold` is the one the pointer
+/// holds it by, for a terminal that knows of it; any other hangs it by its upper left corner.
+pub fn picture(out: &mut Vec<u8>, index: usize, size: Size, hold: Option<Point>, rgba: &[u8]) {
+    let last = rgba.len().div_ceil(CHUNK).saturating_sub(1);
+    for (at, chunk) in rgba.chunks(CHUNK).enumerate() {
+        let mut keys = format!("\x1b]72;t=p:x=-{}", index + 1);
+        if at == 0 {
+            _ = write!(keys, ":y=32:X={}:Y={}", size.w, size.h);
+            if let Some(hold) = hold {
+                _ = write!(keys, ":h={}:v={}", hold.x, hold.y);
+            }
+        }
+        _ = write!(keys, ":m={};", u8::from(at < last));
+        out.extend_from_slice(keys.as_bytes());
+        base64(chunk, out);
+        out.extend_from_slice(b"\x1b\\");
+    }
+}
+
+/// Has the running drag show its picture `index`.
+pub fn show(index: usize) -> Vec<u8> {
+    format!("\x1b]72;t=P:x={index}\x1b\\").into_bytes()
 }
 
 /// The machine id of the protocol, from what `/etc/machine-id` holds.
@@ -142,8 +172,9 @@ pub enum DropEvent {
     Complete { index: u32 },
     /// It can't be had: the drop is over.
     Failed { index: u32 },
-    /// The terminal has the protocol.
-    Supported,
+    /// The terminal has the protocol. `holds`: a [`picture`] can say where it is held.
+    /// `pictures`: it shows them at all, which only one that says `icon=0` does not.
+    Supported { holds: bool, pictures: bool },
     /// Something said of a drag could not be kept: what it is about can't be trusted.
     Lost,
     /// The press on a cell has become the gesture that drags: a drag can be asked for.
@@ -254,7 +285,11 @@ impl Assembler {
                 self.base64 = Base64::default();
                 Some(DropEvent::Complete { index: index()? })
             }
-            b'q' => Some(DropEvent::Supported),
+            b'q' => {
+                let says = |what: &[u8]| payload.split(|&b| b == b':').any(|said| said == what);
+                let (holds, pictures) = (says(b"hot=1"), !says(b"icon=0"));
+                Some(DropEvent::Supported { holds, pictures })
+            }
             b'R' => Some(DropEvent::Failed { index: index()? }),
             b'o' => Some(DropEvent::Gesture),
             b'E' if payload == b"OK" => Some(DropEvent::Started),
@@ -391,8 +426,17 @@ mod tests {
     fn errors_and_nonsense() {
         assert_eq!(read(&["t=R:x=2;EPERM:no"]), [DropEvent::Failed { index: 2 }]);
         assert_eq!(
-            read(&["", "t=r;abc", "t=r:x=0;", "t=m:x=z", "t=q;", "junk;junk"]),
-            [DropEvent::Supported, DropEvent::Supported]
+            read(&[
+                "",
+                "t=r;abc",
+                "t=r:x=0;",
+                "t=m:x=z",
+                "t=q;a=2:hot=1",
+                "t=q;icon=0",
+                "junk;junk"
+            ]),
+            [(true, true), (false, false), (false, true)]
+                .map(|(holds, pictures)| DropEvent::Supported { holds, pictures })
         );
     }
 
@@ -423,13 +467,30 @@ mod tests {
 
     #[test]
     fn a_long_list_is_sent_in_chunks_and_ended() {
-        let sent = String::from_utf8(start(&vec![b'a'; CHUNK + 1])).unwrap();
+        let sent = String::from_utf8(offer(&vec![b'a'; CHUNK + 1])).unwrap();
         let parts: Vec<&str> = sent.split_terminator("\x1b\\").collect();
-        assert_eq!(parts.len(), 5);
+        assert_eq!(parts.len(), 4);
         assert_eq!(parts[0], "\x1b]72;t=o:o=3;text/uri-list");
         assert_eq!(parts[1].len(), "\x1b]72;t=p:x=0:m=1;".len() + 4096);
         assert_eq!(parts[2], "\x1b]72;t=p:x=0:m=1;YQ==");
-        assert_eq!(parts[3..], ["\x1b]72;t=p:x=0:m=0", "\x1b]72;t=P:x=-1"]);
+        assert_eq!(parts[3], "\x1b]72;t=p:x=0:m=0");
+    }
+
+    #[test]
+    fn a_picture_says_its_size_once_and_where_it_is_held_only_if_told_to() {
+        let sent = |size: Size, hold, rgba: &[u8]| {
+            let mut out = Vec::new();
+            picture(&mut out, 1, size, hold, rgba);
+            let sent = String::from_utf8(out).unwrap();
+            sent.split_terminator("\x1b\\").map(str::to_owned).collect::<Vec<_>>()
+        };
+        let small = sent(Size::new(1, 1), Some(Point::new(3, -4)), b"abc\0");
+        assert_eq!(small, ["\x1b]72;t=p:x=-2:y=32:X=1:Y=1:h=3:v=-4:m=0;YWJjAA=="]);
+        let large = sent(Size::new(769, 1), None, &[0; 769 * 4]);
+        assert_eq!(large.len(), 2);
+        assert!(large[0].starts_with("\x1b]72;t=p:x=-2:y=32:X=769:Y=1:m=1;AAAA"));
+        assert_eq!(large[1], "\x1b]72;t=p:x=-2:m=0;AAAAAA==");
+        assert_eq!(show(1), b"\x1b]72;t=P:x=1\x1b\\");
     }
 
     #[test]

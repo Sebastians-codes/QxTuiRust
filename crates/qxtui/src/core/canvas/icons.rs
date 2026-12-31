@@ -52,6 +52,16 @@ impl Set {
     }
 }
 
+impl Sign {
+    /// Its drawing for cells of this size, for a picture an app makes itself. `None` where they
+    /// are too small for one.
+    pub fn mask(self, cell: Size) -> Option<&'static Mask> {
+        let side = |side: i32| u16::try_from(side.max(0)).unwrap_or(u16::MAX);
+        let set = Set::fitting((side(cell.w), side(cell.h)))?;
+        Some(&set.icons[Drawn::Sign(self).place()].mask)
+    }
+}
+
 /// Whether the signs are drawn for cells of this size.
 pub(super) fn fit(cell: (u16, u16)) -> bool {
     Set::fitting(cell).is_some()
@@ -347,6 +357,16 @@ mod tests {
             assert_eq!(found, side, "{cell:?}");
             assert_eq!(fit(cell), side.is_some());
         }
+    }
+
+    #[test]
+    fn an_app_gets_the_drawing_of_a_sign_for_its_own_pictures() {
+        let mask = Sign::Folder.mask(Size::new(12, 24)).unwrap();
+        let place = Drawn::Sign(Sign::Folder).place();
+        assert!(std::ptr::eq(mask, &SETS[0].icons[place].mask));
+        assert_eq!(Sign::Folder.mask(Size::new(70_000, 70_000)).unwrap().height, 28);
+        assert!(Sign::Folder.mask(Size::new(8, 16)).is_none());
+        assert!(Sign::Folder.mask(Size::new(-12, 24)).is_none());
     }
 
     #[test]

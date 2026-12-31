@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::card::CardRing;
-use super::kitty::{self, Body, Image};
+use super::kitty::{self, Body, Image, Pixels};
 use super::link::Address;
 use super::memory::{Files, Mapped, NamedFile};
 use super::message::{self, AR24, Card, MEMORY, NEVER, ON_CARD, PLAIN, Told, Wanted, XR24};
@@ -119,6 +119,7 @@ pub struct Slot {
 struct Sending {
     frame: u64,
     size: Size,
+    pixels: Pixels,
     file: Option<NamedFile>,
     /// It only replaced pixels.
     again: bool,
@@ -173,6 +174,10 @@ pub struct Picture {
     first: First,
     hidden: bool,
     shown: Option<Shown>,
+    /// Its cells are faint: it lies below a layer that dims.
+    dimmed: bool,
+    /// It goes to the terminal at half its strength, which does not see to that by the cells.
+    pub faint: bool,
 
     /// The last one asked for: the ring in use may still be an earlier one.
     pub generation: u32,
@@ -187,8 +192,9 @@ pub struct Picture {
     sending: VecDeque<Sending>,
     /// Files the terminal has read, to be filled again.
     pub spare: Vec<NamedFile>,
-    /// The size of the image the terminal is known to have.
-    known: Option<Size>,
+    /// The size of the image the terminal is known to have, and what its pixels came as: those
+    /// of another kind can't take their place, for they may have no room for what is clear.
+    known: Option<(Size, Pixels)>,
     failures: u8,
     no_files: bool,
     no_text: bool,
@@ -243,6 +249,8 @@ pub struct Begun {
     #[cfg(test)]
     pub next: u64,
     pub file: Option<NamedFile>,
+    /// What is made of it for the terminal is to be of half its strength.
+    pub faint: bool,
 }
 
 /// A frame ready to be shown.
@@ -254,6 +262,8 @@ pub struct Done<'a> {
     pub began: u64,
     pub changed: &'a [Rect],
     pub made: Made,
+    /// That is of half its strength.
+    pub faint: bool,
 }
 
 /// A frame as the kitty ways send it.
@@ -281,6 +291,8 @@ pub struct Does {
     pub cards: bool,
     /// It takes frames a card still draws.
     pub fences: bool,
+    /// It shows a picture at half its strength where its cells are faint.
+    pub dims: bool,
     /// The card that shows the pictures.
     pub card: Option<u64>,
 }
@@ -344,6 +356,8 @@ pub struct State {
     link: Option<Link>,
     /// Something could not be sent over the link.
     link_broken: bool,
+    /// What the terminal last said of [`Does::dims`], for as long as there is a link.
+    dims: bool,
     /// How often in a row the terminal did not take pixels for an image it has; from
     /// `GIVEN_UP` on images are always sent whole.
     not_replaced: u8,
@@ -389,6 +403,7 @@ impl Default for State {
             probe: None,
             link: None,
             link_broken: false,
+            dims: false,
             not_replaced: 0,
             owed: VecDeque::new(),
             #[cfg(test)]
@@ -512,6 +527,7 @@ impl State {
                 over.hang_up();
             }
             self.cells_over();
+            self.terminal_dims(false);
         }
     }
 
@@ -538,6 +554,7 @@ impl State {
     pub fn link_ready(&mut self, session: u32, over: &Arc<Packets>, does: Does) {
         let Some(stage) = self.stage(session) else { return };
         *stage = Stage::Ready(over.clone(), does);
+        self.terminal_dims(does.dims);
         for p in self.pictures.values_mut() {
             (p.refused, p.on_card, p.gone) = (false, OnCard::Yes, 0);
         }
@@ -634,7 +651,7 @@ impl State {
     }
 
     /// Whether its cells would show it.
-    fn is_there(&self, id: u32) -> bool {
+    pub fn is_there(&self, id: u32) -> bool {
         let Some(p) = self.pictures.get(&id) else { return true };
         match p.way {
             Way::Waiting => false,
@@ -647,6 +664,11 @@ impl State {
             Way::Blocks => p.last.is_some(),
             Way::Nothing => true,
         }
+    }
+
+    /// Whether it goes to the terminal over the connection the screen's cells go over.
+    pub fn is_shared(&self, id: u32) -> bool {
+        self.pictures.get(&id).is_some_and(|p| p.way == Way::Shared)
     }
 
     /// Puts `id` among the [`arrived`](Self::arrived) once painting it into `cells` shows it.
@@ -935,6 +957,37 @@ impl State {
         self.tell(id);
     }
 
+    /// The cells of which pictures are faint, of those `there`, which are in the order of their
+    /// ids; none are there when nothing dims any more. One out of sight stays as it was, for it
+    /// may come back into it below the same layer.
+    pub fn dim(&mut self, there: &[(u32, bool)]) {
+        for (id, p) in &mut self.pictures {
+            let at = there.binary_search_by_key(id, |&(id, _)| id);
+            p.dimmed = !there.is_empty() && at.map_or(p.dimmed, |at| there[at].1);
+        }
+        self.see_who_is_faint();
+    }
+
+    /// Whether the terminal shows pictures faint where their cells are.
+    fn terminal_dims(&mut self, dims: bool) {
+        self.dims = dims;
+        self.see_who_is_faint();
+    }
+
+    /// Has the pictures sent again that are to be of another strength than they were.
+    fn see_who_is_faint(&mut self) {
+        for (&id, p) in &mut self.pictures {
+            let faint = p.dimmed && !self.dims && !p.unreadable;
+            if std::mem::replace(&mut p.faint, faint) == faint || !p.way.kitty() {
+                continue;
+            }
+            // what is being made of it is as it was before
+            p.serial = next(&mut self.serials);
+            p.unsent = true;
+            self.jobs.push_back(id);
+        }
+    }
+
     /// Memory of our own to draw a video into.
     fn make_ring(&mut self, id: u32) {
         let p = self.pictures.get_mut(&id).expect("a picture");
@@ -1016,6 +1069,8 @@ impl State {
             first: First::Unsent,
             hidden: false,
             shown: None,
+            dimmed: false,
+            faint: false,
             generation: 0,
             asked: None,
             refused: false,
@@ -1344,6 +1399,7 @@ impl State {
             #[cfg(test)]
             next: p.frame + 1,
             file: if p.way == Way::Files { p.spare.pop() } else { None },
+            faint: p.faint,
         })
     }
 
@@ -1463,6 +1519,13 @@ impl State {
                 let changed = if missed { &[] } else { done.changed };
                 self.tell_ready(id, done.index, done.began, changed, None);
             }
+            Way::Files | Way::Text if done.faint != p.faint => {
+                // the worker brings it as it is wanted now
+                if let Made::Image(_, file) = done.made {
+                    p.spare.extend(file);
+                }
+                self.jobs.push_back(id);
+            }
             Way::Files | Way::Text => self.send_image(id, frame, done.held.size, done.made),
             Way::Blocks => {
                 (p.unsent, p.seen) = (false, false);
@@ -1489,7 +1552,9 @@ impl State {
             return;
         };
         // one of another size may be on its way, and be there when this one arrives
-        let fits = p.known == Some(size) && p.sending.iter().all(|sent| sent.size == size);
+        let its = (size, body.pixels());
+        let fits =
+            p.known == Some(its) && p.sending.iter().all(|sent| (sent.size, sent.pixels) == its);
         let again = fits && body.replaces() && self.not_replaced < GIVEN_UP;
         let mut bytes = kitty::send(&Image { id, size, cells: p.cells, again }, &body);
         let mut fence = None;
@@ -1515,7 +1580,8 @@ impl State {
         }
         p.unsent = false;
         let at = Instant::now();
-        p.sending.push_back(Sending { frame, size, file, again, at, fence, lost: false });
+        let pixels = body.pixels();
+        p.sending.push_back(Sending { frame, size, pixels, file, again, at, fence, lost: false });
     }
 
     /// The pixels of a still whose file had to be read here, if it could be.
@@ -1527,8 +1593,10 @@ impl State {
                 self.jobs.push_back(id);
             }
             None => {
-                p.unreadable = true;
+                (p.unreadable, p.faint) = (true, false);
                 self.choose_for(id);
+                // by a way that stays as it is, it goes as it lies in its file
+                self.jobs.push_back(id);
             }
         }
     }
@@ -1562,8 +1630,12 @@ impl State {
                 if sent.again && self.not_replaced < GIVEN_UP {
                     self.not_replaced = 0;
                 }
-                p.known = Some(sent.size);
+                p.known = Some((sent.size, sent.pixels));
                 p.failures = 0;
+            }
+            if p.unsent {
+                // there may have been no room when it changed
+                self.jobs.push_back(id);
             }
             return;
         }

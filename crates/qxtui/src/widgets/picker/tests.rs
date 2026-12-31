@@ -537,6 +537,21 @@ fn leaving_a_prompt_without_an_answer_says_cancelled() {
 }
 
 #[test]
+fn a_prompt_that_may_be_empty_submits_nothing_typed_and_esc_still_cancels() {
+    let ask = || Prompt::new("Name", "").text("x").may_be_empty();
+    let mut rig = Rig::new(60, 12);
+    rig.ask(ask());
+    rig.send(b"\x7f");
+    rig.send(b"\r");
+    assert_eq!(rig.said(), [submitted("")]);
+    assert_eq!(rig.ui.overlay_count(), 0);
+    rig.ask(ask());
+    rig.send(b"\x7f");
+    rig.send(ESCAPE);
+    assert_eq!(rig.said(), [cancelled()]);
+}
+
+#[test]
 fn a_handler_of_a_submit_finds_the_prompt_closed_and_its_focus_wins() {
     let mut rig = Rig::new(40, 12);
     let root = rig.root;
@@ -615,4 +630,14 @@ fn a_list_that_gets_shorter_takes_the_cursor_with_it() {
         rig.ui.get_mut(picker).unwrap().set_items(six[..3].to_vec());
         assert_eq!(rig.ui.get(picker).unwrap().cursor(), cursor);
     }
+}
+
+#[test]
+fn a_hint_stands_at_the_right_of_its_line_and_the_box_is_wide_enough_for_both() {
+    let mut rig = Rig::new(40, 12);
+    let picker = searching(&["copy", "rename the file"]).hints(strings(&["Ctrl+C", "F2"]));
+    rig.pick(picker);
+    let line = |word: &str| rig.row(rig.find(word).unwrap().1).trim().to_owned();
+    assert!(line("copy").ends_with("Ctrl+C │"), "{}", line("copy"));
+    assert!(line("rename").contains("rename the file  F2 "), "{}", line("rename"));
 }

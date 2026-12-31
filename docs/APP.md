@@ -276,13 +276,13 @@ All ported from `App.cs` as it is, rule for rule, since parity is whole screens:
   `ui.shift_mouse(true)` (XTSHIFTESCAPE). Then a terminal that knows it sends Shift+click and
   Shift+wheel on, and every way of leaving takes the wish back. One that doesn't keeps them, so
   whatever Shift does must be reachable without it too.
+- **Onto a tab**: `TabStrip::takes_on_tabs` lets a drag be dropped on a tab itself, and a
+  drag resting on one shows that tab (`drag_select_delay`).
 - **The mouse pointer's shape** (OSC 22: foot, kitty, ghostty) follows what it is on: a
   `Split`'s line, links, buttons and text fields say theirs already, and a widget of your own
   says it in `Widget::pointer_shape`. It is sent only when it changes and reset on every way of
   leaving. Elsewhere the pointer stays as it is, so it is never the only sign of anything.
   `Ui::set_pointer_shapes(false)` leaves the pointer alone.
-- **Onto a tab**: `TabStrip::takes_on_tabs` lets a drag be dropped on a tab itself, and a
-  drag resting on one shows that tab (`drag_select_delay`).
 - **Drops from other programs** reach `drag_over` and `dropped` like the app's own drags, with
   an `Offer` as the payload, once the app says `ui.accept_drops(true)`. While a drag hovers,
   only its kinds and the operations it allows are known; `Offer::paths` and `data` answer in
@@ -292,6 +292,36 @@ All ported from `App.cs` as it is, rule for rule, since parity is whole screens:
   `Offer::is_placed` is true; elsewhere the focused widget is asked and it is false, so take
   only what would be right wherever the files were let go. `Offer::is_pasted` tells either:
   it may have been the keyboard's paste, so ask before what can't be taken back.
+- **Files dragged to other programs**: after `ui.offer_file_drags(true)`, a drag that stands for
+  files leaves the window where the terminal has kitty's drag protocol. It stands for them when its
+  payload is `FileDrag`, or when the app names them with `ui.drag_files` right after `begin_drag`,
+  keeping its own payload. Over the app's own window it is still that drag, and `drag_ended` tells
+  what the other program did with it. Without the protocol, and over SSH, it stays in the window.
+  A terminal decides when the window system takes over: hyq once the pointer leaves the pane, so
+  everything inside works as with any drag; kitty at once, and it then says no modifier keys over
+  the app's own window.
+- **How a drag looks** is the app's to say with `DragData::look`; without it, it is the lifted item
+  or the label here, and the terminal's own sheet elsewhere. `pictures` has one for each answer a
+  drop can get: the first from the start, and then whichever fits what is under the pointer. It
+  is the same one everywhere: the window system shows it where it has the drag, over the app's own
+  window and others alike, and QxTui lays it around the pointer where the drag is its own and the
+  terminal shows pictures as they are. In hyq it lies over the page, which goes on beside its edges
+  and under its shadow, and follows the pointer by the pixel. Other terminals have it in their
+  cells, and a cell holds the page's text or picture or a part of this one: where only a soft shadow
+  or the tip of a corner would fall on one it stays the page's, elsewhere it comes back when the
+  drag has moved on.
+  Each is held at `hold`, except by a terminal that can't be told that, which has the pointer at
+  its upper left corner. A look that takes a moment to make may follow: begin the drag with
+  `coming` set, so that no quick drop is lost, and hand it over with `ui.set_drag_look`, also an
+  empty one if it can't be made. Till then nothing shows at the pointer and the drag stays in the
+  window. `cells` is for terminals without pictures: it paints around the pointer,
+  which is at `Drag::at` on a canvas as large as the screen, and answers which areas it painted, so
+  that the page shows between them.
+  `Drag::answer` is what a drop would do now. In `drag_over` a target may add `refused` (it is
+  the one meant and says no, which is not the same as being nobody's place) and `makes_way`
+  (what it shows there should stay to be seen: use the smaller picture). An app with a helper of
+  its own for the terminals without the protocol takes the same pictures from `Drag::pictures`,
+  as window systems want them from `DragPicture::argb`.
 - **Overlays** are extra roots, each with its own cell buffer: `ui.open(widget) -> Id<W>`, then
   `ui.close(id)` (destroy) or `ui.hide(id)` (keep, `ui.show(id)` opens it again). What it does
   as an overlay (hides the base, closes on a press beside it, shadow, entrance, raising) the
@@ -422,6 +452,10 @@ widget that draws such a thing among others of its own paints a `Strip`, or a bu
 choice. `Setting::list` is for many options (themes): keys and clicks choose, and each choice is
 sent as it is made, so the app can show it at once; the wheel only scrolls, the list first and
 the page at its end.
+
+A setting whose value is a text (a folder, a name) is a `Setting::action` with the text as its
+description. Once the app has a new one, `page.describe(title, text)` shows it where the page
+stands. A `Prompt` asks for it; with `.may_be_empty()` an empty Enter takes the text away.
 
 Typing narrows the list through the search line at the top. A page of a few settings, such as a
 dialog, leaves it away with `page.search = false`.

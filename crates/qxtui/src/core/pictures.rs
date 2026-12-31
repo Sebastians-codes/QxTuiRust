@@ -1,11 +1,11 @@
 //! Pictures in a [`Ui`]: who paints which, and what the terminal can show.
 
-use std::cell::Cell;
 use std::time::Duration;
 
 use crate::Size;
 use crate::core::ui::WidgetId;
 use crate::core::{App, Ui};
+use crate::render::{Cell, Style, image};
 use crate::terminal::pictures::cells::Screen;
 use crate::terminal::pictures::{Ask, Can, Colors, Format, Frames, GRACE, Pictures, Still, Ways};
 use crate::terminal::{KeyParser, Presenter, Terminal, caps};
@@ -29,6 +29,16 @@ impl Picture {
     /// Has it be among [`Gallery::take_arrived`] once painting it into `cells` shows it.
     pub(super) fn tell_when_there(&self, cells: Size) {
         self.pictures.tell_when_there(self.id.0, cells);
+    }
+
+    /// Whether painting it shows it.
+    pub(super) fn is_there(&self) -> bool {
+        self.pictures.is_there(self.id.0)
+    }
+
+    /// Whether the terminal has it by its number, so that a shape can name it.
+    pub(super) fn is_shared(&self) -> bool {
+        self.pictures.is_shared(self.id.0)
     }
 }
 
@@ -63,6 +73,11 @@ pub(super) struct Gallery {
     /// What the widget being painted has painted so far.
     painted: Vec<u32>,
     news: Vec<u32>,
+    /// The pictures on a screen that a layer dims, by their ids, and whether their cells are
+    /// faint, as the terminal's side was last told.
+    dimmed: Vec<(u32, bool)>,
+    /// The same as they are looked for.
+    found: Vec<(u32, bool)>,
 }
 
 /// What a [`Canvas`](super::canvas::Canvas) paints pictures with.
@@ -90,6 +105,11 @@ impl Gallery {
     pub fn brush(&mut self) -> Option<Brush<'_>> {
         let painted = &mut self.painted;
         painted.clear();
+        self.wanted.then_some(Brush { pictures: &self.pictures, painted })
+    }
+
+    /// A brush for what is no widget, which keeps count of what it painted by itself.
+    pub fn lent<'a>(&'a self, painted: &'a mut Vec<u32>) -> Option<Brush<'a>> {
         self.wanted.then_some(Brush { pictures: &self.pictures, painted })
     }
 
@@ -172,6 +192,27 @@ impl Gallery {
         }
     }
 
+    /// Looks which pictures are faint among the `cells` of a screen that a layer dims; without
+    /// any there is none. One that is on it bright as well, above that layer, is not.
+    pub fn dim(&mut self, cells: Option<&[Cell]>) {
+        if !self.wanted || cells.is_none() && self.dimmed.is_empty() {
+            return;
+        }
+        self.found.clear();
+        for cell in cells.unwrap_or_default().iter().filter(|cell| cell.place().is_some()) {
+            let one = (image::id(cell), cell.style().has(Style::FAINT));
+            if self.found.last() != Some(&one) {
+                self.found.push(one);
+            }
+        }
+        self.found.sort_unstable();
+        self.found.dedup_by_key(|&mut (id, _)| id);
+        if self.found != self.dimmed {
+            std::mem::swap(&mut self.found, &mut self.dimmed);
+            self.pictures.dim(&self.dimmed);
+        }
+    }
+
     /// Stops waiting for the terminal when its time is up.
     fn tick(&mut self, now: Duration) {
         let Some(until) = self.until else { return };
@@ -192,13 +233,13 @@ impl Gallery {
 /// What widgets read of it, and whether one has asked.
 pub(crate) struct Looks {
     pub graphics: Graphics,
-    pub asked: Cell<bool>,
+    pub asked: std::cell::Cell<bool>,
 }
 
 impl Default for Looks {
     fn default() -> Self {
         let graphics = Graphics { colors: Colors::Blocks, cell: Size::new(0, 0) };
-        Self { graphics, asked: Cell::new(false) }
+        Self { graphics, asked: false.into() }
     }
 }
 
@@ -241,7 +282,7 @@ impl<A: App> Ui<A> {
         }
     }
 
-    fn pictures(&mut self) -> &Pictures {
+    pub(super) fn pictures(&mut self) -> &Pictures {
         if !std::mem::replace(&mut self.gallery.wanted, true) {
             self.connect_pictures();
         }
@@ -272,6 +313,8 @@ impl<A: App> Ui<A> {
                 self.repaint_whole(by);
             }
         }
+        self.drag_layer_follows(&news);
+        self.follow_drag_pictures();
         news.clear();
         self.gallery.news = news;
         if !self.gallery.shown.is_empty() {

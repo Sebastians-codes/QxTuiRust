@@ -46,7 +46,7 @@ mod told;
 mod windows;
 mod work;
 
-pub use drag::{Drag, DragData, DropEffect, Lift};
+pub use drag::{Drag, DragData, DragLook, DragPicture, DropEffect, Lift, PaintDrag};
 pub use drops::{FileDrag, Offer};
 pub use hosted::{AppHost, Ended, HostSender, TimerId, ViewId};
 pub(crate) use menu::BarAsk;
@@ -1495,6 +1495,7 @@ impl<A: App> Ui<A> {
         let changed = std::mem::take(&mut self.overlays.changed);
         if painted || laid_out || settled || changed {
             self.compose_layers();
+            self.gallery.dim(self.overlays.dimmed().map(CellBuffer::cells));
         }
         let reshaped = self.gather_shapes();
         let due = self.host.as_ref().is_some_and(|host| host.due());

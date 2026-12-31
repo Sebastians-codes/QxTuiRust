@@ -43,6 +43,11 @@ pub fn put(
     }
 }
 
+/// The image that `cell` shows a part of.
+pub(crate) fn id(cell: &Cell) -> u32 {
+    u32::from_be_bytes([0, cell.fg.r(), cell.fg.g(), cell.fg.b()])
+}
+
 /// The row or column a diacritic stands for (decoding placeholders a program wrote itself).
 pub fn diacritic_index(c: char) -> Option<u32> {
     DIACRITICS.iter().position(|&d| d == c).map(|i| i as u32)

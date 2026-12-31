@@ -835,7 +835,7 @@ fn build(ui: &mut Ui<Demo>) -> Demo {
                     label: first.name.clone(),
                     count: notes.len(),
                     payload: Box::new(notes),
-                    lift: None,
+                    ..DragData::default()
                 })
             })
             .accept_drop(|app: &Demo, _drag, onto: Option<&u32>| {

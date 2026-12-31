@@ -1,6 +1,7 @@
 //! Overlays: widgets open over the screen, each painted into cells of its own and laid over
 //! what is below. Closing one needs no repaint of it.
 
+use super::drag::{OnCells, Shows};
 use super::shapes::{Carried, Gathered, Surface};
 use super::*;
 use crate::anim::Easing;
@@ -175,8 +176,13 @@ struct DragLayer {
     buf: CellBuffer,
     /// Where the ghost's words are put together, frame after frame.
     line: String,
+    /// What pictures the app's own look of it showed on the last frame.
+    pictures: Vec<u32>,
+    on_cells: OnCells,
     opened: Option<Duration>,
     reveal: f32,
+    /// Nothing of it was on the last frame: the window system draws what is dragged.
+    hidden: bool,
 }
 
 /// A closed overlay's last frame, folding shut.
@@ -360,6 +366,11 @@ impl Overlays {
     /// The cells the last frame showed, when they are not the base's.
     pub(super) fn shown(&self) -> Option<&CellBuffer> {
         self.back.as_ref().filter(|_| self.live)
+    }
+
+    /// The cells of the screen while a layer dims what is below it.
+    pub(super) fn dimmed(&self) -> Option<&CellBuffer> {
+        self.shown().filter(|_| self.laid.iter().any(|placed| placed.fades))
     }
 
     /// The buffer to send, when it is not the base.
@@ -663,12 +674,32 @@ impl<A: App> Ui<A> {
             serial: self.drag_serial,
             buf,
             line: String::new(),
+            pictures: Vec::new(),
+            on_cells: OnCells::default(),
             opened: animate.then(|| self.timers.clock.now()),
             reveal: if animate { 0.0 } else { 1.0 },
+            hidden: false,
         });
         self.overlays.changed = true;
         // as for any overlay that comes or goes
         self.needs_layout = true;
+    }
+
+    pub(super) fn drag_pictures(&mut self) -> Option<&mut OnCells> {
+        self.overlays.drag.as_mut().map(|layer| &mut layer.on_cells)
+    }
+
+    /// These pictures look different now: what travels with the pointer may show one.
+    pub(in crate::core) fn drag_layer_follows(&mut self, news: &[u32]) {
+        let shows = |layer: &DragLayer| layer.pictures.iter().any(|id| news.contains(id));
+        self.overlays.changed |= self.overlays.drag.as_ref().is_some_and(shows);
+    }
+
+    /// The window system draws the drag now: its ghost here goes at once.
+    pub(super) fn hide_drag_layer(&mut self) {
+        if let Some(layer) = &mut self.overlays.drag {
+            layer.hidden = true;
+        }
     }
 
     /// Takes `drag`'s ghost away: with animations, its last frame folds shut.
@@ -678,14 +709,15 @@ impl<A: App> Ui<A> {
         };
         self.overlays.changed = true;
         self.needs_layout = true;
-        if !self.overlays.settings.animate {
+        let folds = !layer.hidden && !drag.waits() && !layer.on_cells.takes_over();
+        if !self.overlays.settings.animate || !folds {
             self.overlays.keep(layer.buf);
             return;
         }
         let mut rects = Vec::new();
         // painted apart, so the last frame's cells stay what folds
         let mut unused = self.overlays.blank(self.size);
-        self.paint_drag_ghost(drag, &mut unused, &mut rects, &mut layer.line);
+        self.paint_drag_ghost(drag, &mut unused, &mut rects, (&mut layer.line, &mut Vec::new()));
         self.overlays.keep(unused);
         let shadow = self.shadows_under(&rects);
         let from = if layer.opened.take().is_some() { layer.reveal } else { 1.0 };
@@ -1156,7 +1188,17 @@ impl<A: App> Ui<A> {
     ) {
         let Some(drag) = &self.store.drag else { return };
         rects.clear();
-        self.paint_drag_ghost(drag, &mut layer.buf, rects, &mut layer.line);
+        layer.hidden = drag.waits() || self.was_asked_for(drag);
+        if layer.hidden {
+            return;
+        }
+        layer.pictures.clear();
+        if layer.on_cells.takes_over() {
+            self.lay_drag_picture(layer, drag, back, band, rows, shapes);
+            return;
+        }
+        let kept = (&mut layer.line, &mut layer.pictures);
+        self.paint_drag_ghost(drag, &mut layer.buf, rects, kept);
         let shadow = self.shadows_under(rects);
         let original = self.overlays.settings.original_look;
         let theme = &self.store.theme;
@@ -1172,6 +1214,56 @@ impl<A: App> Ui<A> {
                 gathered.carried(cells, (at, rect, area), carried, theme, key);
             }
             lay(back, &layer.buf, area, band, shade, on, rows);
+        }
+    }
+
+    /// Lays the app's picture around the pointer: over the cells where the terminal does that,
+    /// else into them. There, what shows through it is what the screen has; cells it leaves clear
+    /// keep all they say, and those with a text or a picture do where there is little of it.
+    fn lay_drag_picture(
+        &self,
+        layer: &mut DragLayer,
+        drag: &Drag,
+        back: &mut CellBuffer,
+        band: Rect,
+        rows: &mut [bool],
+        shapes: Option<&mut Gathered>,
+    ) {
+        let DragLayer { buf, pictures, on_cells, .. } = layer;
+        let Some((id, area, shows)) = on_cells.at(drag.at()) else { return };
+        let Some(brush) = self.gallery.lent(pictures) else { return };
+        brush.painted.push(id);
+        if let Some(gathered) = shapes {
+            let over = gathered.over_cell.and_then(|cell| on_cells.over(drag, cell));
+            if let Some((cells, over)) = over {
+                gathered.lay_picture(cells, over, Rect::new(0, 0, back.width(), back.height()));
+                return;
+            }
+            gathered.cover(area);
+        }
+        let shown = area.intersect(band);
+        for y in shown.y..shown.bottom() {
+            let mut x = shown.x;
+            while x < shown.right() {
+                let ground = |x| {
+                    let gives_way = |cell: &Cell| match shows(x, y) {
+                        Shows::Nothing => false,
+                        Shows::Little => cell.is_blank(),
+                        Shows::Enough => true,
+                    };
+                    back.get(x, y).filter(gives_way).map(|cell| cell.bg)
+                };
+                let Some(color) = ground(x) else {
+                    x += 1;
+                    continue;
+                };
+                let mut rest = x + 1..shown.right();
+                let end = rest.find(|&x| ground(x) != Some(color)).unwrap_or(shown.right());
+                let run = Rect::new(x, y, end - x, 1);
+                brush.pictures.paint(buf, area, id, run, color);
+                lay(back, buf, run, band, None, Ground { color, within: run }, rows);
+                x = end;
+            }
         }
     }
 }
@@ -1272,11 +1364,12 @@ fn fade_cells(cells: &mut [Cell], into: Color, ink: Color) {
     let mut fgs = (Color::DEFAULT, Color::DEFAULT);
     let mut bgs = (Color::DEFAULT, Color::DEFAULT);
     for cell in cells {
-        // a picture cannot be made faint, and left bright it would not be behind
-        if cell.place().is_some() {
-            *cell = Cell::new(' ', Color::DEFAULT, cell.bg);
-        }
         cell.bg = memo(&mut bgs, cell.bg);
+        // its colour names the picture; whoever shows that makes it faint
+        if cell.place().is_some() {
+            cell.set_style(CellStyle::FAINT);
+            continue;
+        }
         let blank = cell.is_blank() && cell.style() == CellStyle::NONE;
         if blank {
             continue;

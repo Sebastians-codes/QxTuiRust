@@ -173,7 +173,7 @@ What each widget and drawn element names. "Now" is what this step draws; "rest" 
 | settings | row (a setting is a card), field (search, lists), trough and segment (choice, stepper), thumb, sign (switch, chevrons), line | bg, ch | current, hover, disabled | now |
 | key guide, key caps in menus | cap | bg | | now |
 | toast, hint, tooltip | pop-up; a toast's strip and a disc behind its sign in the role's colour; the sign, where it is `✓` or `✗` | bg, ch | | now |
-| what is dragged | pop-up with its strip in place of the list's own line at the row, its text in the middle (5.3), chips for the count and what a drop would do | bg, ch | folds away | now |
+| what is dragged | pop-up with its strip in place of the list's own line at the row, its text in the middle (5.3), chips for the count and what a drop would do; for an app's own look (`DragLook`) its picture, over the cells where the terminal lays one there (`OVER`) and in them elsewhere, or a pop-up under each area it painted in cells | bg, ch | folds away, a picture at once | now |
 | scroll hints | sign | bg, ch | | now |
 | selection, caret | none: hyq paints them over the shapes | - | | |
 | spinner | spin: a ring of dots, drawn anew at each of its steps | bg, ch | turns, with motion off too | now |
@@ -374,8 +374,16 @@ field's box F.
 | field, selected | none | 7, 8, then ground S; its character |
 
 **A dimmed backdrop** (`Backdrop::Dim`) fades the composed cells, and the library does the same to
-the colours of every record below that layer, grounds included, with the same function. The window
-knows of no dimming.
+the colours of every record below that layer, grounds included, with the same function. A picture
+over the cells keeps its colours and has half its alpha, so the faded page comes through it, and one
+in cells is shown as faintly (docs/PICTURES.md, section 2). The window knows of no other dimming.
+
+**Over a picture** in cells the same holds as over a button: the corner shows it and the shadow lies on
+it. The window paints a picture's cells after all shapes, so where a pop-up reaches (its box and the
+cells its shadow can be seen on) the library puts the picture's part into the list instead, below the
+shadow, and marks those cells bg and ch (`AMONG`, docs/PICTURE-PROTOCOL.md A.13). The rest of the
+picture stays in its cells. A terminal that doesn't know that record gets the pop-up with whole cells
+cut out of the picture, as every terminal without shapes does.
 
 **Opening, closing, dragging.** Shapes live with the buffer they were painted into, not only with
 their widget. While a pop-up opens, its box and shadow take the revealed rect (a whole small card,
@@ -562,6 +570,8 @@ size every widget paints again, with the masks for that.
   `>` and most of the files' signs (`▨ ▥ ▦ λ ¶ ≡ ↧ ⊟ ⏏ ⇄`) say other things as well: for those the widget names the sign. A sign that is named
   (`Part::Mark`) stands for whatever the widget writes in its area, which the library notes once the
   widget has painted; one found by its character stands for that alone.
+- **In an app's own pictures.** `Sign::mask(cell)` gives the drawing itself, for a picture an app makes
+  in pixels: what it drags, a page's card, a chart.
 - **A switch has no icon.** It keeps its strokes at rest and on its way: they fill the room it has and
   glide. The set's two drawings of one are not used.
 - **Colour:** one ink, the sign's. A tick box or radio button that is on has the accent.
@@ -590,7 +600,7 @@ A record, 40 bytes:
 | at | size | |
 |---|---|---|
 | 0 | 8 | column, row (i16), columns, rows (u16) |
-| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground, 5 stroke, 6 drawing, 7 text, 8 what scrolls), flags, radius, line width (quarter pixels); docs/PICTURE-PROTOCOL.md A.8 has all of it |
+| 8 | 4 | kind (1 box, 2 shadow, 3 line, 4 ground, 5 stroke, 6 drawing, 7 text, 8 what scrolls, 11 a picture's part), flags, radius, line width (quarter pixels); docs/PICTURE-PROTOCOL.md A.8 has all of it |
 | 12 | 4 | inset left, top, right, bottom in sixteenths of a cell |
 | 16 | 12 | fill, line colour, encoded as a cell's colour; 4 zero bytes |
 | 28 | 4 | box: the title gap's first column and width; shadow: blur and strength |

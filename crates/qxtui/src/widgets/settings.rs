@@ -187,7 +187,7 @@ pub enum SettingsEvent {
 }
 
 /// A setting the search leaves.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Entry {
     section: usize,
     item: usize,
@@ -365,6 +365,21 @@ impl<A: App> SettingsView<A> {
             return false;
         };
         self.choose(at);
+        true
+    }
+
+    /// Says something else below the setting of this title, for one whose description is its
+    /// value: a folder, a name. The page stays where it is, search and all; `false` when it
+    /// has no such setting.
+    pub fn describe(&mut self, title: &str, description: impl Into<String>) -> bool {
+        let chosen = self.chosen();
+        let mut all = self.sections.iter_mut().flat_map(|section| &mut section.items);
+        let Some(setting) = all.find(|setting| setting.title == title) else { return false };
+        setting.description = Some(description.into());
+        // the search looks in descriptions: another number of settings may be left
+        self.search();
+        let at = self.shown.iter().position(|&entry| Some(entry) == chosen);
+        self.selected = at.unwrap_or(self.selected.min(self.shown.len().saturating_sub(1)));
         true
     }
 

@@ -51,6 +51,9 @@ pub struct Modal<A: App> {
     pub chips: Vec<String>,
     /// The button that is filled and Enter presses; Left and Right move it.
     pub main: usize,
+    /// No key presses a button, and none is numbered or filled: for a window that asks for
+    /// whatever key comes next.
+    pub chips_by_pointer: bool,
     pub backdrop: Backdrop,
     /// The rows the body gets.
     pub body_rows: i32,
@@ -91,6 +94,7 @@ impl<A: App> Modal<A> {
             lines: Vec::new(),
             chips: Vec::new(),
             main: 0,
+            chips_by_pointer: false,
             backdrop: Backdrop::Dim,
             body_rows: 0,
             fit_body: None,
@@ -369,7 +373,8 @@ impl<A: App> Widget<A> for Modal<A> {
         for (i, (place, label)) in places.zip(&self.chips).enumerate() {
             let r = Self::chip_rect(b, place, original);
             // one button stands out, the others wait quietly
-            let filled = original || i == main;
+            let keyed = !self.chips_by_pointer;
+            let filled = keyed && (original || i == main);
             let (fg, bg) = match () {
                 _ if hover_chip == Some(i) => (canvas.ink_on(title), title),
                 _ if filled => (ink, accent),
@@ -378,11 +383,13 @@ impl<A: App> Widget<A> for Modal<A> {
             let over = hover_chip == Some(i);
             let pressed = self.held && over && self.pressed_chip == Some(i);
             let state = PartState { hover: over, pressed, ..PartState::default() };
-            canvas.part(Part::Button { ground: bg, main: i == main }, r, state);
-            let fg = canvas.button_ink(i == main, fg);
+            canvas.part(Part::Button { ground: bg, main: keyed && i == main }, r, state);
+            let fg = canvas.button_ink(keyed && i == main, fg);
             let mut digits = [0; 20];
             let digit = TextStyle { fg: dim, ..TextStyle::default() };
-            canvas.text(r.x - 2, r.y, number(i + 1, &mut digits), digit);
+            if keyed {
+                canvas.text(r.x - 2, r.y, number(i + 1, &mut digits), digit);
+            }
             for x in r.x..r.right() {
                 canvas.text(x, r.y, " ", TextStyle { fg, bg, bold: false });
             }
@@ -399,7 +406,8 @@ impl<A: App> Widget<A> for Modal<A> {
             Self::dismiss(cx);
             return true;
         }
-        if key.key == Key::Char && ('1'..='9').contains(&key.ch) {
+        let keyed = !self.chips_by_pointer;
+        if keyed && key.key == Key::Char && ('1'..='9').contains(&key.ch) {
             let chip = key.ch as usize - '1' as usize;
             if chip < self.chips.len() {
                 cx.ui.emit(ModalEvent::Chip(chip));
@@ -415,7 +423,7 @@ impl<A: App> Widget<A> for Modal<A> {
             cx.ui.cycle_focus_within(me, key.key == Key::BackTab);
             return true;
         }
-        if ours && plain && !original && !self.chips.is_empty() {
+        if keyed && ours && plain && !original && !self.chips.is_empty() {
             let last = self.chips.len() - 1;
             match key.key {
                 Key::Left | Key::Right => {

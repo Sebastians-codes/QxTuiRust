@@ -360,6 +360,15 @@ impl Pictures {
         self.0.with(|state| state.tell_when_there(id, cells));
     }
 
+    pub fn is_there(&self, id: u32) -> bool {
+        self.0.state().is_there(id)
+    }
+
+    /// Whether the terminal has it by its number, so that a shape can name it.
+    pub fn is_shared(&self, id: u32) -> bool {
+        self.0.state().is_shared(id)
+    }
+
     pub fn take_arrived(&self) -> Vec<u32> {
         std::mem::take(&mut self.0.state().arrived)
     }
@@ -372,6 +381,12 @@ impl Pictures {
     /// something through or is not there yet.
     pub fn paint(&self, buffer: &mut CellBuffer, rect: Rect, id: u32, clip: Rect, bg: Color) {
         self.0.with(|state| state.paint(buffer, rect, id, clip, bg));
+    }
+
+    /// Says of the pictures that are `there` on the screen, in the order of their ids, whether
+    /// their cells are faint; none are there once nothing dims it any more.
+    pub fn dim(&self, there: &[(u32, bool)]) {
+        self.0.with(|state| state.dim(there));
     }
 
     /// Takes every picture off the terminal: the app is done with it.

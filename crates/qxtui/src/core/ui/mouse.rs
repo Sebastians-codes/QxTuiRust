@@ -165,7 +165,7 @@ impl<A: App> Ui<A> {
             self.store.acts = self.store.acts.wrapping_add(1);
         }
         self.settle(app);
-        self.end_lost_drop(app, event.kind);
+        self.end_lost_drop(app, event);
         if !self.with_app(app, |app, ui| app.mouse_preview(ui, event)) {
             self.route_mouse(app, event);
         }

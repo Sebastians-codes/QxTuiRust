@@ -299,7 +299,7 @@ fn build(ui: &mut Ui<Gallery>) -> Gallery {
                 label: (*label).to_owned(),
                 count: keys.len(),
                 payload: Box::new(keys.to_vec()),
-                lift: None,
+                ..DragData::default()
             })
         })
         .accept_drop(|_: &Gallery, _, _| DropEffect::Move);
