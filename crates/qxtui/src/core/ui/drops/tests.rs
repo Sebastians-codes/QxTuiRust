@@ -649,6 +649,24 @@ fn a_drag_that_comes_home_is_heard_by_its_source_with_its_keys() {
 }
 
 #[test]
+fn a_drag_that_comes_home_forgets_the_pixel_it_left_from() {
+    let mut rig = dragging_rig();
+    // a terminal of 10 by 20 pixel cells whose mouse reports pixels
+    for reply in ["\x1b[6;20;10t\x1b[?1016;2$y", "\x1b[?1016;1$y"] {
+        rig.terminal.input(reply.as_bytes());
+        rig.turn();
+    }
+    for report in ["\x1b[<0;26;31M", "\x1b[<32;146;31M", "\x1b[<32;147;31M"] {
+        rig.terminal.input(report.as_bytes());
+        rig.turn();
+    }
+    assert!(rig.ui.store.drag.as_ref().is_some_and(|drag| drag.pixel().is_some()));
+    rig.say(&[GESTURE, "t=E;OK"]);
+    rig.say(&[&format!("t=m:x=14:y=1:o=3;{LIST}")]);
+    assert!(rig.ui.store.drag.as_ref().is_some_and(|drag| drag.pixel().is_none()));
+}
+
+#[test]
 fn a_drag_that_comes_home_is_drawn_where_the_terminal_shows_no_pictures() {
     for (says, drawn) in [("t=q;", false), ("t=q;icon=0", true)] {
         let mut rig = dragging_rig();

@@ -571,7 +571,7 @@ impl<A: App> Ui<A> {
             self.begin_outside_drag(Offer::new(kinds, allowed, self.drop_is_local()), at);
         }
         let Some(drag) = &mut self.store.drag else { return };
-        drag.at = at;
+        drag.at_cell(at);
         if let Some(offer) = drag.offer_mut() {
             offer.allowed = allowed;
             if let Some(kinds) = kinds

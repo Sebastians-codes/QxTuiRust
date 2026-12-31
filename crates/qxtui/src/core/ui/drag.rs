@@ -236,6 +236,12 @@ impl Drag {
         self.data.look.coming
     }
 
+    /// Moves to a cell named without a pixel: the one left from the last report would be of
+    /// another place.
+    pub(super) fn at_cell(&mut self, at: Point) {
+        (self.at, self.pixel) = (at, None);
+    }
+
     fn follow(&mut self, event: &MouseEvent) {
         self.at = Point::new(event.x, event.y);
         self.pixel = (event.px >= 0 && event.py >= 0).then(|| Point::new(event.px, event.py));
