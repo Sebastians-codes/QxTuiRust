@@ -388,7 +388,6 @@ impl<A: App> Ui<A> {
         }
     }
 
-    /// Our own drag left the window: the window system still has it.
     /// A drag called off over this window, after it came back to it: the window system still
     /// runs its own, which would go on as a stranger's.
     pub(super) fn call_off_at_home(&mut self) {
@@ -397,6 +396,7 @@ impl<A: App> Ui<A> {
         }
     }
 
+    /// Our own drag left the window: the window system still has it.
     fn leave_home(&mut self, app: &mut A) {
         if !self.home() {
             return;
