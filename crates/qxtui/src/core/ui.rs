@@ -1495,6 +1495,7 @@ impl<A: App> Ui<A> {
         let changed = std::mem::take(&mut self.overlays.changed);
         if painted || laid_out || settled || changed {
             self.compose_layers();
+            self.gallery.dim(self.overlays.dimmed().map(CellBuffer::cells));
         }
         let reshaped = self.gather_shapes();
         let due = self.host.as_ref().is_some_and(|host| host.due());

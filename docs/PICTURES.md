@@ -135,6 +135,12 @@ no cancelling: an app that no longer wants the picture drops it when it comes. T
 that was dropped stays in the terminal for another 100 ms, since the frame that paints over its cells
 may arrive after the word that deletes it.
 
+**Below a layer that dims** (a question over the page) every picture stays, at half its strength, and a
+video goes on. Its cells are made faint like the text around them. A terminal with the feature `FAINT`
+(docs/PICTURE-PROTOCOL.md, section 6) shows them so by itself; to any other the library sends the
+picture again with half its alpha, and as it was once the layer has gone. A terminal has one image
+for each picture, so one that the layer shows too stays bright in both places.
+
 `Frames` is `Send`: the decoder's or renderer's thread owns it, and the loop has no part in a frame.
 
 ```rust

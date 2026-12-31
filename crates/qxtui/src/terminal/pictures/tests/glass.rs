@@ -155,6 +155,9 @@ pub struct Glass {
     /// It says that it lays pictures over the cells, and the records of those of the last frame.
     pub lays: bool,
     pub laid: Vec<[u32; 10]>,
+    /// The same of pictures among the shapes.
+    pub shows_among: bool,
+    pub among: Vec<[u32; 10]>,
     /// The records of what scrolls and of the marks that glide, in the last frame.
     pub gliding: Vec<[u32; 10]>,
     pub counts: Counts,
@@ -252,6 +255,23 @@ impl Ring {
             Some(record) => Err(format!("a picture that can't be laid over: {record:x?}")),
             None if laid.len() > 16 => Err(format!("too many pictures over: {}", laid.len())),
             None => Ok(laid),
+        }
+    }
+
+    /// The pictures among the shapes of a buffer: each must be one that the terminal takes.
+    fn among(&self, numbers: &[u32]) -> Result<Vec<[u32; 10]>, String> {
+        let count = numbers[self.area / 4] as usize;
+        let records = numbers[self.area / 4 + 2..][..count * 10].as_chunks::<10>().0;
+        let among: Vec<_> =
+            records.iter().filter(|record| record[2] & 0xFF == 11).copied().collect();
+        let fine = |record: &[u32; 10]| {
+            let zero = [4, 6, 7, 8, 9].iter().all(|&at| record[at] == 0);
+            record[2] >> 9 == 0 && zero && record[5] != 0
+        };
+        match among.iter().find(|record| !fine(record)) {
+            Some(record) => Err(format!("a part of a picture that can't be shown: {record:x?}")),
+            None if among.len() > 256 => Err(format!("too many parts: {}", among.len())),
+            None => Ok(among),
         }
     }
 
@@ -528,6 +548,10 @@ impl Glass {
         self.laid = ring.laid(&numbers).map_err(|wrong| format!("{what} has {wrong}"))?;
         if !self.lays && !self.laid.is_empty() {
             return Err(format!("{what} has pictures over the cells nobody said it lays"));
+        }
+        self.among = ring.among(&numbers).map_err(|wrong| format!("{what} has {wrong}"))?;
+        if !self.shows_among && !self.among.is_empty() {
+            return Err(format!("{what} has pictures among the shapes nobody said it shows"));
         }
         self.gliding = ring.gliding(&numbers);
 

@@ -7,7 +7,7 @@ use crate::core::canvas::{Part, PartState, Said, Under, lay_grounds, parts};
 use crate::core::theme::{Theme, ThemeRole};
 use crate::render::drawing::{BRAILLE_ROW, Units};
 use crate::render::shapes::Named;
-use crate::render::{CellBuffer, Kind, Over, Scrolled, Shape, Style, free_text, mask};
+use crate::render::{CellBuffer, Kind, Over, Scrolled, Shape, Style, among, free_text, mask};
 use crate::{Color, Rect, Size};
 
 #[derive(Default)]
@@ -53,6 +53,10 @@ pub(super) struct Gathered {
     /// The size of a cell in the display's pixels where the terminal lays pictures over the
     /// cells.
     pub over_cell: Option<(u16, u16)>,
+    /// The terminal paints pictures among the shapes.
+    pub among: bool,
+    #[cfg(test)]
+    pub assumed_among: bool,
     /// That is how it is: the terminal does, and nothing is `still`.
     pub glides: bool,
     /// For putting a free text together.
@@ -135,7 +139,9 @@ impl Gathered {
         self.changed |= !same;
         let mut next = 0;
         // free texts, masks and pictures never fade, and need no key
-        let fades = |shape: &Shape| !matches!(shape.kind, Kind::Text | Kind::Mask | Kind::Over);
+        let fades = |shape: &Shape| {
+            !matches!(shape.kind, Kind::Text | Kind::Mask | Kind::Over | Kind::Among)
+        };
         for shape in self.new.iter_mut().filter(|shape| fades(shape)) {
             // mostly the list is the last one
             let (before, after) = self.old.split_at_mut(next);
@@ -169,6 +175,8 @@ impl Gathered {
                 Kind::Drawing => shape.tint(into, 0.5),
                 // its colours are its own: it goes faint by letting the faded page through
                 Kind::Over => shape.fill_alpha /= 2,
+                // as the cells it is in place of
+                Kind::Among => shape.among.faint = true,
                 Kind::Text | Kind::Mask => {
                     shape.fill = if shape.fill.is_default() { ink } else { faded(shape.fill) };
                     shape.text.bold = false;
@@ -307,8 +315,8 @@ impl Gathered {
         }
     }
 
-    /// The surface of what is to be laid over `cells` at `area`: the grounds it and its shadow
-    /// cover, the shadow and the box.
+    /// The surface of what is to be laid over `cells` at `area`: the grounds and pictures it and
+    /// its shadow cover, the shadow and the box.
     pub fn surface(&mut self, cells: &CellBuffer, surface: Surface<'_>) {
         let Surface { area, shadow, from: hung, part, theme, key } = surface;
         let terminal = self.terminal;
@@ -320,7 +328,11 @@ impl Gathered {
         self.cover(reach);
         self.cut_pictures(area);
         let from = self.over.len();
-        lay_grounds(cells, &mut self.over, None, from, reach.intersect(screen), Under::default());
+        let covered = reach.intersect(screen);
+        lay_grounds(cells, &mut self.over, None, from, covered, Under::default());
+        if self.among && !whole {
+            among::lay(cells, &mut self.over, covered);
+        }
         parts::shapes(part, area, PartState::default(), theme, terminal, |mut shape| {
             if shape.kind == Kind::Shadow && !shadow {
                 return;
@@ -440,6 +452,11 @@ impl<A: App> Ui<A> {
         let over = self.host.as_ref().and_then(|host| host.over_size()).filter(|_| drawn);
         // only what is laid over the screen has such pictures
         self.overlays.changed |= std::mem::replace(&mut self.shapes.over_cell, over) != over;
+        let among = self.host.as_ref().is_some_and(|host| host.shows_among());
+        #[cfg(test)]
+        let among = among || self.shapes.assumed_among;
+        let among = among && drawn;
+        self.overlays.changed |= std::mem::replace(&mut self.shapes.among, among) != among;
     }
 
     /// Whether what changes its place glides there from here on.

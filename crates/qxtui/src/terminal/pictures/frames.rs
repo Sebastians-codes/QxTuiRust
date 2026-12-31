@@ -7,7 +7,7 @@ use super::card::{Card, CardFrames};
 use super::kitty::{self, Body, Pixels};
 use super::memory::{Files, NamedFile};
 use super::message::MOST_RECTS;
-use super::pixels::{Held, Memory, scale, swap_in_place};
+use super::pixels::{Held, Memory, halve, scale, swap_in_place};
 use super::state::{Begun, Done, Made, Outgrown, Ready, Way};
 use super::{Format, Shared, monotonic};
 use crate::{Rect, Size};
@@ -213,7 +213,7 @@ impl Frame<'_> {
             format = if format.alpha() { Format::Bgra } else { Format::Bgrx };
         }
         let held = Held { memory: begun.memory, size: begun.size, stride: begun.stride, format };
-        let made = make(&held, begun.way, begun.file, &self.of.shared.files);
+        let made = make(&held, (begun.way, begun.faint), begun.file, &self.of.shared.files);
         let done = Done {
             serial: begun.serial,
             index: begun.index,
@@ -221,6 +221,7 @@ impl Frame<'_> {
             began: self.began,
             changed: &parts[..count],
             made,
+            faint: begun.faint,
         };
         self.of.shared.with(|state| state.show(self.of.id, done, whole))
     }
@@ -265,9 +266,14 @@ pub fn parts_of(changed: &[Rect], size: Size) -> ([Rect; MOST_RECTS], usize) {
     (parts, count)
 }
 
-/// Makes of a finished picture what the terminal gets by `way`. `spare` is a file no longer
-/// read.
-pub fn make(held: &Held, way: Way, spare: Option<NamedFile>, files: &Files) -> Made {
+/// Makes of a finished picture what the terminal gets by `way`, `faint` at half its strength.
+/// `spare` is a file no longer read.
+pub fn make(
+    held: &Held,
+    (way, faint): (Way, bool),
+    spare: Option<NamedFile>,
+    files: &Files,
+) -> Made {
     match way {
         Way::Files => {
             let stride = held.size.w as usize * 4;
@@ -277,9 +283,12 @@ pub fn make(held: &Held, way: Way, spare: Option<NamedFile>, files: &Files) -> M
                 return Made::Nothing;
             };
             held.copy(file.memory.bytes_mut(), stride, Format::Rgba);
+            if faint {
+                halve(file.memory.bytes_mut());
+            }
             Made::Image(Body::file(file.path(), Pixels::Rgba), Some(file))
         }
-        Way::Text => Made::Image(kitty::pack(held), None),
+        Way::Text => Made::Image(kitty::pack(held, faint), None),
         _ => Made::Nothing,
     }
 }

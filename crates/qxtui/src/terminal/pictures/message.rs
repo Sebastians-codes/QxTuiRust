@@ -24,6 +24,8 @@ pub const GLIDE: u32 = 1 << 9;
 pub const CELL_SIZE: u32 = 1 << 10;
 pub const MASK: u32 = 1 << 11;
 pub const OVER: u32 = 1 << 12;
+pub const FAINT: u32 = 1 << 13;
+pub const AMONG: u32 = 1 << 14;
 
 /// The kinds of buffers asked for: memory, and memory a graphics card draws into.
 pub const MEMORY: u32 = 1;
@@ -294,7 +296,20 @@ impl Bytes {
 pub fn hello(token: &Token) -> Bytes {
     Bytes::new(0x0001)
         .u32(VERSION.into())
-        .u32(CARD | FENCE | PACE | CELLS | SHAPES | DRAW | TEXT | GLIDE | CELL_SIZE | MASK | OVER)
+        .u32(
+            CARD | FENCE
+                | PACE
+                | CELLS
+                | SHAPES
+                | DRAW
+                | TEXT
+                | GLIDE
+                | CELL_SIZE
+                | MASK
+                | OVER
+                | FAINT
+                | AMONG,
+        )
         .put(token)
         .done()
 }
@@ -399,7 +414,7 @@ mod tests {
     fn what_is_said_lies_where_the_protocol_has_it() {
         let m = hello(b"0123456789abcdef0123456789abcdef");
         assert_eq!((head(&m), m.len()), ((48, 1, 0), 48));
-        assert_eq!((u32_at(&m, 8), u32_at(&m, 12), &m[16..20]), (1, 8151, &b"0123"[..]));
+        assert_eq!((u32_at(&m, 8), u32_at(&m, 12), &m[16..20]), (1, 32727, &b"0123"[..]));
 
         let wanted = Wanted {
             picture: 5,

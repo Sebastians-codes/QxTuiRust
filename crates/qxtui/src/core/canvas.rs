@@ -125,7 +125,7 @@ impl<'a> Canvas<'a> {
         let whole =
             shape.kind == Kind::Ground && !shape.fill.is_default() && shape.fill_alpha == 255;
         // nor does a mask lie on anything, or a picture over the cells
-        let alone = whole || matches!(shape.kind, Kind::Mask | Kind::Over);
+        let alone = whole || matches!(shape.kind, Kind::Mask | Kind::Over | Kind::Among);
         let at = if alone { self.placed(shape.area) } else { self.lay_under(shape.area) };
         if let Some(at) = at {
             let mask = Masked { cells: self.on_screen(shape.mask.cells), ..shape.mask };
@@ -862,7 +862,7 @@ pub(super) fn lay_grounds(
             Kind::Stroke => s.stands.is_some(),
             // these have the ground of what is under them
             Kind::Shadow => s.stands.is_some(),
-            kind => !matches!(kind, Kind::Text | Kind::Mask | Kind::Over),
+            kind => !matches!(kind, Kind::Text | Kind::Mask | Kind::Over | Kind::Among),
         };
         let mut here = under.filter(|s| s.area.contains(x, y)).filter(says).peekable();
         // this very ground may be the last thing laid there
@@ -878,7 +878,10 @@ pub(super) fn lay_grounds(
             Some(before)
                 if !again()
                     && (before.iter().filter(holds)).any(|s| {
-                        !matches!(s.kind, Kind::Ground | Kind::Text | Kind::Mask | Kind::Over)
+                        !matches!(
+                            s.kind,
+                            Kind::Ground | Kind::Text | Kind::Mask | Kind::Over | Kind::Among
+                        )
                     }) =>
             {
                 // only what lies under them all was behind: a ground higher up is on a shape.

@@ -153,6 +153,11 @@ struct Store {
     /// It says that it lays pictures over the cells, and the records of those of the last frame.
     lays: bool,
     laid: Vec<[u32; 10]>,
+    /// The same of pictures among the shapes.
+    shows_among: bool,
+    among: Vec<[u32; 10]>,
+    /// It says that it shows pictures faint where their cells are.
+    dims: bool,
     /// It says that rows and marks glide there.
     glides: bool,
     gliding: Vec<[u32; 10]>,
@@ -404,6 +409,23 @@ impl Far {
     pub fn lays_over(&self, width: u32, height: u32) {
         self.paints_masks(width, height);
         self.store().lays = true;
+    }
+
+    /// To be called before the app connects: it says that it paints pictures among the shapes.
+    pub fn shows_among(&self) {
+        self.draws_shapes();
+        self.store().shows_among = true;
+    }
+
+    /// The records of the pictures among the shapes in the last frame.
+    pub fn among(&self) -> Vec<[u32; 10]> {
+        self.store().among.clone()
+    }
+
+    /// To be called before the app connects: it says that it shows pictures faint where their
+    /// cells are.
+    pub fn dims_pictures(&self) {
+        self.store().dims = true;
     }
 
     /// Its cells are of another size from here on, and it says so.
@@ -792,6 +814,8 @@ const GLIDE: u32 = 512;
 const CELL_SIZE: u32 = 1024;
 const MASK: u32 = 2048;
 const OVER: u32 = 4096;
+const FAINT: u32 = 8192;
+const AMONG: u32 = 16384;
 
 fn cell_size(width: u32, height: u32) -> Vec<u8> {
     message(0x800A, 0, &[width, height])
@@ -815,6 +839,8 @@ impl Serving {
         let more = if store.glides { more | GLIDE } else { more };
         let more = if store.cell.is_some() { more | CELL_SIZE | MASK } else { more };
         let more = if store.lays { more | OVER } else { more };
+        let more = if store.dims { more | FAINT } else { more };
+        let more = if store.shows_among { more | AMONG } else { more };
         let body = [1, PACE | more, 1 << 28, 0, longest, longest, 64, kind, low, high, 0, 0];
         message(0x8001, 0, &body)
     }
@@ -899,6 +925,7 @@ impl Serving {
             store.placed.clone_from(&glass.placed);
             store.painted.clone_from(&glass.painted);
             store.laid.clone_from(&glass.laid);
+            store.among.clone_from(&glass.among);
             store.gliding.clone_from(&glass.gliding);
         }
     }
@@ -1085,6 +1112,7 @@ impl Serving {
                 let store = self.store.lock().unwrap();
                 (glass.draws, glass.writes) = (store.draws, store.writes);
                 (glass.paints, glass.lays) = (store.cell.is_some(), store.lays);
+                glass.shows_among = store.shows_among;
                 drop(store);
                 match glass.ring(m, trouble) {
                     _ if !on_first => self.broken("a question for cells to the window".into()),

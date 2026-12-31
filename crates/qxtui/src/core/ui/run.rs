@@ -126,6 +126,10 @@ impl Host {
         self.screen.over_size()
     }
 
+    pub(super) fn shows_among(&self) -> bool {
+        self.screen.shows_among()
+    }
+
     pub(super) fn glides(&self) -> bool {
         self.screen.glides()
     }
