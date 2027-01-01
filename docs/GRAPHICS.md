@@ -464,6 +464,10 @@ list: over what was laid before it, under what comes after it and under the text
   written that list, so moving the camera sends no list, dragging a dot only the points, and a still
   drawing nothing at all. Drawings may share lists: a ring that pulses is a small one of its own over
   the large one's points.
+- **A curve**, or a line that changes its colour on the way, is made of many lines, one behind the
+  other in the list. Each but the first says with `Mark::joined` that it goes on from the one before.
+  Then no joint shows, however see-through they are, and each goes from the colour and the alpha of
+  the one before to its own. In braille this changes nothing.
 - **Where it is seen from** is the `Camera`, in the record. Its unit is half a cell's width across
   and down, so a circle stays one in every font. `Canvas::units` says how high a row is in
   units, `Tree::units_at` where the pointer is, to the pixel where the terminal reports that.

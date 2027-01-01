@@ -144,23 +144,30 @@ pub struct Mark {
     pub alpha: u8,
     /// How far beyond its edge the colour fades to nothing, in eighths of a unit.
     pub soft: u8,
+    /// A line that goes on from the mark before it, a line that ends at the point where this one
+    /// begins. The two meet without lying over each other, and this one goes from the colour and
+    /// the alpha of the other to its own: a curve of many is one line, however see-through.
+    pub joined: bool,
 }
 
 impl Mark {
+    const fn new(kind: MarkKind, [a, b]: [u32; 2], measure: Measure, color: Color) -> Self {
+        Self { kind, a, b, measure, color, alpha: 255, soft: 0, joined: false }
+    }
+
     /// A line from point `a` to point `b`.
     pub const fn line(a: u32, b: u32, width: Measure, color: Color) -> Self {
-        Self { kind: MarkKind::Line, a, b, measure: width, color, alpha: 255, soft: 0 }
+        Self::new(MarkKind::Line, [a, b], width, color)
     }
 
     /// A filled circle around point `at`.
     pub const fn disc(at: u32, radius: Measure, color: Color) -> Self {
-        Self { kind: MarkKind::Disc, a: at, b: 0, measure: radius, color, alpha: 255, soft: 0 }
+        Self::new(MarkKind::Disc, [at, 0], radius, color)
     }
 
     /// A circle around point `at`, its line `width` units wide however near one looks.
     pub fn ring(at: u32, radius: Measure, width: f32, color: Color) -> Self {
-        let b = u32::from(steps(width, 16.0));
-        Self { kind: MarkKind::Ring, a: at, b, measure: radius, color, alpha: 255, soft: 0 }
+        Self::new(MarkKind::Ring, [at, u32::from(steps(width, 16.0))], radius, color)
     }
 
     /// The mark as it lies in memory.
@@ -187,7 +194,7 @@ impl Mark {
             self.color.raw() as u32,
             pair(size, extra),
             pair(low, high),
-            u32::from_le_bytes([self.kind as u8, self.alpha, self.soft, 0]),
+            u32::from_le_bytes([self.kind as u8, self.alpha, self.soft, u8::from(self.joined)]),
         ]
     }
 }

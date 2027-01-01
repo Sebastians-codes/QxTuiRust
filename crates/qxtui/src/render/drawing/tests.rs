@@ -206,6 +206,7 @@ fn a_mark_lies_as_the_protocol_has_it() {
         [0x4001_0203, 16 << 16 | 24, 512 << 16 | 64, 12 << 16 | 200 << 8 | 1];
     assert_eq!(mark.words(), [3, 0x102, color, size, bounds, rest]);
     assert_eq!(mark.narrow_words(), [0x0102_0003, color, size, bounds, rest]);
+    assert_eq!(Mark { joined: true, ..mark }.words()[5], rest | 1 << 24);
     let ring =
         Mark::ring(70_000, Measure::zoomed(2.0, 0.0, f32::INFINITY), 1.25, Color::palette(9));
     assert_eq!(ring.words(), [70_000, 20, 0x0000_0009, 32, 0xFFFF_0000, 255 << 8 | 3]);

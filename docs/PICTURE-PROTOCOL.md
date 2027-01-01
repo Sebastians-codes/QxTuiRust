@@ -954,7 +954,7 @@ list of its header, from 0:
 | 16 | 1 | kind: 1 line, 2 disc, 3 ring |
 | 17 | 1 | alpha: 0 nothing, 255 solid |
 | 18 | 1 | soft: how far beyond its edge the colour fades to nothing, in 1/8 unit; 0: sharp |
-| 19 | 1 | zero |
+| 19 | 1 | 1: a line that goes on from the mark before it; else zero |
 
 The **measure** of a mark, in units, is size · f + extra, where f is the zoom, but no more than high
 and then no less than low. With low and high 1 (256) it stays as it is however near one looks; with
@@ -964,8 +964,23 @@ low 0 and no upper bound it grows with the drawing.
 - **Disc:** around point `a`, the measure its radius. `b` is zero.
 - **Ring:** a circle around point `a`, the measure its radius; `b` is the width of its line in
   1/16 unit, which the zoom leaves alone.
+
 Marks are drawn in their order, each over those before, source over. A line or edge thinner than a
 pixel is drawn a pixel wide and fainter, so that it doesn't shimmer.
+
+**Lines that go on.** A curve, or a line that changes its colour on the way, is many lines one behind
+the other in the list. Each but the first says with a 1 at 19 that it goes on from the mark before it;
+it does where that is a line whose `b` is this one's `a`, and else the 1 means nothing. Then
+
+- where the two meet, a pixel is painted by the nearer one alone, so that a line that lets something
+  through is as bright at its joints and in its bends as between them;
+- the colour and the alpha go from those of the mark before, at `a`, to its own, at `b`. One with
+  alpha 0 is not seen itself, but the next one comes out of it;
+- a terminal that moves a straight line to whole pixels leaves these where they are, or a piece would be
+  moved away from the next.
+
+A terminal need not look further along the line for a nearer piece than some times its width. One that
+doesn't know the 1 draws each piece in its own colour and with its round ends.
 
 **Sharing.** Headers may name the same lists: a second drawing with the same camera, for a ring that
 pulses, names the first one's points and has a few marks of its own, and pulsing it sends nothing of
