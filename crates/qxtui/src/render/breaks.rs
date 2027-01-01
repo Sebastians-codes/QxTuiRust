@@ -1,4 +1,4 @@
-// Generated from the oracle by crates/parity/examples/breaks.rs; don't edit.
+// From what .NET 11 takes for one text element; don't edit.
 
 use super::grapheme::Class;
 

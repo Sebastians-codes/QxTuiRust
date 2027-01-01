@@ -1,5 +1,4 @@
-//! The program of the whole-package timing (scripts/whole): the twin of parity/whole, the same
-//! scenes with the same content.
+//! The program of the whole-package timing (scripts/whole).
 //!
 //!     whole SCENE HZ [escapes]
 //!
@@ -78,7 +77,7 @@ struct Whole {
     picture: Option<(Picture, Frames)>,
 }
 
-/// One line of the text every scene shows, the same as the C# program's.
+/// One line of the text every scene shows.
 fn code(n: u32, out: &mut Vec<(i32, &'static str, Color)>) {
     out.clear();
     let mut x = 7 + (n % 4) as i32 * 4;
@@ -207,7 +206,7 @@ impl Widget<Whole> for Body {
     }
 }
 
-/// The next frame of the video: a gradient that wanders, the same bytes as the C# program's.
+/// The next frame of the video: a gradient that wanders.
 fn draw(frames: &mut Frames, tick: u32) {
     let Some(mut frame) = frames.begin() else { return };
     let (pixels, stride) = frame.rows().whole();
@@ -291,9 +290,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     ui.connect(PosixTerminal::new()?)?;
     ui.set_frame_rate(Some(hz));
-    // the C# library's default, so that all columns show the same colours
     ui.set_theme(Theme::NIGHT);
-    // and the same picture behind the pop-up: its flat ground, not the port's faded page
+    // a flat ground behind the pop-up, which is the same work everywhere
     ui.set_overlay_settings(OverlaySettings { original_look: !own_look, ..ui.overlay_settings() });
     let root: Id<_> = ui.root(Container::column());
     ui.add(root, Header.height(1));

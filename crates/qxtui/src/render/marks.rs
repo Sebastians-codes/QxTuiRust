@@ -1,4 +1,4 @@
-// Generated from the oracle by crates/parity/examples/marks.rs; don't edit.
+// From the Unicode data of .NET 11; don't edit.
 
 /// Nonspacing and enclosing marks (Mn, Me) from U+0483 on, as sorted ranges.
 #[rustfmt::skip]

@@ -1,17 +1,17 @@
 # QxTuiRust: rules for working here
 
-A Rust port of the C# QxTui (`~/source/projects/QxTUI`, pinned at the commit in
-`parity/REFERENCE`). xidian and Edi will be rebuilt on it. PORTING.md says what is ported.
+A terminal UI framework, begun as a port of the C# QxTui (`~/source/projects/QxTUI`). xidian and
+Edi will be rebuilt on it. PORTING.md says what came over, docs/DIVERGENCES.md where it answers
+differently on purpose. It goes its own way now: nothing is compared with the original any more.
 
-Two promises, both checked by machine:
+Two promises:
 
-1. **The same behaviour.** Given the same script, the port answers byte for byte what the C#
-   original answers.
-2. **Faster everywhere.** On every benchmark scene the port is at least as fast as the C#
-   version built native (AOT), and allocates nothing per frame where C# allocates nothing.
+1. **The same behaviour tomorrow.** What an app built on it relies on is pinned by a test, and
+   changes only on purpose.
+2. **Fast, and never slower.** No benchmark scene gets slower by a change, and a steady frame
+   allocates nothing (`crates/qxtui/tests/alloc.rs`).
 
-Only read the C# repository: never build in it, never change it. `make oracle` exports the
-pinned commit into `parity/.ref`; read the source there. Ignore QxTuiZig.
+Only read the C# repository: never build in it, never change it. Ignore QxTuiZig.
 
 ## Layers
 
@@ -26,31 +26,22 @@ pinned commit into `parity/.ref`; read the source there. Ignore QxTuiZig.
 
 Nothing depends upward or sideways except on geom and color.
 
-## Parity
+## Tests
 
-- A module is done when its code, the C# tests for it (ported as Rust unit tests, same cases)
-  and its parity test are in. Parity tests are additional; they don't replace the ported tests.
-- To add a module: `parity/oracle/<Name>.cs` (a handler reading a `Script`, answering a
-  `Reply`), one line in the table in `parity/oracle/Program.cs`, and
-  `crates/parity/tests/<name>.rs` with the same script run by the port. `color.rs` is the example.
-- Scripts are random but seeded: many short scenarios over the whole input space, weighted to
-  the edges (off screen, zero sizes, wide characters cut in half, resizes between frames). Aim
-  for thousands of scenarios and a test under ten seconds.
-- **Show that the test can fail**: break the port in three places that matter, see each caught,
-  say in your report which. A break nobody notices means the scripts miss that ground.
-- A mismatch is a bug in the port until proven otherwise. When the C# is what is wrong, or can't
-  be matched (lone surrogates), don't soften the test on your own: put it to the overseer. What
-  is agreed goes in `parity/DIVERGENCES.md`, with the reason and the test that pins it.
+- A module is done when its code and its unit tests are in.
+- Random input is seeded: many short scenarios over the whole input space, weighted to the edges
+  (off screen, zero sizes, wide characters cut in half, resizes between frames), in under ten
+  seconds.
+- **Show that the test can fail**: break the code in three places that matter, see each caught,
+  say in your report which. A break nobody notices means the test misses that ground.
 
 ## Speed
 
-- Scenes live twice, the same: `parity/oracle/Bench.cs` (and files beside it) and
-  `crates/parity/src/bench/`. Both hash their output; a scene counts only when the hashes agree.
-- `make perf` (made in T1) runs both and prints C#, Rust and the ratio per scene. Slower than C# on any scene
-  is a failure, not a note.
-- Port first, with the C# version's own shortcuts (its comments say what each one bought), then
-  measure, then improve. Keep an improvement only when `make perf` shows it. No speed claims
-  without the numbers.
+- The scenes are in `crates/bench/src/scenes/`. `make perf` prints each one's times, what it wrote
+  and what it allocated in a frame.
+- Measure before and after a change. The same bytes and hash say that both did the same work;
+  slower on any scene is a failure, not a note. No speed claims without the numbers.
+- Keep an improvement only when `make perf` shows it.
 - Never run `make perf` while others build or test: ask the overseer for a quiet moment.
 
 ## Rust

@@ -904,7 +904,7 @@ Then the apps; then the widgets they don't use.
 
 ## C# bugs to fix on the way
 
-Bugs found in the original are fixed, not copied, and listed in `parity/DIVERGENCES.md`.
+Bugs found in the original are fixed, not copied, and listed in `docs/DIVERGENCES.md`.
 
 - **TreeView keeps its selection as a row number.** Opening or closing a folder above moves the
   selection to another node (`TreeView.cs`, `_selected`). Here the selection is a node.

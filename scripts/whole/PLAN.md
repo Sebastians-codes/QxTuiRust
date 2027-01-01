@@ -1,27 +1,24 @@
 # The whole package, side by side
 
-The same scenes from the C# QxTui and from the Rust port, in four terminals, against the hyq in
-use until now.
+The same scenes of a QxTui program in four terminals, against the hyq in use until now.
 
-| column | terminal | program | Zemes |
-|---|---|---|---|
-| old | hyq until now (a copy) | C# | no |
-| hc, hr | hyq, local main | C#, Rust | no |
-| hz | hyq, local main | Rust | yes |
-| gc, gr | ghostty | C#, Rust | no |
-| fc, fr | foot | C#, Rust | no |
-| ac, ar | alacritty | C#, Rust | no |
-| ho, hp | hyq, local main | Rust in its own look; pop-up only | no, yes |
+| column | terminal | Zemes |
+|---|---|---|
+| old | hyq until now (a copy) | no |
+| hr | hyq, local main | no |
+| hz | hyq, local main | yes |
+| gr | ghostty | no |
+| fr | foot | no |
+| ar | alacritty | no |
+| ho, hp | hyq, local main; QxTui's own look, pop-up only | no, yes |
 
-old → hc is what the new hyq brings, hc → hr what the port brings, hr → hz what Zemes brings.
+old → hr is what the new hyq brings, hr → hz what Zemes brings.
 
-The programs are `parity/whole` and `crates/qxtui/examples/whole.rs`: the same scenes from the
-same generators. In hr the Rust program is told to take nothing over shared memory (`escapes`);
-everywhere else it runs as an app would and finds out for itself. The Rust program draws with the
-port's original look (`OverlaySettings::original_look`), as the parity scripts do: behind the pop-up
-flat grey, as the C#, and nothing glides. With that the pop-up is in the text look also in hz, so
-popup and drag don't show Zemes' graphical look. ho and hp (rows `Rust (as you use it)`) are the
-port's own look: the page faded and live, which is more work and another picture. A run fails if Zemes is on where
+The program is `crates/qxtui/examples/whole.rs`. In old and hr it is told to take nothing over
+shared memory (`escapes`); everywhere else it runs as an app would and finds out for itself. It
+draws with `OverlaySettings::original_look`: behind the pop-up flat grey, and nothing glides. With that the pop-up is in the text look also in hz, so
+popup and drag don't show Zemes' graphical look. ho and hp (rows `QxTui (as you use it)`) are
+its own look: the page faded and live, which is more work and another picture. A run fails if Zemes is on where
 it shouldn't be, or off where it should be on.
 
 ## The same for all
@@ -51,8 +48,8 @@ is for.
 | log | a key; a plain program then prints a log of 200,000 lines | the bar after it is shown |
 
 log has no QxTui in it, so it runs once in each terminal (program `plain`). picture runs in hyq and
-ghostty; foot and alacritty take no pictures by kitty's protocol, the only one both libraries
-send, so their rows say `can't`. A picture run fails if no picture is on the screen.
+ghostty; foot and alacritty take no pictures by kitty's protocol, the only one QxTui
+sends, so their rows say `can't`. A picture run fails if no picture is on the screen.
 
 Start to first screen is one sample a run, from the moment the program is started inside a terminal
 already open, so the `start` rows pool a column's scenes (log apart). The terminal's own start is
@@ -60,7 +57,7 @@ not timed.
 
 ## Running it
 
-    scripts/whole.sh                                     # builds both programs
+    scripts/whole.sh                                     # builds the program
     cargo build --release --locked (in hyq's repository, at local main)
     timing.sh scripts/whole/run.py --installed COPY --main HYQ-MAIN --out DIR --samples 2
     timing.sh scripts/whole/full.sh COPY HYQ-MAIN HYQ-MAIN-COMMIT DIR
@@ -92,16 +89,12 @@ each run's folder with its pictures (`first.png`, `popup.png`, `dragged.png`, `l
   earlier than the refresh that shows it: by up to one refresh period, more on a monitor. The
   same for all columns. "without %" counts the same pictures: stretches of a refresh period in
   which KWin got no new one, not refreshes a monitor was seen to miss.
-- Not the same pixels everywhere: the cells' height differs a little between terminals; behind a
-  scenes other than the pop-up the port may look different with Zemes (rounded corners, pixel text).
-- The picture: each library takes its own best way. The C# program sends deflated text by
-  kitty's protocol; the port picks files or shared memory. So this scene's processor time is
-  mostly that choice.
+- Not the same pixels everywhere: the cells' height differs a little between terminals; in
+  scenes other than the pop-up QxTui may look different with Zemes (rounded corners, pixel text).
+- The picture: QxTui picks files or shared memory by what the terminal takes, and this scene's
+  processor time is mostly that choice.
 - burst posts 200,000 messages inside the program, of which the screen shows the end: it is the
   library's inbox and drawing, and hardly any output through the terminal.
-- The C#'s burst takes about a second from the first time its library loses a wake-up (it empties
-  its wake pipe after clearing the flag; the port does it in the other order). The library in use
-  does this, so it is left in.
 - Processor time and memory leave out KWin and the card's own memory.
 
 Whole runs can come out slow (in the first trials scroll took about 6 ms in most runs and about 16

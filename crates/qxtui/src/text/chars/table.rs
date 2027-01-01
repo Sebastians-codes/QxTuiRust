@@ -1,5 +1,4 @@
-//! Generated from the C# `char` predicates by the `chars` oracle; checked against it for every
-//! UTF-16 unit by `crates/parity/tests/chars.rs`.
+//! What .NET 11's `char` predicates say of every UTF-16 unit; not written by hand.
 
 use super::Class::{self, *};
 

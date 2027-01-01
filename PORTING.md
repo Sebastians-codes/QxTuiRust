@@ -1,7 +1,8 @@
 # What is ported
 
-C# paths are under `parity/.ref/src/QxTui` after `make oracle`; tests under
-`~/source/projects/QxTUI/tests/QxTui.Tests`. States: —, wip, done.
+C# paths are under `~/source/projects/QxTUI/src/QxTui`; tests under
+`~/source/projects/QxTUI/tests/QxTui.Tests`. States: —, wip, done. The column parity names the
+tests that compared a part with the C# until 2027-01-01 (`crates/parity`, in git before that).
 
 ## 1. Pure parts
 

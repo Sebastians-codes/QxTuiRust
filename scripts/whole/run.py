@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The whole-package timing: the same scenes from the C# QxTui and the Rust port, in hyq, ghostty,
-foot and alacritty, each in a headless KWin of its own, timed from the input to what the compositor
+"""The whole-package timing: the same scenes of a QxTui program in hyq, ghostty, foot
+and alacritty, each in a headless KWin of its own, timed from the input to what the compositor
 shows. See PLAN.md beside this file.
 
     scripts/whole.sh
@@ -21,25 +21,21 @@ from fake import Fake
 from own import Own, wait_for
 
 root = os.path.dirname(os.path.dirname(here))
-PROGRAMS = {"cs": f"{root}/parity/.out-whole/whole", "rust": f"{root}/target/release/examples/whole"}
-# column: terminal, program, whether the program and the terminal share memory (Zemes)
+PROGRAM = f"{root}/target/release/examples/whole"
+# column: terminal, whether the program and the terminal share memory (Zemes)
 COLUMNS = {
-    "old": ("hyq-old", "cs", False),
-    "hc": ("hyq", "cs", False), "hr": ("hyq", "rust", False), "hz": ("hyq", "rust", True),
-    "gc": ("ghostty", "cs", False), "gr": ("ghostty", "rust", False),
-    "fc": ("foot", "cs", False), "fr": ("foot", "rust", False),
-    "ac": ("alacritty", "cs", False), "ar": ("alacritty", "rust", False),
-    "ho": ("hyq", "rust", False), "hp": ("hyq", "rust", True),
+    "old": ("hyq-old", False), "hr": ("hyq", False), "hz": ("hyq", True),
+    "gr": ("ghostty", False), "fr": ("foot", False), "ar": ("alacritty", False),
+    "ho": ("hyq", False), "hp": ("hyq", True),
 }
-# the Rust port in its own look, as it is used: it fades the page behind a pop-up where the other
-# columns, C# and Rust, fill flat grey, so only the pop-up is timed in it
+# QxTui in its own look, as it is used: it fades the page behind a pop-up where the other columns
+# fill flat grey, so only the pop-up is timed in it
 OWN_LOOK = ("ho", "hp")
 # the plain program's log goes through no QxTui: once in each terminal
-LOG_COLUMNS = ["old", "hc", "gc", "fc", "ac"]
+LOG_COLUMNS = ["old", "hr", "gr", "fr", "ar"]
 TERMINALS = {"hyq-old": "hyq (until now)", "hyq": "hyq", "ghostty": "ghostty", "foot": "foot",
              "alacritty": "alacritty"}
-NAMES = {"cs": "C#", "rust": "Rust", "plain": "plain"}
-# both libraries send pictures by kitty's protocol only, which these two don't take
+# QxTui sends pictures by kitty's protocol only, which these two don't take
 NO_PICTURES = ("foot", "alacritty")
 SCENES = ["keys", "scroll", "burst", "hover", "popup", "picture", "still", "log"]
 KEY = {"esc": 1, "o": 24, "j": 36, "k": 37, "b": 48}
@@ -84,7 +80,7 @@ class Screen:
 
 class Run:
     def __init__(self, a, column, card, hz, cols, rows, cell, scene, tag):
-        self.terminal, program, self.zemes = COLUMNS[column]
+        self.terminal, self.zemes = COLUMNS[column]
         self.card, self.hz, self.cols, self.rows = card, hz, cols, rows
         # the pane's first cell: where it starts, and its size
         self.x, self.y, self.cw, self.ch = cell or (0, 0, 10, 20)
@@ -98,8 +94,8 @@ class Run:
         if scene == "log":
             started = f"python3 {here}/log.py"
         else:
-            started = f"{PROGRAMS[program]} {scene} {hz}"
-            if program == "rust" and self.terminal == "hyq" and not self.zemes:
+            started = f"{PROGRAM} {scene} {hz}"
+            if self.terminal.startswith("hyq") and not self.zemes:
                 started += " escapes"
             if column in OWN_LOOK:
                 started += " own-look"
@@ -433,8 +429,7 @@ def versions(a):
         f"ghostty      {said('ghostty', '--version').splitlines()[0]}",
         f"foot         {said('foot', '--version')}",
         f"alacritty    {said('alacritty', '--version')}",
-        f"QxTui C#     {open(f'{root}/parity/REFERENCE').read().split()[0]}  {file(PROGRAMS['cs'])}",
-        f"QxTui Rust   {said('git', '-C', root, 'rev-parse', 'HEAD')}  {file(PROGRAMS['rust'])}",
+        f"QxTui        {said('git', '-C', root, 'rev-parse', 'HEAD')}  {file(PROGRAM)}",
         f"KWin         {said('kwin_wayland', '--version')}",
         f"NVIDIA       {said('nvidia-smi', '--query-gpu=name,driver_version', '--format=csv,noheader')}",
         f"kernel       {os.uname().release}",
@@ -481,8 +476,8 @@ def within(each):
 
 def program_of(column, scene):
     if scene == "log":
-        return NAMES["plain"]
-    return NAMES[COLUMNS[column][1]] + (" (as you use it)" if column in OWN_LOOK else "")
+        return "plain"
+    return "QxTui" + (" (as you use it)" if column in OWN_LOOK else "")
 
 
 def latest(results):
@@ -524,7 +519,7 @@ def rows_of(results):
     rows = []
 
     def row(card, size, scene, column, runs, key):
-        terminal, _, zemes = COLUMNS[column]
+        terminal, zemes = COLUMNS[column]
         out = {"scene": scene, "size": size, "card": card, "terminal": TERMINALS[terminal],
                "program": program_of(column, runs[0]["scene"]), "zemes": "yes" if zemes else "no"}
         if runs[0].get("cant"):
@@ -570,7 +565,7 @@ def rows_of(results):
         for r in runs:
             scenes.setdefault(r["round"], []).append(r["startup_ms"])
         each = [middle(v) for v in scenes.values()]
-        terminal, _, zemes = COLUMNS[column]
+        terminal, zemes = COLUMNS[column]
         rows.append({"scene": "start", "size": size, "card": card, "terminal": TERMINALS[terminal],
                      "program": program_of(column, "start"), "zemes": "yes" if zemes else "no",
                      "cell": "{2}x{3}".format(*runs[0]["cell"]), "middle": middle(values),
@@ -596,15 +591,13 @@ NOTES = """ms: from the input to the compositor's picture that shows it (start: 
 its first screen). low and high run: the lowest and highest of the runs' own middles. CPU: processor
 time, ms a second of the scene, in burst and log ms each. term: the whole terminal (hyq: server and
 window); prog: the program inside it. MiB: proportional set size. foot draws on the processor, the
-others on the graphics card. can't: the terminal takes no pictures by the protocol both libraries
-send them with; not counted as slow. +-: twice the standard error of the runs' middles. A difference
+others on the graphics card. can't: the terminal takes no pictures by the protocol QxTui
+sends them with; not counted as slow. +-: twice the standard error of the runs' middles. A difference
 between two rows counts where it is larger than both +- joined (the root of the sum of their squares);
-rounds were added where two rows were close and it was not. as you use it: the Rust library's own
-look behind a pop-up (the page faded and live, and graphical with Zemes); every other row draws the
-C#'s flat grey in the text look, also with Zemes, so popup and drag there don't show Zemes' look.
-runs: the runs a row rests on. unseen: samples whose change never showed; the times leave them out.
-burst: a C# time near 1000 ms is the C# QxTui's own fault, not the terminal's: it can miss the
-wake-up for what another thread posted and draw it only a second later."""
+rounds were added where two rows were close and it was not. as you use it: QxTui's own look
+behind a pop-up (the page faded and live, and graphical with Zemes); every other row draws flat grey
+in the text look, also with Zemes, so popup and drag there don't show Zemes' look.
+runs: the runs a row rests on. unseen: samples whose change never showed; the times leave them out."""
 
 
 def show(value):

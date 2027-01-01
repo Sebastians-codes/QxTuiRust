@@ -21,7 +21,7 @@ part() {
     done
 }
 
-without_old=hc,hr,hz,gc,gr,fc,fr,ac,ar,ho,hp
+without_old=hr,hz,gr,fr,ar,ho,hp
 part --installed "$1" --main "$2" --main-commit "$3" --out "$4" --cards nvidia --sizes 200x60
 part --installed "$1" --main "$2" --main-commit "$3" --out "$4" --cards nvidia --sizes 600x180 \
     --columns "$without_old"
